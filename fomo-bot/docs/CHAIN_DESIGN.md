@@ -1234,7 +1234,8 @@ Review AC (REVIEWS.md AC), of D18 at cfed8e3 and of the review AB fix (458ff30),
 the diffs and the open conditions: risk-guardian APPROVED WITH NOTES; security-auditor APPROVED WITH NOTES;
 both CONFIRMED the review AB fix. Nothing blocks.
 
-Fixed now (on the unreviewed branch, tests first; to be re-checked by both reviewers):
+Fixed now (on the unreviewed branch, tests first, c9cef99; re-check: security-auditor CONFIRMED, two new
+notes below; risk-guardian pending):
 - Risk 1 (MEDIUM): "a good reading clears the suspicion" was Claude's choice, not the owner's, and went
   beyond D18's words. With a wall clock about 75 to 100 s slow, a reading's skew is the block's age (about
   13 to 40 s, the client takes a finalized slot up to 75 slots below the feed) minus the clock's error, so
@@ -1258,8 +1259,10 @@ Fixed now (on the unreviewed branch, tests first; to be re-checked by both revie
 
 Conditions, each due by the step named:
 - Phase 3:
-  - Security 1 and risk 2 (LOW): take the confirming reading from a second provider once one is wired, or
-    check the feed's tip against the slot rate; until then the setup guide tells the owner plainly that a
+  - Security 1 and risk 2 (LOW): take the confirming reading from a second provider once one is wired
+    (the re-check's security 1: the first and the confirming skewed readings must come from different
+    providers, since good readings no longer clear a suspicion and an honest provider cannot outvote a bad
+    one), or check the feed's tip against the slot rate; until then the setup guide tells the owner plainly that a
     server that stays behind (its stream and its finalized slot both behind) can still halt the bot after
     two readings, about 10 minutes.
   - Security 3 (LOW) and risk 3 (NOTE): a suspicion keeps its first slot, which can be up to 150 above the
@@ -1267,7 +1270,9 @@ Conditions, each due by the step named:
     honest finalized slot to pass it (about 2 minutes; with a feed wrongly anchored far ahead at a cold
     start, until the 30 minutes end and a new suspicion starts). Preferred fix with security 4: chainTime
     treats a finalized slot above the feed as no reading.
-- Phase 7 (the setup guide's clock notes): risk 4, during a long suspicion (a stalled chain) good readings
+- Phase 7 (the setup guide's clock notes): the re-check's security 2 (NOTE), the cost of the 30 minutes:
+  one glitch from an honest but flaky node stops entries for 30 minutes (at cfed8e3, about 5), and two
+  among the about six readings in 30 minutes halt the bot, good readings between or not; risk 4, during a long suspicion (a stalled chain) good readings
   still re-anchor the drift, but with no good reading at all for hours the anchor is never renewed, so NTP
   slewing could build toward the 10 s wall-against-monotonic halt; the same as an outage with no readings
   today, with entries off anyway.
