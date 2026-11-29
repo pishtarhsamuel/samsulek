@@ -15,7 +15,7 @@ Start of session:
   `uv sync --locked` in the samsulek folder. The script is unproven until a fresh session starts on it:
   if `uv run --offline pytest -q` fails for missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `claude/exciting-hamilton-2d7lto-6d2-unreviewed` passes every check
-  (fomo-bot: typecheck, lockfile, 1,579 of 1,579 tests, the coverage gate; root: pytest, ruff, mypy).
+  (fomo-bot: typecheck, lockfile, 1,583 of 1,583 tests, the coverage gate; root: pytest, ruff, mypy).
 - The owner asked on 2026-11-29: say the overall progress percentage whenever you report what was done.
 
 Branches:
@@ -30,10 +30,11 @@ Branches:
   `git push origin origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed:claude/exciting-hamilton-2d7lto`.
 
 Next, in order:
-1. D18 is built (2026-11-29, tests first, CHAIN_DESIGN.md s.28; 34 planted bugs, 32 caught, 2 that
-   cannot change any result) and the docs are updated. Review AC (both reviewers, D14) covers it and
-   re-checks the review AB fix (458ff30); record the verdicts in REVIEWS.md AC, then merge into the
-   working line (`--no-ff`) if nothing blocks.
+1. D18 is built and reviewed (review AC, REVIEWS.md: both APPROVED WITH NOTES, the review AB fix
+   CONFIRMED by both). Risk 1's fix (a suspicion lasts 30 minutes, good readings or not; CHAIN_DESIGN.md
+   s.29) is built, tests first, and goes to both reviewers for a re-check; merge into the working line
+   (`--no-ff`) once both confirm. The owner was asked on 2026-11-29 whether 30 minutes is right (record the
+   answer as D19; until then the 30 minutes stand).
 2. Step 7h (CHAIN_DESIGN.md s.14): first the researcher settles U7 (the exact answers of
    getSignaturesForAddress, getTransaction v1, simulateTransaction and getProgramAccounts, from the docs and
    one live read-only call each on non-user accounts, into VERIFIED_FACTS); then the architect decides
@@ -42,7 +43,8 @@ Next, in order:
    step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the owner's
    restart after lifting a clock halt, never re-signing on one node's finalized height).
 
-For the owner (nothing is asked now):
+For the owner (one question asked on 2026-11-29, unanswered: should one bad clock reading stop new buys
+for 30 minutes, with any second bad reading in those 30 minutes a halt? Recommended: yes):
 - Make the GitHub repository private (D2); send the Helius email when you like; turn on GitHub 2FA before
   Phase 7.
 - Before Phase 7: a PC that sleeps wakes into a clock halt (CHAIN_DESIGN s.26); decide then how paper on
@@ -488,12 +490,17 @@ can trade, and no key or account exists anywhere.
   goes to sleep, its clock jumps ahead of the steady timer by the length of the sleep when it wakes, and
   the bot halts until you lift it at the server. On the server (VPS) this does not happen. For paper on
   your PC we can decide then whether a long sleep should instead just restart the bot's checks.
-- Your answer D18 is built (tests first), NOT YET REVIEWED, on the separate branch: one reading of the
-  blockchain's time more than 60 seconds off now only stops new buys; the halt that only you lift comes
-  when a second, separate reading at least a minute later, of a newer block, agrees, with no good reading
-  in between. A good reading ends the stop by itself. If the blockchain itself stands still (an outage),
-  its readings all name the same block, so they stop new buys but never halt. Selling never waits. 34
-  deliberate bugs were planted: 32 caught, 2 cannot change anything (each reason written down).
+- Your answer D18 is built (tests first) and REVIEWED (Nov 29, REVIEWS.md AC): one reading of the
+  blockchain's time more than 60 seconds off now only stops new buys, for 30 minutes; the halt that only
+  you lift comes when a second, separate reading in those 30 minutes, at least a minute after the first
+  and of a newer block, agrees. If the blockchain itself stands still (an outage), its readings all name
+  the same block, so they stop new buys but never halt. Selling never waits. Both reviewers approved with
+  notes. The risk reviewer found one real point: my first version let a good reading end the stop at once,
+  which you had not decided, and a clock about 75 seconds off could have kept trading that way. Now the
+  stop lasts its 30 minutes whatever comes; the 30 minutes are the question to you below. In the last full
+  run, 41 deliberate bugs were planted: 40 caught, 1 cannot change anything (reason written down).
+- For you to know (Phase 3): one server that stays behind for a long time can still halt the bot after
+  two readings (about 10 minutes); it fails safe. A second data provider would fix it.
 - Next: part 7h (reading transactions, for the strategies' signals), after the researcher checks the
   exact answers of the four methods it needs. No question is open.
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is

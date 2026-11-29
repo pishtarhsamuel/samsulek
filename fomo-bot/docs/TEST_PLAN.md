@@ -815,6 +815,17 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      slot, into 'chain-skew'.
    - Planted bugs: `mut/run54.py` 34, 32 caught; the 2 left cannot change any result (CHAIN_DESIGN.md
      s.28 gives each reason).
+   - The review AC fix (CHAIN_DESIGN.md s.29): good readings every 5 minutes do not end a suspicion, and a
+     second skewed reading exactly 30 minutes after the first is the halt; a suspicion is on at exactly 30
+     minutes and over 1 ms later ('no-reading' when no good reading ever came, 'stale-reading' when the
+     last one is 30 minutes old, 'trusted' after a fresh one); a skewed reading 30 minutes and 1 ms after
+     the first starts a new suspicion, confirmed 60 s later; the 30 minutes are monotonic (30 min 1 s of
+     wall time over 29 min 59 s of monotonic time still halts); a stalled chain's suspicion ends only after
+     its 30 minutes and a fresh good reading. A reading too soon of a much later slot (hand-picked slots)
+     leaves the suspicion's slot as it was; a late skewed reading older than the newest good one starts
+     nothing; a late good reading older than the newest skewed one is not kept; two readings at the same
+     monotonic moment both count. Planted bugs: `mut/run54b.py` 1, 1 caught; `mut/run55.py` 41, 38 caught
+     on the first run (two tests added: `mut/run55b.py` 2, 2 caught); the 1 left cannot change any result.
 
 ## 4. Property-based tests (fast-check)
 

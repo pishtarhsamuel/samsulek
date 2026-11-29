@@ -1,7 +1,7 @@
 // The time guard (docs/CHAIN_DESIGN.md s.3, s.8 and s.28, R9, R11; RISK_POLICY contract 8 and s.8's CLOCK
 // row; decisions D16 and D18; step 7g): the bot's wall clock is trusted only while it agrees with the
-// chain's block time (within 60 s; one reading further off turns entries off, and a second one at least
-// 60 s later, of a later block, with no good reading between, is a halt) and with the computer's own
+// chain's block time (within 60 s; one reading further off turns entries off for 30 minutes, and a second
+// one in those 30 minutes, at least 60 s after it and of a later block, is a halt) and with the computer's own
 // steady timer since the last good reading (over 2 s: entries off, clearing itself after 5 minutes under
 // 1 s; over 10 s: a halt). No reading yet, or one over 10 minutes old, keeps entries off. Halts latch
 // until a restart (the observation stores them). The guarded clock is the raw clock branded, and it
@@ -280,6 +280,7 @@ describe('the verdicts (CHAIN_DESIGN s.8; D16)', () => {
 
 describe('D18: a chain skew halts only when a second, separate reading confirms it (CHAIN_DESIGN s.28)', () => {
   const GAP = TIME_GUARD_RULES.chainConfirmGapMs;
+  const SUSPECT_FOR = TIME_GUARD_RULES.chainSuspectForMs;
 
   it('one skewed reading turns entries off and latches nothing; a second at least 60 s later (monotonic), of a later slot, is the halt (P)', () => {
     const w = world();
@@ -346,7 +347,10 @@ describe('D18: a chain skew halts only when a second, separate reading confirms 
     w.g.note(at(first.blockTimeMs, w.hands.wall, w.hands.mono, slot(first.slot - 1n)));
     assert.equal(w.verdict(), 'chain-suspect', 'an older block neither');
     w.g.note(w.reading()); // the chain moves again
-    assert.equal(w.verdict(), 'trusted', 'a good reading ends it by itself');
+    assert.equal(w.verdict(), 'chain-suspect', 'a good reading does not end the suspicion (review AC, risk 1)');
+    w.hands.pass(SUSPECT_FOR);
+    w.g.note(w.reading());
+    assert.equal(w.verdict(), 'trusted', 'once its 30 minutes are over, a fresh good reading lets entries back');
     const v = world();
     const one = v.reading(61_000);
     v.g.note(one);
@@ -366,22 +370,58 @@ describe('D18: a chain skew halts only when a second, separate reading confirms 
     assert.equal(w.verdict(), 'chain-skew', 'later than the first suspicion\'s slot: the halt');
   });
 
-  it('a good reading in between clears the suspicion: two skewed readings confirm only with no good one between them', () => {
+  it('a good reading does not end a suspicion: in its 30 minutes a second skewed reading confirms, good ones between or not (review AC, risk 1)', () => {
     const w = world();
     w.g.note(w.reading(61_000));
     assert.equal(w.verdict(), 'chain-suspect', 'the first reading ever, skewed: entries off, and said so');
-    w.hands.pass(30_000);
-    w.g.note(w.reading());
-    assert.equal(w.verdict(), 'trusted', 'cleared');
-    w.hands.pass(30_000);
+    for (let i = 0; i < 5; i += 1) {
+      w.hands.pass(300_000);
+      w.g.note(w.reading());
+      assert.equal(w.verdict(), 'chain-suspect', `good reading ${i}: entries stay off`);
+    }
+    w.hands.pass(300_000); // exactly 30 minutes after the first
     w.g.note(w.reading(61_000));
-    assert.equal(w.verdict(), 'chain-suspect', '60 s after the first skewed reading, but a good one came between: a new suspicion');
-    w.hands.pass(GAP - 1);
+    assert.equal(w.verdict(), 'chain-skew', 'a clock that flips between skewed and good readings is a halt');
+  });
+
+  it('a suspicion lasts exactly 30 minutes (monotonic); then a skewed reading starts a new one, and entries come back only with a fresh good reading (P)', () => {
+    const w = world();
     w.g.note(w.reading(61_000));
-    assert.equal(w.verdict(), 'chain-suspect');
+    w.hands.pass(SUSPECT_FOR);
+    assert.equal(w.verdict(), 'chain-suspect', 'exactly 30 minutes: still on');
     w.hands.pass(1);
+    assert.equal(w.verdict(), 'no-reading', 'over, and the skewed reading was never a good one');
+    w.g.note(w.reading(61_000)); // 30 minutes and 1 ms after the first: a new suspicion, not the halt
+    assert.equal(w.verdict(), 'chain-suspect');
+    w.hands.pass(GAP);
     w.g.note(w.reading(61_000));
     assert.equal(w.verdict(), 'chain-skew', '60 s after the new suspicion');
+    const v = world();
+    v.g.note(v.reading());
+    v.hands.pass(1_000);
+    v.g.note(v.reading(61_000));
+    v.hands.pass(SUSPECT_FOR + 1);
+    assert.equal(v.verdict(), 'stale-reading', 'over, but the last good reading is 30 minutes old');
+    v.g.note(v.reading());
+    assert.equal(v.verdict(), 'trusted');
+  });
+
+  it('the 30 minutes are monotonic time, never wall time', () => {
+    const w = world();
+    w.g.note(w.reading());
+    w.hands.pass(1_000);
+    w.g.note(w.reading(61_000));
+    w.hands.pass(SUSPECT_FOR - 1_000);
+    w.hands.step(2_000); // 30 minutes and 1 s of wall time, 29 minutes 59 s of monotonic time; a drift of 2 s
+    w.g.note(w.reading(61_000));
+    assert.equal(w.verdict(), 'chain-skew', 'still inside the 30 minutes by the monotonic clock: the halt');
+  });
+
+  it('two readings taken at the same monotonic moment both count (two providers read at once)', () => {
+    const w = world();
+    w.g.note(w.reading());
+    w.g.note(w.reading(61_000)); // same instant: not older than the newest one noted
+    assert.equal(w.verdict(), 'chain-suspect');
   });
 
   it('no reading of any kind neither clears nor confirms a suspicion', () => {
@@ -398,21 +438,22 @@ describe('D18: a chain skew halts only when a second, separate reading confirms 
     assert.equal(w.verdict(), 'chain-skew');
   });
 
-  it('order: a good reading older (monotonic) than a held suspicion is ignored, so a late answer cannot clear it', () => {
+  it('order: a reading older (monotonic) than the newest one noted is ignored, good or skewed (review AC, risk 5)', () => {
     const w = world();
+    w.hands.pass(1_000);
+    const lateSkew = w.reading(61_000); // read now, noted after a newer good reading
+    w.hands.pass(10_000);
     w.g.note(w.reading());
-    w.hands.pass(10_000);
-    const late = w.reading(); // read now, noted after the newer suspicion
-    w.hands.pass(10_000);
-    w.g.note(w.reading(61_000));
-    w.g.note(late);
-    assert.equal(w.verdict(), 'chain-suspect', 'the older good reading does not clear the newer suspicion');
-    w.hands.pass(GAP - 10_000);
-    w.g.note(w.reading(61_000));
-    assert.equal(w.verdict(), 'chain-suspect', 'and 60 s after the late one is not 60 s after the suspicion');
-    w.hands.pass(10_000);
-    w.g.note(w.reading(61_000));
-    assert.equal(w.verdict(), 'chain-skew');
+    w.g.note(lateSkew);
+    assert.equal(w.verdict(), 'trusted', 'the older skewed reading starts no suspicion');
+    const v = world();
+    v.hands.pass(1_000);
+    const lateGood = v.reading(); // read now, noted after a newer skewed reading
+    v.hands.pass(10_000);
+    v.g.note(v.reading(61_000)); // the first reading noted: skewed
+    v.g.note(lateGood);
+    v.hands.pass(SUSPECT_FOR + 1);
+    assert.equal(v.verdict(), 'no-reading', 'the older good reading was not kept as a good one');
   });
 
   it('a skewed reading is not a good one: it does not re-anchor the drift (the drift up to it is still judged)', () => {
@@ -472,7 +513,7 @@ describe('D18: a chain skew halts only when a second, separate reading confirms 
       w.g.note({ ...w.reading(), slot: bad } as unknown as ChainTimeReading);
       w.g.note({ ...w.reading(61_000), slot: bad } as unknown as ChainTimeReading);
     }
-    assert.equal(w.verdict(), 'chain-suspect', 'nor clears or confirms one');
+    assert.equal(w.verdict(), 'chain-suspect', 'nor confirms one');
     w.g.note(at(w.hands.wall - 61_000, w.hands.wall, w.hands.mono, slot((1n << 63n) - 1n)));
     assert.equal(w.verdict(), 'chain-skew', 'the largest slot is a slot');
   });
@@ -514,7 +555,7 @@ describe('what each verdict means (RISK_POLICY s.8, the CLOCK row; D16 and D18)'
       'chain-skew': 'halt',
     });
     assert.deepEqual(CLOCK_HALTS, { 'wall-mono-skew': 'clock-wall-mono:paper', 'chain-skew': 'clock-chain:paper' });
-    assert.deepEqual(TIME_GUARD_RULES, { staleReadingMs: 600_000, driftOffMs: 2_000, driftHaltMs: 10_000, driftClearMs: 1_000, driftClearForMs: 300_000, chainSkewMs: 60_000, chainConfirmGapMs: 60_000 });
+    assert.deepEqual(TIME_GUARD_RULES, { staleReadingMs: 600_000, driftOffMs: 2_000, driftHaltMs: 10_000, driftClearMs: 1_000, driftClearForMs: 300_000, chainSkewMs: 60_000, chainConfirmGapMs: 60_000, chainSuspectForMs: 1_800_000 });
     for (const o of [VERDICT_ACTIONS, CLOCK_HALTS, TIME_GUARD_RULES]) {
       assert.ok(Object.isFrozen(o));
     }
