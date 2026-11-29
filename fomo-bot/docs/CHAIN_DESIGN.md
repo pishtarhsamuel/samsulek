@@ -1279,3 +1279,244 @@ Conditions, each due by the step named:
   still re-anchor the drift, but with no good reading at all for hours the anchor is never renewed, so NTP
   slewing could build toward the 10 s wall-against-monotonic halt; the same as an outage with no readings
   today, with entries off anyway.
+
+## 30. Step 7h after U7 (design, written before the code)
+
+Architect, 2026-11-29. Design only, no code. Facts: VERIFIED_FACTS s.9 and s.10 (`docs/research/phase2-chain-7h.md`).
+U7 is settled, except a successful simulation live (U15 below). No owner decision is needed (s.30.8).
+
+### 30.1 Placement
+
+Decision: 7h stays in Phase 2: the read-only methods, builders, strict decoders and the logs subscription, with
+fake-transport tests and no consumers. Why: U7 fixed the shapes, so the decoders can be exact now; it is all network
+access (D14's full review), and reviewing it apart from Phase 3's safety and signal logic keeps both reviews small;
+review AA's 7h conditions (risk 4, 5) are in ws.ts; no method holds a strategy choice. Cost: a result type that misses
+a consumer's need changes in Phase 3, with its own review; the types return what ARCHITECTURE's consumers name.
+
+Phase 2 is done when 7h-1 to 7h-4 (s.30.6) are built tests first, approved by both reviewers with planted bugs and
+joined, with review AA's risk 4 and 5 closed and TEST_PLAN s.3 and STATUS updated; the rest of Phase 2 is already
+reviewed and joined. Conditions set for Phase 3 or later (s.17 to s.30) carry over and block nothing here.
+
+### 30.2 Types (every field readonly, every object frozen)
+
+```ts
+// ---- chain/decode.ts (7h); core/encode.ts gains base58Upto(text, maxBytes): canonical base58, variable length
+export type TxError = { kind: 'unit'; name: string }               // "InvalidAccountForFee"; name /^[A-Z][A-Za-z0-9]{0,63}$/
+  | { kind: 'instruction'; index: number; custom: number | null; name: string | null } // InstructionError [u8, e]
+  | { kind: 'other'; name: string };   // any other one-key object (the enum is non_exhaustive); its value unread
+export interface TokenBalance { accountIndex: number; mint: Address; amount: TokenUnits; decimals: number;
+  owner: Address | null; programId: Address | null }  // amount from uiTokenAmount.amount; uiAmount never returned
+export interface SigEntry { signature: Signature; slot: Slot; err: TxError | null; hasMemo: boolean;
+  blockTimeSec: number | null; status: 'confirmed' | 'finalized'; txIndex: number }
+export interface InnerSet { index: number; instructions: readonly { programIdIndex: number;
+  accounts: readonly number[]; data: Uint8Array; stackHeight: number | null }[] }
+type Balances = { pre: readonly Lamports[]; post: readonly Lamports[] };           // equal lengths
+type TokenBalances = { pre: readonly TokenBalance[] | null; post: readonly TokenBalance[] | null };
+type ReturnData = { programId: Address; data: Uint8Array } | null;
+export interface TxMeta { err: TxError | null; fee: Lamports; balances: Balances; tokens: TokenBalances;
+  logs: readonly string[] | null; inner: readonly InnerSet[] | null; computeUnits: bigint | null;
+  loaded: { writable: readonly Address[]; readonly: readonly Address[] }; costUnits: bigint | null; returnData: ReturnData }
+export type TxLookup = { found: false }        // the node said null: "unknown, ask later", never "did not land"
+  | { found: true; slot: Slot; version: 'legacy' | 0 | 1; bytes: Uint8Array; txIndex: number | null;
+      blockTimeSec: number | null; meta: TxMeta };
+export interface SimResult { err: TxError | null; executed: boolean; logs: readonly string[]; unitsConsumed: bigint;
+  fee: Lamports | null; balances: Balances | null; tokens: TokenBalances; returnData: ReturnData }
+export interface Memcmp { offset: number; bytes: Uint8Array }                     // 1..128 bytes
+export interface ProgramQuery { program: Address; dataSize: number; slice: { offset: number; length: number };
+  memcmp: readonly [Memcmp] | readonly [Memcmp, Memcmp] | readonly [Memcmp, Memcmp, Memcmp] } // 4 filters at most
+export interface KeyedAccount { pubkey: Address; account: Account }               // Account as s.3
+
+// ---- chain/client.ts: ReadClient gains (still no send, no sign, no generic rpc)
+signatures(a: Address, q: { limit: number /* 1..100 */; before?: Signature; until?: Signature }, o: CallOpts):
+  Promise<ChainResult<readonly SigEntry[]>>;
+transaction(s: Signature, o: CallOpts): Promise<ChainResult<TxLookup>>;
+simulate(tx: Uint8Array, o: CallOpts): Promise<ChainResult<SimResult>>;   // legacy or v0, all-zero signatures
+programAccounts(q: ProgramQuery, o: CallOpts & { priority: 'P1' | 'P2' | 'P3' | 'P4' }):
+  Promise<ChainResult<readonly KeyedAccount[]>>;
+
+// ---- chain/ws.ts: createStreamClient gains `logs?: readonly Address[]` (0..2, one logsSubscribe each);
+// StreamClient gains drainLogs(max: number): readonly LogsNote[]
+export interface LogsNote { sub: number; generation: number; slot: Slot; signature: Signature;
+  err: TxError | null; logs: readonly string[] }
+```
+
+### 30.3 Per method
+
+| Method | Sent (written by the builder; the caller passes values only) | Cap / P0 / timeout / bytes | Slot feed |
+|---|---|---|---|
+| getSignaturesForAddress | `[address, {commitment: 'confirmed', limit, minContextSlot, before?, until?}]`; `limit` 1..100 always (the node's default is 1,000); never `withContext` (ignored) | 3 / 2 / 5 s / 256 KiB | nothing |
+| getTransaction | `[signature, {commitment: 'confirmed', encoding: 'base64', maxSupportedTransactionVersion: 1}]`; no `minContextSlot` (s.30.4b) | 3 / 2 / 5 s / 256 KiB | nothing |
+| simulateTransaction | `[base64, {encoding: 'base64', commitment: 'confirmed', sigVerify: false, replaceRecentBlockhash: true, innerInstructions: false, minContextSlot}]`; never `accounts` (unbounded answers) | 4 / 2 / 5 s / 256 KiB | judged, reported |
+| getProgramAccounts | `[program, {commitment: 'confirmed', encoding: 'base64', filters: [{dataSize}, {memcmp: {offset, bytes: <base64>, encoding: 'base64'}} x 1..3], dataSlice, withContext: true, minContextSlot}]` | 4 / 0 / 15 s / 2 MiB; P1 at most | judged, reported |
+| getMinimumBalanceForRentExemption (built in 7e) | `[bytes, {commitment: 'confirmed'}]` (U7: accepted; nothing else is), bytes 0..10,485,760 | 1 / 1 / 5 s / 1 KiB; P0 only | nothing |
+
+Common rules:
+- METHOD_TABLE is unchanged (pinned): the header limits (10, 10, 150, 10) are above every cap. In paper the first two
+  have no P0 caller (Phase 8's own trades), so P3 audits get 1 per 10 s, enough for ARCHITECTURE s.6 (3 calls in 2
+  min; 1 in 30 s). Simulate: P0 only for the re-probe of a held position (an exit's retry waits on it, ARCH s.12),
+  P1 for a buy's checks. No JSON-RPC batches (how they count is UNVERIFIED).
+- Every local refusal (counts, sizes, filters, signatures) comes before `acquire`, as `our-bug`, never sent.
+- "Judged, reported": as getMultipleAccounts (s.24, s.26): below the minContextSlot sent `went-back`, over 150 behind
+  `stale`, over 150 ahead 'ahead' (reported, never used), else reported on 'http' and the mark raised to min(slot,
+  feed). "Nothing": no context, so no report and no mark; a transaction's slot is not a reading of the tip. A
+  transaction slot more than 150 above a known feed slot is still refused as 'ahead' (`chain-stale`), unreported.
+- Errors: s.4's table and FAILURE_RULES unchanged: -32600, -32602 our-bug, never retried (BUG); -32016, -32005
+  node-behind (DATA_STALE); -32011, -32019 not-readable; the rest (-32010, -32012, -32020, -32603) `rpc` (RPC_ERRORS).
+  A failed transaction or simulation is a success carrying `err`, never a failure. getSignaturesForAddress also gives
+  node blockstore errors as -32602, which latch BUG until a restart: fail closed, accepted, counted in the soak.
+- Shapes: small fixed objects exact; meta and the simulation value field by field, other keys ignored (R7). u64 to
+  bigint, u8/u32 in range to number, block times i64 in 0..2^53 - 1 to number; a float or `1e3` there is `shape`.
+- TxError (shared): a string is `unit`; `{InstructionError: [u8, string | {Custom: u32}]}` is `instruction` (the old
+  `{BorshIoError: ...}` reads as that name); any other one-key object is `other`, named by its key (the snake_case
+  `account_index` variants, unknown ones). Anything else is `shape`. Any non-null `err`, known or not, is a failure.
+- TokenBalance: exactly `{accountIndex, mint, uiTokenAmount, owner?, programId?}`; `amount` canonical digits (no
+  leading zero, at most 2^64 - 1), `decimals` u8; `uiAmount` (a float) and `uiAmountString` checked, never returned.
+- No address, memo or log line goes into an event or a failure; `assertNoSecrets` plus an address scan on every event.
+
+Decoders, method by method:
+- getSignaturesForAddress: 0..`limit` entries (more is `count`), each exactly the 7 keys: `signature` base58 of 64
+  bytes; `slot`; `err` TxError or null; `memo` null or at most 8,192 characters, returned only as `hasMemo` (its text
+  can carry anything; nothing needs it); `blockTime` or null; `confirmationStatus` 'confirmed' or 'finalized' only;
+  `transactionIndex` u32, required (every version seen is 4.0 or later). Slots never rise down the list and
+  signatures are distinct, else `shape` (paging with `before` relies on the order).
+- getTransaction: `null` is `{found: false}`, an ok result: consumers ask again at their next tick and never read it
+  as "did not land" (a double buy in Phase 8). Else exactly `{slot, transaction, meta, blockTime, version,
+  transactionIndex?}`; `transaction` exactly `[base64, "base64"]`, 1..4,096 bytes; `version` 'legacy', 0 or 1, and 1
+  exactly when the first byte is 0x81 (legacy and v0 start below 0x80); `meta` null is `shape`. meta: the 11 keys
+  always present required (`status` agrees with `err`); `returnData`, `computeUnitsConsumed`, `costUnits` absent or
+  set, never null; balances 1..256; inner instructions exact, `data` through `base58Upto`; `rewards` never returned.
+- simulateTransaction: context exact; the 14 value keys required, others ignored; `accounts` and `innerInstructions`
+  must be null (we ask for neither); `replacementBlockhash` checked, never returned. `executed` is false when `fee` is
+  null, or `unitsConsumed` is 0 with no logs (the live InvalidAccountForFee answer): such a run proves nothing.
+  Local check before acquire: 1..1,232 bytes; the first byte is the signature count n, 1..127 (so v1, 0x81, is
+  refused: its signature layout is not recorded, so its zeroes cannot be checked); the n x 64 signature bytes all
+  zero (R10); the message legacy or starting with exactly 0x80 (v0), its header's signer count equal to n.
+- getProgramAccounts: context exact; `value` exact `{pubkey, account}` items, the account as getMultipleAccounts'.
+  Each must match the query (owner = `program`, `space` = `dataSize`, data the slice's length, pubkeys distinct): a
+  node that ignored a filter is `shape`.
+
+### 30.4 The research surprises
+
+(a) Alpenglow. Nothing is loosened, so no owner question.
+- Commitment (s.5, R6): no change in 7h. `confirmed` is now the same block as `finalized`, so R6's reason still
+  holds, and every version seen accepts it. The danger is its planned removal: every read would then most likely get
+  -32602 (UNVERIFIED), our-bug, the BUG latch with an alert, and no reads for exits until a code fix. Condition, its
+  own reviewed step before Phase 7's soak: move the one constant and the logs commitment to `finalized`, with a test
+  on the real feed that finalized 'http' slots and the stream still agree. Not in 7h: "the same at every moment" is
+  one sample (MEDIUM) and the move touches reviewed slot logic. If finalization lags, the 150-slot rule refuses it.
+- The minContextSlot mark: unchanged (min(mark, feed), sent where the method honours it).
+- CLOCK_LAG_SLOTS = 75: unchanged. An honest finalized slot is now within a few slots of the feed, so 75 only filters
+  lagging nodes and a block's age uses far less of D16's 60 s than s.27 assumed (fewer false 'chain-suspect').
+  Tightening would only remove readings without data; revisit with Phase 7's counts.
+- 7g's finalized reads (chainTime, finalizedBlockHeight, provablyExpired): unchanged. A finalized block carries a
+  certificate, so "no block past lastValid can become final" holds; expiry is only proven sooner (review AB risk 6
+  stands for Phase 8). U17: getBlockTime near the tip may give -32004 more often; each is no reading, never a skew.
+
+(b) Mixed agave versions.
+- `chain-api-version` fires on the first sight of each version, at most 8 per process, no longer on every change,
+  which flaps on a mixed pool (review Z security 2, met at the source). Information only; it gates nothing.
+- A parameter goes into a builder only if every version seen (4.3.0-beta.2 to 4.4.2) reads it the same way: nodes
+  ignore unknown keys, so a guard an older node drops is no guard. So getTransaction sends no `minContextSlot` (4.4
+  only); simulate sends no `innerInstructionsEncoding` (4.5); nothing relies on 4.4's base58 refusal (base64 only).
+  A test pins each builder's exact key set.
+- Keys are read by name (the envoy pool's order differs); `application/json` without charset is accepted (s.4).
+
+(c) getProgramAccounts filters. s.5's "dataSize + 1..4 memcmp" allowed 5; the node refuses more than 4. Now `dataSize`
+plus 1 to 3 memcmp, by type (the tuple) and at runtime; at least one memcmp of 32 bytes or more (an address), so every
+query is narrow by construction; each 1..128 bytes, within `dataSize`, and the slice too. For Phase 3's holder lists:
+Token-2022 ATAs are 170 bytes and plain accounts 165 (s.3), extensions give other sizes, and a query has one
+`dataSize`. So safety reads each size, and the balances found must add up to the mint's supply exactly, else no
+holder verdict (reject): a holder in an odd-sized account cannot hide. A trade between the reads rejects too.
+
+(d) The sell probe without a key. It can be done; the design is Phase 3's (safety/), the method is 7h's:
+
+```mermaid
+sequenceDiagram
+  participant S as safety/ (Phase 3)
+  participant RC as ReadClient
+  S->>RC: programAccounts(token program, dataSize, memcmp mint at 0, slice owner + amount, P1)
+  RC-->>S: holder token accounts (held in memory only)
+  S->>S: drop pools, curve, creator, top-10, launch-slot buyers; pick one at random (unitInterval)
+  S->>RC: accounts([holder wallet, holder token account], P1)
+  RC-->>S: wallet System-owned, space 0, lamports above the 0-byte rent plus fees; amount >= planned
+  S->>S: build an unsigned v0 sell, payer = seller = the holder, 64 zero bytes per signature
+  S->>RC: simulate(bytes, P1)  [sigVerify false, replaceRecentBlockhash true]
+  RC-->>S: SimResult
+  S->>S: pass only if err null, executed, and balances match its quote; next holder (at most 3) or reject
+  S->>S: forget the address; log the mint, counts and the outcome code only
+```
+
+- The holder's own wallet pays the simulated fee and signs nothing: no key, no signing, no wallet made, nothing of
+  the owner's. This is decision 2 (D4) as approved; the payer was the open point, and the holder is it.
+- D13: the address lives in memory for one probe; never stored, logged, alerted, in an event, a failure, the AI
+  review or a fixture; request texts are never logged (s.9). Nobody's history is looked up (D1).
+- An `instruction` error rejects the token at once. Any other error, or `executed` false, is inconclusive (a payer
+  the node refused): the next holder. No passing probe is a reject. A held position's re-probe uses this path at P0.
+  The probe's sell builder comes with Phase 3 (venues/). Blind spots: THREAT_MODEL s.6, accepted in D4.
+
+### 30.5 The logs subscription (chain/ws.ts)
+
+- After slotSubscribe's ack, one `{"jsonrpc":"2.0","id":k,"method":"logsSubscribe","params":[{"mentions":[addr]},
+  {"commitment":"confirmed"}]}` per address (at most 2, so 3 subscriptions on the one connection, ARCH s.6), acks
+  mapped per generation. An error answer, or a request of 4,000 bytes or more (review AA risk 4), turns only that
+  one off (`chain-ws-sub-refused`); slotSubscribe and the stream stay.
+- Notifications exact: `{jsonrpc, method: 'logsNotification', params: {result: {context: {slot}, value: {signature,
+  err, logs}}, subscription}}`, into a queue of at most 5,000 (beyond: dropped and counted). They never feed the
+  watchdog or the slot feed (a transaction's slot, not the tip).
+- When `chargeStream` says the shared part is over its share, every logs subscription is unsubscribed
+  (`chain-ws-logs-shed`; late notifications of those ids dropped silently) until 5 minutes under the share (review
+  AA risk 5). Gaps show by `generation` and the counters; crowd flow treats them as incomplete data (Phase 3).
+- Review AA security 2 (terminated sockets still open) stays due before Phase 7's soak.
+
+### 30.6 Tests to write first, and the split
+
+Unit tests, fake transports and sockets only, never the network; synthetic fixtures from the recorded shapes and
+values (rent 650,240 / 1,488,440 / 1,066,800 included), through the fixture scan.
+
+| Step | Contents and tests (P = planted bugs) | Depends on |
+|---|---|---|
+| 7h-1 | `base58Upto`; builders and decoders for getSignaturesForAddress and getProgramAccounts; TxError; rent's U7 tests. Tests: `limit` always on the wire, 0 and 101 refused, no `withContext` (P); every entry field missing, extra, mistyped, float, out of range; null status; order and duplicates (P); 0 or 4 memcmp, no 32-byte memcmp, 129 bytes, offsets past `dataSize` refused by type (`@ts-expect-error`) and at runtime (P); answers with another owner, another `space` or a short slice refused (P); each TxError form, an unknown name, `account_index`, a two-key object; rent at 10,485,760 sent, +1 refused locally (P) | - |
+| 7h-2 | builders and decoders for getTransaction and simulateTransaction; TokenBalance; inner instructions; the local transaction check. Tests: version 1 and base64 always, no `minContextSlot` (P); null is `{found: false}`, not a failure (P); meta's required keys, optional ones absent vs null; token amounts `01`, 21 digits, 2^64, `1e3` refused, `uiAmount` never returned (P); version against the first byte (P); `accounts` never sent, `innerInstructions: false` (P); one non-zero byte in any signature, a count unequal to the header, 0x81, 1,233 bytes refused before acquire with the budget untouched (P); `executed` false on the live error shape (P) | 7h-1 |
+| 7h-3 | chain/client.ts: the four methods; the apiVersion set. Tests: priority, feature, headers and bytes reach the governor; settle in `finally`; simulate and getProgramAccounts judged and reported, the other two never reported and never moving the mark (P); 'ahead' transaction slots refused (P); min(mark, feed) sent; alternating versions give one event each, a ninth none (P); P0 refused for getProgramAccounts by type and governor; no address in any event; the no-send type test extended | 7h-1, 7h-2 |
+| 7h-4 | chain/ws.ts: logs subscriptions. Tests: sent after the slot ack, one address each, at most 2; a refused one leaves the stream live (P); exact notification decoder; queue at 5,000 (P); a 4,000-byte logs request dropped, slot kept (P); over-share shedding, silent late ids, return after 5 minutes (P); logs never feed the watchdog or the feed (P); resubscribe on reconnect; the stream property test with logs | 7h-1 |
+
+Property tests: the decoder mutation test over every new fixture; random single-bit flips in a zero-signature
+transaction are always refused locally. Each sub-step is its own commit and planted-bug run; both reviewers (D14),
+7h-1 with 7h-2 and 7h-3 with 7h-4 in one round each, as review Y did for 7b to 7d.
+
+### 30.7 Failure modes (7h)
+
+| What fails | Detected by | What the bot does |
+|---|---|---|
+| getTransaction null (not found, not yet, or long-term storage failed) | `{found: false}` | unknown: ask at the next tick; never "did not land"; not an error |
+| A memo, log or transaction answer bigger than its cap | decoded-byte counter | `too-large`, RPC_ERRORS; that read only, nothing partial |
+| A node ignores a filter; holders in odd-sized accounts | owner, `space`, slice per account; supply against the sum found (Phase 3) | `shape`, `chain-shape`; no holder verdict: reject |
+| A probe payer the node refuses, or a run that never executed | non-instruction `err`, `executed` false | inconclusive; next holder (at most 3); none passed: reject |
+| A sell that fails in the program | `instruction` err | reject at once (honeypot or tax) |
+| The simulation's success shape differs from source (U15) | strict decoder | `shape`; no probe, so every buy is rejected until a fix; alert |
+| A signed or v1 transaction handed to simulate | local check before acquire | `our-bug`, never sent, BUG latch |
+| `confirmed` removed by a release (U16) | most likely -32602 on every read | our-bug, BUG latch, alert; exits without reads until the switch to `finalized` |
+| A node's blockstore error on getSignaturesForAddress | -32602 | our-bug, BUG latch until a restart (fail closed, counted in the soak) |
+| Out-of-order or duplicate signatures | decoder | `shape`; paging stops |
+| Logs flood, or stream bytes over the shared share | queue 5,000; `chargeStream` | drop and count; logs shed for 5 min; crowd flow incomplete (Phase 3) |
+| The node refuses a logs subscription | error answer to its request | that subscription off, event; the slot stream stays live |
+
+### 30.8 Lines to change, UNVERIFIED, owner questions
+
+Earlier lines now wrong or settled (line numbers of this file as of this section): s.5 line 250, getProgramAccounts
+"filters (dataSize + 1..4 memcmp)" becomes "dataSize + 1..3 memcmp"; line 249, simulateTransaction, add
+`innerInstructions: false`, legacy or v0 only, at most 1,232 bytes; line 246, rent "(shape U7)" is settled; line 272,
+"at least one `memcmp`" adds "at most 3, one of 32 bytes or more"; s.8 lines 377-378, "a different one fires
+`chain-api-version` (info, once per change)" becomes "first sight of each version, at most 8", and s.22 line 847
+likewise; s.12 line 471, U7 settled 2026-11-29 except U15; s.13 line 497 and s.14 line 526, see
+s.30.6. ARCHITECTURE s.6 line 373, simulateTransaction "40" (the header limit is 150; cap 4 unchanged); ARCHITECTURE
+s.5 lines 354-359, add "the holder's wallet is the fee payer; it must be System-owned and funded".
+
+New UNVERIFIED: U15 the success shape of simulateTransaction live (settled by Phase 3's first holder probe, run by the
+researcher in the scratchpad, only the redacted shape recorded; until then the strict decoder fails closed); U16
+which release removes `confirmed` (watch agave release notes; the switch condition above); U17 getBlockTime's
+-32004 rate on fresh finalized slots under Alpenglow (soak).
+
+Owner questions: none. Nothing here loosens a rule; (d) follows decision 2 as approved. One trade-off to know, not
+to decide: until the first real probe shows the simulation's success shape, a mismatch would stop every paper buy
+until a small fix; it never buys on a misread answer.

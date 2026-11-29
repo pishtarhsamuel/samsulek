@@ -39,8 +39,9 @@ Next, in order:
    docs/research/phase2-chain-7h.md, commit 26eb995). Surprises for the design: Alpenglow is live on
    mainnet (`confirmed` equals `finalized`); the endpoint mixes agave versions; getProgramAccounts takes at
    most 4 filters; a simulation checks the fee payer, so paper's sell check needs a design. The architect
-   was writing CHAIN_DESIGN s.30 (7h's placement, per-method design, the surprises, the split) on
-   2026-11-29; if s.30 is not in git, run the architect again. Then 7h, tests first, with both reviewers.
+   designed 7h in CHAIN_DESIGN s.30 (2026-11-29): it stays in Phase 2, in four sub-steps 7h-1 to 7h-4
+   (reviewed in pairs, D14), no owner question. Build 7h-1 next, tests first. With 7h-1's docs, apply
+   s.30.8's list of earlier lines to change (s.5, s.8, s.12 to s.14, s.22; ARCHITECTURE s.5 and s.6).
 3. The conditions written in CHAIN_DESIGN.md s.26, s.27 and s.29 for Phase 3, 7 and 8 stay open; each names
    its step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the
    first and the confirming skewed readings from different providers, the owner's restart after lifting a
