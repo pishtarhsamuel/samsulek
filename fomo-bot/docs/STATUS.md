@@ -7,12 +7,14 @@ Updated: 2026-11-29
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; still ask when a decision is needed, and before anything that touches money).
 
-- Branches: steps 7f and 7g are reviewed and merged (7f at 7b4f28f, review AA; 7g in the merge after the
-  review AB fix, review AB), but those merges sit only on `claude/exciting-hamilton-2d7lto-6d2-unreviewed`,
-  which is fast-forwarded to them: GitHub's `claude/exciting-hamilton-2d7lto` is still at 4164abb, because
-  the 2026-11-29 session was not allowed to push to it (the owner can fast-forward it to the unreviewed
-  branch's head, or allow the push). Keep working on the unreviewed branch; merge into the working line only
-  after the reviews (`--no-ff`, first parent the last reviewed merge), then fast-forward the unreviewed branch.
+- Branches: steps 7f and 7g are reviewed and merged (7f at 7b4f28f, review AA; 7g at 07ceebe, after the
+  review AB fix, review AB). The owner fast-forwarded `claude/exciting-hamilton-2d7lto` to 4362e0a by hand on
+  2026-11-29 (that session was not allowed to push to it); `claude/exciting-hamilton-2d7lto-6d2-unreviewed`
+  is at it or a docs-only commit ahead. Keep working on the unreviewed branch; merge into the working line
+  only after the reviews (`--no-ff`, first parent the last reviewed merge), then fast-forward the unreviewed
+  branch. If a session cannot push the working branch, the owner runs, in their copy of the repository:
+  `git fetch origin`, then
+  `git push origin origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed:claude/exciting-hamilton-2d7lto`.
 - Owner's answer of 2026-11-29 recorded as D18 (yes): one clock reading more than 60 s off the chain's time
   only stops new buys; the halt comes when a second, separate reading at least a minute later agrees. Not
   built yet: build it first next session (app/time-guard.ts, tests first, planted bugs, both reviewers),
