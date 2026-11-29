@@ -1161,3 +1161,121 @@ Conditions, each due by the step or phase named:
   150 slots above an honest one (the feed's two-channel limit; tokens expire early) and can force a recycle
   once a minute, so flapping can hold entries off; `recycle()` throws only if its injected clocks or timers
   do, and the read client catches it.
+
+## 28. D18: a chain skew halts only when a second reading confirms it (design, written before the code)
+
+Status: DESIGN, then built tests first on the unreviewed branch (the "as built" notes follow below once
+the code exists). Decision D18 (2026-11-29) amends D16's response to one reading against block time;
+D16's thresholds and the wall-against-monotonic rules are unchanged.
+
+The rules, in app/time-guard.ts only (nothing else changes shape):
+- A good reading (wall time within 60 s of the block time, either way) is what it was: the fresh reading
+  for the 10-minute stale rule, and the new anchor of the wall-against-monotonic drift. As first built it
+  also cleared a held suspicion; review AC (risk 1) showed that this went beyond D18's words and let a
+  clock that flips between skewed and good readings run on, so it no longer does (s.29): a suspicion
+  lasts its 30 minutes, good readings or not.
+- A skewed reading (more than 60 s apart, either way) with no suspicion held becomes the suspicion: its
+  monotonic time and its slot are kept, and the verdict is the new 'chain-suspect', entries off. It is
+  not a good reading: the 10-minute stale rule keeps running from the last good one (so it "still
+  applies"), and it does not re-anchor the drift; the drift up to it is still judged, as for any reading.
+- A skewed reading while a suspicion is held is the chain-skew halt (latched, owner-only, as before) when
+  it is at least 60 s (monotonic, `chainConfirmGapMs`) after the suspicion AND of a later slot (a
+  separate read of a different block). Otherwise nothing changes: the suspicion keeps its first time and
+  slot, so a reading too soon, or of the same or an older block, neither confirms nor moves it. The
+  second need not be skewed the same way as the first (the stricter reading of D18: with no wall step,
+  which the drift check catches, opposite skews mean erratic answers, and the owner should look).
+- No reading of any kind ('none': failed, null-time, not-readable, implausible, unjudged, lagging)
+  neither ends nor confirms a suspicion. As first built a suspicion had no expiry; after review AC (s.29)
+  it lasts 30 minutes (monotonic, `chainSuspectForMs`) from the skewed reading that started it: entries
+  stay off for those 30 minutes, a second skewed reading in them (at least 60 s after the first, of a later
+  slot) is the halt, and after them a skewed reading starts a new suspicion. Example: if the chain itself
+  stalls, the finalized block and its time stand still while our clock moves on, so readings turn skewed;
+  they share one slot, so they never confirm a halt, and entries stay off until the chain moves again, the
+  suspicion's 30 minutes are over and a fresh good reading has come.
+- Order: a reading older (monotonic) than the newest usable one noted, good or skewed, is ignored; one at
+  the same monotonic moment counts (two providers read at once). A reading counts as usable only with a
+  valid slot (core/solana.ts's bounds), read field by field as before.
+- Verdict order: a latched halt; then 'wall-mono-drift' (a drifting clock, or a `now` that is not this
+  clock's fresh reading); then 'chain-suspect'; then 'no-reading'; then 'stale-reading'; then 'trusted'.
+  `VERDICT_ACTIONS['chain-suspect']` is 'entries-off'; `CLOCK_HALTS` is unchanged. The day observation
+  writes nothing on it and alerts `day-clock-untrusted` with the verdict, as for every entries-off verdict.
+- Rules: `TIME_GUARD_RULES.chainConfirmGapMs` = 60_000 (D18's "at least a minute"); `chainSuspectForMs` =
+  1_800_000 (review AC; pending the owner's answer, s.29); `chainSkewMs` stays 60_000 for both readings.
+
+What "separate" protects against (review AC, security 1): a separate read, never a separate source. One
+wrong answer can no longer cause the halt, but a source that stays wrong (a provider whose stream lags
+with it, so the 'lagging' filter passes, or a hostile single provider that answers a later slot each
+time) still gives the owner-only halt after two answers a minute apart, about 10 minutes at Phase 3's one
+reading every 5 minutes. That fails closed and is no worse than D16's one answer. Phase 3 takes the
+confirming reading from a second provider once one is wired.
+
+What this does not change: the client's filters before a reading exists (review AB: 'unjudged', 'lagging'
+within 75 slots); the wall-against-monotonic drift and its halt; exits, which never consult the guard; a
+halt's latch until a restart and the owner's reset.
+
+As built (tests first; UNREVIEWED, on the unreviewed branch): as designed above, in app/time-guard.ts
+only (`TimeVerdict` and `VERDICT_ACTIONS` gain 'chain-suspect', `TIME_GUARD_RULES` gains
+`chainConfirmGapMs`; the reading's slot is read through core/solana.ts's `slot`, a reading without one is
+no reading). The guard keeps the last good reading, the suspicion, and the monotonic time of the newest
+usable reading for the order rule. No other file changes in src/: app/day-tx.ts already writes nothing
+and alerts `day-clock-untrusted` with the verdict for any untrusted verdict that is not one of the two
+halts. The tests changed where one skewed reading used to be the halt (the guard's, and the engine's,
+which now notes two readings a minute apart). Planted bugs (scratchpad `mut/run54.py`, a new runner
+`mut/mutate.py`): 34, 32 caught; the 2 left cannot change any result: the gap measured with `Math.abs`
+(the order rule already makes a later reading's monotonic time no smaller than the suspicion's), and a
+skewed reading kept as the fresh one for the stale rule (while a suspicion is held the verdict is
+'chain-suspect' whatever the stale rule says, and only a good reading, itself the fresh one, ended it; with
+s.29's 30 minutes this one is no longer equivalent, and a test now catches it). Tests: TEST_PLAN.md s.3,
+"Done for D18".
+
+## 29. Review AC (D18 and the review AB fix re-check): the fix, and the conditions for later steps
+
+Review AC (REVIEWS.md AC), of D18 at cfed8e3 and of the review AB fix (458ff30), by fresh reviewers given
+the diffs and the open conditions: risk-guardian APPROVED WITH NOTES; security-auditor APPROVED WITH NOTES;
+both CONFIRMED the review AB fix. Nothing blocks.
+
+Fixed now (on the unreviewed branch, tests first, c9cef99; re-check: both reviewers CONFIRMED, with the
+new notes below):
+- Risk 1 (MEDIUM): "a good reading clears the suspicion" was Claude's choice, not the owner's, and went
+  beyond D18's words. With a wall clock about 75 to 100 s slow, a reading's skew is the block's age (about
+  13 to 40 s, the client takes a finalized slot up to 75 slots below the feed) minus the clock's error, so
+  readings flip between skewed and good; with the clearing rule no two skewed ones came in a row, and
+  entries came back after each good reading on a clock already seen more than 60 s off. Now a suspicion
+  lasts 30 minutes (monotonic) from its first skewed reading, good readings or not: entries stay off for
+  them, and any second skewed reading in them, at least 60 s after the first and of a later slot, is the
+  halt. After the 30 minutes a skewed reading starts a new suspicion, and entries come back only once the
+  last good reading is fresh (the 10-minute stale rule). This also answers security 2 (no expiry: two
+  unrelated readings hours apart confirmed each other). The 30 minutes are Claude's recommendation (the
+  risk reviewer's example window; six readings at Phase 3's 5-minute rate), asked of the owner on
+  2026-11-29; until the owner answers, the stricter 30 minutes stand.
+- Risk 5 and security 6 (NOTE): a test with hand-picked slots (a reading too soon of a much later slot
+  leaves the suspicion's slot as it was; `mut/run54b.py` 1, 1 caught) and a test that a late skewed
+  reading older than the newest good one starts nothing.
+- Security 1 (LOW, the doc line, due now): s.28 says what "separate" protects against.
+- Planted bugs for the fix (scratchpad `mut/run55.py`, the whole D18 logic again): 41, 38 caught on the
+  first run; two were caught after two tests were added (the 30 minutes measured on the monotonic clock;
+  two readings at the same monotonic moment both count; `mut/run55b.py` 2, 2 caught); the 1 left, the gap
+  measured with `Math.abs`, cannot change any result (s.28's reason).
+
+Conditions, each due by the step named:
+- Phase 3:
+  - Security 1 and risk 2 (LOW): take the confirming reading from a second provider once one is wired
+    (the re-check's security 1: the first and the confirming skewed readings must come from different
+    providers, since good readings no longer clear a suspicion and an honest provider cannot outvote a bad
+    one), or check the feed's tip against the slot rate; until then the setup guide tells the owner plainly that a
+    server that stays behind (its stream and its finalized slot both behind) can still halt the bot after
+    two readings, about 10 minutes.
+  - Security 3 (LOW) and risk 3 (NOTE): a suspicion keeps its first slot, which can be up to 150 above the
+    feed (chainTime accepts a finalized slot up to the 'ahead' limit), so a real halt can wait for the
+    honest finalized slot to pass it (about 2 minutes; with a feed wrongly anchored far ahead at a cold
+    start, until the 30 minutes end and a new suspicion starts). Preferred fix with security 4: chainTime
+    treats a finalized slot above the feed as no reading.
+- With the owner's answer on the 30 minutes: the re-check's risk 1 (NOTE), two skewed readings more than 30
+  minutes apart never confirm each other, so a clock wrong only now and then gets short buy windows and
+  never a halt (told to the owner with the question).
+- Phase 7 (the setup guide's clock notes): the re-check's security 2 (NOTE), the cost of the 30 minutes:
+  one glitch from an honest but flaky node stops entries for 30 minutes (at cfed8e3, about 5), and two
+  among the about six readings in 30 minutes halt the bot, good readings between or not; risk 4, during a long suspicion (a stalled chain) good readings
+  still re-anchor the drift, but with no good reading at all for hours the anchor is never renewed, so NTP
+  slewing could build toward the 10 s wall-against-monotonic halt; the same as an outage with no readings
+  today, with entries off anyway.

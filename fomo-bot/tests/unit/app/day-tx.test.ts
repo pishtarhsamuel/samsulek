@@ -236,8 +236,8 @@ describe('observeDayTx: what it refuses, and its failures (C40)', () => {
     assert.equal(alerted(w, 'day-clock-untrusted'), 2);
   });
 
-  it('an entries-off verdict (no reading, a stale one, a drift) writes nothing at all (contract 8; D16; 7g)', () => {
-    for (const verdict of ['no-reading', 'stale-reading', 'wall-mono-drift'] as const) {
+  it('an entries-off verdict (no reading, a stale one, a drift, one skewed chain reading) writes nothing at all (contract 8; D16; D18; 7g)', () => {
+    for (const verdict of ['no-reading', 'stale-reading', 'wall-mono-drift', 'chain-suspect'] as const) {
       const w = dayWorld();
       w.guard.verdict = verdict;
       const before = dump(w.db);

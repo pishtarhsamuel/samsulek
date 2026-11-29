@@ -2,40 +2,77 @@
 
 Updated: 2026-11-29
 
-## Handoff for the next session (written 2026-11-29, read this first)
+## Handoff for the next session (written 2026-11-29 at the end of the session, read this first)
 
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
-asked; still ask when a decision is needed, and before anything that touches money).
+asked; ask only when a decision is needed, one question with a recommendation, and always before anything
+that touches money). The owner wrote last in Greek; answer in the language of the owner's message.
 
-- Branches: steps 7f and 7g are reviewed and merged (7f at 7b4f28f, review AA; 7g in the merge after the
-  review AB fix, review AB), but those merges sit only on `claude/exciting-hamilton-2d7lto-6d2-unreviewed`,
-  which is fast-forwarded to them: GitHub's `claude/exciting-hamilton-2d7lto` is still at 4164abb, because
-  the 2026-11-29 session was not allowed to push to it (the owner can fast-forward it to the unreviewed
-  branch's head, or allow the push). Keep working on the unreviewed branch; merge into the working line only
-  after the reviews (`--no-ff`, first parent the last reviewed merge), then fast-forward the unreviewed branch.
-- Owner's answer of 2026-11-29 recorded as D18 (yes): one clock reading more than 60 s off the chain's time
-  only stops new buys; the halt comes when a second, separate reading at least a minute later agrees. Not
-  built yet: build it first next session (app/time-guard.ts, tests first, planted bugs, both reviewers),
-  before Phase 3 wires chainTime; update RISK_POLICY s.8's CLOCK row and ARCHITECTURE s.12 with it.
-- Next, in order:
-  1. Step 7h (CHAIN_DESIGN.md s.14): first the researcher settles U7 (the exact answers of
-     getSignaturesForAddress, getTransaction v1, simulateTransaction and getProgramAccounts, from the docs and
-     one live read-only call each on non-user accounts, into VERIFIED_FACTS), then the architect decides
-     whether 7h stays in Phase 2 or moves into Phase 3 with its consumers (the design allows either). The
-     review AB fix is re-checked with the next review (as review Z's were with 7f).
-  2. The conditions of CHAIN_DESIGN.md s.26 and s.27 for Phase 3, 7 and 8 stay open; each names its step.
-- How we work (D14): tests first; full checks; a planted-bug run per sub-step (a Python script that applies
-  one mutation at a time to a source file, runs that file's tests, restores it and checks its hash; the
-  runner and the 7g sets are in the session scratchpad `mut/` (mutate.py, run51.py, run52.py), which may be
-  gone: write a new one); then the docs (CHAIN_DESIGN "as built" section, TEST_PLAN s.3, this file). Review
-  every two sub-steps with fresh risk-guardian and security-auditor agents, given only the diff and the open
-  conditions (cheaper than resumed ones). Commit messages via `git commit -F <file>`, ending with the
-  session's attribution lines.
-- Tools: Node 26.13.0 exactly (VERIFIED_FACTS s.8); if the session has none, fetch the official
-  linux-x64 build of 26.13.0 from nodejs.org/dist and check it against that release's SHASUMS256 before
-  use (nodejs.org is reachable through the package-manager allowance). The guard hook blocks shell
-  commands that contain words like halt, kill, stop, state, `.env` or a bare `*`, and recursive grep: put
-  scripts in a file with the Write tool, and use the Grep tool on narrow paths. Never read .env or key files.
+Start of session:
+- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D18).
+- Cloud environment: the owner's personal environment "samsulek" (created 2026-11-29) has the docs and data
+  hosts the owner listed, package managers and MCP servers allowed, and a setup script that runs
+  `uv sync --locked` in the samsulek folder. The script is unproven until a fresh session starts on it:
+  if `uv run --offline pytest -q` fails for missing packages, run `uv sync --locked` by hand.
+- Where things stand: the head of `claude/exciting-hamilton-2d7lto-6d2-unreviewed` passes every check
+  (fomo-bot: typecheck, lockfile, 1,583 of 1,583 tests, the coverage gate; root: pytest, ruff, mypy).
+- The owner asked on 2026-11-29: say the overall progress percentage whenever you report what was done.
+
+Branches:
+- Steps 7f and 7g are reviewed and merged (7f at 7b4f28f, review AA; 7g at 07ceebe, after the review AB
+  fix, review AB). The owner fast-forwarded `claude/exciting-hamilton-2d7lto` to 4362e0a by hand on
+  2026-11-29 (the session was not allowed to push to it); `claude/exciting-hamilton-2d7lto-6d2-unreviewed`
+  is ahead of it by docs-only commits (this handoff).
+- Keep working on the unreviewed branch; merge into the working line only after both reviews (`--no-ff`,
+  first parent the last reviewed merge), then fast-forward the unreviewed branch to the merge.
+- If a session cannot push the working branch, the owner runs, in their copy of the repository
+  (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
+  `git push origin origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed:claude/exciting-hamilton-2d7lto`.
+
+Next, in order:
+1. D18 is built and reviewed (review AC, REVIEWS.md: both APPROVED WITH NOTES, the review AB fix
+   CONFIRMED by both). Risk 1's fix (a suspicion lasts 30 minutes, good readings or not; CHAIN_DESIGN.md
+   s.29) is built, tests first, and goes to both reviewers for a re-check; merge into the working line
+   (`--no-ff`) once both confirm. The owner was asked on 2026-11-29 whether 30 minutes is right (record the
+   answer as D19; until then the 30 minutes stand).
+2. Step 7h (CHAIN_DESIGN.md s.14): first the researcher settles U7 (the exact answers of
+   getSignaturesForAddress, getTransaction v1, simulateTransaction and getProgramAccounts, from the docs and
+   one live read-only call each on non-user accounts, into VERIFIED_FACTS); then the architect decides
+   whether 7h stays in Phase 2 or moves into Phase 3 with its consumers (the design allows either).
+3. The conditions written in CHAIN_DESIGN.md s.26 and s.27 for Phase 3, 7 and 8 stay open; each names its
+   step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the owner's
+   restart after lifting a clock halt, never re-signing on one node's finalized height).
+
+For the owner (one question asked on 2026-11-29, unanswered: should one bad clock reading stop new buys
+for 30 minutes, with any second bad reading in those 30 minutes a halt? Recommended: yes):
+- Make the GitHub repository private (D2); send the Helius email when you like; turn on GitHub 2FA before
+  Phase 7.
+- Before Phase 7: a PC that sleeps wakes into a clock halt (CHAIN_DESIGN s.26); decide then how paper on
+  the PC should handle it.
+- On 2026-11-29 the owner cloned a second copy inside the first (C:\Users\Samuel\samsulek\samsulek) and
+  was told how to delete it; if it is still there, remind them once.
+
+How we work (D14):
+- Tests first; full checks; a planted-bug run per sub-step (a Python script that applies one mutation at a
+  time to a source file, runs that file's tests, restores it and checks its hash; the runner and the 7g sets
+  were in the session scratchpad `mut/` (mutate.py, run51.py to run53b.py), which will be gone: write a new
+  one); then the docs (CHAIN_DESIGN "as built" section, TEST_PLAN s.3, this file).
+- Review every two sub-steps with fresh risk-guardian and security-auditor agents, run in the background,
+  given only the diff and the open conditions. Record their verdicts verbatim in REVIEWS.md (the next entry
+  is AC) and the fixes and conditions in CHAIN_DESIGN.
+- Commit messages via `git commit -F <file>`, ending with the session's attribution lines.
+
+Tools:
+- Node 26.13.0 exactly (VERIFIED_FACTS s.8): if the session has none, fetch the official linux-x64 build of
+  26.13.0 from nodejs.org/dist and check it against that release's SHASUMS256 before use (it worked on
+  2026-11-29 through the package-manager allowance), then `npm ci --ignore-scripts` in fomo-bot/.
+- Full checks: from fomo-bot/, `npm run -s typecheck`, `npm run -s check:lockfile`,
+  `npm run -s test:coverage`; from the repository root, `uv run --offline pytest -p no:cacheprovider -q`,
+  `uv run --offline ruff check src tests`, `uv run --offline mypy`.
+- The guard hook blocks shell commands that contain words like halt, kill, stop, state, `.env`, a bare `*`
+  or a wildcard that could match .env, and recursive grep: put scripts in a file with the Write tool and run
+  the file, and use the Grep tool on narrow paths (never on fomo-bot/ as a whole). Never read .env or key
+  files.
 
 **Phase 2 (foundations, tests first): in progress.** Paper-only building blocks; nothing
 can trade, and no key or account exists anywhere.
@@ -453,9 +490,19 @@ can trade, and no key or account exists anywhere.
   goes to sleep, its clock jumps ahead of the steady timer by the length of the sleep when it wakes, and
   the bot halts until you lift it at the server. On the server (VPS) this does not happen. For paper on
   your PC we can decide then whether a long sleep should instead just restart the bot's checks.
+- Your answer D18 is built (tests first) and REVIEWED (Nov 29, REVIEWS.md AC): one reading of the
+  blockchain's time more than 60 seconds off now only stops new buys, for 30 minutes; the halt that only
+  you lift comes when a second, separate reading in those 30 minutes, at least a minute after the first
+  and of a newer block, agrees. If the blockchain itself stands still (an outage), its readings all name
+  the same block, so they stop new buys but never halt. Selling never waits. Both reviewers approved with
+  notes. The risk reviewer found one real point: my first version let a good reading end the stop at once,
+  which you had not decided, and a clock about 75 seconds off could have kept trading that way. Now the
+  stop lasts its 30 minutes whatever comes; the 30 minutes are the question to you below. In the last full
+  run, 41 deliberate bugs were planted: 40 caught, 1 cannot change anything (reason written down).
+- For you to know (Phase 3): one server that stays behind for a long time can still halt the bot after
+  two readings (about 10 minutes); it fails safe. A second data provider would fix it.
 - Next: part 7h (reading transactions, for the strategies' signals), after the researcher checks the
-  exact answers of the four methods it needs. First, your answer D18 (the clock halt) gets built. No
-  question is open.
+  exact answers of the four methods it needs. No question is open.
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;

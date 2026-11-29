@@ -795,6 +795,38 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      Planted bugs: `mut/run53.py` 13, 12 caught on the first run (that last test was missing; added,
      `mut/run53b.py` 1, 1 caught).
 
+   Done for D18 (a chain skew halts only when a second reading confirms it, CHAIN_DESIGN.md s.28;
+   UNREVIEWED):
+   - The guard: one reading 60.001 s off either way is 'chain-suspect' (entries off, trusted() false,
+     nothing latched); 60 s is trusted. A second skewed reading 59.999 s after the first is not the halt,
+     exactly 60 s after it is (the reading too soon did not move the suspicion); both ways and opposite
+     ways confirm; the 60 s are monotonic (61 s of wall time over 59 s of monotonic time does not confirm,
+     58 s over 60 s does). The same slot for an hour of readings (a stalled chain) and an older slot never
+     confirm, the next slot does, and a good reading ends the suspicion by itself. A good reading between
+     two skewed ones clears it (a new suspicion, confirmed 60 s after that one). No reading of any of the
+     six kinds clears or confirms. A good reading older than the suspicion, noted after it, is ignored. A
+     skewed reading does not re-anchor the drift (3 s since the last good reading is a drift), and the drift
+     up to it is judged (a step seen only in its wall time is a halt). A halt, a drift and an untrusted
+     `now` outrank a suspicion; a suspicion outranks no reading and a stale one. A slot that is a number,
+     negative, 2^63, missing, a string or null makes no reading (it neither starts, clears nor confirms);
+     2^63 - 1 is a slot. The rules and the actions pinned with 'chain-suspect' and `chainConfirmGapMs`.
+   - The day observation: 'chain-suspect' writes nothing, as the other entries-off verdicts. The engine:
+     its one guard turns one skewed reading into 'chain-suspect' and a second a minute later, of a later
+     slot, into 'chain-skew'.
+   - Planted bugs: `mut/run54.py` 34, 32 caught; the 2 left cannot change any result (CHAIN_DESIGN.md
+     s.28 gives each reason).
+   - The review AC fix (CHAIN_DESIGN.md s.29): good readings every 5 minutes do not end a suspicion, and a
+     second skewed reading exactly 30 minutes after the first is the halt; a suspicion is on at exactly 30
+     minutes and over 1 ms later ('no-reading' when no good reading ever came, 'stale-reading' when the
+     last one is 30 minutes old, 'trusted' after a fresh one); a skewed reading 30 minutes and 1 ms after
+     the first starts a new suspicion, confirmed 60 s later; the 30 minutes are monotonic (30 min 1 s of
+     wall time over 29 min 59 s of monotonic time still halts); a stalled chain's suspicion ends only after
+     its 30 minutes and a fresh good reading. A reading too soon of a much later slot (hand-picked slots)
+     leaves the suspicion's slot as it was; a late skewed reading older than the newest good one starts
+     nothing; a late good reading older than the newest skewed one is not kept; two readings at the same
+     monotonic moment both count. Planted bugs: `mut/run54b.py` 1, 1 caught; `mut/run55.py` 41, 38 caught
+     on the first run (two tests added: `mut/run55b.py` 2, 2 caught); the 1 left cannot change any result.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |
