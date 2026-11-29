@@ -8,6 +8,7 @@
 // (the fixture scan). Written before the logs code of src/chain/ws.ts.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { inspect } from 'node:util';
 import type { Timers } from '../../../src/core/clock.ts';
 import { base58Of } from '../../../src/core/encode.ts';
 import { address, type Address } from '../../../src/core/solana.ts';
@@ -180,7 +181,7 @@ describe('logs subscriptions: sent after the slot ack, mapped per generation', (
     w.last().h.message(ack(70, 2));
     assert.equal(w.client.stats().logs.live, 1);
     w.last().h.message(ack(71, 3));
-    assert.deepEqual(w.client.stats().logs, { live: 2, queued: 0, dropped: 0, refused: 0, shedding: false });
+    assert.deepEqual(w.client.stats().logs, { live: 2, queued: 0, dropped: 0, refused: 0, shedding: false, rounds: 1, sheds: 0, malformed: 0, late: 0 });
     assert.equal(w.client.state(), 'live');
     assert.equal(w.client.stats().dropped.malformed, 0, 'the logs acks are ours, never malformed');
     assert.deepEqual(w.codes(), ['chain-ws-up']);
@@ -190,7 +191,7 @@ describe('logs subscriptions: sent after the slot ack, mapped per generation', (
     for (const logs of [undefined, []]) {
       const w = slotLive({ logs });
       assert.deepEqual(w.last().sent, [SUBSCRIBE]);
-      assert.deepEqual(w.client.stats().logs, { live: 0, queued: 0, dropped: 0, refused: 0, shedding: false });
+      assert.deepEqual(w.client.stats().logs, { live: 0, queued: 0, dropped: 0, refused: 0, shedding: false, rounds: 0, sheds: 0, malformed: 0, late: 0 });
       assert.deepEqual(w.client.drainLogs(10), []);
     }
   });
@@ -213,6 +214,27 @@ describe('logs subscriptions: sent after the slot ack, mapped per generation', (
     });
     const t = slotLive({ logs: tricky });
     assert.deepEqual(t.last().sent, [SUBSCRIBE, logsSub(2, A)], 'each address is read once: the checked value is the one sent');
+    // a list of one whose own iterator yields four (review AE, security 3): read by index, its length once
+    const many = [A];
+    Object.defineProperty(many, Symbol.iterator, { value: () => [A, B, key(3), key(4)][Symbol.iterator]() });
+    const m = slotLive({ logs: many });
+    assert.deepEqual(m.last().sent, [SUBSCRIBE, logsSub(2, A)]);
+    let lengthReads = 0;
+    const growing = new Proxy([A], {
+      get: (target, k, receiver) => {
+        if (k === 'length') {
+          lengthReads += 1;
+          return lengthReads === 1 ? 1 : 4;
+        }
+        return k === '1' || k === '2' || k === '3' ? B : Reflect.get(target, k, receiver);
+      },
+    });
+    const g = slotLive({ logs: growing });
+    assert.deepEqual(g.last().sent, [SUBSCRIBE, logsSub(2, A)], 'a length that changes after its first read');
+    for (const length of [undefined, '1', null]) {
+      const odd = new Proxy([A], { get: (target, k, receiver) => (k === 'length' ? length : Reflect.get(target, k, receiver)) });
+      assert.throws(() => world({ logs: odd }), TypeError, `a length of ${String(length)}`);
+    }
   });
 
   it('a refused logs subscription turns only that one off: the slot stream and the other stay live (P)', () => {
@@ -220,7 +242,7 @@ describe('logs subscriptions: sent after the slot ack, mapped per generation', (
     w.last().h.message('{"jsonrpc":"2.0","error":{"code":-32603,"message":"Internal Error: Subscription refused. Node subscription limit reached"},"id":2}');
     w.last().h.message(ack(71, 3));
     assert.equal(w.client.state(), 'live');
-    assert.deepEqual(w.client.stats().logs, { live: 1, queued: 0, dropped: 0, refused: 1, shedding: false });
+    assert.deepEqual(w.client.stats().logs, { live: 1, queued: 0, dropped: 0, refused: 1, shedding: false, rounds: 1, sheds: 0, malformed: 0, late: 0 });
     assert.deepEqual(w.events.filter((e) => e.code === 'chain-ws-sub-refused'), [{ code: 'chain-ws-sub-refused', provider: 'public-mainnet' }]);
     w.last().h.message(note(SLOT));
     w.last().h.message(logsNote(71));
@@ -338,6 +360,11 @@ describe('logs notifications: exact, queued, never the feed or the watchdog', ()
     assert.deepEqual([first.sub, first.generation, first.slot, first.signature, first.err], [1, 1, SLOT + 3n, SIG, null]);
     assert.deepEqual(first.logs.map(untrustedText), ['Program log: x']);
     assert.equal(JSON.stringify(first.logs), '[{}]', 'log lines print as nothing (review AD, security 5)');
+    // nor through inspect, a spread or an assign (review AE, security 2)
+    const line = first.logs[0] as UntrustedText;
+    assert.ok(!inspect(first).includes('Program log') && !inspect(line, { depth: 5 }).includes('Program log'));
+    assert.deepEqual([Object.keys({ ...line }).length, Object.getOwnPropertySymbols({ ...line }).length], [0, 0]);
+    assert.equal(Object.getOwnPropertySymbols(Object.assign({}, line)).length, 0);
     // @ts-expect-error: untrusted text is not a string, so no event or log writer takes it by type
     const asText: string = first.logs[0] as UntrustedText;
     assert.equal(typeof asText, 'object');
@@ -387,6 +414,47 @@ describe('logs notifications: exact, queued, never the feed or the watchdog', ()
     assert.equal(w.client.stats().dropped.unknownSub, 0);
     w.last().h.message(good);
     assert.equal(w.client.stats().logs.queued, 1);
+  });
+
+  it('every note says where it stands: seq counts every notification of a mapped id, kept or lost; round changes with each subscribe round (review AE, risk 1) (P)', () => {
+    const w = logsLive();
+    w.last().h.message(logsNote(70));
+    w.last().h.message(logsNote(71));
+    w.last().h.message(logsNote(70, { sig: '0OIl' })); // ours, but malformed: its number is used, the gap shows
+    w.last().h.message(logsNote(70));
+    assert.deepEqual([w.client.stats().logs.malformed, w.client.stats().dropped.malformed], [1, 1]);
+    w.last().h.message('{"jsonrpc":"2.0","method":"logsNotification","params":{"result":{},"subscription":"70"}}'); // no id to read
+    assert.deepEqual([w.client.stats().logs.malformed, w.client.stats().dropped.malformed], [2, 2]);
+    w.last().h.message('not json'); // malformed, but no logs message
+    assert.deepEqual([w.client.stats().logs.malformed, w.client.stats().dropped.malformed], [2, 3]);
+    w.last().h.message(logsNote(12345)); // not ours: no number
+    const first = w.client.drainLogs(10);
+    assert.deepEqual(first.map((n) => [n.sub, n.round, n.seq]), [[0, 1, 1], [1, 1, 2], [0, 1, 4]]);
+    w.overShare = true;
+    w.last().h.message(note(SLOT)); // shed: round 1 ends
+    w.last().h.message(logsNote(70)); // late: no number either
+    w.overShare = false;
+    seconds(w, 301); // back: round 2
+    w.last().h.message(ack(90, 6));
+    w.last().h.message(ack(91, 7));
+    w.last().h.message(logsNote(91));
+    w.last().h.closed();
+    w.advance(1_000);
+    w.last().h.open();
+    w.last().h.message(ack(7)); // a new generation: round 3
+    w.last().h.message(ack(80, 2));
+    w.last().h.message(logsNote(80));
+    const later = w.client.drainLogs(10);
+    assert.deepEqual(later.map((n) => [n.sub, n.round, n.seq, n.generation]), [[1, 2, 5, 1], [0, 3, 6, 3]]);
+    assert.deepEqual([w.client.stats().logs.rounds, w.client.stats().logs.sheds, w.client.stats().logs.late], [3, 1, 1]);
+    const full = logsLive(); // a note the full queue drops keeps its number too
+    for (let i = 0; i < STREAM_RULES.logsQueueMax + 1; i += 1) {
+      full.last().h.message(logsNote(70, { logs: [] }));
+    }
+    full.last().h.message(logsNote(70, { logs: [] }));
+    full.client.drainLogs(STREAM_RULES.logsQueueMax - 1);
+    full.last().h.message(logsNote(70, { logs: [] }));
+    assert.deepEqual(full.client.drainLogs(5).map((n) => n.seq), [5_000, 5_003], 'the two the full queue dropped are the gap');
   });
 
   it('the decoder: exactly {context: {slot}, value: {signature, err, logs}}; err null, a unit name, an InstructionError, an unknown name as unknown', () => {
@@ -459,24 +527,53 @@ describe('logs notifications: exact, queued, never the feed or the watchdog', ()
     assert.deepEqual([rest[0]?.slot, rest[4_996]?.slot, rest[4_997]?.slot], [SLOT + 3n, SLOT + 4_999n, SLOT + 9_999n], 'in arrival order; the 5,001st was the one dropped');
   });
 
-  it('the queue holds at most 64 MiB of message text: a note that would pass it is dropped and counted (P)', () => {
-    assert.equal(STREAM_RULES.logsQueueMaxChars, 64 * 1024 * 1024);
+  it('the queue holds at most 128 MiB by its estimate (2 bytes a character, 96 a line, 512 a note): one that would pass it is dropped and counted (P)', () => {
+    assert.equal(STREAM_RULES.logsQueueMaxBytes, 128 * 1024 * 1024);
+    assert.deepEqual([STREAM_RULES.logsBytesPerChar, STREAM_RULES.logsBytesPerLine, STREAM_RULES.logsBytesPerNote], [2, 96, 512]);
+    const cost = (text: string, lines: number): number => 2 * text.length + 96 * lines + 512;
     const w = logsLive();
     const bare = logsNote(70, { logs: [''] });
     const big = logsNote(70, { logs: ['x'.repeat(STREAM_RULES.maxMessageChars - bare.length)] });
     assert.equal(big.length, STREAM_RULES.maxMessageChars, 'the largest message that is not oversize');
-    const fit = STREAM_RULES.logsQueueMaxChars / big.length; // 1,024 exactly
+    const fit = Math.floor(STREAM_RULES.logsQueueMaxBytes / cost(big, 1)); // 1,019
     for (let i = 0; i < fit; i += 1) {
       w.last().h.message(big);
     }
-    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit, 0], 'up to the limit, inclusive');
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit, 0]);
+    w.last().h.message(big);
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit, 1], 'one more would pass the bound');
+    const room = STREAM_RULES.logsQueueMaxBytes - fit * cost(big, 1);
+    const exact = logsNote(70, { logs: ['x'.repeat((room - 96 - 512) / 2 - bare.length)] });
+    assert.equal(cost(exact, 1), room);
+    w.last().h.message(exact);
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit + 1, 1], 'up to the bound, inclusive');
     w.last().h.message(logsNote(70, { logs: [] }));
-    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit, 1], 'even a small one past it');
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit + 1, 2], 'even a small one past it');
     assert.equal(w.client.drainLogs(1).length, 1);
     w.last().h.message(big);
-    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit, 1], 'room again after a drain');
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit + 1, 2], 'room again after a drain');
     w.last().h.message(logsNote(70, { logs: [] }));
-    assert.equal(w.client.stats().logs.dropped, 2);
+    assert.equal(w.client.stats().logs.dropped, 3);
+  });
+
+  it('a note is charged by its lines too: a flood of empty lines fills the bound in about 60 notes, and the heap stays far under it (review AE, security 1) (P)', () => {
+    const w = logsLive();
+    const bare = logsNote(70, { logs: [] });
+    const lines = Math.floor((STREAM_RULES.maxMessageChars - bare.length) / 3); // ',""' per line
+    const flood = logsNote(70, { logs: new Array<string>(lines).fill('') });
+    assert.ok(flood.length <= STREAM_RULES.maxMessageChars && lines > 21_000);
+    const each = 2 * flood.length + 96 * lines + 512;
+    const fit = Math.floor(STREAM_RULES.logsQueueMaxBytes / each);
+    const before = process.memoryUsage().heapUsed;
+    for (let i = 0; i < fit + 20; i += 1) {
+      w.last().h.message(flood);
+    }
+    const grew = process.memoryUsage().heapUsed - before;
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit, 20]);
+    assert.ok(fit < 70, `${fit} notes`);
+    // about 1.4 MB a note is kept (measured), so ~85 MB; without the line charge 1,024 of them were 1.4 GB
+    assert.ok(grew < 400 * 1024 * 1024, `the heap grew ${Math.round(grew / 1_048_576)} MiB`);
+    assert.equal(w.client.drainLogs(fit).length, fit);
   });
 
   it('drainLogs takes a whole number from 1: anything else is a TypeError', () => {
@@ -495,7 +592,7 @@ describe('shedding the logs when the stream is over its share (review AA, risk 5
     w.last().h.message(note(SLOT));
     assert.deepEqual(w.last().sent.slice(3), [logsUnsub(4, 70), logsUnsub(5, 71)]);
     assert.equal(count(w, 'chain-ws-logs-shed'), 1);
-    assert.deepEqual(w.client.stats().logs, { live: 0, queued: 1, dropped: 0, refused: 0, shedding: true });
+    assert.deepEqual(w.client.stats().logs, { live: 0, queued: 1, dropped: 0, refused: 0, shedding: true, rounds: 1, sheds: 1, malformed: 0, late: 0 });
     assert.deepEqual(w.reports, [['stream', SLOT]], 'the slot stream goes on');
     const before = w.events.length;
     w.last().h.message(logsNote(70)); // late notifications of the shed ids
@@ -505,6 +602,7 @@ describe('shedding the logs when the stream is over its share (review AA, risk 5
     w.last().h.message(note(SLOT + 1n)); // still over: no second shed, nothing more sent
     assert.equal(w.events.length, before, 'silently');
     assert.deepEqual(w.client.stats().dropped, { oversize: 0, binary: 0, malformed: 0, unknownSub: 0 });
+    assert.equal(w.client.stats().logs.late, 2, 'counted as late, never decoded (review AE, security 5)');
     assert.equal(w.client.stats().logs.queued, 1, 'only the one from before the shed');
     assert.equal(w.last().sent.length, 5);
     assert.equal(w.client.stats().overShare, 6);

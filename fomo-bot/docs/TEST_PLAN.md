@@ -971,8 +971,8 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      the watchdog or the slot feed (a stall 5 s after the last slotNotification while logs keep coming). Every
      logs message is charged.
    - The queue: 5,000 notes, the 5,001st dropped and counted; drainLogs oldest first, at most its max, room
-     again after; 64 MiB of message text (1,024 messages of 65,536 characters fit exactly, a small one past it
-     dropped, room again after a drain); drainLogs refuses 0, -1, 1.5, NaN, Infinity, a string, null.
+     again after; the second bound as first built, 64 MiB of message text (replaced in review AE, below);
+     drainLogs refuses 0, -1, 1.5, NaN, Infinity, a string, null.
    - Shedding (review AA, risk 5): over the share, one `chain-ws-logs-shed` and both ids unsubscribed (ids 4
      and 5); their late notifications and the unsubscribe answers silent; no second shed. Back after exactly 5
      minutes under the share (an over-share in between starts the wait again) with `chain-ws-logs-back` and
@@ -987,6 +987,27 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      never reach the slot feed; an unsubscribe only names an id the socket's acks gave.
    - Planted bugs: `mut/run67.py` 71 (70 caught on the first run; a test added, never shed never back;
      `mut/run67b.py` 1, 1 caught), `mut/run68.py` 10 (9 caught; the 1 left cannot change any result).
+
+   Done in the review AE fix (CHAIN_DESIGN.md s.36; to be re-checked by both reviewers):
+   - The queue's heap bound: 2 bytes a character, 96 a line, 512 a note, at most 128 MiB (the rules pinned);
+     1,019 messages of 65,536 characters fit, one more dropped, one costing exactly the room left queued, then
+     even a small one dropped, room again after a drain; a flood of messages of over 21,000 empty lines fills
+     it in fewer than 70 notes, 20 more dropped, and the heap grows under 400 MiB.
+   - Untrusted text shows nothing through `util.inspect`, a spread or `Object.assign`.
+   - The logs option: a list of one whose own iterator yields four subscribes one; a length that grows after
+     its first read gives one; a length of undefined, '1' or null is a TypeError.
+   - The queries read once: a `limit` read 5 then 0 resolves, decoded with 5 and sent as 5; a `before` read as
+     one signature then another is refused for repeating the one sent; scratch mint bytes changed during the
+     wait leave the check on the mint asked for; a `dataSize` read once, sent as 165;
+     `checkSignaturesQuery` gives a frozen copy, each field read once, and the builder sends exactly it.
+   - Gaps: `seq` counts every notification of a mapped id (a malformed one and two the full queue dropped
+     leave their numbers out), not an unmapped or a late one; `round` 1, 2 after a shed's return, 3 after a
+     new generation; `rounds`, `sheds`, `late` and `malformed` (logs only, apart from `dropped.malformed`)
+     counted; a shed id's notification counted late, never decoded. Property: `seq` rises and `round` never
+     goes back. A 7f count changed: a logs envelope on the slot id is an unknown subscription.
+   - Planted bugs: `mut/run69.py` 28 (25), `mut/run70.py` 8 (7), `mut/run71.py` 5 (2), `mut/run72.py` 3 (3)
+     on the first run; `mut/run69b.py` 4, `mut/run70b.py` 1, `mut/run71b.py` 3, all caught after the tests
+     and the simplification.
 
 ## 4. Property-based tests (fast-check)
 

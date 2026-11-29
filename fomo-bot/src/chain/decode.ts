@@ -145,7 +145,8 @@ export interface UntrustedText {
   readonly [UNTRUSTED]: string;
 }
 
-const untrusted = (text: string): UntrustedText => Object.freeze({ [UNTRUSTED]: text });
+/** Its one key is not enumerable, so inspect, a spread and an assign show nothing either (review AE, security 2). */
+const untrusted = (text: string): UntrustedText => Object.freeze(Object.defineProperty({}, UNTRUSTED, { value: text, enumerable: false }) as UntrustedText);
 
 /** The text itself, for parsing only: never for an event, a log, an alert, the AI review or the database. */
 export function untrustedText(u: UntrustedText): string {

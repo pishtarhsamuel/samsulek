@@ -60,7 +60,7 @@ import type { ChainEvent, ChainEventCode, ChainEvents } from './events.ts';
 import { MAX_REQUEST_BYTES, type HttpOutcome, type HttpTransport } from './http.ts';
 import { METHOD_TABLE, PRIORITIES, type Priority, type ProviderId, type ReadMethod } from './limits.ts';
 import { MAINNET_GENESIS_HASH, type ProviderEndpoint } from './providers.ts';
-import { calls, encodeRequest, readEnvelope, type ChainFailure, type ChainResult, type DataSlice, type Envelope, type ProgramQuery, type RpcCall, type SignaturesQuery } from './rpc.ts';
+import { calls, checkProgramQuery, checkSignaturesQuery, encodeRequest, readEnvelope, type ChainFailure, type ChainResult, type DataSlice, type Envelope, type ProgramQuery, type RpcCall, type SignaturesQuery } from './rpc.ts';
 import { toChainTime, type ChainTimeReading } from './time.ts';
 
 /** A context this many slots behind the feed is stale (ARCHITECTURE s.12; plans keep their own 25). */
@@ -238,6 +238,8 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
   };
 
   const fail = <T>(failure: ChainFailure): ChainResult<T> => Object.freeze({ ok: false, failure: Object.freeze(failure) });
+  /** A builder refused the request: code 0 is "refused here, never sent". */
+  const OUR_BUG: ChainFailure = Object.freeze({ kind: 'our-bug', code: 0 });
 
   const checkOpts = (opts: unknown): void => {
     const c = opts as Partial<CallOpts> | null;
@@ -283,8 +285,11 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     emit('chain-api-version', method, PLAIN_VERSION.test(v) ? { apiVersion: v } : {});
   };
 
-  /** A builder's refusal is our bug: never sent, so the budget is never asked (review AD, risk 5). */
-  const built = (method: ReadMethod, make: () => RpcCall): RpcCall | ChainResult<never> => {
+  /**
+   * A builder's refusal is our bug: never sent, so the budget is never asked (review AD, risk 5). Null then,
+   * with one event; the caller answers OUR_BUG.
+   */
+  const built = <T>(method: ReadMethod, make: () => T): T | null => {
     try {
       return make();
     } catch (e) {
@@ -292,10 +297,9 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
         throw e;
       }
       emit('chain-our-bug', method);
-      return fail({ kind: 'our-bug', code: 0 });
+      return null;
     }
   };
-  const isCall = (c: RpcCall | ChainResult<never>): c is RpcCall => 'method' in c;
 
   /** An answer ahead of the feed: the third within the window recycles the stream (review AA, risk 1). */
   const noteAhead = (): void => {
@@ -545,8 +549,12 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       if (closed !== null) {
         return closed;
       }
-      const c = built('getSignaturesForAddress', () => calls.signatures(of, q, markNow()));
-      return isCall(c) ? run(c, opts, (x) => bare(decodeSignatures(x, q)), null) : c;
+      // the query read once: what is sent is what the answer is checked against (review AE, risk 2)
+      const b = built('getSignaturesForAddress', () => {
+        const asked = checkSignaturesQuery(q);
+        return { call: calls.signatures(of, asked, markNow()), asked };
+      });
+      return b === null ? fail(OUR_BUG) : run(b.call, opts, (x) => bare(decodeSignatures(x, b.asked)), null);
     },
     transaction: async (of, opts) => {
       const closed = gate<TxLookup>(opts);
@@ -554,8 +562,8 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
         return closed;
       }
       const c = built('getTransaction', () => calls.transaction(of));
-      if (!isCall(c)) {
-        return c;
+      if (c === null) {
+        return fail(OUR_BUG);
       }
       const r = await run(c, opts, (x) => bare(decodeTransaction(x, of)), null);
       const feed = o.slots.currentSlot();
@@ -572,7 +580,7 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       }
       const sent = markNow();
       const c = built('simulateTransaction', () => calls.simulate(tx, sent));
-      return isCall(c) ? run(c, opts, (x) => withContext(decodeSimulation(x)), sent) : c;
+      return c === null ? fail(OUR_BUG) : run(c, opts, (x) => withContext(decodeSimulation(x)), sent);
     },
     programAccounts: async (q, opts) => {
       const closed = gate<readonly KeyedAccount[]>(opts);
@@ -580,8 +588,12 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
         return closed;
       }
       const sent = markNow();
-      const c = built('getProgramAccounts', () => calls.programAccounts(q, sent));
-      return isCall(c) ? run(c, opts, (x) => withContext(decodeProgramAccounts(x, q)), sent) : c;
+      // the query read once: what is sent is what each account is checked against (review AE, security 4)
+      const b = built('getProgramAccounts', () => {
+        const asked = checkProgramQuery(q);
+        return { call: calls.programAccounts(asked, sent), asked };
+      });
+      return b === null ? fail(OUR_BUG) : run(b.call, opts, (x) => withContext(decodeProgramAccounts(x, b.asked)), sent);
     },
   };
   return Object.freeze(client);

@@ -202,6 +202,51 @@ describe('recentSignatures and transaction: sent as built, decoded, never report
     assert.deepEqual(failed(await w.client.recentSignatures(key(7), { limit: 5, before: sig(1) }, P3)), { kind: 'bad-response', code: 'shape' });
   });
 
+  it('the query is read once: the decoder checks the copy that was sent, never the caller\'s object again (review AE, risk 2 and security 4) (P)', async () => {
+    const w = await verified();
+    let limitReads = 0;
+    const shifty = { before: sig(9) } as { limit: number; before: Signature };
+    Object.defineProperty(shifty, 'limit', {
+      enumerable: true,
+      get: () => {
+        limitReads += 1;
+        return limitReads === 1 ? 5 : 0; // 5 when sent, 0 afterwards
+      },
+    });
+    const r = await w.client.recentSignatures(key(7), shifty, P3); // a rejected promise would throw here
+    assert.equal(value(r).length, 2, 'decoded with the limit sent');
+    assert.equal((w.sent.at(-1)?.params[1] as { readonly limit: bigint }).limit, 5n);
+    let beforeReads = 0;
+    const repeat = { limit: 5 } as { limit: number; before: Signature };
+    Object.defineProperty(repeat, 'before', {
+      enumerable: true,
+      get: () => {
+        beforeReads += 1;
+        return beforeReads === 1 ? sig(1) : sig(9); // sig(1) sent, then something else
+      },
+    });
+    assert.deepEqual(failed(await w.client.recentSignatures(key(7), repeat, P3)), { kind: 'bad-response', code: 'shape' }, 'the page repeats the `before` that was sent');
+    assert.equal((w.sent.at(-1)?.params[1] as { readonly before: string }).before, sig(1));
+    const q = holders();
+    const pending = w.client.programAccounts(q, P1); // built and sent before the first await
+    (q.memcmp[0].bytes as Uint8Array)[31] = 99; // the caller's scratch bytes reused for another mint meanwhile
+    assert.equal(value(await pending).length, 1, 'checked against the mint that was asked for');
+    const filters = (w.sent.at(-1)?.params[1] as { readonly filters: readonly Json[] }).filters;
+    assert.deepEqual(filters[1], { memcmp: { offset: 0n, bytes: base64Of(keyBytes(1)), encoding: 'base64' } });
+    let sizeReads = 0;
+    const sized = { ...holders() } as { dataSize: number };
+    Object.defineProperty(sized, 'dataSize', {
+      enumerable: true,
+      get: () => {
+        sizeReads += 1;
+        return sizeReads === 1 ? 165 : 170;
+      },
+    });
+    assert.equal(value(await w.client.programAccounts(sized as unknown as ProgramQuery, P1)).length, 1);
+    assert.equal(sizeReads, 1, 'read once, for the request and the check');
+    assert.deepEqual((w.sent.at(-1)?.params[1] as { readonly filters: readonly Json[] }).filters[0], { dataSize: 165n });
+  });
+
   it('transaction: the builder\'s request, the lookup for the signature asked, no report and no mark; null is "not found"', async () => {
     const w = await verified();
     const v = value(await w.client.transaction(sig(4), P3));

@@ -15,7 +15,8 @@ Start of session:
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `ccr-6542f2ab-1hty2d` passes every check (fomo-bot: typecheck, lockfile,
-  1,689 of 1,689 tests, the coverage gate; root: pytest, ruff, mypy). Step 7h-4 is built there.
+  1,693 of 1,693 tests, the coverage gate; root: pytest, ruff, mypy). Step 7h-4 and the review AE fix are
+  built there; the fix waits for both reviewers' re-check.
 
 Branches:
 - Reviewed and merged into the working line: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the
@@ -38,9 +39,12 @@ Branches:
 
 Next, in order:
 1. Step 7h-4 is built (CHAIN_DESIGN s.35; tests, planted bugs `mut/run67.py`, `mut/run68.py`, docs).
-2. Review AE: fresh risk-guardian and security-auditor, in the background, for 7h-3 and 7h-4 together, also
-   re-checking d07bf42; the diff from c8eb845. Record their verdicts in REVIEWS.md (the next entry is AE),
-   fix what is due, get both to confirm, then merge `--no-ff` onto c8eb845.
+2. Review AE (REVIEWS.md AE, CHAIN_DESIGN s.36): both reviewers APPROVED WITH NOTES and CONFIRMED d07bf42;
+   the findings due now are fixed (the queue's heap estimate, untrusted text not enumerable, the logs option
+   by index, the queries read once, gaps shown by `seq` and `round`). Next: the re-check of the fix by the
+   same two reviewers (or fresh ones, given the fix's diff and s.36), recorded as "AE re-check"; then merge
+   `--no-ff` onto c8eb845 (in this session: on the session branch, a merge commit whose first parent is
+   c8eb845 and second the reviewed head, then the session branch moved to it).
 3. Then Phase 2 is done (CHAIN_DESIGN s.30.1: 7h-1 to 7h-4 reviewed and joined, review AA's risk 4 and 5
    closed, TEST_PLAN and this file updated). Per the Definition of Done, stop at the end of the phase with a
    short Greek summary and wait for the owner's OK before Phase 3.
@@ -535,7 +539,7 @@ can trade, and no key or account exists anywhere.
 - Part 7h-4 is built (tests first), NOT YET REVIEWED: the live block feed can now also listen to the
   transactions that mention up to two chosen addresses (the FOMO signal's source in Phase 3). They are asked
   for only once the block feed itself works; if the server refuses one, only that one is off. Arrivals wait
-  in a bounded queue (5,000, and at most 64 MiB, so a flood cannot use up the memory) and never count as a
+  in a bounded queue (5,000, and at most about 128 MiB of memory since review AE) and never count as a
   sign that the block feed is alive. If the live feed's data ever uses up the room kept for selling, these
   extra subscriptions are switched off at once and come back only after 5 calm minutes. 82 deliberate bugs
   were planted: 81 caught, and the last one cannot change any result; one found a missing test, now added.

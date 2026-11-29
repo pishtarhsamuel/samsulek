@@ -241,6 +241,8 @@ function runLogs(events: readonly LogsEv[]): void {
   };
   const sockets: LogsSock[] = [];
   const reports: bigint[] = [];
+  let lastSeq = 0;
+  let lastRound = 0;
   const stream = createStreamClient({
     endpoint: PUBLIC_MAINNET,
     logs: ADDRESSES,
@@ -354,6 +356,9 @@ function runLogs(events: readonly LogsEv[]): void {
       assert.ok(cur.logsMapped.has(sub), 'on a logs id this socket mapped and has not shed since');
       assert.equal(n.generation, stream.stats().generation);
       assert.ok(n.sub === 0 || n.sub === 1);
+      assert.ok(n.seq > lastSeq && n.round >= lastRound && n.round <= stream.stats().logs.rounds, 'seq rises, rounds never go back (review AE, risk 1)');
+      lastSeq = n.seq;
+      lastRound = n.round;
     }
     for (const s of sockets) {
       assert.ok(!s.sentAfterTerminate, 'nothing sent on a terminated socket');
