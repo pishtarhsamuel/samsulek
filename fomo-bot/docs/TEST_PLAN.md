@@ -921,7 +921,9 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      base64 twice, raw bytes: refused; the builder's own call passes). Planted bugs: `mut/run61.py` 32 (28),
      `mut/run62.py` 18 (15), `mut/run63.py` 5 (2) on the first run; `mut/run61b.py` 2, `mut/run62b.py` 2,
      `mut/run63b.py` 1, all caught after tests were added; the 5 left cannot change any result (CHAIN_DESIGN.md
-     s.33 gives each reason).
+     s.33 gives each reason). The re-check's fix: a `sigVerify` accessor that turns true after its first read,
+     and a params array whose first item turns into a signed transaction after its first read, are both sent as
+     checked (`mut/run64.py` 5, 4 caught, the 1 left equivalent).
 
 ## 4. Property-based tests (fast-check)
 

@@ -127,6 +127,17 @@ describe('calls.simulate: an unsigned legacy or v0 transaction only, checked bef
   it('encodeRequest checks a simulateTransaction call again: a hand-built one cannot skip the local check (review AD, security 4) (P)', () => {
     const good = calls.simulate(unsigned(1), S);
     assert.equal(encodeRequest(1n, good.method, good.params), wire(good), 'the builder\'s own call passes');
+    // what is sent is what was checked: a value that changes between reads cannot slip through (the re-check)
+    const flipping = { ...(good.params[1] as Record<string, unknown>) };
+    let reads = 0;
+    Object.defineProperty(flipping, 'sigVerify', { enumerable: true, get: () => reads++ > 0 });
+    assert.ok(encodeRequest(1n, 'simulateTransaction', [good.params[0], flipping] as never).includes('"sigVerify":false'), 'the checked config is sent');
+    const signedText = base64Of(Uint8Array.from([...unsigned(1)].map((b, i) => (i === 5 ? 1 : b))));
+    const swapping: unknown[] = [undefined, good.params[1]];
+    let textReads = 0;
+    Object.defineProperty(swapping, 0, { enumerable: true, get: () => (textReads++ === 0 ? good.params[0] : signedText) });
+    const sentText = encodeRequest(1n, 'simulateTransaction', swapping as never);
+    assert.ok(sentText.includes(`"${String(good.params[0])}"`) && !sentText.includes(signedText), 'the checked bytes are sent');
     const signed = unsigned(1);
     signed[10] = 1;
     const config = good.params[1] as Record<string, unknown>;

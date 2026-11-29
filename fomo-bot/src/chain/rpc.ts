@@ -145,10 +145,7 @@ export function encodeRequest(id: bigint, method: ReadMethod, params: readonly J
   if (!Array.isArray(params)) {
     throw new TypeError('params are a list');
   }
-  const sent = method === 'getTransaction' ? withVersion1(params) : params;
-  if (method === 'simulateTransaction') {
-    checkSimulateParams(sent);
-  }
+  const sent = method === 'getTransaction' ? withVersion1(params) : method === 'simulateTransaction' ? checkedSimulateParams(params) : params;
   return stringifyLossless({ jsonrpc: '2.0', id, method, params: sent });
 }
 
@@ -158,25 +155,29 @@ const SIMULATE_CONFIG_KEYS = ['encoding', 'commitment', 'sigVerify', 'replaceRec
  * simulateTransaction's params checked again here, whoever built them (review AD, security 4): the bytes
  * are canonical base64 of an unsigned legacy or v0 transaction (checkedUnsigned), and the config is
  * exactly calls.simulate's, so a hand-built call cannot sign-verify, ask for accounts or skip the check.
+ * Each value is read once, and what is sent is built here from the checked values, never the caller's
+ * objects, so a value that changes between reads cannot slip through (the review AD re-check).
  */
-function checkSimulateParams(params: readonly Json[]): void {
+function checkedSimulateParams(params: readonly Json[]): readonly Json[] {
+  const count = params.length;
   const [text, config] = params;
-  if (params.length !== 2 || typeof text !== 'string' || !isPlainObject(config)) {
+  if (count !== 2 || typeof text !== 'string' || !isPlainObject(config)) {
     throw new TypeError('simulateTransaction takes the base64 bytes and its one config');
   }
   const bytes = base64Strict(text, MAX_SIM_TX_BYTES);
   if (bytes === null) {
     throw new TypeError('a simulated transaction is canonical base64 of at most 1,232 bytes');
   }
-  checkedUnsigned(bytes);
+  const checked = checkedUnsigned(bytes);
   const keys = Object.keys(config);
   if (keys.length !== SIMULATE_CONFIG_KEYS.length || !SIMULATE_CONFIG_KEYS.every((k) => Object.hasOwn(config, k))) {
     throw new TypeError("simulateTransaction's config is exactly calls.simulate's");
   }
-  if (config['encoding'] !== 'base64' || config['commitment'] !== COMMITMENT || config['sigVerify'] !== false || config['replaceRecentBlockhash'] !== true || config['innerInstructions'] !== false) {
+  const [encoding, commitment, sigVerify, replace, inner, minContextSlot] = SIMULATE_CONFIG_KEYS.map((k) => config[k]);
+  if (encoding !== 'base64' || commitment !== COMMITMENT || sigVerify !== false || replace !== true || inner !== false) {
     throw new TypeError("simulateTransaction's config is exactly calls.simulate's");
   }
-  slot(config['minContextSlot']);
+  return frozen([base64Of(checked), frozen({ encoding: 'base64', commitment: COMMITMENT, sigVerify: false, replaceRecentBlockhash: true, innerInstructions: false, minContextSlot: slot(minContextSlot) })]);
 }
 
 const frozen = <T extends object>(o: T): T => Object.freeze(o);

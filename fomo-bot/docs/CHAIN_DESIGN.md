@@ -1614,7 +1614,8 @@ next check refuses it). Coverage: every line and branch of rpc.ts and decode.ts.
 Review AD (REVIEWS.md AD), of s.30, 7h-1 and 7h-2 at 5bb161c, by fresh reviewers given the diff from c7fd28f and
 the open conditions: risk-guardian APPROVED WITH NOTES; security-auditor APPROVED WITH NOTES. Nothing blocks.
 
-Fixed now (on the unreviewed branch, tests first; to be re-checked by both reviewers with 7h-3 and 7h-4):
+Fixed now (on the unreviewed branch, tests first, 9b7d6af; re-check: both reviewers CONFIRMED, with the new
+notes below):
 - Risk 1 (MEDIUM): a token-balance list may name each account once, and only below the transaction's key
   count when it is known (getTransaction: always; a simulation: when its balances are there); the pre and
   post token lists are both lists or both null. A repeated index or an index past the keys could have made a
@@ -1661,6 +1662,13 @@ Fixed now (on the unreviewed branch, tests first; to be re-checked by both revie
   (each missing key fails its own value check); the base58 bound one character looser, or by log2(56) (only
   slower, never another result: no valid text is that long).
 
+The re-check (both CONFIRMED) found one more, fixed at once (to be re-checked with 7h-3 and 7h-4):
+- Security, re-check (LOW): `encodeRequest`'s simulate backstop read each value once to check it, but sent the
+  caller's objects, which an accessor could change after the check. Now each value is read once and what is
+  sent is built from the checked values (`checkedSimulateParams` returns the params: the checked bytes
+  re-encoded and a fresh config). Tests with an accessor on `sigVerify` and on the params' first item. Planted
+  bugs (`mut/run64.py`): 5, 4 caught; the 1 left sends the text read once, which is the checked one.
+
 Conditions, each due by the step named:
 - 7h-3: risk 5, a builder's TypeError (the local transaction check, a bad query, a bad limit) becomes the
   `our-bug` result with a `chain-our-bug` event and the budget untouched, never a rejected promise, with a test;
@@ -1668,7 +1676,8 @@ Conditions, each due by the step named:
   string, which would still pass as a string), or printable ASCII with a cap per line; security 6, the "no
   address in any event" test includes a simulation whose tokens and logs carry the payer's address.
 - 7h-4: security 5 for `LogsNote.logs` as well.
-- Phase 3: U18, the v1 transaction's signature layout, recorded before other people's transactions are read
+- Phase 3: the re-check's risk note, the decode audit skips a v1 transaction (until U18) instead of counting
+  its `shape` toward RPC_ERRORS, which would turn entries off; U18, the v1 transaction's signature layout, recorded before other people's transactions are read
   (until then they decode as `shape`, which leaves crowd flow without them); risk 7 and security 6, no
   third-party address or signature from SimResult, TxMeta (logs, inner instructions, loaded addresses) or a
   token balance's owner is stored, logged, alerted or put in the AI review; persisted probe outcomes pass the
