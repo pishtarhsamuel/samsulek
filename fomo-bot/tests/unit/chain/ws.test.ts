@@ -574,6 +574,10 @@ describe('backoff, flapping and stop', () => {
       stableLiveMs: 60_000,
       flappingCount: 6,
       flappingWindowMs: 600_000,
+      maxLogs: 2,
+      logsQueueMax: 5_000,
+      logsQueueMaxChars: 67_108_864,
+      logsShedMs: 300_000,
     });
     assert.ok(Object.isFrozen(STREAM_RULES));
   });
