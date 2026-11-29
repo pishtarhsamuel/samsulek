@@ -9,7 +9,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseLossless, type Json } from '../../../src/core/json.ts';
 import { base58Of, base64Of } from '../../../src/core/encode.ts';
-import { decodeSimulation, decodeTransaction, type Decoded, type TxLookup } from '../../../src/chain/decode.ts';
+import { decodeSimulation, decodeTransaction, MAX_INNER_TEXT, type Decoded, type TxLookup } from '../../../src/chain/decode.ts';
+import { signature, type Signature } from '../../../src/core/solana.ts';
 
 const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const U64_MAX = 18_446_744_073_709_551_615n;
@@ -29,13 +30,20 @@ const key = (n: number): string => {
   return base58Of(b);
 };
 
-/** Wire bytes whose first bytes say legacy, v0 or v1 (the rest is filler: the decoder reads only the version). */
-function txBytes(version: 'legacy' | 0 | 1, n = 1): Uint8Array {
+/** The synthetic signature the fixtures' transactions carry first (never a real one). */
+const SIG_BYTES = Uint8Array.from({ length: 64 }, (_v, i) => (i * 7 + 3) & 255);
+const SIG: Signature = signature(base58Of(SIG_BYTES));
+
+/**
+ * Wire bytes whose first bytes say legacy, v0 or v1 (the rest is filler: the decoder reads only the version
+ * and the first signature, which is SIG unless `first` is given).
+ */
+function txBytes(version: 'legacy' | 0 | 1, n = 1, first: Uint8Array = SIG_BYTES): Uint8Array {
   if (version === 1) {
     return Uint8Array.from([0x81, 1, 0, 1, 2, ...new Array<number>(40).fill(3)]);
   }
   const message = version === 0 ? [0x80, n, 0, 1] : [n, 0, 1];
-  return Uint8Array.from([n, ...new Array<number>(64 * n).fill(0), ...message, ...new Array<number>(40).fill(3)]);
+  return Uint8Array.from([n, ...first, ...new Array<number>(64 * (n - 1)).fill(0), ...message, ...new Array<number>(40).fill(3)]);
 }
 
 type Fields = Record<string, string | undefined>;
@@ -73,10 +81,10 @@ const metaText = (over: Fields = {}): string =>
     ...over,
   });
 
-const txText = (over: Fields = {}, meta: Fields = {}, bytes: Uint8Array = txBytes(1)): string =>
-  obj({ slot: '385000000', transaction: `["${base64Of(bytes)}","base64"]`, meta: metaText(meta), blockTime: '1795513826', version: '1', transactionIndex: '221', ...over });
+const txText = (over: Fields = {}, meta: Fields = {}, bytes: Uint8Array = txBytes('legacy')): string =>
+  obj({ slot: '385000000', transaction: `["${base64Of(bytes)}","base64"]`, meta: metaText(meta), blockTime: '1795513826', version: '"legacy"', transactionIndex: '221', ...over });
 
-const tx = (t: string): Decoded<TxLookup> => decodeTransaction(parseLossless(t));
+const tx = (t: string): Decoded<TxLookup> => decodeTransaction(parseLossless(t), SIG);
 const found = (t: string): Extract<TxLookup, { found: true }> => {
   const v = valueOf(tx(t));
   assert.ok(v.found);
@@ -85,13 +93,16 @@ const found = (t: string): Extract<TxLookup, { found: true }> => {
 
 describe('decodeTransaction: null, the outer shape and the version (s.30.3)', () => {
   it('null is "not found": an answer, never a failure and never "did not land" (P)', () => {
-    assert.deepEqual(decodeTransaction(null), { ok: true, value: { found: false }, context: null });
-    assert.ok(Object.isFrozen(valueOf(decodeTransaction(null))));
+    assert.deepEqual(decodeTransaction(null, SIG), { ok: true, value: { found: false }, context: null });
+    assert.ok(Object.isFrozen(valueOf(decodeTransaction(null, SIG))));
+    for (const bad of ['x', base58Of(new Uint8Array(32).fill(7)), null] as unknown[]) {
+      assert.throws(() => decodeTransaction(null, bad as Signature), TypeError, 'the signature asked for is ours to give right');
+    }
   });
 
   it('decodes the recorded shape: slot, bytes, version, index, block time and the meta', () => {
     const v = found(txText());
-    assert.deepEqual([v.slot, v.version, v.txIndex, v.blockTimeSec, [...v.bytes]], [385_000_000n, 1, 221, 1_795_513_826, [...txBytes(1)]]);
+    assert.deepEqual([v.slot, v.version, v.txIndex, v.blockTimeSec, [...v.bytes]], [385_000_000n, 'legacy', 221, 1_795_513_826, [...txBytes('legacy')]]);
     assert.equal(v.meta.fee, 5_037n);
     assert.deepEqual(v.meta.balances, { pre: [1_000_000n, 2_039_280n], post: [994_963n, 2_039_280n] });
     assert.deepEqual(v.meta.logs, ['Program log: one', 'Program log: two']);
@@ -99,6 +110,27 @@ describe('decodeTransaction: null, the outer shape and the version (s.30.3)', ()
     assert.deepEqual(v.meta.inner, []);
     assert.deepEqual(v.meta.loaded, { writable: [], readonly: [] });
     assert.ok(Object.isFrozen(v) && Object.isFrozen(v.meta) && Object.isFrozen(v.meta.balances) && Object.isFrozen(v.meta.tokens));
+  });
+
+  it('the transaction is the one asked for: its first signature is the signature asked with (review AD, risk 2) (P)', () => {
+    const other = SIG_BYTES.slice();
+    other[63] = (other[63] ?? 0) ^ 1;
+    refusedAs(tx(txText({}, {}, txBytes('legacy', 1, other))), 'shape', 'another transaction (last byte)');
+    const first = SIG_BYTES.slice();
+    first[0] = (first[0] ?? 0) ^ 1;
+    refusedAs(tx(txText({ version: '0' }, {}, txBytes(0, 2, first))), 'shape', 'another transaction (first byte, v0)');
+    assert.equal(found(txText({ version: '0' }, {}, txBytes(0, 2))).version, 0, 'the first of two signatures is the one');
+  });
+
+  it('a version 1 transaction is refused until its signature layout is recorded (U18): nothing ties it to the signature asked for (P)', () => {
+    refusedAs(tx(txText({ version: '1' }, {}, txBytes(1))), 'shape', 'v1');
+  });
+
+  it('a legacy or v0 transaction is at most 1,232 bytes', () => {
+    const base = txBytes('legacy');
+    const max = Uint8Array.from([...base, ...new Array<number>(1_232 - base.length).fill(3)]);
+    assert.equal(found(txText({}, {}, max)).bytes.length, 1_232);
+    refusedAs(tx(txText({}, {}, Uint8Array.from([...max, 3]))), 'shape', '1,233 bytes');
   });
 
   it('the version agrees with the first bytes: 0x81 is version 1; else legacy or 0 by the message prefix (P)', () => {
@@ -152,7 +184,6 @@ describe('decodeTransaction: null, the outer shape and the version (s.30.3)', ()
     }
     assert.equal(found(txText({ transactionIndex: 'DROP' })).txIndex, null, 'transactionIndex may be absent (before 4.0)');
     assert.equal(found(txText({ blockTime: 'null' })).blockTimeSec, null);
-    assert.equal(found(txText({ transaction: `["${base64Of(Uint8Array.from([...txBytes(1), ...new Array<number>(4_096 - txBytes(1).length).fill(3)]))}","base64"]` })).bytes.length, 4_096);
     for (const t of ['5', '"x"', '[]', '{}']) {
       refusedAs(tx(t), 'shape', t);
     }
@@ -237,6 +268,11 @@ describe('decodeTransaction: the meta (s.30.3)', () => {
     for (const over of [{ accountIndex: '256' }, { mint: '"x"' }, { owner: 'null' }, { programId: '"x"' }, { extra: '1' }] as Fields[]) {
       refusedAs(tx(txText({}, { preTokenBalances: `[${tokenText(over)}]` })), 'shape', JSON.stringify(over));
     }
+    refusedAs(tx(txText({}, { postTokenBalances: `[${tokenText()},${tokenText({}, { amount: '"100"' })}]` })), 'shape', 'one account twice in a list (review AD, risk 1)');
+    refusedAs(tx(txText({}, { postTokenBalances: `[${tokenText({ accountIndex: '2' })}]` })), 'shape', 'an index past the 2 account keys');
+    assert.equal(found(txText({}, { postTokenBalances: `[${tokenText({ accountIndex: '0' })},${tokenText()}]` })).meta.tokens.post?.length, 2);
+    refusedAs(tx(txText({}, { postTokenBalances: 'null' })), 'shape', 'a pre list with no post list');
+    refusedAs(tx(txText({}, { preTokenBalances: 'null' })), 'shape', 'a post list with no pre list');
     const noOwner = found(txText({}, { preTokenBalances: `[${tokenText({ owner: 'DROP', programId: 'DROP' })}]` }));
     assert.deepEqual([noOwner.meta.tokens.pre?.[0]?.owner, noOwner.meta.tokens.pre?.[0]?.programId], [null, null], 'owner and programId omitted when unknown');
     assert.deepEqual(found(txText({}, { preTokenBalances: 'null', postTokenBalances: 'null' })).meta.tokens, { pre: null, post: null });
@@ -250,6 +286,19 @@ describe('decodeTransaction: the meta (s.30.3)', () => {
       [{ index: 0, instructions: [{ p: 3, a: [0, 1, 2], d: [2, 0, 0, 0, 64, 66, 15, 0, 0, 0, 0, 0], h: 2 }, { p: 4, a: [], d: [], h: null }] }],
     );
     assert.equal(found(txText({}, { innerInstructions: 'null' })).meta.inner, null);
+    const ix = (data: string): string => `{"programIdIndex":3,"accounts":[0],"data":"${data}","stackHeight":null}`;
+    const big = '2'.repeat(4_000);
+    assert.equal(MAX_INNER_TEXT, 22_400);
+    const fits = Math.floor(MAX_INNER_TEXT / big.length);
+    const rest = '2'.repeat(MAX_INNER_TEXT - fits * big.length);
+    assert.equal(found(txText({}, { innerInstructions: `[{"index":0,"instructions":[${[...new Array<string>(fits).fill(ix(big)), ix(rest)].join(',')}]}]` })).meta.inner?.[0]?.instructions.length, fits + 1, 'exactly the total passes');
+    refusedAs(tx(txText({}, { innerInstructions: `[{"index":0,"instructions":[${[...new Array<string>(fits).fill(ix(big)), ix(`${rest}2`)].join(',')}]}]` })), 'shape', 'one character over the total');
+    const started = performance.now();
+    assert.equal(found(txText({}, { innerInstructions: `[{"index":0,"instructions":[${new Array<string>(fits).fill(ix(big)).join(',')}]}]` })).meta.inner?.[0]?.instructions.length, fits);
+    assert.ok(performance.now() - started < 1_000, 'the most inner data a transaction may carry decodes quickly');
+    refusedAs(tx(txText({}, { innerInstructions: `[{"index":0,"instructions":[${new Array<string>(fits + 1).fill(ix(big)).join(',')}]},{"index":1,"instructions":[]}]` })), 'shape', 'over the total, in one set');
+    const half = new Array<string>(Math.ceil((fits + 1) / 2)).fill(ix(big)).join(',');
+    refusedAs(tx(txText({}, { innerInstructions: `[{"index":0,"instructions":[${half}]},{"index":1,"instructions":[${half}]}]` })), 'shape', 'over the total, across sets');
     for (const innerText of [
       '[{"index":256,"instructions":[]}]',
       '[{"index":0}]',
@@ -347,6 +396,12 @@ describe('decodeSimulation: the 14 value keys, nothing we did not ask for, and w
     }
     const noBalances = valueOf(decodeSimulation(sim(simValue({ preBalances: 'null', postBalances: 'null', replacementBlockhash: 'null' }))));
     assert.equal(noBalances.balances, null, 'both null: no balances');
+    const token = '{"accountIndex":1,"mint":"' + key(1) + '","uiTokenAmount":{"amount":"5","decimals":0,"uiAmount":5.0,"uiAmountString":"5"}}';
+    refusedAs(decodeSimulation(sim(simValue({ postTokenBalances: `[${token}]` }))), 'shape', 'a token index past the one account key (review AD, risk 1)');
+    assert.equal(valueOf(decodeSimulation(sim(simValue({ preBalances: '[1,2]', postBalances: '[1,2]', preTokenBalances: `[${token}]`, postTokenBalances: `[${token}]` })))).tokens.post?.length, 1);
+    assert.equal(valueOf(decodeSimulation(sim(simValue({ preBalances: 'null', postBalances: 'null', postTokenBalances: `[${token}]`, preTokenBalances: `[${token}]` })))).tokens.pre?.length, 1, 'no balances: no key count to check against');
+    refusedAs(decodeSimulation(sim(simValue({ preTokenBalances: 'null' }))), 'shape', 'one token list null, the other a list');
+    refusedAs(decodeSimulation(sim(simValue({ preBalances: '[1,2]', postBalances: '[1,2]', postTokenBalances: `[${token},${token}]` }))), 'shape', 'one account twice');
     refusedAs(decodeSimulation(parseLossless(`{"value":${simValue()}}`)), 'shape', 'no context');
     refusedAs(decodeSimulation(sim(simValue(), '{"slot":385000000}')), 'shape', 'a context without apiVersion');
     refusedAs(decodeSimulation(parseLossless(simValue())), 'shape', 'a bare value');

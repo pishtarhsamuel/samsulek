@@ -25,7 +25,7 @@ import type { Json } from '../core/json.ts';
 import { base58Exact, base58Upto, base64Strict } from '../core/encode.ts';
 import { address, blockHeight, signature, slot, type Address, type BlockHeight, type Signature, type Slot } from '../core/solana.ts';
 import { lamports, microLamportsPerCu, tokenUnits, U64_MAX, type Lamports, type MicroLamportsPerCu, type TokenUnits } from '../core/units.ts';
-import { checkProgramQuery, MAX_ACCOUNT_BYTES, MAX_KEYS, MAX_SIGNATURES, type DataSlice, type ProgramQuery } from './rpc.ts';
+import { checkProgramQuery, MAX_ACCOUNT_BYTES, MAX_KEYS, MAX_SIGNATURES, MAX_SIM_TX_BYTES, type DataSlice, type ProgramQuery, type SignaturesQuery } from './rpc.ts';
 
 /** getRecentPrioritizationFees gives one entry per cached slot, at most 150 (MAX_NUM_RECENT_BLOCKS). */
 export const MAX_FEE_ENTRIES = 150;
@@ -41,9 +41,40 @@ const U32_MAX = 4_294_967_295n;
 const SAFE_MAX = BigInt(Number.MAX_SAFE_INTEGER);
 /** A TransactionError's variant name: a plain identifier, never free text. */
 const ERROR_NAME = /^[A-Z][A-Za-z0-9]{0,63}$/;
+/**
+ * The names a decoded error may carry (review AD, security 1): the variants of solana-transaction-error
+ * 4.0.0's TransactionError (40) and solana-instruction-error 3.0.0's InstructionError (55), both crates
+ * sha256-equal to agave v4.4.0's Cargo.lock (VERIFIED_FACTS s.10). Any other identifier reads as 'unknown',
+ * so a node cannot plant an address or a message in a name.
+ */
+export const TX_ERROR_NAMES: readonly string[] = Object.freeze([
+  'AccountInUse', 'AccountLoadedTwice', 'AccountNotFound', 'ProgramAccountNotFound', 'InsufficientFundsForFee',
+  'InvalidAccountForFee', 'AlreadyProcessed', 'BlockhashNotFound', 'InstructionError', 'CallChainTooDeep',
+  'MissingSignatureForFee', 'InvalidAccountIndex', 'SignatureFailure', 'InvalidProgramForExecution', 'SanitizeFailure',
+  'ClusterMaintenance', 'AccountBorrowOutstanding', 'WouldExceedMaxBlockCostLimit', 'UnsupportedVersion', 'InvalidWritableAccount',
+  'WouldExceedMaxAccountCostLimit', 'WouldExceedAccountDataBlockLimit', 'TooManyAccountLocks', 'AddressLookupTableNotFound', 'InvalidAddressLookupTableOwner',
+  'InvalidAddressLookupTableData', 'InvalidAddressLookupTableIndex', 'InvalidRentPayingAccount', 'WouldExceedMaxVoteCostLimit', 'WouldExceedAccountDataTotalLimit',
+  'DuplicateInstruction', 'InsufficientFundsForRent', 'MaxLoadedAccountsDataSizeExceeded', 'InvalidLoadedAccountsDataSizeLimit', 'ResanitizationNeeded',
+  'ProgramExecutionTemporarilyRestricted', 'UnbalancedTransaction', 'ProgramCacheHitMaxLimit', 'CommitCancelled', 'BailOut',
+]);
+export const IX_ERROR_NAMES: readonly string[] = Object.freeze([
+  'GenericError', 'InvalidArgument', 'InvalidInstructionData', 'InvalidAccountData', 'AccountDataTooSmall',
+  'InsufficientFunds', 'IncorrectProgramId', 'MissingRequiredSignature', 'AccountAlreadyInitialized', 'UninitializedAccount',
+  'UnbalancedInstruction', 'ModifiedProgramId', 'ExternalAccountLamportSpend', 'ExternalAccountDataModified', 'ReadonlyLamportChange',
+  'ReadonlyDataModified', 'DuplicateAccountIndex', 'ExecutableModified', 'RentEpochModified', 'NotEnoughAccountKeys',
+  'AccountDataSizeChanged', 'AccountNotExecutable', 'AccountBorrowFailed', 'AccountBorrowOutstanding', 'DuplicateAccountOutOfSync',
+  'Custom', 'InvalidError', 'ExecutableDataModified', 'ExecutableLamportChange', 'ExecutableAccountNotRentExempt',
+  'UnsupportedProgramId', 'CallDepth', 'MissingAccount', 'ReentrancyNotAllowed', 'MaxSeedLengthExceeded',
+  'InvalidSeeds', 'InvalidRealloc', 'ComputationalBudgetExceeded', 'PrivilegeEscalation', 'ProgramEnvironmentSetupFailure',
+  'ProgramFailedToComplete', 'ProgramFailedToCompile', 'Immutable', 'IncorrectAuthority', 'BorshIoError',
+  'AccountNotRentExempt', 'InvalidAccountOwner', 'ArithmeticOverflow', 'UnsupportedSysvar', 'IllegalOwner',
+  'MaxAccountsDataAllocationsExceeded', 'MaxAccountsExceeded', 'MaxInstructionTraceLengthExceeded', 'BuiltinProgramsMustConsumeComputeUnits', 'BailOut',
+]);
+const UNKNOWN = 'unknown';
+const txName = (n: string): string => (TX_ERROR_NAMES.includes(n) ? n : UNKNOWN);
+const ixName = (n: string): string => (IX_ERROR_NAMES.includes(n) ? n : UNKNOWN);
 /** A version 1 transaction's limit (solana_message::v1::MAX_TRANSACTION_SIZE, VERIFIED_FACTS s.10). */
 const MAX_TX_BYTES = 4_096;
-const V1_FIRST_BYTE = 0x81;
 const V0_PREFIX = 0x80;
 /** Account keys, balances and token balances per transaction, at most (an index is a u8). */
 const MAX_TX_ACCOUNTS = 256;
@@ -51,6 +82,12 @@ const MAX_TX_ACCOUNTS = 256;
 const MAX_RETURN_DATA = 1_024;
 /** An inner instruction's data, at most (base58; a longer one is not read). */
 const MAX_INNER_DATA = 4_096;
+/**
+ * The base58 text of all inner instructions' data in one transaction, at most (about 16 KiB of data): the
+ * decode's cost grows faster than its text, so a hostile answer cannot block the event loop (review AD,
+ * security 3).
+ */
+export const MAX_INNER_TEXT = 22_400;
 /** A token amount: canonical digits of a u64 (no leading zero, at most 20 digits). */
 const AMOUNT = /^(0|[1-9][0-9]{0,19})$/;
 
@@ -249,7 +286,8 @@ const isName = (v: unknown): v is string => typeof v === 'string' && ERROR_NAME.
 /** One TransactionError, or null when it is none of the three forms. */
 function readTxError(v: Json): TxError | null {
   if (isName(v)) {
-    return Object.freeze({ kind: 'unit', name: v });
+    const name = txName(v);
+    return Object.freeze(name === UNKNOWN ? { kind: 'other', name } : { kind: 'unit', name });
   }
   if (typeof v !== 'object' || v === null || isList(v)) {
     return null;
@@ -260,7 +298,7 @@ function readTxError(v: Json): TxError | null {
     return null;
   }
   if (name !== 'InstructionError') {
-    return Object.freeze({ kind: 'other', name }); // its value unread
+    return Object.freeze({ kind: 'other', name: txName(name) }); // its value unread
   }
   const pair = v[name];
   if (!isList(pair) || pair.length !== 2) {
@@ -271,7 +309,7 @@ function readTxError(v: Json): TxError | null {
     return null;
   }
   if (isName(inner)) {
-    return Object.freeze({ kind: 'instruction', index: Number(index), custom: null, name: inner });
+    return Object.freeze({ kind: 'instruction', index: Number(index), custom: null, name: ixName(inner) });
   }
   if (typeof inner !== 'object' || inner === null || isList(inner)) {
     return null;
@@ -282,7 +320,7 @@ function readTxError(v: Json): TxError | null {
     return null;
   }
   if (innerName !== 'Custom') {
-    return Object.freeze({ kind: 'instruction', index: Number(index), custom: null, name: innerName });
+    return Object.freeze({ kind: 'instruction', index: Number(index), custom: null, name: ixName(innerName) });
   }
   const code = inner[innerName];
   return typeof code === 'bigint' && code >= 0n && code <= U32_MAX ? Object.freeze({ kind: 'instruction', index: Number(index), custom: Number(code), name: null }) : null;
@@ -432,11 +470,17 @@ function readSigEntry(v: Json): SigEntry | null {
   });
 }
 
-/** getSignaturesForAddress asked with this limit (1 to 100): at most that many entries, newest first. */
-export function decodeSignatures(r: Json, limit: number): Decoded<readonly SigEntry[]> {
+/**
+ * getSignaturesForAddress asked with this query: at most `limit` (1 to 100) entries, newest first, and never
+ * the `before` or `until` signature asked with (a node repeating a page would make paging go round; review
+ * AD, risk 6).
+ */
+export function decodeSignatures(r: Json, q: SignaturesQuery): Decoded<readonly SigEntry[]> {
+  const limit = typeof q === 'object' && q !== null ? q.limit : undefined;
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_SIGNATURES) {
     throw new TypeError(`a signatures limit is a whole number from 1 to ${MAX_SIGNATURES}`);
   }
+  const bounds = new Set<string>([q.before, q.until].filter((x) => x !== undefined).map((x) => signature(x)));
   if (!isList(r)) {
     return SHAPE;
   }
@@ -448,7 +492,7 @@ export function decodeSignatures(r: Json, limit: number): Decoded<readonly SigEn
   for (const v of r) {
     const e = readSigEntry(v);
     const previous = out.at(-1);
-    if (e === null || seen.has(e.signature) || (previous !== undefined && e.slot > previous.slot)) {
+    if (e === null || seen.has(e.signature) || bounds.has(e.signature) || (previous !== undefined && e.slot > previous.slot)) {
       return SHAPE; // paging with `before` relies on the order
     }
     seen.add(e.signature);
@@ -581,12 +625,30 @@ function readTokenBalance(v: Json): TokenBalance | null {
   });
 }
 
-const readTokenList = (v: Json | undefined): readonly TokenBalance[] | null | undefined => (v === null ? null : (listOf(v, MAX_TX_ACCOUNTS, readTokenBalance) ?? undefined));
+/** A token list: each account once, each index below the key count when it is known (review AD, risk 1). */
+function readTokenList(v: Json | undefined, keyCount: number | null): readonly TokenBalance[] | null {
+  const list = listOf(v, MAX_TX_ACCOUNTS, readTokenBalance);
+  if (list === null) {
+    return null;
+  }
+  const seen = new Set<number>();
+  for (const t of list) {
+    if (seen.has(t.accountIndex) || (keyCount !== null && t.accountIndex >= keyCount)) {
+      return null;
+    }
+    seen.add(t.accountIndex);
+  }
+  return list;
+}
 
-function readTokens(pre: Json | undefined, post: Json | undefined): TokenBalances | null {
-  const a = readTokenList(pre);
-  const b = readTokenList(post);
-  return a === undefined || b === undefined ? null : Object.freeze({ pre: a, post: b });
+/** Both token lists, or neither: one null and one list is no answer. */
+function readTokens(pre: Json | undefined, post: Json | undefined, keyCount: number | null): TokenBalances | null {
+  if (pre === null && post === null) {
+    return Object.freeze({ pre: null, post: null });
+  }
+  const a = readTokenList(pre, keyCount);
+  const b = readTokenList(post, keyCount);
+  return a === null || b === null ? null : Object.freeze({ pre: a, post: b });
 }
 
 function readReturnData(v: Json | undefined): ReturnData | undefined {
@@ -610,7 +672,12 @@ function readLoaded(v: Json | undefined): TxMeta['loaded'] | null {
   return writable === null || readonly === null ? null : Object.freeze({ writable, readonly });
 }
 
-function readInnerInstruction(v: Json): InnerInstruction | null {
+/** What is left of one transaction's inner-data text (MAX_INNER_TEXT). */
+interface TextBudget {
+  left: number;
+}
+
+function readInnerInstruction(v: Json, budget: TextBudget): InnerInstruction | null {
   const i = exact(v, ['programIdIndex', 'accounts', 'data', 'stackHeight']);
   if (i === null) {
     return null;
@@ -619,17 +686,21 @@ function readInnerInstruction(v: Json): InnerInstruction | null {
   const accounts = listOf(i['accounts'], MAX_TX_ACCOUNTS, readU8);
   const data = i['data'];
   const height = i['stackHeight'];
-  const bytes = typeof data === 'string' ? base58Upto(data, MAX_INNER_DATA) : null;
+  if (typeof data !== 'string' || data.length > budget.left) {
+    return null;
+  }
+  budget.left -= data.length;
+  const bytes = base58Upto(data, MAX_INNER_DATA);
   if (!isU8(program) || accounts === null || bytes === null || (height !== null && !isU32(height))) {
     return null;
   }
   return Object.freeze({ programIdIndex: Number(program), accounts, data: bytes, stackHeight: height === null ? null : Number(height) });
 }
 
-function readInnerSet(v: Json): InnerSet | null {
+function readInnerSet(v: Json, budget: TextBudget): InnerSet | null {
   const s = exact(v, ['index', 'instructions']);
   const index = s === null ? undefined : s['index'];
-  const instructions = s === null ? null : listOf(s['instructions'], MAX_TX_ACCOUNTS, readInnerInstruction);
+  const instructions = s === null ? null : listOf(s['instructions'], MAX_TX_ACCOUNTS, (i) => readInnerInstruction(i, budget));
   return isU8(index) && instructions !== null ? Object.freeze({ index: Number(index), instructions }) : null;
 }
 
@@ -663,9 +734,10 @@ function readMeta(v: Json | undefined): TxMeta | null {
   const statusAgrees = err === null ? ok !== null && ok['Ok'] === null : err !== undefined && failed !== null && sameErr(readTxError(failed['Err'] as Json) ?? { kind: 'other', name: '' }, err);
   const fee = m['fee'];
   const balances = readBalances(m['preBalances'], m['postBalances']);
-  const tokens = readTokens(m['preTokenBalances'], m['postTokenBalances']);
+  const tokens = balances === null ? null : readTokens(m['preTokenBalances'], m['postTokenBalances'], balances.pre.length);
   const innerRaw = m['innerInstructions'];
-  const inner = innerRaw === null ? null : listOf(innerRaw, MAX_TX_ACCOUNTS, readInnerSet);
+  const budget: TextBudget = { left: MAX_INNER_TEXT };
+  const inner = innerRaw === null ? null : listOf(innerRaw, MAX_TX_ACCOUNTS, (set) => readInnerSet(set, budget));
   const logsRaw = m['logMessages'];
   const logs = logsRaw === null ? null : listOf(logsRaw, Number.MAX_SAFE_INTEGER, readText);
   const rewards = m['rewards'];
@@ -682,12 +754,12 @@ function readMeta(v: Json | undefined): TxMeta | null {
   return Object.freeze({ err, fee: lamports(fee), balances, tokens, logs, inner, computeUnits, loaded, costUnits, returnData });
 }
 
-/** Whether the first bytes say this version: 0x81 is version 1; else a signature count, then legacy or 0x80. */
-function versionHolds(bytes: Uint8Array, version: 'legacy' | 0 | 1): boolean {
+/**
+ * Whether the first bytes say this version: a signature count of 1 to 127, then the message's prefix,
+ * legacy (below 0x80) or 0 (exactly 0x80). A version 1 transaction (0x81 first) never gets here (U18).
+ */
+function versionHolds(bytes: Uint8Array, version: 'legacy' | 0): boolean {
   const first = Number(bytes[0]); // the caller checked at least 1 byte
-  if (first === V1_FIRST_BYTE) {
-    return version === 1;
-  }
   if (!(first >= 1 && first < V0_PREFIX)) {
     return false;
   }
@@ -698,8 +770,17 @@ function versionHolds(bytes: Uint8Array, version: 'legacy' | 0 | 1): boolean {
   return prefix === V0_PREFIX ? version === 0 : prefix < V0_PREFIX && version === 'legacy';
 }
 
-/** getTransaction (version 1, base64): null is `{found: false}`, an answer. */
-export function decodeTransaction(r: Json): Decoded<TxLookup> {
+/**
+ * getTransaction (version 1, base64) for the signature asked with: null is `{found: false}`, an answer.
+ * The transaction must be that one: a legacy or v0 transaction (at most 1,232 bytes) whose first signature
+ * is `asked`. A version 1 transaction is `shape` until its signature layout is recorded (U18): nothing ties
+ * it to the signature asked for (review AD, risk 2).
+ */
+export function decodeTransaction(r: Json, asked: Signature): Decoded<TxLookup> {
+  const want = typeof asked === 'string' ? base58Exact(asked, 64) : null;
+  if (want === null) {
+    throw new TypeError('decodeTransaction takes the signature it was asked with');
+  }
   if (r === null) {
     return ok(Object.freeze({ found: false }));
   }
@@ -724,6 +805,9 @@ export function decodeTransaction(r: Json): Decoded<TxLookup> {
     return SHAPE;
   }
   const v = version === 'legacy' ? 'legacy' : version === 0n ? 0 : 1;
+  if (v === 1 || bytes.length > MAX_SIM_TX_BYTES || !want.every((b, i) => bytes[1 + i] === b)) {
+    return SHAPE; // U18; the legacy and v0 limit; another transaction than the one asked for
+  }
   if (!versionHolds(bytes, v) || (blockTime !== null && (typeof blockTime !== 'bigint' || blockTime < 0n || blockTime > SAFE_MAX)) || (index !== null && !isU32(index))) {
     return SHAPE;
   }
@@ -772,7 +856,7 @@ export function decodeSimulation(r: Json): Decoded<SimResult> {
   const pre = value['preBalances'];
   const post = value['postBalances'];
   const balances = pre === null && post === null ? null : readBalances(pre, post);
-  const tokens = readTokens(value['preTokenBalances'], value['postTokenBalances']);
+  const tokens = readTokens(value['preTokenBalances'], value['postTokenBalances'], balances === null ? null : balances.pre.length);
   const returnData = readReturnData(value['returnData']);
   if (err === undefined || logs === null || !isU64(units) || (fee !== null && !isU64(fee)) || (balances === null && !(pre === null && post === null)) || tokens === null || returnData === undefined) {
     return SHAPE;

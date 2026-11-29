@@ -16,7 +16,7 @@
 //   table), never to a default value. The envelope is exact: `jsonrpc` "2.0", our id, and exactly one of
 //   `result` and `error`. No failure carries the node's message: it may echo our parameters.
 // chain/ never retries (R5): a failure goes back with the time to retry at, where known.
-import { base64Of } from '../core/encode.ts';
+import { base64Of, base64Strict } from '../core/encode.ts';
 import { parseLossless, stringifyLossless, type Json } from '../core/json.ts';
 import { address, signature, slot, type Address, type Signature, type Slot } from '../core/solana.ts';
 import type { DenyReason, RateHeaders } from './budget.ts';
@@ -146,7 +146,37 @@ export function encodeRequest(id: bigint, method: ReadMethod, params: readonly J
     throw new TypeError('params are a list');
   }
   const sent = method === 'getTransaction' ? withVersion1(params) : params;
+  if (method === 'simulateTransaction') {
+    checkSimulateParams(sent);
+  }
   return stringifyLossless({ jsonrpc: '2.0', id, method, params: sent });
+}
+
+const SIMULATE_CONFIG_KEYS = ['encoding', 'commitment', 'sigVerify', 'replaceRecentBlockhash', 'innerInstructions', 'minContextSlot'];
+
+/**
+ * simulateTransaction's params checked again here, whoever built them (review AD, security 4): the bytes
+ * are canonical base64 of an unsigned legacy or v0 transaction (checkedUnsigned), and the config is
+ * exactly calls.simulate's, so a hand-built call cannot sign-verify, ask for accounts or skip the check.
+ */
+function checkSimulateParams(params: readonly Json[]): void {
+  const [text, config] = params;
+  if (params.length !== 2 || typeof text !== 'string' || !isPlainObject(config)) {
+    throw new TypeError('simulateTransaction takes the base64 bytes and its one config');
+  }
+  const bytes = base64Strict(text, MAX_SIM_TX_BYTES);
+  if (bytes === null) {
+    throw new TypeError('a simulated transaction is canonical base64 of at most 1,232 bytes');
+  }
+  checkedUnsigned(bytes);
+  const keys = Object.keys(config);
+  if (keys.length !== SIMULATE_CONFIG_KEYS.length || !SIMULATE_CONFIG_KEYS.every((k) => Object.hasOwn(config, k))) {
+    throw new TypeError("simulateTransaction's config is exactly calls.simulate's");
+  }
+  if (config['encoding'] !== 'base64' || config['commitment'] !== COMMITMENT || config['sigVerify'] !== false || config['replaceRecentBlockhash'] !== true || config['innerInstructions'] !== false) {
+    throw new TypeError("simulateTransaction's config is exactly calls.simulate's");
+  }
+  slot(config['minContextSlot']);
 }
 
 const frozen = <T extends object>(o: T): T => Object.freeze(o);
@@ -349,8 +379,10 @@ export function checkProgramQuery(q: ProgramQuery): ProgramQuery {
     }
     return frozen({ offset, bytes: bytes.slice() });
   });
-  if (!memcmp.some((m) => m.bytes.length >= MEMCMP_NARROW_BYTES)) {
-    throw new TypeError(`a query is narrow only with a memcmp of ${MEMCMP_NARROW_BYTES} bytes or more`);
+  const inSlice = (m: Memcmp): boolean => m.offset >= slice.offset && m.offset + m.bytes.length <= slice.offset + slice.length;
+  if (!memcmp.some((m) => m.bytes.length >= MEMCMP_NARROW_BYTES && inSlice(m))) {
+    // narrow, and checkable: the decoder can compare every answer with it (review AD, risk 3)
+    throw new TypeError(`a query is narrow only with a memcmp of ${MEMCMP_NARROW_BYTES} bytes or more inside the slice`);
   }
   return frozen({ program, dataSize, slice, memcmp: frozen(memcmp) as unknown as ProgramQuery['memcmp'] });
 }

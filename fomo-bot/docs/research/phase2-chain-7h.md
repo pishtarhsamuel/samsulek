@@ -47,7 +47,10 @@ for the 7h decoders (CHAIN_DESIGN s.5, s.12 U7, s.13, s.14 row 7h).
    bump 254). At most one Program account can point at a given ProgramData PDA, and the answer confirmed it.
 5. Answers were parsed with the source-text reviver (s.9) to list every integer above 2^53 - 1 and every
    non-integer number, then redacted: addresses that are not well-known programs or mints became `<addrN>`,
-   signatures `<sigN>`, blockhashes `<hash>`, long base64 `<N chars>`.
+   signatures `<sigN>`, blockhashes `<hash>`, long base64 `<N chars>`. After review AD (security 2,
+   2026-11-29), the live slot, block time, transaction indexes and custom error codes of other people's
+   transactions are placeholders too (`<slot>`, `<time>`, `<iN>`, `<n>`, `<code>`): a slot with an index
+   identifies a real user's transaction as surely as its signature.
 
 ## Live calls (all HTTP 200, gzip)
 
@@ -79,9 +82,9 @@ getSignaturesForAddress (first 3 of 10; `withContext` ignored):
 
 ```json
 {"jsonrpc":"2.0","result":[
- {"blockTime":1795943647,"confirmationStatus":"finalized","err":null,"memo":null,"signature":"<sig1>","slot":475303562,"transactionIndex":221},
- {"blockTime":1795943647,"confirmationStatus":"finalized","err":null,"memo":null,"signature":"<sig2>","slot":475303562,"transactionIndex":220},
- {"blockTime":1795943647,"confirmationStatus":"finalized","err":{"InstructionError":[2,{"Custom":6001}]},"memo":null,"signature":"<sig3>","slot":475303562,"transactionIndex":218}
+ {"blockTime":<time>,"confirmationStatus":"finalized","err":null,"memo":null,"signature":"<sig1>","slot":<slot>,"transactionIndex":<i1>},
+ {"blockTime":<time>,"confirmationStatus":"finalized","err":null,"memo":null,"signature":"<sig2>","slot":<slot>,"transactionIndex":<i2>},
+ {"blockTime":<time>,"confirmationStatus":"finalized","err":{"InstructionError":[<n>,{"Custom":<code>}]},"memo":null,"signature":"<sig3>","slot":<slot>,"transactionIndex":<i3>}
 ],"id":1}
 ```
 
@@ -95,7 +98,7 @@ getTransaction with `maxSupportedTransactionVersion: 1` (62 balances and 12 + 12
 
 ```json
 {"jsonrpc":"2.0","result":{
- "blockTime":1795943647,
+ "blockTime":<time>,
  "meta":{"computeUnitsConsumed":23195,"costUnits":42272,"err":null,"fee":5037,"innerInstructions":[],
   "loadedAddresses":{"readonly":[],"writable":[]},
   "logMessages":["Program <addr1> invoke [1]","<91 chars>","Program <addr1> success"],
@@ -103,7 +106,7 @@ getTransaction with `maxSupportedTransactionVersion: 1` (62 balances and 12 + 12
   "postTokenBalances":[{"accountIndex":6,"mint":"<addr2>","owner":"<addr3>","programId":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
     "uiTokenAmount":{"amount":"71534","decimals":8,"uiAmount":0.00071534,"uiAmountString":"0.00071534"}},"... 12 in all"],
   "preBalances":["... 62"],"preTokenBalances":["... 12"],"rewards":[],"status":{"Ok":null}},
- "slot":475303562,"transaction":["<3692 chars>","base64"],"transactionIndex":221,"version":1},"id":1}
+ "slot":<slot>,"transaction":["<3692 chars>","base64"],"transactionIndex":<i1>,"version":1},"id":1}
 ```
 
 The transaction bytes: 2,767, first byte 0x81 (base64 prefix `gQ`). No `returnData` key (omitted, not null).

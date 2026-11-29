@@ -1435,7 +1435,7 @@ holder verdict (reject): a holder in an odd-sized account cannot hide. A trade b
 sequenceDiagram
   participant S as safety/ (Phase 3)
   participant RC as ReadClient
-  S->>RC: programAccounts(token program, dataSize, memcmp mint at 0, slice owner + amount, P1)
+  S->>RC: programAccounts(token program, dataSize, memcmp mint at 0, slice mint + owner + amount (0..72, s.33), P1)
   RC-->>S: holder token accounts (held in memory only)
   S->>S: drop pools, curve, creator, top-10, launch-slot buyers; pick one at random (unitInterval)
   S->>RC: accounts([holder wallet, holder token account], P1)
@@ -1443,7 +1443,7 @@ sequenceDiagram
   S->>S: build an unsigned v0 sell, payer = seller = the holder, 64 zero bytes per signature
   S->>RC: simulate(bytes, P1)  [sigVerify false, replaceRecentBlockhash true]
   RC-->>S: SimResult
-  S->>S: pass only if err null, executed, and balances match its quote; next holder (at most 3) or reject
+  S->>S: pass only as s.33 says (err null, executed, the seller's token and SOL changes as quoted); next holder (at most 3) or reject
   S->>S: forget the address; log the mint, counts and the outcome code only
 ```
 
@@ -1452,7 +1452,8 @@ sequenceDiagram
 - D13: the address lives in memory for one probe; never stored, logged, alerted, in an event, a failure, the AI
   review or a fixture; request texts are never logged (s.9). Nobody's history is looked up (D1).
 - An `instruction` error rejects the token at once. Any other error, or `executed` false, is inconclusive (a payer
-  the node refused): the next holder. No passing probe is a reject. A held position's re-probe uses this path at P0.
+  the node refused): the next holder. No passing probe is a reject. A held position's re-probe uses this path at P0
+  (s.33: only an `instruction` error ever changes a held position; nothing here delays its exit).
   The probe's sell builder comes with Phase 3 (venues/). Blind spots: THREAT_MODEL s.6, accepted in D4.
 
 ### 30.5 The logs subscription (chain/ws.ts)
@@ -1607,3 +1608,68 @@ bound refuses them), meta's and the simulation value's required keys left open (
 own field's check), empty transaction bytes (no version holds for them), and one null balance list (the
 next check refuses it). Coverage: every line and branch of rpc.ts and decode.ts. Tests: TEST_PLAN.md s.3,
 "Done in step 7h-2".
+
+## 33. Review AD (the s.30 design, 7h-1 and 7h-2): the fixes, and the conditions for later steps
+
+Review AD (REVIEWS.md AD), of s.30, 7h-1 and 7h-2 at 5bb161c, by fresh reviewers given the diff from c7fd28f and
+the open conditions: risk-guardian APPROVED WITH NOTES; security-auditor APPROVED WITH NOTES. Nothing blocks.
+
+Fixed now (on the unreviewed branch, tests first; to be re-checked by both reviewers with 7h-3 and 7h-4):
+- Risk 1 (MEDIUM): a token-balance list may name each account once, and only below the transaction's key
+  count when it is known (getTransaction: always; a simulation: when its balances are there); the pre and
+  post token lists are both lists or both null. A repeated index or an index past the keys could have made a
+  sold or unsold amount read wrongly.
+- Risk 2 (MEDIUM): `decodeTransaction(r, asked)` takes the signature asked with: a legacy or v0 transaction
+  must carry it as its first signature and be at most 1,232 bytes; anything else is `shape`. A version 1
+  transaction is `shape` until its signature layout is recorded (new U18, before Phase 3 reads other people's
+  transactions; the bot's own are legacy or v0). Another transaction than the one asked for can no longer be
+  read as its outcome.
+- Risk 3 (MEDIUM): `checkProgramQuery` requires a memcmp of 32 bytes or more lying wholly inside the slice,
+  so the decoder checks every account against it. The sell probe's holder query reads 0..72 (mint, owner,
+  amount; 32 bytes more per account than s.30.4d's 32..72), so a token account of another mint is refused.
+- Risk 6 (LOW): `decodeSignatures(r, q)` takes the query: an entry equal to its `before` or `until` is
+  `shape`, so a repeated page cannot make paging go round.
+- Security 1 (MEDIUM): an error's name is one of the 40 TransactionError or 55 InstructionError variant
+  names (`TX_ERROR_NAMES`, `IX_ERROR_NAMES`, from the two crates, VERIFIED_FACTS s.10), else `unknown`; an
+  unknown unit name is `{kind: 'other', name: 'unknown'}`. A node can no longer plant an address or a message
+  in a name.
+- Security 2 (LOW): the research note's live slot, block time, transaction indexes and custom codes are now
+  placeholders.
+- Security 3 (LOW): base58Upto refuses a text longer than the longest base58 of its bound (about 1.366
+  characters per byte) before decoding, and a transaction's inner-instruction data may total at most
+  `MAX_INNER_TEXT` = 22,400 characters (about 16 KiB), so a hostile answer cannot block the event loop; with
+  timing tests.
+- Security 4 (LOW): `encodeRequest` checks a simulateTransaction call again, whoever built it: canonical
+  base64 of an unsigned legacy or v0 transaction (the same local check) and exactly calls.simulate's config.
+- Risk 4 (MEDIUM, the Phase 3 design, written here now): a held position's re-probe changes the position
+  only on an `instruction` error (stuck, as ARCHITECTURE says); an inconclusive run, a `shape`, a failed read
+  or a probe that cannot be built never changes its state and never delays its exit. A pass needs more than
+  `executed`: an `err` of null, the token balances there, exactly one entry at the seller's token-account
+  index in each list, its decrease equal to the planned amount, and the seller's SOL change within the quote.
+- Security 6 (NOTE, the Phase 3 design, written here now): the whole SimResult and the holder list stay
+  inside one probe: they never reach the decision log, the AI review, an event, a failure or the database (an
+  exception to "every decision logged with its inputs": the probe logs the mint, counts and its outcome code
+  only). Other people's transaction signatures are treated like their addresses (stricter than D13, which
+  names addresses). For the owner, one line, no decision needed: the RPC provider sees which holder wallet we
+  probe.
+- Planted bugs for the fix (scratchpad `mut/run61.py` to `mut/run63.py`): 55, 45 caught on the first run;
+  five more after tests were added (the exact inner-data total and the constant pinned, a narrow memcmp outside
+  the slice next to a short one inside, a non-canonical base64 that would be canonical without its '=', the
+  time to refuse an over-long text; `mut/run61b.py` 2, `mut/run62b.py` 2, `mut/run63b.py` 1, all caught). The 5
+  left cannot change any result: a null signatures query (reading its limit throws the same TypeError); a
+  version 1 claim let through (the version check refuses 0x81 too); the simulate backstop without its key count
+  (each missing key fails its own value check); the base58 bound one character looser, or by log2(56) (only
+  slower, never another result: no valid text is that long).
+
+Conditions, each due by the step named:
+- 7h-3: risk 5, a builder's TypeError (the local transaction check, a bad query, a bad limit) becomes the
+  `our-bug` result with a `chain-our-bug` event and the budget untouched, never a rejected promise, with a test;
+  security 5, log lines get a type that no event or log writer accepts (an opaque wrapper, not a branded
+  string, which would still pass as a string), or printable ASCII with a cap per line; security 6, the "no
+  address in any event" test includes a simulation whose tokens and logs carry the payer's address.
+- 7h-4: security 5 for `LogsNote.logs` as well.
+- Phase 3: U18, the v1 transaction's signature layout, recorded before other people's transactions are read
+  (until then they decode as `shape`, which leaves crowd flow without them); risk 7 and security 6, no
+  third-party address or signature from SimResult, TxMeta (logs, inner instructions, loaded addresses) or a
+  token balance's owner is stored, logged, alerted or put in the AI review; persisted probe outcomes pass the
+  address scan (to be built: `assertNoSecrets` does not flag 32 to 44 base58 characters).

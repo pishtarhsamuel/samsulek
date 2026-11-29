@@ -124,6 +124,35 @@ describe('calls.simulate: an unsigned legacy or v0 transaction only, checked bef
     );
   });
 
+  it('encodeRequest checks a simulateTransaction call again: a hand-built one cannot skip the local check (review AD, security 4) (P)', () => {
+    const good = calls.simulate(unsigned(1), S);
+    assert.equal(encodeRequest(1n, good.method, good.params), wire(good), 'the builder\'s own call passes');
+    const signed = unsigned(1);
+    signed[10] = 1;
+    const config = good.params[1] as Record<string, unknown>;
+    const cases: readonly (readonly unknown[])[] = [
+      [base64Of(signed), config],
+      [base64Of(unsigned(1)), { ...config, sigVerify: true }],
+      [base64Of(unsigned(1)), { ...config, replaceRecentBlockhash: false }],
+      [base64Of(unsigned(1)), { ...config, innerInstructions: true }],
+      [base64Of(unsigned(1)), { ...config, encoding: 'base58' }],
+      [base64Of(unsigned(1)), { ...config, commitment: 'processed' }],
+      [base64Of(unsigned(1)), { ...config, accounts: { addresses: [], encoding: 'base64' } }],
+      [base64Of(unsigned(1)), { ...config, minContextSlot: -1n }],
+      [base64Of(unsigned(1))],
+      [base64Of(unsigned(1)), config, 1],
+      [`${base64Of(unsigned(1))}=`, config],
+      [`${base64Of(unsigned(1, { keys: 3 }))}=`, config], // 198 bytes: the text without the '=' would be canonical
+      [unsigned(1), config],
+    ];
+    for (const params of cases) {
+      assert.throws(() => encodeRequest(1n, 'simulateTransaction', params as never), TypeError, JSON.stringify(params, (_k, v: unknown) => (typeof v === 'bigint' ? `${v}n` : v)).slice(0, 80));
+    }
+    const { minContextSlot: _m, ...noSlot } = config;
+    void _m;
+    assert.throws(() => encodeRequest(1n, 'simulateTransaction', [base64Of(unsigned(1)), noSlot] as never), TypeError, 'no minContextSlot');
+  });
+
   it('the bytes sent are a copy: changing the caller\'s array afterwards changes nothing', () => {
     const tx = unsigned(1);
     const c = calls.simulate(tx, S);

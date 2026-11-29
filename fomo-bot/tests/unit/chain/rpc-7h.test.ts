@@ -37,11 +37,11 @@ const mintBytes = (): Uint8Array => {
   b[31] = 1;
   return b;
 };
-/** Token accounts of one mint: the mint at offset 0, owner and amount read (32..72). */
+/** Token accounts of one mint: the mint at offset 0; mint, owner and amount read (0..72), so the decoder sees the mint. */
 const holders = (over: Partial<ProgramQuery> = {}): ProgramQuery => ({
   program: TOKEN_PROGRAM,
   dataSize: 165,
-  slice: { offset: 32, length: 40 },
+  slice: { offset: 0, length: 72 },
   memcmp: [{ offset: 0, bytes: mintBytes() }],
   ...over,
 });
@@ -82,7 +82,7 @@ describe('calls.programAccounts: always narrow, at most 4 filters in all (s.30.4
     const second: Memcmp = { offset: 64, bytes: Uint8Array.from([1, 0, 0, 0, 0, 0, 0, 0]) };
     assert.equal(
       wire(calls.programAccounts(holders({ memcmp: [{ offset: 0, bytes: mintBytes() }, second] }), S)),
-      `{"jsonrpc":"2.0","id":1,"method":"getProgramAccounts","params":["${TOKEN_PROGRAM}",{"commitment":"confirmed","encoding":"base64","filters":[{"dataSize":165},{"memcmp":{"offset":0,"bytes":"${base64Of(mintBytes())}","encoding":"base64"}},{"memcmp":{"offset":64,"bytes":"${base64Of(second.bytes)}","encoding":"base64"}}],"dataSlice":{"offset":32,"length":40},"withContext":true,"minContextSlot":385000000}]}`,
+      `{"jsonrpc":"2.0","id":1,"method":"getProgramAccounts","params":["${TOKEN_PROGRAM}",{"commitment":"confirmed","encoding":"base64","filters":[{"dataSize":165},{"memcmp":{"offset":0,"bytes":"${base64Of(mintBytes())}","encoding":"base64"}},{"memcmp":{"offset":64,"bytes":"${base64Of(second.bytes)}","encoding":"base64"}}],"dataSlice":{"offset":0,"length":72},"withContext":true,"minContextSlot":385000000}]}`,
     );
     const three = calls.programAccounts(holders({ memcmp: [{ offset: 0, bytes: mintBytes() }, second, { offset: 100, bytes: bytesOf(1) }] }), S);
     const filters = (three.params[1] as { readonly filters: readonly unknown[] }).filters;
@@ -127,8 +127,18 @@ describe('calls.programAccounts: always narrow, at most 4 filters in all (s.30.4
     for (const slice of [{ offset: 160, length: 6 }, { offset: 166, length: 0 }, { offset: -1, length: 8 }, { offset: 0, length: 1.5 }, { offset: 0 }, { offset: 0, length: 8, extra: 1 }] as unknown[]) {
       assert.throws(() => calls.programAccounts(holders({ slice: slice as ProgramQuery['slice'] }), S), TypeError, JSON.stringify(slice));
     }
-    assert.doesNotThrow(() => calls.programAccounts(holders({ slice: { offset: 165, length: 0 } }), S), 'an empty slice at the end');
+    assert.throws(() => calls.programAccounts(holders({ slice: { offset: 165, length: 0 } }), S), TypeError, 'an empty slice sees no memcmp');
     assert.doesNotThrow(() => calls.programAccounts(holders({ slice: { offset: 0, length: 165 } }), S), 'the whole account');
+  });
+
+  it('a memcmp of 32 bytes or more lies wholly inside the slice, so the decoder can check every answer against it (review AD, risk 3) (P)', () => {
+    assert.throws(() => calls.programAccounts(holders({ slice: { offset: 32, length: 40 } }), S), TypeError, 'the mint at 0..32, the slice 32..72');
+    assert.throws(() => calls.programAccounts(holders({ slice: { offset: 0, length: 31 } }), S), TypeError, 'the slice ends inside the mint');
+    assert.throws(() => calls.programAccounts(holders({ slice: { offset: 1, length: 71 } }), S), TypeError, 'the slice starts inside the mint');
+    assert.doesNotThrow(() => calls.programAccounts(holders({ slice: { offset: 0, length: 32 } }), S), 'exactly the mint');
+    assert.throws(() => calls.programAccounts(holders({ slice: { offset: 40, length: 32 }, memcmp: [{ offset: 0, bytes: mintBytes() }, { offset: 64, bytes: bytesOf(8) }] }), S), TypeError, 'the narrow one outside, a short one inside: not enough');
+    const second = { offset: 64, bytes: bytesOf(32) };
+    assert.doesNotThrow(() => calls.programAccounts(holders({ slice: { offset: 64, length: 32 }, memcmp: [{ offset: 0, bytes: mintBytes() }, second] }), S), 'another 32-byte memcmp inside the slice is enough');
   });
 
   it('refuses a bad program, a bad dataSize, extra or missing keys, and a bad slot', () => {

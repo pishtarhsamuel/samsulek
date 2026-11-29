@@ -901,6 +901,27 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: `mut/run59.py` 28 (21 caught on the first run; `mut/run59b.py` 1, 1 caught),
      `mut/run60.py` 56 (48 caught on the first run, 1 not applied; `mut/run60b.py` 3, 3 caught); the 11 left
      cannot change any result (CHAIN_DESIGN.md s.32 gives each reason).
+   - The review AD fix (CHAIN_DESIGN.md s.33; UNREVIEWED until the re-check): token balances, one account
+     twice in a list, an index past the keys, one list null and the other not, refused (in a transaction and
+     in a simulation with balances; without balances any index under 256 passes); getTransaction for the
+     signature asked with (another first signature refused, at its first and last byte, for legacy and v0;
+     the first of two signatures is the one; a v1 transaction refused; a legacy one of 1,233 bytes refused,
+     1,232 passes; a non-signature asked a TypeError); a 32-byte memcmp must lie wholly inside the slice (the
+     mint outside a 32..72 slice, a slice ending or starting inside the mint, a narrow one outside next to a
+     short one inside, an empty slice: refused; exactly the mint, another 32-byte memcmp inside: pass); a page
+     repeating `before` or `until` refused, a null query a TypeError; error names only from the 40 + 55
+     variants (the lists pinned and frozen; a synthetic address and a CamelCase message as a unit name, a key,
+     an instruction error and an old-form key all read `unknown`; a transaction error name is not an
+     instruction error name); base58Upto's bound (the longest text of 1, 32, 64 and 4,096 bytes passes, one
+     character more refused; 64 zero bytes pass, 65 refused; the longest 4,096-byte text decodes in under
+     100 ms; twenty 8,192-character texts refused in under 50 ms); inner data at most 22,400 characters per
+     transaction (exactly the total passes, one character more refused, in one set or across sets; the most
+     allowed decodes in under 1 s); encodeRequest's simulateTransaction backstop (a signed transaction, each
+     config value changed, `accounts` added, a bad slot, a missing slot, one or three params, non-canonical
+     base64 twice, raw bytes: refused; the builder's own call passes). Planted bugs: `mut/run61.py` 32 (28),
+     `mut/run62.py` 18 (15), `mut/run63.py` 5 (2) on the first run; `mut/run61b.py` 2, `mut/run62b.py` 2,
+     `mut/run63b.py` 1, all caught after tests were added; the 5 left cannot change any result (CHAIN_DESIGN.md
+     s.33 gives each reason).
 
 ## 4. Property-based tests (fast-check)
 

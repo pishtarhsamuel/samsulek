@@ -15,7 +15,7 @@ Start of session:
   `uv sync --locked` in the samsulek folder. The script is unproven until a fresh session starts on it:
   if `uv run --offline pytest -q` fails for missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `claude/exciting-hamilton-2d7lto-6d2-unreviewed` passes every check
-  (fomo-bot: typecheck, lockfile, 1,612 of 1,612 tests, the coverage gate; root: pytest, ruff, mypy).
+  (fomo-bot: typecheck, lockfile, 1,645 of 1,645 tests, the coverage gate; root: pytest, ruff, mypy).
 - The owner asked on 2026-11-29: say the overall progress percentage whenever you report what was done.
 
 Branches:
@@ -43,8 +43,10 @@ Next, in order:
    (reviewed in pairs, D14), no owner question. 7h-1 is built, tests first, UNREVIEWED (CHAIN_DESIGN s.31;
    96 planted bugs, 91 caught, 5 that cannot change any result), and s.30.8's list of earlier lines is
    applied. 7h-2 is built, tests first, UNREVIEWED (CHAIN_DESIGN s.32; 84 planted bugs, 73 caught, 11 that
-   cannot change any result). Review AD (both reviewers, D14) covers the s.30 design, 7h-1 and 7h-2 in one
-   round; then 7h-3 (the client methods) and 7h-4 (logsSubscribe), reviewed together.
+   cannot change any result). Review AD (REVIEWS.md AD): both APPROVED WITH NOTES; the fixes due now are
+   built, tests first (CHAIN_DESIGN s.33; 55 planted bugs, 50 caught, 5 that cannot change any result) and go
+   to both reviewers for a re-check. Then merge 7h-1 and 7h-2 with the fix (`--no-ff`), then 7h-3 (the client
+   methods, with s.33's 7h-3 conditions) and 7h-4 (logsSubscribe), reviewed together.
 3. The conditions written in CHAIN_DESIGN.md s.26, s.27 and s.29 for Phase 3, 7 and 8 stay open; each names
    its step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the
    first and the confirming skewed readings from different providers, the owner's restart after lifting a
@@ -518,8 +520,13 @@ can trade, and no key or account exists anywhere.
   reason written down). Part 7h-2 is built (tests first), NOT YET REVIEWED: reading one transaction, and
   checking a trial sale without signing anything (only an unsigned transaction can be sent for a check: a
   single non-zero signature byte is refused before anything leaves the bot). 84 deliberate bugs were
-  planted: 73 caught, 11 cannot change anything (each reason written down). Next: the reviewers' round for
-  7h-1 and 7h-2, then parts 7h-3 and 7h-4. One question is open (the 30 minutes, above).
+  planted: 73 caught, 11 cannot change anything (each reason written down). Both reviewers approved 7h-1
+  and 7h-2 with notes (Nov 29, REVIEWS.md AD), and their fixes are in: a transaction must be the one asked
+  for; a list of token holders must be of the right token; token balances are read only when unambiguous;
+  error names come only from the official list, so a server cannot slip an address or a message into one;
+  and a hostile answer can no longer slow the bot down. For you to know (no decision needed): when the bot
+  checks whether a token can be sold, the data server sees which holder's wallet it tried. Next: the
+  reviewers' re-check, then parts 7h-3 and 7h-4. One question is open (the 30 minutes, above).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;

@@ -159,3 +159,34 @@ describe('base58Upto: the canonical base58 of 0 to N bytes, or null (CHAIN_DESIG
     assert.deepEqual(base58Upto('1', 4096), bytes(0));
   });
 });
+
+describe('base58Upto: the length bound is the real one, about 1.366 characters per byte (review AD, security 3)', () => {
+  it('the longest text of N bytes passes; one character more is refused before decoding', () => {
+    for (const n of [1, 32, 64, 4_096]) {
+      const longest = base58Of(new Uint8Array(n).fill(255));
+      assert.equal(longest.length, Math.ceil((n * 8) / Math.log2(58)), `${n} bytes`);
+      assert.deepEqual(base58Upto(longest, n), new Uint8Array(n).fill(255));
+      assert.equal(base58Upto('z'.repeat(longest.length + 1), n), null);
+    }
+    assert.deepEqual(base58Upto('1'.repeat(64), 64), new Uint8Array(64), 'zero bytes take one character each');
+    assert.equal(base58Upto('1'.repeat(65), 64), null);
+  });
+
+  it('the longest text of 4,096 bytes decodes in well under 100 ms', () => {
+    const longest = base58Of(new Uint8Array(4_096).fill(255));
+    const t0 = performance.now();
+    assert.equal(base58Upto(longest, 4_096)?.length, 4_096);
+    assert.ok(performance.now() - t0 < 100, `${performance.now() - t0} ms`);
+  });
+});
+
+describe('base58Upto: an over-long text costs nothing (review AD, security 3)', () => {
+  it('twenty texts of 8,192 characters against a bound of 4,096 bytes are refused in well under 50 ms in all', () => {
+    const long = 'z'.repeat(8_192);
+    const t0 = performance.now();
+    for (let i = 0; i < 20; i += 1) {
+      assert.equal(base58Upto(long, 4_096), null);
+    }
+    assert.ok(performance.now() - t0 < 50, `${performance.now() - t0} ms: refused by length, before decoding`);
+  });
+});
