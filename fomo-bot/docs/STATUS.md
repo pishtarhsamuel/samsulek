@@ -42,10 +42,18 @@ Branches:
   `--no-ff`, first parent the last reviewed merge (95d6010).
 
 Next, in order:
-1. The owner's answer (asked 2026-11-29): "Build the four missing Phase 2 parts first (the paper engine,
-   simulate-only execution, decision logging, basic Telegram), then Phase 3; or start Phase 3 now and add
-   them alongside? Recommended: the four first." Record the answer as D20. Either way, each new module starts
-   with the architect (and the researcher where it integrates a service), tests first, with D14's full review.
+1. D20 (2026-11-29): the four missing Phase 2 parts first, then Phase 3. The architect's design is
+   docs/ENGINE_DESIGN.md (0aec3e3, design only, to be reviewed with 8a and 8b as reviews X and AD did): steps
+   8a to 8i (s.10). Next: 8a, migration 2 (fills, attempts, cost_lines, shadow_fills, the two tripwires; no
+   ALTER; C16: quick_check the pre-migration copy, in storage/migrations.ts after `vacuumInto`),
+   storage/repo-settle.ts (restricted to app/settle-tx.ts), storage/repo-explain.ts, the write rules and
+   canaries in tests/architecture/import-graph.test.ts, `readBook` rebuilding `settledOrders` from fills.
+   Found while starting 8a (not in ENGINE_DESIGN yet; decide in 8a, the reviewers check it): the pause and
+   mode tripwires need "newer than the flag's state", but `setPaused` (repo-flags.ts) and the auto-demote
+   write no audit row and flags has no pause audit id (no ALTER allowed). Proposed: setting the pause and the
+   demote append an engine audit row (`engine:pause-set`, `engine:demote`), and triggers require the newest
+   audit row to match on every pause or mode change, so a stale `owner:unpause` or `owner:golive` can never
+   be the newest row when the engine changes a flag.
 2. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33 and s.36 for Phase 3, 7 and 8 stay open; each names
    its step. Among them for Phase 3: U18 (the v1 transaction layout) before other people's transactions are
    read; the decode audit skips v1 instead of counting it; the sell probe's rules (s.33); the address scan
