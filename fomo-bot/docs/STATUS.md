@@ -7,14 +7,19 @@ Updated: 2026-11-29
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything
 that touches money). The owner writes in Greek: answer in Greek. The owner asked on 2026-11-29 to be told
-the overall progress percentage with every report (now: the whole build about 41%, Phase 2 done).
+the overall progress percentage with every report (now: the whole build about 37%, Phase 2 about 80%).
 
 Start of session:
-- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D18).
+- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D19).
 - Cloud environment: the owner's personal environment "samsulek" (docs and data hosts, package managers and
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
-- Where things stand: Phase 2 is complete. Its last step, 7h, is reviewed and merged: 595f292 (`--no-ff`,
+- Correction (2026-11-29): Phase 2 is NOT complete. CHAIN_DESIGN s.30.1 called it done after 7h, and the
+  owner was told so; but the brief's Phase 2 (BUILD_PROMPT s.15) also holds "execution in simulate-only
+  mode, paper engine, basic Telegram, logging", and THREAT_MODEL s.2 puts the Telegram assets in Phase 2.
+  None of them is built (no execution/, telegram/ or decision-log module). The owner was told, and these
+  come next, before Phase 3.
+- Where things stand: step 7 (the chain) is complete. Its last part, 7h, is reviewed and merged: 595f292 (`--no-ff`,
   first parent c8eb845) joins d07bf42, 7h-3, 7h-4 and the review AE fix, all CONFIRMED by both reviewers
   (REVIEWS.md AE and "AE re-check"). The head of `claude/fomo-bot-status-continuation-0jto41` passes every
   check (fomo-bot: typecheck, lockfile, 1,715 of 1,715 tests, the coverage gate; root: pytest, ruff, mypy).
@@ -33,11 +38,13 @@ Branches:
   reviews; merge `--no-ff` (first parent the last reviewed merge) only after both confirm.
 
 Next, in order:
-1. Phase 2 is done (CHAIN_DESIGN s.30.1). Per the Definition of Done, the owner got a short Greek summary
-   at the end of the phase; wait for the owner's OK before Phase 3. The question asked with it is the clock
-   one below.
-2. The owner's answer on the clock question (below) is pending: record it as D19. A "yes" changes no code;
-   another number of minutes changes `chainSuspectForMs`, its tests and the docs, with a re-check by both.
+1. The rest of Phase 2, in the brief's words "execution in simulate-only mode, paper engine, basic
+   Telegram, logging" (ARCHITECTURE s.2, s.4, s.5, s.8; TEST_PLAN s.7 and s.9): the researcher first for the
+   Telegram Bot API facts, the architect next for the step plan (a design doc like CHAIN_DESIGN), then tests
+   first, planted bugs and both reviews per sub-step (D14). Stop at the end of Phase 2 with a short Greek
+   summary and wait for the owner's OK.
+2. D19 is recorded (the 30 minutes, "yes"). The owner's "yes" also said to start Phase 3; it was given on
+   the wrong premise that Phase 2 was done, so Phase 3 waits for the end of Phase 2 and a new OK.
 3. Phase 3 (data and safety) starts only with the owner's OK. Its open conditions are in CHAIN_DESIGN
    s.26, s.27, s.29, s.33 and s.36, each with its step; among them: U18 (the v1 transaction layout) before
    other people's transactions are read; the decode audit skips v1 instead of counting it; the sell probe's
@@ -47,9 +54,9 @@ Next, in order:
    Also before the bot first writes fomo-bot/data: the four guard-hook fixes of REVIEWS.md A (A1, A2 and the
    rest); changes to `.claude/` need the owner's explicit OK in chat.
 
-For the owner (one question asked on 2026-11-29, unanswered: should one bad clock reading stop new buys
-for 30 minutes, with any second bad reading in those 30 minutes a halt? Recommended: yes. Told with it:
-two bad readings more than 30 minutes apart never make a halt):
+For the owner (no question open; the clock question was answered "yes", D19):
+- The owner said on 2026-11-29 they are away from their computer and will run the fast-forward of the
+  working line later (the commands under "Branches"); if it is still at 4362e0a, remind them once.
 - Make the GitHub repository private (D2); send the Helius email when you like; turn on GitHub 2FA before
   Phase 7.
 - Before Phase 7: a PC that sleeps wakes into a clock halt (CHAIN_DESIGN s.26); decide then how paper on
@@ -82,7 +89,7 @@ Tools:
   name: put scripts in a file with the Write tool and run the file, and use the Grep tool on narrow paths
   (never on fomo-bot/ as a whole). Never read .env or key files.
 
-**Phase 2 (foundations, tests first): done (2026-11-29, merge 595f292).** Paper-only building blocks; nothing
+**Phase 2 (foundations, tests first): in progress (about 80%; left: the paper engine, basic Telegram, the decision log).** Paper-only building blocks; nothing
 can trade, and no key or account exists anywhere.
 
 - Done: the toolchain the security reviewer approved (Node 26.13.0, TypeScript 6.0.3,
@@ -551,16 +558,18 @@ can trade, and no key or account exists anywhere.
   - A request's settings are now read exactly once, so an answer is always checked against what was asked.
   45 deliberate bugs were planted in the fixes: 44 caught on the first run, and the last after a test was
   added. The reviewers' other notes are conditions for Phase 3 and the server soak (CHAIN_DESIGN s.36).
-- Phase 2 is done (Nov 29): every part is built tests first, reviewed by both reviewers and in the main work
-  (the merge 595f292). Phase 3 starts with your OK.
+- Correction (Nov 29): I told you Phase 2 was done; it is not. Your brief also puts in Phase 2 the paper
+  engine (the simulated trading), basic Telegram and the decision log, and none of them is built yet. They
+  come next, before Phase 3. Everything above is built, reviewed and in the main work (the merge 595f292).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
   before Phase 7, turn on GitHub 2FA.
-- Progress, roughly, by building effort: Phases 0, 1 and 2 done (Phase 2: settings, accounting, risk
-  engine, the storage files, the approval transactions, the start-up checks, the daily money check, the
-  bot's settings step, your setting commands and the chain connection with the clock check, D18 and the
-  transaction reads, all reviewed and in the main work); the whole build about 41%. At the pace so far
+- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 80% (settings, accounting,
+  risk engine, the storage files, the approval transactions, the start-up checks, the daily money check,
+  the bot's settings step, your setting commands and the chain connection with the clock check, D18 and the
+  transaction reads, all reviewed and in the main work; left: the paper engine, basic Telegram and the
+  decision log); the whole build about 37%. At the pace so far
   (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live
   decision.
