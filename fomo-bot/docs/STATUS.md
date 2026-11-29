@@ -19,10 +19,11 @@ Start of session:
 - The owner asked on 2026-11-29: say the overall progress percentage whenever you report what was done.
 
 Branches:
-- Steps 7f and 7g are reviewed and merged (7f at 7b4f28f, review AA; 7g at 07ceebe, after the review AB
-  fix, review AB). The owner fast-forwarded `claude/exciting-hamilton-2d7lto` to 4362e0a by hand on
-  2026-11-29 (the session was not allowed to push to it); `claude/exciting-hamilton-2d7lto-6d2-unreviewed`
-  is ahead of it by docs-only commits (this handoff).
+- Steps 7f, 7g and D18 are reviewed and merged (7f at 7b4f28f, review AA; 7g at 07ceebe, review AB; D18
+  and the review AC fix at c7fd28f, review AC, first parent 4362e0a). The owner fast-forwarded
+  `claude/exciting-hamilton-2d7lto` to 4362e0a by hand on 2026-11-29 (the session was not allowed to push
+  to it); it still needs the owner's fast-forward to c7fd28f or later (the command below);
+  `claude/exciting-hamilton-2d7lto-6d2-unreviewed` is at the merge plus docs-only commits (this handoff).
 - Keep working on the unreviewed branch; merge into the working line only after both reviews (`--no-ff`,
   first parent the last reviewed merge), then fast-forward the unreviewed branch to the merge.
 - If a session cannot push the working branch, the owner runs, in their copy of the repository
@@ -30,21 +31,24 @@ Branches:
   `git push origin origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed:claude/exciting-hamilton-2d7lto`.
 
 Next, in order:
-1. D18 is built and reviewed (review AC, REVIEWS.md: both APPROVED WITH NOTES, the review AB fix
-   CONFIRMED by both). Risk 1's fix (a suspicion lasts 30 minutes, good readings or not; CHAIN_DESIGN.md
-   s.29) is built, tests first, and goes to both reviewers for a re-check; merge into the working line
-   (`--no-ff`) once both confirm. The owner was asked on 2026-11-29 whether 30 minutes is right (record the
-   answer as D19; until then the 30 minutes stand).
-2. Step 7h (CHAIN_DESIGN.md s.14): first the researcher settles U7 (the exact answers of
-   getSignaturesForAddress, getTransaction v1, simulateTransaction and getProgramAccounts, from the docs and
-   one live read-only call each on non-user accounts, into VERIFIED_FACTS); then the architect decides
-   whether 7h stays in Phase 2 or moves into Phase 3 with its consumers (the design allows either).
-3. The conditions written in CHAIN_DESIGN.md s.26 and s.27 for Phase 3, 7 and 8 stay open; each names its
-   step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the owner's
-   restart after lifting a clock halt, never re-signing on one node's finalized height).
+1. D18 is done: built, reviewed (review AC: both APPROVED WITH NOTES; the fix of risk 1, a suspicion lasts
+   30 minutes good readings or not, CONFIRMED by both; the review AB fix CONFIRMED by both) and merged
+   (c7fd28f). The owner's answer on the 30 minutes is pending: record it as D19 (a "yes" changes no code;
+   another number changes `chainSuspectForMs`, its tests and the docs, with a re-check by both reviewers).
+2. Step 7h (CHAIN_DESIGN.md s.14): the researcher was settling U7 on 2026-11-29 (the exact answers of
+   getSignaturesForAddress, getTransaction v1, simulateTransaction, getProgramAccounts with withContext and
+   getMinimumBalanceForRentExemption, docs at e52cba1 plus agave v4.4.0 plus one live read-only call each on
+   non-user accounts, privacy-redacted) into VERIFIED_FACTS s.10 and docs/research/phase2-chain-7h.md. If
+   those files are not in git, redo the research. Then the architect decides whether 7h stays in Phase 2
+   or moves into Phase 3 with its consumers (the design allows either).
+3. The conditions written in CHAIN_DESIGN.md s.26, s.27 and s.29 for Phase 3, 7 and 8 stay open; each names
+   its step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the
+   first and the confirming skewed readings from different providers, the owner's restart after lifting a
+   clock halt, never re-signing on one node's finalized height).
 
 For the owner (one question asked on 2026-11-29, unanswered: should one bad clock reading stop new buys
-for 30 minutes, with any second bad reading in those 30 minutes a halt? Recommended: yes):
+for 30 minutes, with any second bad reading in those 30 minutes a halt? Recommended: yes. Told with it:
+two bad readings more than 30 minutes apart never make a halt):
 - Make the GitHub repository private (D2); send the Helius email when you like; turn on GitHub 2FA before
   Phase 7.
 - Before Phase 7: a PC that sleeps wakes into a clock halt (CHAIN_DESIGN s.26); decide then how paper on
@@ -54,9 +58,9 @@ for 30 minutes, with any second bad reading in those 30 minutes a halt? Recommen
 
 How we work (D14):
 - Tests first; full checks; a planted-bug run per sub-step (a Python script that applies one mutation at a
-  time to a source file, runs that file's tests, restores it and checks its hash; the runner and the 7g sets
-  were in the session scratchpad `mut/` (mutate.py, run51.py to run53b.py), which will be gone: write a new
-  one); then the docs (CHAIN_DESIGN "as built" section, TEST_PLAN s.3, this file).
+  time to a source file, runs that file's tests, restores it and checks its hash; the runner and the D18
+  sets were in the session scratchpad `mut/` (mutate.py, run54.py to run55b.py), which will be gone: write
+  a new one); then the docs (CHAIN_DESIGN "as built" section, TEST_PLAN s.3, this file).
 - Review every two sub-steps with fresh risk-guardian and security-auditor agents, run in the background,
   given only the diff and the open conditions. Record their verdicts verbatim in REVIEWS.md (the next entry
   is AC) and the fixes and conditions in CHAIN_DESIGN.
@@ -490,7 +494,7 @@ can trade, and no key or account exists anywhere.
   goes to sleep, its clock jumps ahead of the steady timer by the length of the sleep when it wakes, and
   the bot halts until you lift it at the server. On the server (VPS) this does not happen. For paper on
   your PC we can decide then whether a long sleep should instead just restart the bot's checks.
-- Your answer D18 is built (tests first) and REVIEWED (Nov 29, REVIEWS.md AC): one reading of the
+- Your answer D18 is built (tests first), REVIEWED (Nov 29, REVIEWS.md AC) and in the main work: one reading of the
   blockchain's time more than 60 seconds off now only stops new buys, for 30 minutes; the halt that only
   you lift comes when a second, separate reading in those 30 minutes, at least a minute after the first
   and of a newer block, agrees. If the blockchain itself stands still (an outage), its readings all name
@@ -502,15 +506,15 @@ can trade, and no key or account exists anywhere.
 - For you to know (Phase 3): one server that stays behind for a long time can still halt the bot after
   two readings (about 10 minutes); it fails safe. A second data provider would fix it.
 - Next: part 7h (reading transactions, for the strategies' signals), after the researcher checks the
-  exact answers of the four methods it needs. No question is open.
+  exact answers of the methods it needs. One question is open (the 30 minutes, above).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
   before Phase 7, turn on GitHub 2FA.
-- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 87% (settings,
+- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 88% (settings,
   accounting, risk engine, the storage files, the approval transactions, the start-up checks, the
-  daily money check, the bot's settings step, your setting commands and the chain connection (all
-  but part 7h) done, reviewed and in the main work); the whole build about 38%. At the pace so far
+  daily money check, the bot's settings step, your setting commands and the chain connection with the
+  clock check and D18 (all but part 7h) done, reviewed and in the main work); the whole build about 38%. At the pace so far
   (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live
   decision.
