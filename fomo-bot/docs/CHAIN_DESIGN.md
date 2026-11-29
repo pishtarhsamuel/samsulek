@@ -1832,3 +1832,11 @@ Conditions, each due by the step named:
   review AA security 2 (force-destroy a terminated transport after a short close timeout; 7h-4 makes it worse
   in volume, not in kind).
 - Note (risk 7): `quiet` and `requests` grow by up to 4 entries a shed cycle within one generation; negligible.
+
+The re-check (128e8cc): risk-guardian CONFIRMED, no new findings; security-auditor CONFIRMED (and d07bf42
+still), with two notes, both for Phase 7: under a two-byte flood the estimate is within 0.4% of the real
+heap (122 to 127.5 MiB at the bound), so the soak checks the process's RSS then and raises `logsBytesPerChar`
+if V8 ever keeps the whole message and the copied lines; and risk 3's recycle (still over the share some time
+after a shed) applies with no logs subscribed as well, so a flood without logs is not only counted. So 7h-3
+and 7h-4 join the working line, and with them Phase 2 is complete (s.30.1): 7h-1 to 7h-4 reviewed and
+joined, review AA's risks 4 and 5 closed.

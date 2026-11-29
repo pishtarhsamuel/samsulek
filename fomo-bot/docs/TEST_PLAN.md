@@ -1007,7 +1007,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      goes back. A 7f count changed: a logs envelope on the slot id is an unknown subscription.
    - Planted bugs: `mut/run69.py` 28 (25), `mut/run70.py` 8 (7), `mut/run71.py` 5 (2), `mut/run72.py` 3 (3)
      on the first run; `mut/run69b.py` 4, `mut/run70b.py` 1, `mut/run71b.py` 3, all caught after the tests
-     and the simplification.
+     and the simplification. Both reviewers CONFIRMED the fix (review AE re-check).
 
 ## 4. Property-based tests (fast-check)
 
