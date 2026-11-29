@@ -355,6 +355,17 @@ describe('D18: a chain skew halts only when a second, separate reading confirms 
     assert.equal(v.verdict(), 'chain-skew', 'the next slot is a separate block');
   });
 
+  it('a reading too soon, of a much later slot, leaves the suspicion\'s slot as it was (review AC, security 6)', () => {
+    const w = world();
+    const S = 500_000_000n;
+    w.g.note(at(w.hands.wall - 61_000, w.hands.wall, w.hands.mono, slot(S)));
+    w.hands.pass(30_000);
+    w.g.note(at(w.hands.wall - 61_000, w.hands.wall, w.hands.mono, slot(S + 1_000n))); // too soon
+    w.hands.pass(GAP - 30_000);
+    w.g.note(at(w.hands.wall - 61_000, w.hands.wall, w.hands.mono, slot(S + 500n)));
+    assert.equal(w.verdict(), 'chain-skew', 'later than the first suspicion\'s slot: the halt');
+  });
+
   it('a good reading in between clears the suspicion: two skewed readings confirm only with no good one between them', () => {
     const w = world();
     w.g.note(w.reading(61_000));

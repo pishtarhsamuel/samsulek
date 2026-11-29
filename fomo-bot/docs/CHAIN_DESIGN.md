@@ -1198,6 +1198,13 @@ The rules, in app/time-guard.ts only (nothing else changes shape):
 - Rules: `TIME_GUARD_RULES.chainConfirmGapMs` = 60_000 (D18's "at least a minute"); `chainSkewMs` stays
   60_000 for both readings.
 
+What "separate" protects against (review AC, security 1): a separate read, never a separate source. One
+wrong answer can no longer cause the halt, but a source that stays wrong (a provider whose stream lags
+with it, so the 'lagging' filter passes, or a hostile single provider that answers a later slot each
+time) still gives the owner-only halt after two answers a minute apart, about 10 minutes at Phase 3's one
+reading every 5 minutes. That fails closed and is no worse than D16's one answer. Phase 3 takes the
+confirming reading from a second provider once one is wired.
+
 What this does not change: the client's filters before a reading exists (review AB: 'unjudged', 'lagging'
 within 75 slots); the wall-against-monotonic drift and its halt; exits, which never consult the guard; a
 halt's latch until a restart and the owner's reset.
