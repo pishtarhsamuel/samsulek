@@ -1,0 +1,509 @@
+# Phase 2 step 8 design: the paper engine, simulate-only execution, decision logging and basic Telegram
+
+Architect, 2026-11-29, for owner decision D20. Design only: no code, no source or test file changed. It fits what is
+built and reviewed (money units, venue math, the ledger, the risk engine with T1 and its tokens, config, storage 6a to
+6e, chain 7a to 7h) and redoes none of it. Facts: VERIFIED_FACTS.md only; the rest is UNVERIFIED (s.11). Paper is the
+only mode here: no live path, no signer, no key, no send method, no network call except chain/http.ts,
+chain/ws-socket.ts and one new file for Telegram (s.1.2). Every amount is a bigint; everything fails closed; selling is
+never blocked by an entry stop.
+
+## 0. In plain English
+
+- When a strategy wants a trade, the engine reads the pool itself, sizes the trade with the risk rules, writes an order
+  plan, and asks the risk engine for its one-time permission slip (T1, built). The slip is used once (T2, built).
+- The paper executor then pretends to send it: it waits as long as a real send would take, reads the pool again,
+  prices the trade with the exact venue math at that later state, takes an extra loss for other traders landing first,
+  charges every fee, and fails at random at least one time in five, as real sends do. Nothing is ever sent or signed.
+- The result is booked in one database transaction (T3, new): the fill, every cost line, the position and the paper
+  SOL, then the books are re-checked to the lamport. A mismatch halts new buys.
+- Every decision also goes to a daily JSONL file with its numbers and reason codes, never another person's address.
+- Telegram, basic: only you (your numeric id, a private chat, paired with a code from the server) can use it. Now: the
+  read-only commands, `/why`, and the four setting commands already built (`/set`, `/rollback`, `/cancel`, `/resume`).
+  It can never clear KILL, lift a server-only halt, confirm a "+50%" jump, switch to live or move money.
+- Honest limit: after step 8 the paper engine runs end to end in tests only. It trades on live data once Phase 3's pool
+  decoders feed it and Phase 4's strategies make intents.
+
+## 1. Placement
+
+### 1.1 Files
+
+| File | Step | Exports (main) | Imports at runtime | Who may import it |
+|---|---|---|---|---|
+| `storage/schema-v2.ts` | 8a | migration 2 DDL, sha256-pinned | core | storage/migrations.ts |
+| `storage/repo-settle.ts` | 8a | `markSubmitted`, `settleOrder`, `readFill`, `fillsOf`, `failedExitFeesOn`, `unresolvedExitSince` | storage/sqlite, codec, repo-util, repo-book | app/settle-tx.ts only (restricted) |
+| `storage/repo-explain.ts` | 8a | `readOrder` (with its plan), `readDecision`, `readTrades` | storage/sqlite, codec, repo-util | anyone (reads only) |
+| `core/redact.ts` (+) | 8b | `assertNoSecrets` input cap, BIP39 check, `addressLike(text)` | core | as today |
+| `ops/decision-log.ts` | 8b | `createDecisionLog`, `DecisionLine`, `LOG_RULES` | core, node:fs, node:path | app/ only |
+| `app/decisions.ts` | 8b | builders from the outcomes of T1, T2, T3 to `DecisionLine` | ops/decision-log types, core | app/ |
+| `execution/paper-model.ts` | 8c | `PAPER_RULES`, `attemptFees`, `rollBps`, `fillQuote`, `latencyMs`, `pFailFor` | core, venues, node:crypto (createHmac) | execution/, app/ |
+| `execution/planner.ts` | 8d | `planBuy`, `planExit`, `cuPriceFor` | core, venues | app/ |
+| `app/entry-step.ts`, `app/exit-step.ts` | 8d | `entryStep`, `exitStep` (market read, size preview, plan, T1) | all | app/ (the loop, Phase 3) |
+| `execution/paper-exec.ts` | 8e | `createPaperExecutor`, `PoolReader`, `FeeSource`, `BuyGate` | core, venues, execution/paper-model | app/ only |
+| `app/settle-tx.ts` | 8e | `markSubmittedTx`, `settleTx` (T3) | storage/repo-settle, repo-book, portfolio/ledger, app/faults | app/paper-step.ts, app/reconcile-tx.ts (restricted) |
+| `app/paper-step.ts` | 8e | `paperStep` (redeem, submitted, run, settle, log, alert) | all | app/ |
+| `execution/reconcile.ts` | 8f | `paperProblems` (pure checks) | core, portfolio | app/ |
+| `app/reconcile-tx.ts` | 8f | `recoverAtBoot` (C67), `reconcilePaperTx` | all | app/engine.ts, app/ (the loop) |
+| `telegram/transport.ts` | 8g | `createBotTransport`, `BotOutcome` | core | cli/ only (restricted; it gets the token) |
+| `telegram/updates.ts`, `telegram/auth.ts` | 8g | `decodeUpdates`, `checkOwner`, `OwnerUpdate` (brand) | core, node:crypto (createHash, timingSafeEqual) | app/telegram-loop.ts |
+| `storage/schema-v3.ts`, `storage/repo-telegram.ts` | 8g | migration 3; owner id, offset, pairing claim, confirmations, outbox | storage | app/telegram-loop.ts, app/owner.ts (restricted) |
+| `storage/repo-pairing.ts` | 8g | `newPairingCode` (writes the code's hash) | storage | cli/ only (restricted) |
+| `telegram/commands.ts`, `telegram/format.ts` | 8h | `parseCommand`, the message templates (ASCII, SOL display) | core | app/ |
+| `app/owner.ts` | 8h | `handleOwnerUpdate` only | app/owner-tx.ts, repo-telegram, repo-explain, config | app/telegram-loop.ts only (restricted, s.13.1 security 1b) |
+| `app/telegram-loop.ts` | 8h | `startTelegram` (poller, dispatcher, outbox sender, alert sink, rate limits) | all | cli/ only (restricted) |
+| `storage/repo-shadow.ts`, `app/shadow-step.ts` | 8i | the 2x-cost shadow fill and its row | storage / all | app/ |
+
+`core/rng.ts` gains two id kinds, `seed` (prefix `sd`, one per paper order) and `nonce` (prefix `cf`, one per
+confirmation), both 35 characters and drawn until the secret filter passes them (as the other ids). No new dependency.
+
+### 1.2 The one new network file: `telegram/transport.ts`
+
+Named so: the Bot API is another host with the bot token inside the URL path (`/bot<token>/<method>`), while
+chain/http.ts is bound to the provider list, its query-value secrets, the budget governor and JSON-RPC sizes; and
+telegram/ may import only core/ (ALLOWED), so it cannot reach chain/. One small file with one constant base URL
+(`https://api.telegram.org`), three methods, `redirect: 'error'`, no credentials, explicit timeouts, a byte cap per
+method, the error object dropped unread (fetch messages can name the URL and so the token), only the method and the
+HTTP status kept. It needs the security reviewer and these architecture-test changes, each with canaries:
+- `NETWORK_FILES['telegram/transport.ts'] = {fetch, AbortSignal, URL, Headers}`; a canary names `fetch` in
+  telegram/updates.ts and must fail;
+- `RESTRICTED_FILES`: telegram/transport.ts and app/telegram-loop.ts from cli/ only; app/owner.ts from
+  app/telegram-loop.ts only; repo-telegram.ts from app/telegram-loop.ts and app/owner.ts; repo-pairing.ts from cli/;
+  repo-settle.ts from app/settle-tx.ts; app/settle-tx.ts from app/paper-step.ts and app/reconcile-tx.ts; repo-book.ts
+  adds storage/repo-settle.ts to its importers;
+- `PURE` gains `execution: ['node:crypto']` (createHmac only): the executor takes timers, readers and the gate as
+  interfaces, as chain/ does, so at runtime it imports only pure folders and can never reach storage/ (stricter than
+  ALLOWED today, which lists storage);
+- a typed rule, like `timeGuardProblems`: outside telegram/auth.ts no assertion to `OwnerUpdate`, no object literal of
+  that type, no class making one;
+- the actor rule (review W2 security 1): every call in app/owner.ts of `setTx`, `rollbackTx`, `cancelPendingTx` and
+  `resumeTx` passes the literal `'owner-telegram'`; in cli/ only `'owner-server'`; canaries for a variable actor and for
+  `'owner-server'` in app/owner.ts.
+
+## 2. Types (every field readonly, every object frozen; amounts bigint)
+
+```ts
+// ---- execution/paper-model.ts (pure)
+export const PAPER_RULES = Object.freeze({ clampExtraBps: 2_000, pFailCapBps: 9_500, windowSlots: 150, slotMs: 400,
+  signatures: 1, maxAttempts: 3 /* = HARD_CAPS.exitAttemptsPerWindow, a test pins it */ });
+export interface PaperModel {          // app/ builds it from tunables 'paper.*', clamped UP to the HARD_CAPS floors
+  pFailBps: Bps; extraLatencyMs: number; competitionBps: Bps; costMultiplier: 1 | 2 }  // 2 = the shadow (8i)
+export interface PoolRead { venue: Venue; pool: string; mint: string; contextSlot: Slot;
+  quoteReserve: Lamports; tokenReserve: TokenUnits; feeBps: { buy: Bps; sell: Bps }; feeConfigSlot: Slot;
+  curve: CurveState | null }           // pump-curve only; a complete curve gives no fill
+export interface Overlay {             // our own landed paper trades in this pool (from its fills): the chain never saw them
+  quoteAdded: Lamports; quoteRemoved: Lamports; tokensRemoved: TokenUnits; tokensAdded: TokenUnits }
+export type AttemptOutcome = 'landed' | 'gate-closed' | 'window-passed' | 'read-failed' | 'read-early' | 'curve-complete'
+  | 'below-min-out' | 'rolled-fail' | 'restart';
+export interface PaperAttempt { n: number; at: UtcMs; readSlot: Slot | null; outcome: AttemptOutcome;
+  baseFee: Lamports; priorityFee: Lamports; quotedOut: bigint; rollBps: number | null; pFailBps: number }
+export interface PaperFill { orderId: string; positionId: string; kind: 'buy' | 'sell' | 'close-account';
+  status: 'landed' | 'failed' | 'expired'; attempts: readonly PaperAttempt[]; inAmount: bigint; outAmount: bigint;
+  venueFee: Lamports; networkFee: Lamports /* every attempt's base + priority */; tip: Lamports; rentPaid: Lamports;
+  rentRefunded: Lamports; fillSlot: Slot | null; latencyMs: number; seed: string; costMultiplier: 1 | 2; at: UtcMs }
+export function attemptFees(plan: OrderPlan, m: PaperModel): { base: Lamports; priority: Lamports };
+export function rollBps(seed: string, n: number): number;   // HMAC-SHA256(seed, 'land:' + n): first 8 bytes x 10,000 >> 64
+export function fillQuote(plan: OrderPlan, read: PoolRead, ov: Overlay, m: PaperModel):
+  { out: bigint; venueFee: Lamports } | 'curve-complete' | 'bad-reserves';
+
+// ---- execution/planner.ts (pure). The engine's market facts come in; the planner never reads anything.
+export interface BuyPlanInput { orderId: string; intentId: string; positionId: string; mint: string; pool: ApprovedPool;
+  wallet: string; tokenAccount: string; inAmount: Lamports /* app's size preview */; quote: QuoteContext;
+  quotedOut: bigint /* engine's own venue math */; slippageBps: Bps; caps: PlanCaps; p75: MicroLamportsPerCu | null;
+  rent: Lamports; attempts: number }
+export interface ExitPlanInput { orderId: string; intentId: string; positionId: string; mint: string; pool: ApprovedPool;
+  wallet: string; tokenAccount: string; status: 'open' | 'exiting'; sellable: TokenUnits; ledgerTokens: TokenUnits;
+  chainTokens: TokenUnits; fractionBps: Bps; urgency: PlanUrgency; quote: QuoteContext; quotedOut: bigint;
+  caps: PlanCaps; p75: MicroLamportsPerCu | null; costBasis: Lamports; attempts: number }
+export function planBuy(i: BuyPlanInput): OrderPlan;          // validatePlan'd; RiskError on any bad input
+export function planExit(i: ExitPlanInput): OrderPlan | null;   // null: nothing to sell (fraction of sellable is 0)
+
+// ---- execution/paper-exec.ts
+export interface PoolReader { read(pool: string, venue: Venue, minSlot: Slot, p: 'P0' | 'P1' | 'P3'): Promise<PoolRead | null> }
+export interface FeeSource { p75(writable: string): MicroLamportsPerCu | null }   // cached priorityFees (30 s); null = unknown
+export interface BuyGate { open(): boolean }  // latch, sentinel, KILL, any halt, pause, daily stop, blocking breakers, re-read each call
+export interface PaperRun { plan: OrderPlan /* the frozen plan redeem returned */; seed: string; decidedAt: UtcMs;
+  inputsAsOf: UtcMs | null; overlay: Overlay; rentLocked: Lamports; model: PaperModel }
+export interface PaperExecutor { run(r: PaperRun): Promise<PaperFill> }       // never throws, never writes, never sends
+export function createPaperExecutor(o: { pools: PoolReader; fees: FeeSource; gate: BuyGate; timers: Timers;
+  mono: MonoClock; clock: WallClock /* the guarded one */; slots: SlotSource }): PaperExecutor;
+
+// ---- app/settle-tx.ts (T3)
+export type SettleOutcome =
+  | { kind: 'settled'; orderId: string; status: 'open' | 'exiting' | 'closed'; realized: SignedLamports; sol: Lamports }
+  | { kind: 'duplicate'; orderId: string }                 // a fill row exists: nothing written
+  | { kind: 'halted'; reason: 'paper-ledger:paper' }         // conservation or a ledger rule failed: rolled back, halt set
+  | { kind: 'error'; code: string; scope: FaultScope };
+export function markSubmittedTx(deps: StoreDeps, orderId: string): 'ok' | 'not-approved' | 'error';
+export function settleTx(deps: StoreDeps, fill: PaperFill): SettleOutcome;
+
+// ---- ops/decision-log.ts
+export type DecisionKind = 'intent' | 'decision' | 'order' | 'attempt' | 'fill' | 'settle' | 'refusal' | 'flag'
+  | 'reconcile' | 'boot' | 'owner' | 'telegram';
+export interface DecisionLine { v: 1; at: UtcMs; seq: number; kind: DecisionKind; mode: 'paper';
+  ref: { intentId?: string; positionId?: string; orderId?: string }; codes: readonly string[];
+  nums: Readonly<Record<string, bigint | number | boolean>>; mint?: string; pool?: string; strategy?: StrategyId }
+export const LOG_RULES = Object.freeze({ lineMaxBytes: 4_096, fileMaxBytes: 33_554_432, keepDays: 14, maxCodes: 16, maxNums: 32 });
+export interface DecisionLog { write(l: DecisionLine): 'ok' | 'stub' | 'failed' }   // never throws
+
+// ---- telegram/ (pure but the transport)
+export type BotMethod = 'getUpdates' | 'sendMessage' | 'answerCallbackQuery';
+export type BotOutcome = { kind: 'ok'; bodyText: string } | { kind: 'api-error'; status: number; retryAfterS: number | null }
+  | { kind: 'conflict' | 'unauthorized' | 'timeout' | 'shutdown' | 'transport' | 'too-large' | 'content-type' | 'utf8' };
+export type TgUpdate =
+  | { kind: 'message'; updateId: bigint; chatId: bigint; chatType: string; fromId: bigint | null; fromBot: boolean; text: string | null }
+  | { kind: 'callback'; updateId: bigint; queryId: string; fromId: bigint; chatId: bigint | null; data: string | null }
+  | { kind: 'other'; updateId: bigint };
+declare const ownerChecked: unique symbol;
+export type OwnerUpdate = { readonly [ownerChecked]: true; updateId: bigint;
+  input: { kind: 'command'; cmd: ParsedCommand } | { kind: 'tap'; queryId: string; nonce: string; choice: 'confirm' | 'cancel' } };
+export type Checked = OwnerUpdate | { kind: 'pair'; fromId: bigint; code: string } | { kind: 'ignored'; why: string };
+export function checkOwner(u: TgUpdate, ownerId: bigint | null): Checked;
+export type ParsedCommand = { name: 'help' | 'status' | 'positions' | 'pnl' | 'limits' | 'strategies' | 'rollback' }
+  | { name: 'trades'; n: number } | { name: 'why'; id: string } | { name: 'set'; path: string; value: string }
+  | { name: 'cancel'; path: string } | { name: 'resume'; which: 'peak' | 'streak' } | { name: 'unknown' };
+// ---- app/owner.ts: its only export
+export function handleOwnerUpdate(deps: OwnerHandlerDeps, u: OwnerUpdate): OwnerReply;
+export interface OwnerReply { code: string; text: string /* template only */; buttons: readonly { label: 'Confirm' | 'Cancel'; data: string }[] }
+```
+
+Migration 2 (8a), new tables and triggers only, no ALTER (s.13.1 security 3 stays unmet and unneeded):
+- `fills(order_id PK REFERENCES orders, position_id, kind, status, in_amount, out_amount, venue_fee, network_fee, tip,
+  rent_paid, rent_refunded, fill_slot, latency_ms, seed, cost_multiplier, at)`: one row per order, the settlement record
+  (s.12.1); `readBook` rebuilds `settledOrders` from it. No UPDATE, no DELETE.
+- `attempts(order_id, n, at, read_slot, outcome, base_fee, priority_fee, quoted_out, roll_bps, p_fail_bps, PK(order_id, n))`.
+- `cost_lines(order_id, seq, kind, lamports, PK(order_id, seq))`, kinds `venue-fee` (inside the swap amount, reported
+  only), `base-fee`, `priority-fee`, `tip`, `rent-paid`, `rent-refunded`. A trigger-free identity the code checks in
+  T3: per order the sums equal the fill's columns.
+- `shadow_fills` (8i): the same columns as fills minus every order and token column (invariant 23), keyed by order id.
+- The two tripwires of s.13.1 (review Q, risk 5), mirroring `flags_kill_clear`: lifting the pause needs the newest audit
+  row to be `owner:unpause`, and raising a mode (off to paper, paper to live) `owner:paper` or `owner:golive`, newer than
+  the flag's state. Due "in migration 2"; built now though no Telegram command lifts either yet.
+Migration 3 (8g): `telegram_auth` (one row: owner id or null, code hash, expiry, tries left, paired at),
+`telegram_offset` (one row), `confirmations(nonce PK, command_json, created_at, expires_at, used_at)`,
+`outbox(id PK, created_at, code, text, state queued|sent|dropped, tries, next_at, sent_at)`.
+
+## 3. The money path: a paper buy and a paper sell
+
+```mermaid
+sequenceDiagram
+  participant S as Strategy (fake until Phase 4)
+  participant E as app/entry-step or exit-step
+  participant P as PoolReader
+  participant PL as execution/planner
+  participant R as T1 (app/approve-tx, built)
+  participant DB as SQLite
+  participant ST as app/paper-step
+  participant T2 as redeemer (T2, built)
+  participant X as execution/paper-exec
+  participant T3 as app/settle-tx (T3)
+  participant L as decision log, outbox
+  Note over S,L: Paper buy
+  S->>E: intent: strategy, mint, window, reason codes, inputs (no size, no route)
+  E->>P: engine's own read of reserves and fee config at the quote slot (P1)
+  E->>E: market facts: quotedOut (venues/math), rent (RentSource), p75, pool min trade
+  E->>DB: read-only snapshot, size preview with risk/sizing (no write)
+  E->>PL: planBuy(preview size, market)
+  PL-->>E: OrderPlan (untrusted)
+  E->>R: approveBuyTx(request with plan and the engine's market)
+  R->>DB: BEGIN IMMEDIATE: blocks, sizing, re-check, limits, intent, decision, opening at maxSpend, entry count, token
+  R-->>E: approved (token, CheckedPlan) or refused (stage, reasons)
+  E->>L: intent and decision lines
+  E->>ST: token and plan
+  ST->>T2: redeem(token, plan): consume once, order row 'approved'
+  T2-->>ST: the frozen plan
+  ST->>DB: markSubmittedTx: approved to submitted
+  ST->>X: run(plan, seed, overlay, model)
+  loop attempt n = 1 to plan.attempts (at most 3)
+    X->>X: gate open? (KILL, halts, pause, daily stop, breakers, latch) If not, stop with gate-closed
+    X->>X: wait L(n) on the monotonic timers
+    X->>P: read at minSlot = quoteSlot + ceil(L(n) / 400 ms)
+    X->>X: venue math at that state, competition, minOut, seeded roll, base and priority fee charged
+  end
+  X-->>ST: PaperFill (landed, failed or expired)
+  ST->>T3: settleTx(fill)
+  T3->>DB: BEGIN IMMEDIATE: fill row unique, applyBuy (failed: applyBuy unlanded + abandon), writes, re-read, conservation, COMMIT
+  T3-->>ST: settled or halted (paper-ledger:paper)
+  ST->>L: order, attempt, fill and settle lines, entry alert to the outbox
+  Note over S,L: Paper sell (the exit loop asks in Phase 3, tests until then)
+  S->>E: exit request: position, fraction, urgency, reason codes
+  E->>P: read (P0), quotedOut with our own overlay
+  E->>PL: planExit(sellable = min(ledger, chain) minus sells in flight, fraction)
+  E->>R: approveExitTx: reduce-only, approved under KILL, halt, pause and every stop
+  R-->>ST: token and plan, then T2 and submitted as above
+  ST->>X: run: no gate, reads at P0, the same attempts and fees
+  ST->>T3: settleTx: applySell (closeAccountAfter refunds the rent) or applyClose, a failed one puts its fees in the basis
+  Note over E,R: a failed or expired exit raises exitSeq at the next T1 exit, so it is asked again
+  ST->>L: lines, exit alert
+```
+
+T3, exactly (one synchronous transaction, no `await` inside, no try/catch inside, C32):
+1. `readFill(orderId)` exists: `duplicate`, nothing written (s.12.1: one settlement per order).
+2. `readBook(paper)` and `ledgerOf`; the order row must be `submitted` and of this position, else `bug`.
+3. `at = max(guarded now, position.openedAt)` (C29, s.12.1: never throws on a clock step back).
+4. Build the ledger fill from the PaperFill and call `applyBuy`, `applySell` or `applyClose` (pure, built). A buy that
+   did not land: `applyBuy` with `landed: false` and `abandonOpening` in the same transaction (review S risk 2, C48).
+5. Write through repo-settle.ts: the position (status by a pinned literal pair: opening to open, opening to closed,
+   open to open, open to exiting, open to closed, exiting to closed; WHERE `id = ? AND status = '<from>'`; the amount
+   columns from the next ledger; `max_spend` NULL when the buy lands); `ledger_accounts.sol` with the compare-and-set
+   WHERE `mode = 'paper' AND sol = ?`; the order status (submitted to landed, failed or expired, literal pairs); the
+   fill, its attempts and cost lines. Landed and booked are one transaction, so a landed sell can never stand unbooked
+   (review S risk 3a).
+6. Re-read the stored book inside the transaction, `checkConservation`, compare field by field with the in-memory next
+   ledger, and check the cost-line sums. Any difference throws: rollback, then `persistHaltTx('paper-ledger:paper')`,
+   a `bug` alert and the latch (PAPER_LEDGER, RISK_POLICY s.8).
+7. COMMIT. Only then the log lines and the outbox alert (nothing is acted on before it is persisted).
+`busy` at BEGIN retries up to 5 times over 10 s with the fill in memory; after that the order stays `submitted`, entries
+latch, an alert goes out, and the reconciler (s.5) fails it as at a restart.
+
+## 4. Paper realism, exact (ARCHITECTURE s.5 made precise; TEST_PLAN s.9)
+
+| Element | Rule |
+|---|---|
+| Model values | `paper.pFailBps`, `extraLatencyMs`, `competitionBpsPerLeg` from the active config, each clamped up to its HARD_CAPS floor (2,000 bps, 2,000 ms, 50 bps); a value below the floor is a bug alert and the floor is used |
+| No look-ahead | the decision uses only data stamped at or before the decision (strategies, Phase 4); the fill never uses a state read before t + L: the executor waits first, then reads with a minimum slot |
+| Latency | L(n) = D + n x extraLatencyMs, D = max(0, decidedAt - inputsAsOf); `inputsAsOf` null: D = extraLatencyMs. Shadow: 2 x L. Monotonic timers only |
+| Fill state | the attempt's read must have `contextSlot >= quoteSlot + ceil(L(n) / 400)`, else `read-early`; a failed or null read is `read-failed`; both are failed attempts with fees, never a fill at the decision quote |
+| Window | before attempt n >= 2, the feed's slot must be at most `quoteSlot + 150 - ceil(L(n)/400)`, else stop: `window-passed`, no fee for it; a read above `quoteSlot + 150` is a sent attempt that cannot land: failed, fees charged; the order ends `expired`. Slots run ahead of block height, so this window is never longer than a real one |
+| Price | exact venue math on the read reserves plus the overlay (buy: `cpAmountOut` or `curveBuy`; sell: `cpAmountOut` or `curveSell`), venue-favoured rounding (built). Fee = max(plan.feeBps, read fee for that side). A complete curve: `curve-complete`, failed |
+| Own impact | overlay from the position's landed fills in this pool: quote reserve + Σ buys (in - venue fee) - Σ sells (out + venue fee); token reserve - Σ tokens bought + Σ tokens sold; a reserve at or below 0 is `bad-reserves`: failed |
+| Competition | out x (10,000 - competitionBps) / 10,000, rounded down, every leg |
+| Slippage | out below plan.minOut: `below-min-out`, failed attempt with fees |
+| Landing roll | p = min(9,500, pFailBps + 2,000 if clamped) (shadow: min(9,500, 2p)); landed when `rollBps(seed, n) >= p`. Clamped: plan.cuPrice below the executor's own p75, or p75 unknown (never the planner's word) |
+| Fees per sent attempt | base 5,000 x 1 signature; priority ceil(cuPrice x cuLimit / 10^6) on the requested limit (the planner asks the cap, 300,000 CU: paper has no simulation); shadow x2. Tip: path `none` in paper (0); a landed tip would be charged once |
+| Attempts | at most min(plan.attempts, 3) (C59); a plan asking more is a bug alert and runs 3 |
+| Buy gate | re-read before every buy attempt; closed: stop, the order `failed` with the fees so far (0 if none sent); the entry still counts (RISK_POLICY s.8, invariant 21). Exits have no gate |
+| Partial fills | none: a swap lands whole at or above minOut or fails. A partial exit is its own order and pays a full transaction (C8: size = floor(sellable x fractionBps / 10,000), all when 10,000) |
+| Rent | from RentSource (`rentExemptMinimum`, read once per size and cached daily: review Z risk 7): paid on a landed buy (paper's token account is always new), never on a failed one (the creation reverts); refunded exactly the rent locked only by a landed close (a full sell with `closeAccountAfter`, or a close-account order); lost while stuck |
+| Venue-kept accounts | UNVERIFIED (RISK_POLICY s.5, pump's user volume account): until verified the planner charges it as never recovered, s.13 item 2 |
+| Seed | one `sd` id per order from the Rng in app/, stored in the fill; the planner and the executor never choose it. Same seed, same reads: same fill (golden replay) |
+| Restart | an order found `approved` or `submitted` at boot: failed, every allowed attempt charged base and priority (worst case, outcome `restart`), C67 |
+| 2x shadow (8i) | same decision and seed; its own read at 2L (P3, shed first; a shed read is a failed shadow attempt), halved reserves, fees x2, p x2; never builds a plan or gets a token |
+
+Fails closed: a missing model value, a reserve that does not decode, an unknown venue, a fee config older than 25 slots
+at plan time (risk refuses it), a NaN anywhere: no fill. Nothing in the model can make paper better than its floors.
+
+## 5. The reconciler, as far as paper needs it
+
+Paper has no chain balance, so reconciling is checking our own books against themselves, at boot, after every T3 and
+every 5 minutes (`execution/reconcile.ts`, pure; `app/reconcile-tx.ts`, read-only except the halt and C67):
+1. the stored paper SOL equals deposits plus every position's cash flow, and `checkConservation` passes;
+2. every order `landed`, `failed` or `expired` has exactly one fill, and every fill an order in one of those states;
+3. per order the cost lines sum to its fill, and per position the fills sum to its stored columns;
+4. no `submitted` order older than 120 s that no running paper run holds (an in-memory set): it is failed as at a
+   restart, with an alert;
+5. no `opening` position whose buy order has a fill.
+Any mismatch sets `paper-ledger:paper` (lifted only at the server), alerts `bug`, latches entries; exits continue.
+Chain reconciliation (wallet SOL and token accounts, RECONCILE_MISMATCH) is Phase 8.
+
+## 6. The decision log
+
+Records, one JSON line each, after the database commit: entry and exit intents (strategy, mint, window, reason codes,
+the numeric inputs, `inputsAsOf`); risk decisions (approved or the stage and reason codes, size, `limitedBy`,
+`binding`, slot, config version); the order (kind, inAmount, expectedOut, minOut, slippage, fee, CU limit and price,
+tip, rent, attempts, quote slot, the first 16 hex characters of the plan hash); each attempt (n, read slot, outcome,
+fees, quoted out, roll, p); the fill and its cost lines; the settlement (position status, tokens, basis, realized,
+paper SOL); refusals (codes); KILL, halts, latches and breakers set or cleared; reconcile results; boot; each owner
+command (name, outcome code, the parsed path and value of /set); Telegram events as counts. With the database rows it
+lets `/why` explain a trade in one message (s.7).
+
+Never records: keys, the bot token, the approval MAC, environment values, URLs, error messages (codes only), message
+texts, Telegram ids or names of anyone, another person's address of any kind (FOMO users, creators, holders), other
+people's transaction signatures, simulation results or log lines (the sell probe logs mint, counts and outcome code
+only, CHAIN_DESIGN s.33 security 6), floats. D13: the only address fields are `mint` and `pool`, typed, each equal to
+the position's or the plan's own; every other text passes the new address scan (`addressLike`: a base58 run of 32 to
+44 characters) and the secret filter with its 64 KiB input cap and the BIP39 check (C30).
+
+Format and bounds: `stringifyLossless` (bigints as digits), keys sorted, ASCII only, LF. Codes `^[a-z0-9:._-]{1,64}$`,
+at most 16; `nums` keys `^[a-z][A-Za-z0-9]{0,31}$`, at most 32, values bigint or safe integers. A line over 4,096
+bytes or refused by a filter becomes a stub (`kind`, `ref`, code `line-too-long` or `line-refused`) and an alert.
+Files `data/logs/decisions-YYYY-MM-DD.jsonl` by the line's UTC day, folder 0700, files 0600 (POSIX), opened for append,
+no links followed (lstat, `nlink` 1); `fsync` after fill, settle, flag and owner lines. At most 32 MiB a day: beyond,
+the log stops for that day, alerts once and latches entries. Rotation at the first line of a new day deletes only
+regular files of the exact name pattern older than 14 days. At most 14 x 32 MiB = 448 MiB; the disk check (DISK_DB at
+300 MB free) still applies. A failed write latches entries (`decision-log`) and alerts; exits never wait for the log.
+`seq` rises by one per line per process, so a gap shows.
+
+## 7. Telegram, basic
+
+Scope now (8g, 8h):
+
+| Command | Does | Confirm |
+|---|---|---|
+| /help, /status, /positions, /pnl, /limits, /strategies | read-only, from the database and the engine's memory | no |
+| /trades [n] | the last n (1 to 10) orders, one line each | no |
+| /why id | one trade (order or position id) in one message: intent codes and numbers, decision, plan, attempts, fill, costs, position after | no |
+| /set path value | `setTx` (6e-4); path from the TunablePath list exactly, value digits only (`^[0-9]{1,20}$`, no sign, dot or exponent) | yes |
+| /rollback | `rollbackTx` | yes |
+| /cancel path | `cancelPendingTx` | no (it only drops a waiting change) |
+| /resume peak or streak | `resumeTx`; only these two (D4 4 and 5, D15) | yes |
+
+Later, each with its own design and D14 review: /pause and /kill (Phase 3, first: the storage writers exist; the
+unpause tripwire is in migration 2), /off and /paper (Phase 3 or 4), /panic and /sell (with the exit loop, Phase 3;
+not budget-limited, review U re-check), /health (with the health loop), /proposals, /approve, /reject, /report
+(Phase 5), the weekly database copy (Phase 7), /golive and /withdraw (Phase 8).
+
+The owner check (`telegram/auth.ts`, the only maker of `OwnerUpdate`):
+- a message counts only if `chat.type` is `private`, `from.is_bot` is false and `chat.id == from.id ==` the paired id,
+  compared as exact bigints (ids parsed losslessly); a callback only if `from.id` and `message.chat.id` both equal it;
+- everything else is dropped without a reply and counted; an hourly alert gives the count only (never an id or text);
+- before pairing, only `/pair CODE` from a private chat is looked at: sha256 of the code against the stored hash with
+  `timingSafeEqual`, 10 minutes, 5 wrong tries in total burn it; success stores `from.id`, burns the code and writes
+  `owner:pair` (actor `owner-telegram`). Codes come only from `fomo pair` at the server TTY (repo-pairing.ts, cli/;
+  the command itself with the ops step). Re-pairing only at the server, announced in the old chat;
+- the update offset is stored before a batch is handled (at most once: a crash can drop a command, never run it twice);
+- `allowed_updates` = message, callback_query; unknown update kinds are dropped.
+
+Confirmations: a `cf` nonce (35 characters; `callback_data` `c:<nonce>` or `x:<nonce>`, under 64 bytes), single use,
+60 s by the guarded clock, used in its own transaction before the owner transaction runs; expired or used: "expired,
+send the command again". The reply is built from the outcome (what applied, waits, was cancelled, kept, demoted or
+restarted: s.17.15), from templates only.
+
+Rate limits: 20 commands a minute and 3 confirmed actions per 10 minutes (beyond: one "slow down" reply a minute,
+nothing done); `getUpdates` long poll 25 s, limit 20, one in flight, backoff 1 to 60 s with jitter on errors; outbox one
+message per 1.2 s; a 429 waits `retry_after` (at most 600 s).
+
+The outbox: alerts arrive through the AlertSink, which only pushes onto a bounded memory queue (500) and never throws
+(s.16.14 risk 9); the loop moves them into the `outbox` table in its own transaction, coalescing one code within 10
+minutes into one line with a count. Every text passes the secret filter (input cap) and the address scan before it is
+queued (s.16.15 security 3); a refused one becomes "alert <code> (text withheld)". Texts at most 1,000 ASCII
+characters, `parse_mode` unset, link previews off, a short mint (4 + 4 characters), no third-party text, no link in
+paper (no signature exists). Over 500 queued: the oldest info rows are dropped and counted. Sent rows are kept 7 days.
+30 minutes without a successful send or poll opens TELEGRAM_DOWN (entries off, D4 7), closed after 5 minutes reachable.
+A 409 means a second poller or a webhook (token leak, A4): fatal alert to the log, `onFatal('telegram-conflict')`.
+A 401: the token is wrong or revoked: TELEGRAM_DOWN and stop polling.
+
+Must never be possible from Telegram (each pinned by a test or an architecture rule):
+- clearing KILL or its 15-minute wait (D6), lifting any halt but the peak and streak ones (D4 4, 5; D15's
+  `day-state-error` and the clock, disk, paper-ledger halts are server-only), refusing to start being bypassed (D12);
+- confirming or clearing a held "+50%" jump: app/owner.ts and app/telegram-loop.ts cannot import app/jump-tx.ts,
+  repo-jump.ts or repo-observe.ts (restricted already), the day_state write rule refuses the five jump columns outside
+  their two files (review W security N1, done), and a canary that app/owner.ts importing app/jump-tx.ts fails (review W);
+- writing a mode or anything live, a withdraw, an address, a provider, a hard cap, a less pessimistic paper model
+  (setTx refuses it), re-pairing, reading a secret, running a command for anyone but the paired id;
+- an `owner:*` audit row before the owner check (s.12.1), or with the actor `owner-server` (review W2 security 1).
+
+## 8. Failure modes
+
+| What fails | Detected by | What the bot does |
+|---|---|---|
+| Pool read fails or is shed at the fill | null read, error | failed attempt with fees; never a fill at the decision quote |
+| Node lags (old state at t + L) | context slot below quoteSlot + ceil(L/400) | `read-early`, failed attempt with fees |
+| Window passes | feed slot, read slot above quoteSlot + 150 | no further attempt; a late one charged; order `expired` |
+| KILL, halt, pause or daily stop during a buy | the gate before every attempt | stop, order failed with fees so far; entry still counted |
+| Model value below its floor | clamp in app/ | the floor is used; bug alert |
+| Planner returns a bad plan | validatePlan, T1 re-check | refused and recorded; never sized again in the same window |
+| World moved between preview and T1 | T1 `in-amount-above-sized` etc. | refused, recorded, that window's intent spent (fail closed) |
+| Duplicate or replayed settlement | fill row exists | `duplicate`, nothing written |
+| Ledger rule or conservation fails in T3 | LedgerError, re-read check | rollback, `paper-ledger:paper` halt, bug alert, latch; exits go on |
+| SQLite busy at T3 | busy | 5 retries in 10 s; then latch, alert; reconciler fails the order |
+| Crash between T2 and T3 | order `approved`/`submitted` at boot | failed, every allowed attempt charged (C67); a failed buy also abandoned |
+| Clock steps back | guarded clock | books at max(now, openedAt); never throws (C29) |
+| A plan asks more than 3 attempts | executor check | bug alert, at most 3 run (C59) |
+| Exit fee budget spent | cost lines per Athens day | automatic exits `not-run`, alert; owner's /sell (later) unaffected |
+| Decision log cannot write, is full, or a line is refused | write result, 32 MiB, filters | latch entries and alert / stub line and alert; exits never wait |
+| A third-party address reaches a line or a message | `addressLike`, secret filter | stub line or withheld text, bug alert |
+| Telegram unreachable 30 min | send and poll results | TELEGRAM_DOWN: entries off; outbox keeps retrying |
+| Telegram 409 Conflict | status | fatal alert, `onFatal`: a second instance or a leaked token (A4) |
+| Telegram 401 | status | TELEGRAM_DOWN, polling stops, alert in the log |
+| Telegram 429 | status, `retry_after` | wait (at most 600 s); outbox keeps order |
+| Malformed or huge update | strict decoder, 1 MiB cap | the batch is dropped, offset still moves, counted |
+| A stranger writes to the bot | owner check | dropped silently, counted hourly |
+| Pairing code guessed | 5 tries in total, 10 min | code burned; new code only at the server |
+| Command flood or tap replay | rate limits, single-use nonce | "slow down" / "expired" reply; nothing done |
+| Alert sink throws | sink contract | it cannot (memory queue); if it does, latch as a bug (built rule) |
+| Reconcile mismatch | s.5 checks | `paper-ledger:paper` halt, alert |
+
+## 9. Conditions from earlier reviews placed here
+
+| Condition | Source | Step |
+|---|---|---|
+| Settlement books at max(now, opened_at), never throws on a clock step back; one settlement per order | STORAGE s.12.1, C29 | 8a, 8e |
+| T3 gets its own reviewed writers and write rules; position writes pinned; max_spend cleared; readBook rebuilds settledOrders | s.15.15, s.15.18 (S risk 5) | 8a |
+| The order-status writer in its own restricted file; failed or expired only when it can no longer land (paper: the run ended) | s.15.15, s.15.18 | 8a, 8e |
+| Landed move and settlement in one transaction (no landed-but-unbooked sell) | S risk 3a, C52 | 8a, 8e |
+| A failed buy's abandon in the same T3 transaction as its settlement | S risk 2, C48 | 8e |
+| Paper orders still submitted at boot become failed, fees charged; T3 settles an opening that has an order | ARCH s.4 (e), C67, s.16.16 | 8f |
+| Exit fee budget per Athens day and the 2-day stop from cost lines (replacing the lifetime `failed_fees`) | C55, s.16.11 D5 | 8f |
+| Exit plan size tied to fractionBps in the exit planner | K risk 9, C8 | 8d |
+| A hard cap on attempts in the execution step | L risk 4, C59 | 8c, 8e |
+| Market facts from the engine's own venue read, tested with plan and market made by separate code | review U risk 2 | 8d |
+| Rent read once per size and cached | review Z risk 7 | 8d |
+| Quick_check of the pre-migration copy before migration 2; no ALTER | C16; s.13.1 security 3 | 8a |
+| Pause-lift and mode-raise tripwires in migration 2 | s.13.1 (Q risk 5) | 8a |
+| BIP39 word check and the secret filter's input cap before it guards a log line or a Telegram message | s.12.1, C30 | 8b |
+| No third-party address or signature logged; the address scan built | CHAIN s.33 risk 7, security 6; D13 | 8b |
+| Paper model floors, rent, look-ahead, 2x never better (pessimism tests) | TEST_PLAN s.9 | 8c, 8e, 8i |
+| The bot token registered as an own secret at its own start | C21 | 8g |
+| app/owner.ts exports only the verified-update handler; its one wiring file named in RESTRICTED_FILES | s.13.1 security 1b, C37 | 8h |
+| `owner:*` rows only after the Telegram owner check | s.12.1 | 8g, 8h |
+| The owner's actor fixed by the importer, with canaries | s.17.16 W2 security 1 | 8h |
+| Command handlers cannot touch the jump fields (canary) | s.17.16 security N1, contract 3 | 8h |
+| The Telegram alert sink queues and never throws | s.16.14 risk 9 | 8h |
+| The alert boundary runs every text through the secret filter | s.16.15 security 3 | 8h |
+| Readers for "explain any trade" (`readOrder` with its plan, `readDecision`) | s.15.15 | 8a, 8h |
+| The reply from the owner commands' outcomes | s.17.15 | 8h |
+| Base URL a code constant, token in the path only at call time, method and status only in errors, timeouts, size cap, strict decoding, offset after each batch, 429 and 409 handled, canary tokens on every error path | THREAT_MODEL s.6 item 5 | 8g |
+Carried, not due here: the exit loop's conditions (CHAIN s.17 risk 2, s.25 Phase 3 risk 2, s.16.14 risks 6 to 8), the
+health loop's (C63, W1 security 3), the run loop's (W1 risk 2 and security 4), the owner's /sell exemption (review U),
+the proxy refusal at the start command (review X security 1, it covers telegram/transport.ts too), Phase 8's expiry rule
+(AB risk 6: paper never calls `provablyExpired`; its windows are the model's). Optional follow-up kept open: repo-orders
+writers restricted to app/approve-tx.ts (s.16.15 security 2).
+
+## 10. The split (D14: both reviewers and planted bugs for every sub-step; reviewed in pairs as before, each alone if asked)
+
+| Step | Contents | Tests to write first | Planted-bug targets | Depends |
+|---|---|---|---|---|
+| 8a | migration 2 and its pin, C16; repo-settle.ts, repo-explain.ts; write rules and canaries; `readBook` from fills | each pinned status pair and the refused ones (`status = ?`, `'stuck'`, back to opening); sol compare-and-set refuses a stale value; one fill per order; no UPDATE or DELETE of fills, attempts, cost lines; the two tripwires refuse an engine row and pass the owner's; a pre-migration copy that fails quick_check refuses | status literal, the sol WHERE, the fill PK, a tripwire's action name, the max_spend clear | - |
+| 8b | `assertNoSecrets` input cap and BIP39, `addressLike`; ops/decision-log.ts; app/decisions.ts | a 12-word phrase in any case or separator refused; 64 KiB + 1 refused unread; a 32 and a 44 character base58 run refused, 31 passes, mint and pool fields allowed only when equal to the plan's; line at 4,096 and 4,097 bytes; day rotation and 14-day delete of only matching names; 32 MiB stop and latch; fsync kinds; no float, no message text; Windows path handling | the cap, the run lengths, the pattern of deleted names, the latch on failure, the fsync list | - |
+| 8c | execution/paper-model.ts; `PURE` for execution/; Rng `sd` ids | TEST_PLAN s.9 as properties (1,000 cases): a fill never better than the exact math minus competition; 2x never better than 1x; floors clamped; fees on the requested CU limit, tip only when landed; p rises when clamped, capped at 9,500; roll deterministic by seed and n; overlay makes a round trip lose at least the fees; bad reserves give no fill | the competition rounding, the clamp extra, `>=` of the roll, the overlay signs, the fee max | 8a types |
+| 8d | planner.ts; app/entry-step.ts, app/exit-step.ts | plan and market made by separate code (review U risk 2); the plan passes T1 on a fresh snapshot and is refused when the world moved; fraction sizing and close-after only on a full, agreeing holding (C8); cuPrice within the landing-spend and CU caps; rent from the cache, refused while unknown | the fraction base, the close rule, the cuPrice cap, a market fact taken from the plan | 8c |
+| 8e | paper-exec.ts; app/settle-tx.ts (T3); app/paper-step.ts | the gate before every buy attempt and none for exits (invariant 21); read-early, read-failed, window-passed, below-min-out; at most 3 attempts; golden replay of fixed reads and seeds to the lamport; T3: duplicate, failed buy abandoned in the same transaction, conservation failure halts and writes nothing, clock behind openedAt books at openedAt, busy retries; a fault at each write leaves nothing | the gate call, the window arithmetic, the attempt cap, the abandon, the re-read comparison | 8a, 8c, 8d |
+| 8f | reconcile.ts, app/reconcile-tx.ts (boot C67, periodic); exit fee budget from cost lines | each of s.5's five checks alone; an order left submitted at boot is failed with worst-case fees; the Athens-day budget at 3,375,000 and the 2-day stop across a DST day; a failed exit raises exitSeq at the next T1 | each check's comparison, the worst-case count, the day boundary | 8e |
+| 8g | researcher re-verification first (s.11); telegram/transport.ts, updates.ts, auth.ts; migration 3, repo-telegram.ts, repo-pairing.ts; architecture changes | canary tokens never in any outcome, event or line; redirect refused; size cap mid-body cancels the stream; strict update decoding (extra, missing, float ids); the owner check on every field (group chat, bot sender, other id, callback from another chat); pairing: constant-time, expiry, 5 tries, burn; offset stored before handling | each owner-check comparison, the try counter, the token's registration, the offset order | 8b |
+| 8h | commands.ts, format.ts, app/owner.ts, app/telegram-loop.ts | each command's reply from its outcome; /why fits one message for the largest trade; confirmations single use and 60 s; rate limits; outbox coalescing, 429, 30-minute TELEGRAM_DOWN; withheld text on a filter hit; every never-possible item of s.7 | the actor literal, the nonce reuse, the rate counters, the filter before enqueue | 8g |
+| 8i | the 2x shadow: repo-shadow.ts, app/shadow-step.ts | shadow never better than the real fill, never an order or token column, shed reads fail the shadow only, the real fill never waits for it | the multipliers, the halved reserves, the P3 priority | 8e |
+
+## 11. UNVERIFIED (designed around; each settled before the step that needs it)
+
+The researcher re-verifies the Telegram Bot API before 8g (VERIFIED_FACTS has only the 2026-11-04 row), from
+core.telegram.org/bots/api and /bots/faq, recording each with its source and date:
+1. the current Bot API version and every change since 10.3 that touches the items below;
+2. the request form: `https://api.telegram.org/bot<token>/<method>`, POST with a JSON body accepted, the response
+   content type, and the HTTP statuses used for errors (400, 401, 403, 404, 409, 429);
+3. the response envelope: `ok`, `result`, `error_code`, `description`, `parameters.retry_after`;
+4. getUpdates: `offset`, `limit` (1 to 100), `timeout` (its maximum), `allowed_updates` and whether it persists
+   between calls; the 409 Conflict cases (a second poller, an active webhook);
+5. the Update fields used: `update_id`, `message.chat.id` and `.type`, `message.from.id` and `.is_bot`, `message.text`,
+   `callback_query.id`, `.from`, `.message.chat.id`, `.data`; the size of user and chat ids (at most 52 significant bits?);
+6. sendMessage: `chat_id`, `text` (4,096 characters, counted how), `reply_markup` inline keyboard, the current name of
+   the link-preview switch (`link_preview_options` or the older field), no `parse_mode`;
+7. answerCallbackQuery's parameters; `callback_data` 1 to 64 bytes;
+8. the rate limits (about 1 message a second per chat, the global one) and how 429 reports the wait;
+9. the bot token's format, for the redactor's pattern and the transport's check;
+10. BotFather's `/setjoingroups` and `/token` (rotation), for the owner guide.
+Also UNVERIFIED: the BIP39 English word list (copy only from the official bitcoin/bips repository, its sha256
+recorded, before 8b); whether pump or PumpSwap keeps an account of ours and its rent (before 8d's planner, else the
+pessimistic charge of s.4 stands); `fs.fsyncSync` and append-only opening on Windows (a scratch test, before the owner's
+PC runs paper); real landing rates and latency (Phase 8 measures; the floors stand until then).
+
+## 12. Owner questions
+
+None. Nothing here loosens a rule. Trade-offs to know, not to decide:
+- after step 8 the paper engine works end to end only in tests: live data needs Phase 3's pool decoders;
+- if the decision log cannot be written, new buys stop until a restart (selling goes on);
+- a Telegram command is handled at most once: after a crash at the wrong moment you may need to send it again;
+- a paper order cut off by a restart is charged as if every attempt failed, a little more pessimistic than reality.
+
+## 13. Findings in the existing code (for the main session)
+
+1. portfolio/ledger.ts has no `'stuck'` (known, C56). T3 never writes it; the exit loop (Phase 3) needs it.
+2. ledger.ts has no cost line for rent a venue keeps: `rentPaid` must be refunded exactly on close. If the UNVERIFIED
+   venue account is real, it needs a reviewed ledger field (recommended) or, meanwhile, booking inside `networkFee` with
+   a `venue-rent` cost line, so the totals stay right.
+3. venues/ holds the math only, no pool decoders, so `PoolReader` has fakes only until Phase 3.
+4. `EntryRequest` carries the plan before T1, but sizing happens inside T1: the planner needs a size preview, and
+   `readBuySnapshot` takes a `Tx`. 8d needs it to accept a read-only `Reader` (a type change) or a read transaction.
+5. STORAGE_DESIGN s.15.11 planned T3's writes in repo-book.ts; this design puts them in a new restricted
+   repo-settle.ts (one importer, stricter). The reviewers should confirm the change.
+6. core/rng.ts has no seed or nonce id kinds (s.1.1).
+7. ARCHITECTURE s.2 lists telegram/ as importing "app services"; ALLOWED gives it core/ only, which this design keeps
+   (app/ wires it). ARCHITECTURE's line should say so.
