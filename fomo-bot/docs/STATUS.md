@@ -35,12 +35,12 @@ Next, in order:
    30 minutes good readings or not, CONFIRMED by both; the review AB fix CONFIRMED by both) and merged
    (c7fd28f). The owner's answer on the 30 minutes is pending: record it as D19 (a "yes" changes no code;
    another number changes `chainSuspectForMs`, its tests and the docs, with a re-check by both reviewers).
-2. Step 7h (CHAIN_DESIGN.md s.14): the researcher was settling U7 on 2026-11-29 (the exact answers of
-   getSignaturesForAddress, getTransaction v1, simulateTransaction, getProgramAccounts with withContext and
-   getMinimumBalanceForRentExemption, docs at e52cba1 plus agave v4.4.0 plus one live read-only call each on
-   non-user accounts, privacy-redacted) into VERIFIED_FACTS s.10 and docs/research/phase2-chain-7h.md. If
-   those files are not in git, redo the research. Then the architect decides whether 7h stays in Phase 2
-   or moves into Phase 3 with its consumers (the design allows either).
+2. Step 7h (CHAIN_DESIGN.md s.14): U7 is settled (2026-11-29, VERIFIED_FACTS s.10 and
+   docs/research/phase2-chain-7h.md, commit 26eb995). Surprises for the design: Alpenglow is live on
+   mainnet (`confirmed` equals `finalized`); the endpoint mixes agave versions; getProgramAccounts takes at
+   most 4 filters; a simulation checks the fee payer, so paper's sell check needs a design. The architect
+   was writing CHAIN_DESIGN s.30 (7h's placement, per-method design, the surprises, the split) on
+   2026-11-29; if s.30 is not in git, run the architect again. Then 7h, tests first, with both reviewers.
 3. The conditions written in CHAIN_DESIGN.md s.26, s.27 and s.29 for Phase 3, 7 and 8 stay open; each names
    its step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the
    first and the confirming skewed readings from different providers, the owner's restart after lifting a
