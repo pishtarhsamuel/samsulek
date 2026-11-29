@@ -7,21 +7,23 @@ Updated: 2026-11-29
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; still ask when a decision is needed, and before anything that touches money).
 
-- Branches: step 7f is reviewed and merged (7b4f28f, review AA), but that merge sits only on
-  `claude/exciting-hamilton-2d7lto-6d2-unreviewed`: GitHub's `claude/exciting-hamilton-2d7lto` is still at
-  4164abb, because the 2026-11-29 session was not allowed to push to it (the owner can fast-forward it to
-  7b4f28f, or allow the push). The newest work, step 7g (7g-1 5722f58, 7g-2 and its docs after it), is on
-  the unreviewed branch, UNREVIEWED. Keep working there; merge into the working branch only after the
-  reviews (`--no-ff`), then fast-forward the unreviewed branch to the merge.
+- Branches: steps 7f and 7g are reviewed and merged (7f at 7b4f28f, review AA; 7g in the merge after the
+  review AB fix, review AB), but those merges sit only on `claude/exciting-hamilton-2d7lto-6d2-unreviewed`,
+  which is fast-forwarded to them: GitHub's `claude/exciting-hamilton-2d7lto` is still at 4164abb, because
+  the 2026-11-29 session was not allowed to push to it (the owner can fast-forward it to the unreviewed
+  branch's head, or allow the push). Keep working on the unreviewed branch; merge into the working line only
+  after the reviews (`--no-ff`, first parent the last reviewed merge), then fast-forward the unreviewed branch.
+- Open owner question (asked 2026-11-29, CHAIN_DESIGN.md s.27): should one clock reading more than 60 s off
+  the chain's time only stop new buys, with the halt only when a second, separate reading at least a minute
+  later agrees? Recommended: yes. Until answered, one reading is a halt (D16 as written). Record the answer
+  as D18, and build it (tests first, planted bugs) if yes.
 - Next, in order:
-  1. Review 7g-1 and 7g-2 together (D14): fresh risk-guardian and security-auditor agents, given only
-     `git diff 7b4f28f..HEAD -- fomo-bot` and the open conditions (CHAIN_DESIGN.md s.25's 7g conditions,
-     s.23's 7g condition, D16, s.26). Record the verdicts in REVIEWS.md (entry AB) and CHAIN_DESIGN.md (a new
-     s.27); fix what they ask for (tests first, planted bugs), re-check, then merge 7g.
-  2. Step 7h (CHAIN_DESIGN.md s.14): first the researcher settles U7 (the exact answers of
+  1. Step 7h (CHAIN_DESIGN.md s.14): first the researcher settles U7 (the exact answers of
      getSignaturesForAddress, getTransaction v1, simulateTransaction and getProgramAccounts, from the docs and
      one live read-only call each on non-user accounts, into VERIFIED_FACTS), then the architect decides
-     whether 7h stays in Phase 2 or moves into Phase 3 with its consumers (the design allows either).
+     whether 7h stays in Phase 2 or moves into Phase 3 with its consumers (the design allows either). The
+     review AB fix is re-checked with the next review (as review Z's were with 7f).
+  2. The conditions of CHAIN_DESIGN.md s.26 and s.27 for Phase 3, 7 and 8 stay open; each names its step.
 - How we work (D14): tests first; full checks; a planted-bug run per sub-step (a Python script that applies
   one mutation at a time to a source file, runs that file's tests, restores it and checks its hash; the
   runner and the 7g sets are in the session scratchpad `mut/` (mutate.py, run51.py, run52.py), which may be
@@ -441,19 +443,26 @@ can trade, and no key or account exists anywhere.
     no longer counts as a server error. Also new: the bot can tell for certain when an order can no longer
     land (for the order step later).
   - 114 deliberate bugs were planted: all caught in the end (two weak tests were found and fixed).
+  - Both reviewers approved it with notes (Nov 29, REVIEWS.md AB), and it joined the main work. Both found
+    the same problem, fixed before the merge: a server that lags behind could have made the bot think its
+    clock was a minute off and halt for no reason. Now the bot only checks the time against a block it knows
+    is recent (at most about 30 seconds old), and never while it does not know the chain's current block.
+    13 more deliberate bugs were planted in the fix; all caught (after one missing test was added). One idea
+    of the security reviewer waits for you (the question below).
 - For you to know (a choice for the Phase 7 setup, no answer needed now): if the computer running the bot
   goes to sleep, its clock jumps ahead of the steady timer by the length of the sleep when it wakes, and
   the bot halts until you lift it at the server. On the server (VPS) this does not happen. For paper on
   your PC we can decide then whether a long sleep should instead just restart the bot's checks.
-- Next: both reviewers check part 7g. No question is open.
+- Next: part 7h (reading transactions, for the strategies' signals), after the researcher checks the
+  exact answers of the four methods it needs. One question is open (the clock halt, above).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
   before Phase 7, turn on GitHub 2FA.
 - Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 87% (settings,
   accounting, risk engine, the storage files, the approval transactions, the start-up checks, the
-  daily money check, the bot's settings step, your setting commands and most of the chain connection
-  done; the clock check built and waiting for review); the whole build about 38%. At the pace so far
+  daily money check, the bot's settings step, your setting commands and the chain connection (all
+  but part 7h) done, reviewed and in the main work); the whole build about 38%. At the pace so far
   (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live
   decision.

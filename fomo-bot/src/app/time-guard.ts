@@ -15,7 +15,9 @@
 // - A halt verdict latches until a restart: the day observation stores it (app/day-tx.ts's CLOCK_HALTS),
 //   so it is lifted only by the owner at the server. A clock that throws or gives no usable number is a
 //   halt too.
-// - `verdict(now)` takes a reading of the guarded clock taken just before; any other time reads as drift.
+// - `verdict(now)` judges a fresh reading of the raw clock, and trusts only a `now` within 2 s of it (a
+//   reading of this clock just taken); a stale or foreign `now` is not trusted this once and latches
+//   nothing (review AB, risk 2).
 // Exits never consult it. Never throws, but the guarded clock passes on the raw clock's own error.
 import type { MonoClock, WallClock } from '../core/clock.ts';
 import type { ChainTimeReading } from '../chain/time.ts';
@@ -154,12 +156,19 @@ export function createTimeGuard(o: { readonly raw: WallClock; readonly mono: Mon
   }) as GuardedClock;
 
   const verdict = (now: number): TimeVerdict => {
+    let wall: number;
+    try {
+      wall = raw.now();
+    } catch {
+      halted ??= 'wall-mono-skew';
+      return halted;
+    }
     const m = readMono();
-    observe(now, m);
+    observe(wall, m);
     if (halted !== null) {
       return halted;
     }
-    if (drifting) {
+    if (drifting || !isWall(now) || Math.abs(now - wall) > R.driftOffMs) {
       return 'wall-mono-drift';
     }
     if (reading === null) {

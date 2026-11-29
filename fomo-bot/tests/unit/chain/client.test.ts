@@ -15,6 +15,7 @@ import {
   type CallOpts,
   type ReadClient,
   AHEAD_RULES,
+  CLOCK_LAG_SLOTS,
   type SlotReporter,
   type SlotView,
   type StreamRecycler,
@@ -711,6 +712,36 @@ describe('chainTime and finalizedBlockHeight (s.8, step 7g)', () => {
     assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'bad-response', code: 'ahead' } });
     assert.deepEqual(w.reports, [['http', FEED + 151n]], 'an ahead slot is reported, as for every read (review AA, risk 1)');
     assert.equal(w.sent.filter((s) => s.method === 'getBlockTime').length, 1, 'no block time asked for a slot that was refused');
+  });
+
+  it(`only next to a feed that knows the slot, and only a finalized slot at most ${CLOCK_LAG_SLOTS} behind it: a lagging node gives no reading, never a false skew (review AB, risk 1 and security 1)`, async () => {
+    assert.equal(CLOCK_LAG_SLOTS, 75n);
+    const w = await verified();
+    w.answer = withFinalized();
+    w.feed = null; // a cold start, an outage, a slow slot, the moments after a recycle
+    const before = w.events.length;
+    const used = w.usage('total');
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'unjudged' });
+    assert.equal(w.sent.length, 0, 'nothing asked: there is nothing to judge the answer against');
+    assert.equal(w.usage('total'), used, 'nor the budget');
+    assert.deepEqual(w.events.slice(before), [{ code: 'chain-time-none', provider: 'public-mainnet', method: 'getBlockTime' }]);
+    w.feed = FEED;
+    w.answer = withFinalized(FEED - 76n);
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'lagging' });
+    assert.deepEqual(w.sent.map((s) => s.method), ['getSlot'], 'no block time asked for a slot too far behind');
+    assert.equal(w.events.at(-1)?.code, 'chain-time-none');
+    w.mono += 10_000;
+    w.answer = withFinalized(FEED - 75n); // exactly 75 behind: about 30 s, still a reading
+    assert.equal((await w.client.chainTime(CLOCK)).kind, 'time');
+    w.mono += 10_000;
+    const inner = withFinalized();
+    w.answer = (s, x) => {
+      x.feed = null; // the feed lost the slot while the finalized slot was read
+      return inner(s, x);
+    };
+    const sent = w.sent.length;
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'unjudged' });
+    assert.equal(w.sent.length, sent + 1, 'no block time asked once the feed has no slot');
   });
 
   it('no reading: null, a skipped or missing block (not-readable: no failure for RPC_ERRORS, review Z risk 7), an implausible time; each fires chain-time-none (P)', async () => {

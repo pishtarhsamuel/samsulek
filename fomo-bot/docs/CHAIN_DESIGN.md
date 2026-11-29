@@ -1054,9 +1054,10 @@ Differences from s.3 and s.8:
   clocks of ours that give no usable number (a wall clock that throws reads as NaN). A wall time far from
   the block time is still a reading: judging it is the guard's.
 - The finalized getSlot sends no minContextSlot (the mark is a confirmed slot, above the finalized one, so
-  a node would answer -32016). Its slot is judged against the feed like any other (stale, ahead) but never
-  reported and never moves the mark: it is not a reading of the tip. getBlockTime has no context, so
-  nothing else is judged.
+  a node would answer -32016). Its slot is judged against the feed like any other (stale, ahead) and never
+  moves the mark; it is reported only on the 'ahead' branch, as every read's is (it is not a reading of the
+  tip). getBlockTime has no context, and finalizedBlockHeight no slot, so nothing else is judged. After
+  review AB, chainTime also reads only next to a feed that knows the slot, within 75 slots of it (s.27).
 - `createReadClient` takes `wall` (the clock chainTime reads on receipt: the same systemWall the engine
   guards, cli/'s wiring in Phase 7) and `stream` (the stream client, for the recycle below).
 - Review AA risk 1: an answer more than 150 slots ahead of a known feed is still refused ('ahead') and
@@ -1113,3 +1114,49 @@ were removed (the ahead streak's reset, which the once-a-minute limit already ma
 note on a read that has none; the engine's own clock checks, which the guard already makes). Coverage: every
 line and branch of time.ts, expiry.ts, client.ts, ws.ts, rpc.ts, decode.ts, time-guard.ts, day-tx.ts,
 slots.ts and engine.ts.
+
+## 27. Review AB (7g): the fixes, and the conditions for later steps
+
+Review AB (REVIEWS.md AB), of 7g at 535606f, by fresh reviewers given the diff from 7b4f28f and the open
+conditions: risk-guardian APPROVED WITH NOTES; security-auditor APPROVED WITH NOTES. Both found the same
+MEDIUM problem: a lagging or not-yet-anchored node can trip the 60 s chain-skew halt, which only the owner
+lifts. Nothing blocks; 7g and the fixes below join the working branch. The fixes are re-checked with the
+next step.
+
+Fixed now (the review AB fix):
+- Risk 1 and security 1, first half (MEDIUM): chainTime gives no reading while the feed knows no slot
+  ('unjudged', asking nothing, before and after the finalized read), and none for a finalized slot more than
+  `CLOCK_LAG_SLOTS` = 75 below the feed ('lagging', about 30 s, so a block's own age cannot use more than
+  half of D16's 60 s); both fire `chain-time-none` and carry no failure. Tests at 75 and 76, and a feed that
+  loses its slot between the two reads.
+- Risk 2 (LOW): `verdict(now)` reads the raw clock itself and judges that reading; it trusts only a `now`
+  within 2 s of it. A stale, foreign or non-number `now` is 'wall-mono-drift' this once and latches nothing,
+  so a loop that passes a time read before an `await` can never latch a halt by it. A step seen only by the
+  verdict's own reading still counts.
+- Risk 4 and security 3 (docs): the wording of s.26 and client.ts's header (an 'ahead' finalized slot is
+  reported like any read's; finalizedBlockHeight has no slot to judge).
+- Planted bugs (scratchpad `mut/run53.py`): 13, 12 caught on the first run (a step seen only by the
+  verdict's own reading had no test; added, `mut/run53b.py` 1, 1 caught).
+
+For the owner (asked 2026-11-29): security 1's second half, two skewed readings from separate reads at least
+a minute apart before the chain-skew halt, the first turning entries off. Recommended: yes. It changes D16's
+response to a single reading, so it waits for the owner; until then one reading over 60 s is a halt.
+
+Conditions, each due by the step or phase named:
+- Phase 3:
+  - Risk 3 (hard, with a test): a buy is refused right after a 'wall-mono-drift' verdict, not only once the
+    last observation is 30 s old (the breaker source reports CLOCK from the guard's action).
+  - Security 2: rule 6 also flags type predicates and assertion signatures whose target is guard-like, calls
+    whose generic return type is filled in as one, a module namespace that is one, and a value of type any
+    flowing where a guard or a guarded clock is expected, with a canary each.
+  - From s.26: chainTime every 5 minutes at P0 into `engine.time.note`; 'failed' counted by
+    `FAILURE_RULES`; the loop's clock the guarded one.
+- Phase 7 (the setup guide): risk 5, an owner reset of a clock halt includes a restart (the guard's latch is
+  in memory and would set the halt again); a wall step just before a crash is not seen after the restart; a
+  PC's sleep is a halt (s.26's note for the owner).
+- Before Phase 8 re-signs a transaction: risk 6, `provablyExpired` never on one node's finalized height
+  alone: the signature's status is checked too, and the height is read from more than one node.
+- Noted (security 4 and 5): a wild HTTP node's 'ahead' slot can let the feed adopt a jumping stream up to
+  150 slots above an honest one (the feed's two-channel limit; tokens expire early) and can force a recycle
+  once a minute, so flapping can hold entries off; `recycle()` throws only if its injected clocks or timers
+  do, and the read client catches it.

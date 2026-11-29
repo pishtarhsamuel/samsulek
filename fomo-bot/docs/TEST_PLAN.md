@@ -786,6 +786,14 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: scratchpad `mut/run51.py` (7g-1) 56, 56 caught; `mut/run52.py` (7g-2) 58, 56 caught on
      the first run (trusted() was only tested at two verdicts; no canary needed a union member; both
      tests added, `mut/run52b.py`: 2, 2 caught).
+   - The review AB fix (CHAIN_DESIGN.md s.27): chainTime with no feed slot is 'unjudged' and asks nothing
+     (budget unchanged), also when the feed loses its slot between the two reads; a finalized slot 76 below
+     the feed is 'lagging' with no block time asked, 75 below is a reading; each with `chain-time-none`. The
+     guard: a `now` 11 s old is not trusted and latches nothing (a fresh verdict is trusted at once); 2 s
+     apart is trusted, 2.001 s ahead is not; a non-number `now` is not trusted; a raw clock that throws
+     inside the verdict is a halt; a step seen only by the verdict's own reading of the raw clock is a halt.
+     Planted bugs: `mut/run53.py` 13, 12 caught on the first run (that last test was missing; added,
+     `mut/run53b.py` 1, 1 caught).
 
 ## 4. Property-based tests (fast-check)
 

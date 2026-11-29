@@ -209,15 +209,35 @@ describe('the verdicts (CHAIN_DESIGN s.8; D16)', () => {
     b.g.note(b.reading());
     b.hands.monoThrows = true;
     assert.equal(b.verdict(), 'wall-mono-skew');
-    for (const bad of [Number.NaN, 1.5, Number.POSITIVE_INFINITY]) {
-      const c = world();
-      c.g.note(c.reading());
-      assert.equal(c.g.guard.verdict(bad), 'wall-mono-skew', String(bad));
-    }
+    const c = world();
+    c.g.note(c.reading());
+    c.hands.wallThrows = true;
+    assert.equal(c.g.guard.verdict(WALL0), 'wall-mono-skew', 'the verdict reads the raw clock itself');
     const d = world();
     d.g.note(d.reading());
     d.hands.mono = Number.NaN;
     assert.equal(d.verdict(), 'wall-mono-skew');
+  });
+
+  it('a `now` that is not this clock\'s, just read (stale, foreign, no number), is not trusted and latches nothing (review AB, risk 2)', () => {
+    const w = world();
+    w.g.note(w.reading());
+    const early = w.g.clock.now();
+    w.hands.pass(11_000);
+    assert.equal(w.g.guard.verdict(early), 'wall-mono-drift', 'a reading taken 11 s earlier');
+    assert.equal(w.verdict(), 'trusted', 'nothing latched: a fresh reading is trusted at once');
+    w.hands.pass(1_000);
+    assert.equal(w.g.guard.verdict(w.g.clock.now() - 2_000), 'trusted', '2 s apart is still this reading');
+    assert.equal(w.g.guard.verdict(w.g.clock.now() + 2_001), 'wall-mono-drift');
+    for (const bad of [Number.NaN, 1.5, Number.POSITIVE_INFINITY, 0]) {
+      assert.equal(w.g.guard.verdict(bad), 'wall-mono-drift', String(bad));
+    }
+    assert.equal(w.verdict(), 'trusted');
+    assert.equal(w.g.guard.trusted(early), false);
+    const v = world();
+    v.g.note(v.reading());
+    v.hands.step(20_000); // nobody read the guarded clock: the verdict's own reading of the raw clock sees it
+    assert.equal(v.g.guard.verdict(v.hands.wall), 'wall-mono-skew');
   });
 
   it('no reading, a reading that is no number, or an older reading than the one held is ignored', () => {

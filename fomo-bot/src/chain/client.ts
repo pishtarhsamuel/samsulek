@@ -16,8 +16,11 @@
 // three of them within 30 s recycle the stream: a stream on a lagging node cannot hold the feed, and
 // with it every read, behind the chain (review AA, risk 1).
 // The clock and expiry reads (7g) are the two finalized ones: chainTime (the finalized slot, then its
-// block time) and finalizedBlockHeight. Their slot is judged like any other but never reported, and
-// never moves the mark: a finalized slot is not a reading of the tip.
+// block time) and finalizedBlockHeight (no slot at all). chainTime's slot is judged like any other's
+// and never moves the mark; it is reported only when it is ahead of the feed, as every read's is (a
+// finalized slot is not a reading of the tip). chainTime reads only next to a feed that knows the slot,
+// and takes a finalized slot only within 75 slots of it, so a lagging node gives no reading, never a
+// false 60 s skew, which would be a halt only the owner lifts (review AB, risk 1 and security 1).
 // chain/ never retries (R5). Events carry codes only, and a failing sink never stops a read.
 import type { MonoClock, WallClock } from '../core/clock.ts';
 import type { Json } from '../core/json.ts';
@@ -59,6 +62,11 @@ export const AHEAD_SLOTS = 150n;
  * risk 1). A wild HTTP node can cause a recycle too: it costs the stream a reconnect, never a slot.
  */
 export const AHEAD_RULES = Object.freeze({ count: 3, windowMs: 30_000, everyMs: 60_000 });
+/**
+ * chainTime takes a finalized slot at most this far below the feed: about 30 s at 400 ms a slot, half of
+ * D16's 60 s, so the block's own age cannot use up the skew budget (review AB, risk 1).
+ */
+export const CLOCK_LAG_SLOTS = 75n;
 /** The cluster check is due again after this long (s.8). */
 const CLUSTER_RECHECK_MS = 3_600_000;
 /** apiVersion goes into an event only in this form (s.3; review Y, security 8). */
@@ -369,6 +377,12 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     }
   };
 
+  /** No reading, before or instead of asking for the block time. */
+  const timeNone = (why: 'unjudged' | 'lagging'): ChainTimeReading => {
+    emit('chain-time-none', 'getBlockTime');
+    return Object.freeze({ kind: 'none', why });
+  };
+
   /** A failed read as no reading: a skipped or missing block is no RPC error (review Z, risk 7). */
   const noReading = (f: ChainFailure): ChainTimeReading => Object.freeze(f.kind === 'not-readable' ? { kind: 'none', why: 'not-readable' } : { kind: 'none', why: 'failed', failure: f });
 
@@ -453,12 +467,22 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       if (closed !== null && !closed.ok) {
         return noReading(closed.failure);
       }
+      if (o.slots.currentSlot() === null) {
+        return timeNone('unjudged'); // nothing to judge an answer against: nothing is asked
+      }
       const s = await run(calls.finalizedSlot(), opts, (x) => {
         const d = decodeSlot(x);
         return d.ok ? { value: d.value, slot: d.value, apiVersion: null } : d;
       }, null, false);
       if (!s.ok) {
         return noReading(s.failure);
+      }
+      const feed = o.slots.currentSlot();
+      if (feed === null) {
+        return timeNone('unjudged');
+      }
+      if (s.value + CLOCK_LAG_SLOTS < feed) {
+        return timeNone('lagging');
       }
       const t = await run(calls.blockTime(s.value), opts, (x) => bare(decodeBlockTime(x)), null);
       const wallAtMs = readWall(); // on receipt
