@@ -2,60 +2,50 @@
 
 Updated: 2026-11-29
 
-## Handoff for the next session (written 2026-11-29 at the end of the session, read this first)
+## Handoff for the next session (written 2026-11-29 at the end of the second session, read this first)
 
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything
 that touches money). The owner writes in Greek: answer in Greek. The owner asked on 2026-11-29 to be told
-the overall progress percentage with every report (now: the whole build about 40%, Phase 2 about 96%).
+the overall progress percentage with every report (now: the whole build about 41%, Phase 2 done).
 
 Start of session:
 - Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D18).
 - Cloud environment: the owner's personal environment "samsulek" (docs and data hosts, package managers and
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
-- Where things stand: the head of `claude/fomo-bot-status-continuation-0jto41` passes every check
-  (fomo-bot: typecheck, lockfile, 1,715 of 1,715 tests, the coverage gate; root: pytest, ruff, mypy).
+- Where things stand: Phase 2 is complete. Its last step, 7h, is reviewed and merged: 595f292 (`--no-ff`,
+  first parent c8eb845) joins d07bf42, 7h-3, 7h-4 and the review AE fix, all CONFIRMED by both reviewers
+  (REVIEWS.md AE and "AE re-check"). The head of `claude/fomo-bot-status-continuation-0jto41` passes every
+  check (fomo-bot: typecheck, lockfile, 1,715 of 1,715 tests, the coverage gate; root: pytest, ruff, mypy).
 
 Branches:
-- 2026-11-29, second session: this session could push only to `claude/fomo-bot-status-continuation-0jto41`,
-  so step 7h-4 (UNREVIEWED) went there, on top of a8762ae (the head of the unreviewed branch below). Treat
-  it as the unreviewed line from here: work on whichever branch the session may push to, starting from the
-  newer of the two. To bring the old name along, in the owner's copy: `git fetch origin`, then
-  `git push origin origin/claude/fomo-bot-status-continuation-0jto41:refs/heads/claude/exciting-hamilton-2d7lto-6d2-unreviewed`
-  (a fast-forward; nothing is lost).
-- Reviewed and merged into the working line: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the
-  review AC fix (c7fd28f, first parent 4362e0a), 7h-1 and 7h-2 with the review AD fix (c8eb845, first
-  parent c7fd28f).
-- On the unreviewed line after c8eb845, NOT YET REVIEWED: d07bf42 (the review AD re-check's LOW: the
-  simulate backstop sends what it checked), step 7h-3 (the read client's four 7h methods, CHAIN_DESIGN
-  s.34) and step 7h-4 (the logs subscriptions, CHAIN_DESIGN s.35), plus docs-only commits.
-- `claude/exciting-hamilton-2d7lto` (the working line) was fast-forwarded by the owner to 4362e0a; the
-  session may not push to it. It needs the owner's fast-forward to c8eb845 (the last reviewed merge); in
-  their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
-  `git push origin c8eb845:refs/heads/claude/exciting-hamilton-2d7lto` (or, to take the unreviewed head as
-  well, `origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed` in place of `c8eb845`).
-- Keep working on the unreviewed branch; merge into the working line only after both reviews (`--no-ff`,
-  first parent the last reviewed merge), then fast-forward the unreviewed branch to the merge.
+- This session could push only to `claude/fomo-bot-status-continuation-0jto41`; it holds the merge 595f292
+  and this handoff, and nothing unreviewed. A new session works on whichever branch it may push to,
+  starting from this branch's head.
+- `claude/exciting-hamilton-2d7lto` (the working line) is at 4362e0a; no session may push to it. The owner
+  fast-forwards it to the reviewed merge, in their copy (C:\Users\Samuel\samsulek, PowerShell):
+  `git fetch origin`, then `git push origin 595f292:refs/heads/claude/exciting-hamilton-2d7lto`.
+  The old unreviewed branch `claude/exciting-hamilton-2d7lto-6d2-unreviewed` (at a8762ae) can follow the same
+  way: `git push origin 595f292:refs/heads/claude/exciting-hamilton-2d7lto-6d2-unreviewed`. Both are
+  fast-forwards; nothing is lost.
+- From Phase 3 on: build on the branch the session may push to, each step marked UNREVIEWED until both
+  reviews; merge `--no-ff` (first parent the last reviewed merge) only after both confirm.
 
 Next, in order:
-1. Step 7h-4 is built (tests first, planted bugs, docs: CHAIN_DESIGN s.35, TEST_PLAN s.3).
-2. Review AE is done (REVIEWS.md AE): both reviewers APPROVED WITH NOTES, both CONFIRMED d07bf42; nothing
-   blocks. The fixes both recommended now are built (CHAIN_DESIGN s.36: the logs queue's memory bound, the
-   UntrustedText wrapper in a WeakMap, the query read once), UNREVIEWED until the re-check: send the fix
-   commit's diff to the same two reviewers (SendMessage if they are still reachable, else fresh ones given
-   s.36 and the diff); record the re-check in REVIEWS.md as "(AE re-check)"; once both confirm, merge
-   `--no-ff` onto c8eb845 (first parent c8eb845), then fast-forward the unreviewed line to the merge. The
-   working line `claude/exciting-hamilton-2d7lto` takes it only by the owner's fast-forward.
-3. Then Phase 2 is done (CHAIN_DESIGN s.30.1: 7h-1 to 7h-4 reviewed and joined, review AA's risk 4 and 5
-   closed, TEST_PLAN and this file updated). Per the Definition of Done, stop at the end of the phase with a
-   short Greek summary and wait for the owner's OK before Phase 3.
-4. The owner's answer on the clock question (below) is pending: record it as D19. A "yes" changes no code;
+1. Phase 2 is done (CHAIN_DESIGN s.30.1). Per the Definition of Done, the owner got a short Greek summary
+   at the end of the phase; wait for the owner's OK before Phase 3. The question asked with it is the clock
+   one below.
+2. The owner's answer on the clock question (below) is pending: record it as D19. A "yes" changes no code;
    another number of minutes changes `chainSuspectForMs`, its tests and the docs, with a re-check by both.
-5. The conditions in CHAIN_DESIGN s.26, s.27, s.29 and s.33 for Phase 3, 7 and 8 stay open; each names its
-   step (among them: U18, the v1 transaction layout, before Phase 3 reads other people's transactions; the
-   decode audit skips v1 instead of counting it; the sell probe's rules; the address scan for persisted
-   probe outcomes; the first and the confirming skewed clock readings from different providers).
+3. Phase 3 (data and safety) starts only with the owner's OK. Its open conditions are in CHAIN_DESIGN
+   s.26, s.27, s.29, s.33 and s.36, each with its step; among them: U18 (the v1 transaction layout) before
+   other people's transactions are read; the decode audit skips v1 instead of counting it; the sell probe's
+   rules; the address scan for persisted probe outcomes; crowd flow's completeness reads a logs subscription
+   that is not 'on', or shedding, as incomplete (s.36, risk 2); U19 (the runtime's log limit) before crowd
+   flow depends on logs notes; the first and the confirming skewed clock readings from different providers.
+   Also before the bot first writes fomo-bot/data: the four guard-hook fixes of REVIEWS.md A (A1, A2 and the
+   rest); changes to `.claude/` need the owner's explicit OK in chat.
 
 For the owner (one question asked on 2026-11-29, unanswered: should one bad clock reading stop new buys
 for 30 minutes, with any second bad reading in those 30 minutes a halt? Recommended: yes. Told with it:
@@ -92,7 +82,7 @@ Tools:
   name: put scripts in a file with the Write tool and run the file, and use the Grep tool on narrow paths
   (never on fomo-bot/ as a whole). Never read .env or key files.
 
-**Phase 2 (foundations, tests first): in progress.** Paper-only building blocks; nothing
+**Phase 2 (foundations, tests first): done (2026-11-29, merge 595f292).** Paper-only building blocks; nothing
 can trade, and no key or account exists anywhere.
 
 - Done: the toolchain the security reviewer approved (Node 26.13.0, TypeScript 6.0.3,
@@ -552,9 +542,8 @@ can trade, and no key or account exists anywhere.
   a message or a log by mistake. While building it I found and fixed a small memory leak in the feed (old
   timer entries piled up while it stayed connected). 108 deliberate bugs were planted: 100 caught on the first
   run; tests added for 4 of the rest, 3 led to simpler code, and the last one cannot change any result.
-- Parts 7h-3 and 7h-4 were reviewed (Nov 29, REVIEWS.md AE): both reviewers approved with notes, and nothing
-  stops them joining the main work. Both recommended three small fixes now, and they are in, waiting for the
-  reviewers' re-check:
+- Parts 7h-3 and 7h-4 are REVIEWED (Nov 29, REVIEWS.md AE) and in the main work: both reviewers approved with
+  notes, and both then confirmed the three small fixes they had recommended:
   - A hostile server could have filled the bot's memory through the waiting messages (about 850 MB with a few
     hundred crafted messages). Now each message and the whole waiting list have size limits; the worst case
     measured is about 21 MB.
@@ -562,16 +551,16 @@ can trade, and no key or account exists anywhere.
   - A request's settings are now read exactly once, so an answer is always checked against what was asked.
   45 deliberate bugs were planted in the fixes: 44 caught on the first run, and the last after a test was
   added. The reviewers' other notes are conditions for Phase 3 and the server soak (CHAIN_DESIGN s.36).
+- Phase 2 is done (Nov 29): every part is built tests first, reviewed by both reviewers and in the main work
+  (the merge 595f292). Phase 3 starts with your OK.
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
   before Phase 7, turn on GitHub 2FA.
-- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 96% (settings,
-  accounting, risk engine, the storage files, the approval transactions, the start-up checks, the
-  daily money check, the bot's settings step, your setting commands and the chain connection with the
-  clock check, D18, and parts 7h-1 and 7h-2 done, reviewed and in the main work; 7h-3 and 7h-4 built and
-  reviewed, their review fixes built; left: the reviewers' re-check of the fixes and the merge);
-  the whole build about 40%. At the pace so far
+- Progress, roughly, by building effort: Phases 0, 1 and 2 done (Phase 2: settings, accounting, risk
+  engine, the storage files, the approval transactions, the start-up checks, the daily money check, the
+  bot's settings step, your setting commands and the chain connection with the clock check, D18 and the
+  transaction reads, all reviewed and in the main work); the whole build about 41%. At the pace so far
   (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live
   decision.
