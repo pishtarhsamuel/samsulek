@@ -190,8 +190,9 @@ while they hold), so the engine sets and keeps the persistent flags itself.
    confirmed; the daily stop is not evaluated for the new day meanwhile, the peak halt is.
 8. The clock guard (core/clock.ts, with the engine) accepts an observation only when the
    clock agrees with an independent time source, for example the latest block time the RPC
-   reports (within about a minute); a reading that does not agree is a halt, not an
-   observation. A cap on "days since the last observation" would be wrong, because a restart
+   reports (within about a minute); a reading that does not agree is never an observation:
+   one such reading stops entries, and a second, separate one at least a minute later is a
+   halt (D18). A cap on "days since the last observation" would be wrong, because a restart
    after days of downtime is legitimate. An owner-only day rebase for the case where the
    stored day really is ahead of real time is still to be written (open, before Phase 7).
 9. The policy's mode is not checked against anything here (REVIEWS.md L, risk finding 3):
@@ -311,7 +312,7 @@ All breakers stop entries only; exits continue. Every trip and clear is logged a
 | PROVIDER_BLOCKED | HTTP 403 | all entries | retry after 15 min |
 | PRICE_DIVERGENCE | reserve price vs Jupiter over 3% for 2 min | that token | 5 min agreement |
 | VENUE_CHANGED | program redeploy, unknown discriminator or account size, fee layout change | that venue | self-test passes 30 min (paper); owner tap (live) |
-| CLOCK | wall clock against the monotonic clock: drift over 2 s (over 10 s: HALT); against block time: over 60 s, HALT (D16: block time moves in whole seconds and runs seconds behind) | all entries | drift under 1 s for 5 min; HALT: owner |
+| CLOCK | wall clock against the monotonic clock: drift over 2 s (over 10 s: HALT); against block time: over 60 s (D16: block time moves in whole seconds and runs seconds behind), HALT only when a second, separate reading at least 60 s later, of a later block, with no good reading between, is also over 60 s (D18; the first one alone stops entries) | all entries | drift under 1 s for 5 min; one skewed block-time reading: the next good one; HALT: owner |
 | SEND_FAILURES (live) | 3 failed landings in a row for a strategy; 5 across strategies in 1 h | that strategy to paper; all live entries | owner |
 | RECONCILE_MISMATCH (live) | any token amount mismatch, or unexplained SOL differences over 0.0005 SOL cumulative since the last owner reset | HALT | owner at the server (`fomo reset-halt`) |
 | UNEXPECTED_BALANCE | SOL or held-mint balance change without a matching fill, withdraw or confirmed deposit; equity jump not explained (section 4) | HALT | owner at the server |

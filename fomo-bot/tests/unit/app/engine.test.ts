@@ -150,10 +150,15 @@ describe('the paper engine: a start', { skip: !POSIX }, () => {
         assert.equal(e.deps.clock.now(), T + 1_234);
         assert.ok(Object.isFrozen(e.time));
         assert.deepEqual(Object.keys(e.time).sort(), ['guard', 'note']);
-        // the one guard watches the clock the deps read: no reading yet, then a reading 61 s off the chain
+        // the one guard watches the clock the deps read: no reading yet, then two readings 61 s off the
+        // chain, a minute apart (D18: the first turns entries off, the second is the halt)
         assert.equal(e.time.guard.verdict(e.deps.clock.now()), 'no-reading');
         const now = e.deps.clock.now();
         e.time.note({ kind: 'time', slot: slot(SLOT), blockTimeMs: now - 61_000, wallAtMs: now, monoAtMs: now - T });
+        assert.equal(e.time.guard.verdict(e.deps.clock.now()), 'chain-suspect');
+        w.clock.advance(60_000);
+        const later = e.deps.clock.now();
+        e.time.note({ kind: 'time', slot: slot(SLOT + 150n), blockTimeMs: later - 61_000, wallAtMs: later, monoAtMs: later - T });
         assert.equal(e.time.guard.verdict(e.deps.clock.now()), 'chain-skew');
         assert.equal(e.deps.alerts, w.alerts);
         assert.equal(e.deps.marks, w.options.marks);

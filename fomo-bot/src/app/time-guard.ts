@@ -1,11 +1,16 @@
-// The time guard (docs/CHAIN_DESIGN.md s.3 and s.8, R9 and R11; RISK_POLICY contract 8 and s.8's CLOCK
-// row; decision D16; step 7g): whether the bot's wall clock can be trusted, and the guarded clock, the
-// one clock the engine's parts take (app/slots.ts's Clock is this type), so contract 8's clock is the
-// feed's and the observation's by construction. Only app/engine.ts makes one (the architecture test),
-// and nothing else in src/ can mint the brand or stand in for the guard (rule 6).
-// - Against the chain: each good reading of a finalized block's time (chain/time.ts) is compared with
-//   the wall time read on its receipt; more than 60 s apart is a halt (D16: block time moves in whole
-//   seconds and runs seconds behind, so the 2 s and 10 s thresholds cannot be used against it).
+// The time guard (docs/CHAIN_DESIGN.md s.3, s.8 and s.28, R9 and R11; RISK_POLICY contract 8 and s.8's
+// CLOCK row; decisions D16 and D18; step 7g): whether the bot's wall clock can be trusted, and the guarded
+// clock, the one clock the engine's parts take (app/slots.ts's Clock is this type), so contract 8's clock
+// is the feed's and the observation's by construction. Only app/engine.ts makes one (the architecture
+// test), and nothing else in src/ can mint the brand or stand in for the guard (rule 6).
+// - Against the chain: each reading of a finalized block's time (chain/time.ts) is compared with the wall
+//   time read on its receipt (D16: block time moves in whole seconds and runs seconds behind, so the 2 s
+//   and 10 s thresholds cannot be used against it). Within 60 s, either way, it is a good reading: the
+//   fresh one, the drift's new anchor, and the end of any suspicion. More than 60 s apart (D18): the first
+//   such reading is a suspicion, entries off ('chain-suspect'); it is no good reading (the stale rule runs
+//   on, the drift keeps its anchor). A second at least 60 s later (monotonic), of a later slot, with no
+//   good reading between, is the halt; one too soon, or of the same or an older slot, changes nothing.
+//   A reading older (monotonic) than the newest one noted, good or skewed, is ignored.
 // - Against the computer's own steady timer: the drift is how far the wall clock has moved apart from the
 //   monotonic clock since the last good reading (before the first, since the guard was made). It is
 //   watched on every reading of the guarded clock and every verdict, so a step nobody asked about still
@@ -21,6 +26,7 @@
 // Exits never consult it. Never throws, but the guarded clock passes on the raw clock's own error.
 import type { MonoClock, WallClock } from '../core/clock.ts';
 import type { ChainTimeReading } from '../chain/time.ts';
+import { slot as asSlot, type Slot } from '../core/solana.ts';
 
 declare const guarded: unique symbol;
 /** The raw wall clock, branded: minted only here (R11). */
@@ -33,7 +39,7 @@ export interface TimeGuard {
   trusted(now: number): boolean;
 }
 
-export type TimeVerdict = 'trusted' | 'no-reading' | 'stale-reading' | 'wall-mono-drift' | 'wall-mono-skew' | 'chain-skew';
+export type TimeVerdict = 'trusted' | 'no-reading' | 'stale-reading' | 'wall-mono-drift' | 'chain-suspect' | 'wall-mono-skew' | 'chain-skew';
 
 /** What the observation needs: the verdict, to store a halt. */
 export interface VerdictGuard extends TimeGuard {
@@ -43,7 +49,7 @@ export interface VerdictGuard extends TimeGuard {
 export interface TimeGuardParts {
   readonly clock: GuardedClock;
   readonly guard: VerdictGuard;
-  /** Each chainTime reading (chain/client.ts); no reading, an unusable or an older one is ignored. */
+  /** Each chainTime reading (chain/client.ts); no reading, an unusable or an older one is ignored (s.28). */
   note(r: ChainTimeReading): void;
 }
 
@@ -58,8 +64,10 @@ export const TIME_GUARD_RULES = Object.freeze({
   driftClearMs: 1_000,
   /** ...for this long. */
   driftClearForMs: 300_000,
-  /** Wall time against a block's time, more than this: a halt (D16). */
+  /** Wall time against a block's time, more than this: entries off, and a halt once confirmed (D16, D18). */
   chainSkewMs: 60_000,
+  /** A second skewed reading confirms the first only this long after it or later (monotonic; D18). */
+  chainConfirmGapMs: 60_000,
 });
 
 export type TimeAction = 'none' | 'entries-off' | 'halt';
@@ -70,6 +78,7 @@ export const VERDICT_ACTIONS: Readonly<Record<TimeVerdict, TimeAction>> = Object
   'no-reading': 'entries-off',
   'stale-reading': 'entries-off',
   'wall-mono-drift': 'entries-off',
+  'chain-suspect': 'entries-off',
   'wall-mono-skew': 'halt',
   'chain-skew': 'halt',
 });
@@ -77,6 +86,7 @@ export const VERDICT_ACTIONS: Readonly<Record<TimeVerdict, TimeAction>> = Object
 const R = TIME_GUARD_RULES;
 
 interface Reading {
+  readonly slot: Slot;
   readonly blockTimeMs: number;
   readonly wallAtMs: number;
   readonly monoAtMs: number;
@@ -85,14 +95,22 @@ interface Reading {
 const hasFn = (v: unknown, member: string): boolean => typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>)[member] === 'function';
 const isWall = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v);
 const isMono = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const slotOrNull = (v: unknown): Slot | null => {
+  try {
+    return asSlot(v);
+  } catch {
+    return null;
+  }
+};
 
 /** A good reading's numbers, or null. Read field by field: a reading is never trusted for its shape. */
 function usable(r: unknown): Reading | null {
   if (typeof r !== 'object' || r === null || (r as { readonly kind?: unknown }).kind !== 'time') {
     return null;
   }
-  const { blockTimeMs, wallAtMs, monoAtMs } = r as Partial<Reading>;
-  return isWall(blockTimeMs) && isWall(wallAtMs) && isMono(monoAtMs) ? { blockTimeMs, wallAtMs, monoAtMs } : null;
+  const { slot, blockTimeMs, wallAtMs, monoAtMs } = r as { readonly [K in keyof Reading]?: unknown };
+  const s = slotOrNull(slot);
+  return s !== null && isWall(blockTimeMs) && isWall(wallAtMs) && isMono(monoAtMs) ? { slot: s, blockTimeMs, wallAtMs, monoAtMs } : null;
 }
 
 export function createTimeGuard(o: { readonly raw: WallClock; readonly mono: MonoClock }): TimeGuardParts {
@@ -107,7 +125,12 @@ export function createTimeGuard(o: { readonly raw: WallClock; readonly mono: Mon
   }
   /** The pair the drift is measured from: the guard's start, then each good reading's receipt. */
   let base = { wall: wall0, mono: mono0 };
+  /** The last good reading (within 60 s of its block time): the one the stale rule judges. */
   let reading: Reading | null = null;
+  /** The first skewed reading since the last good one (D18), until a good one or the halt. */
+  let suspect: Reading | null = null;
+  /** The newest usable reading noted, good or skewed (monotonic): an older one is ignored. */
+  let newestMono = Number.NEGATIVE_INFINITY;
   let halted: 'wall-mono-skew' | 'chain-skew' | null = null;
   let drifting = false;
   /** While drifting: the monotonic time the drift was last seen at 1 s or more. */
@@ -171,6 +194,9 @@ export function createTimeGuard(o: { readonly raw: WallClock; readonly mono: Mon
     if (drifting || !isWall(now) || Math.abs(now - wall) > R.driftOffMs) {
       return 'wall-mono-drift';
     }
+    if (suspect !== null) {
+      return 'chain-suspect';
+    }
     if (reading === null) {
       return 'no-reading';
     }
@@ -181,15 +207,22 @@ export function createTimeGuard(o: { readonly raw: WallClock; readonly mono: Mon
 
   const note = (r: ChainTimeReading): void => {
     const u = usable(r);
-    if (u === null || (reading !== null && u.monoAtMs < reading.monoAtMs)) {
+    if (u === null || u.monoAtMs < newestMono) {
       return;
     }
+    newestMono = u.monoAtMs;
     observe(u.wallAtMs, u.monoAtMs); // the drift up to this reading, from the old pair
-    if (Math.abs(u.wallAtMs - u.blockTimeMs) > R.chainSkewMs) {
-      halted ??= 'chain-skew';
+    if (Math.abs(u.wallAtMs - u.blockTimeMs) <= R.chainSkewMs) {
+      reading = u; // a good reading: the fresh one, the drift's anchor, the end of a suspicion
+      suspect = null;
+      base = { wall: u.wallAtMs, mono: u.monoAtMs };
+      return;
     }
-    reading = u;
-    base = { wall: u.wallAtMs, mono: u.monoAtMs };
+    if (suspect === null) {
+      suspect = u; // D18: entries off; neither the fresh reading nor an anchor
+    } else if (u.monoAtMs - suspect.monoAtMs >= R.chainConfirmGapMs && u.slot > suspect.slot) {
+      halted ??= 'chain-skew'; // a second, separate reading agrees
+    }
   };
 
   return Object.freeze({ clock, guard, note });

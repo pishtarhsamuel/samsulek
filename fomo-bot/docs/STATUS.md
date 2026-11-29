@@ -15,7 +15,8 @@ Start of session:
   `uv sync --locked` in the samsulek folder. The script is unproven until a fresh session starts on it:
   if `uv run --offline pytest -q` fails for missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `claude/exciting-hamilton-2d7lto-6d2-unreviewed` passes every check
-  (fomo-bot: typecheck, lockfile, 1,569 of 1,569 tests, the coverage gate; root: pytest, ruff, mypy).
+  (fomo-bot: typecheck, lockfile, 1,579 of 1,579 tests, the coverage gate; root: pytest, ruff, mypy).
+- The owner asked on 2026-11-29: say the overall progress percentage whenever you report what was done.
 
 Branches:
 - Steps 7f and 7g are reviewed and merged (7f at 7b4f28f, review AA; 7g at 07ceebe, after the review AB
@@ -29,15 +30,10 @@ Branches:
   `git push origin origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed:claude/exciting-hamilton-2d7lto`.
 
 Next, in order:
-1. Build D18 (the owner's answer of 2026-11-29; CHAIN_DESIGN.md s.27): in app/time-guard.ts, a first
-   chainTime reading more than 60 s off the wall clock turns entries off (a new entries-off verdict, never
-   a halt); the chain-skew halt comes only when a second, separate reading at least 60 s later (monotonic)
-   is also more than 60 s off. Decide and write down, before the code, what a good reading in between does
-   (recommended: it clears the suspicion, so two bad readings must come without a good one between them),
-   and that the 10-minute stale rule still applies. Wall against monotonic is unchanged (D16). Tests first,
-   a planted-bug run, both reviewers (D14), who also re-check the review AB fix (458ff30). Then update
-   RISK_POLICY s.8's CLOCK row, ARCHITECTURE s.12's clock row, CHAIN_DESIGN (a new "as built" section),
-   TEST_PLAN s.3 and this file.
+1. D18 is built (2026-11-29, tests first, CHAIN_DESIGN.md s.28; 34 planted bugs, 32 caught, 2 that
+   cannot change any result) and the docs are updated. Review AC (both reviewers, D14) covers it and
+   re-checks the review AB fix (458ff30); record the verdicts in REVIEWS.md AC, then merge into the
+   working line (`--no-ff`) if nothing blocks.
 2. Step 7h (CHAIN_DESIGN.md s.14): first the researcher settles U7 (the exact answers of
    getSignaturesForAddress, getTransaction v1, simulateTransaction and getProgramAccounts, from the docs and
    one live read-only call each on non-user accounts, into VERIFIED_FACTS); then the architect decides
@@ -492,9 +488,14 @@ can trade, and no key or account exists anywhere.
   goes to sleep, its clock jumps ahead of the steady timer by the length of the sleep when it wakes, and
   the bot halts until you lift it at the server. On the server (VPS) this does not happen. For paper on
   your PC we can decide then whether a long sleep should instead just restart the bot's checks.
+- Your answer D18 is built (tests first), NOT YET REVIEWED, on the separate branch: one reading of the
+  blockchain's time more than 60 seconds off now only stops new buys; the halt that only you lift comes
+  when a second, separate reading at least a minute later, of a newer block, agrees, with no good reading
+  in between. A good reading ends the stop by itself. If the blockchain itself stands still (an outage),
+  its readings all name the same block, so they stop new buys but never halt. Selling never waits. 34
+  deliberate bugs were planted: 32 caught, 2 cannot change anything (each reason written down).
 - Next: part 7h (reading transactions, for the strategies' signals), after the researcher checks the
-  exact answers of the four methods it needs. First, your answer D18 (the clock halt) gets built. No
-  question is open.
+  exact answers of the four methods it needs. No question is open.
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;

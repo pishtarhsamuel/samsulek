@@ -795,6 +795,27 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      Planted bugs: `mut/run53.py` 13, 12 caught on the first run (that last test was missing; added,
      `mut/run53b.py` 1, 1 caught).
 
+   Done for D18 (a chain skew halts only when a second reading confirms it, CHAIN_DESIGN.md s.28;
+   UNREVIEWED):
+   - The guard: one reading 60.001 s off either way is 'chain-suspect' (entries off, trusted() false,
+     nothing latched); 60 s is trusted. A second skewed reading 59.999 s after the first is not the halt,
+     exactly 60 s after it is (the reading too soon did not move the suspicion); both ways and opposite
+     ways confirm; the 60 s are monotonic (61 s of wall time over 59 s of monotonic time does not confirm,
+     58 s over 60 s does). The same slot for an hour of readings (a stalled chain) and an older slot never
+     confirm, the next slot does, and a good reading ends the suspicion by itself. A good reading between
+     two skewed ones clears it (a new suspicion, confirmed 60 s after that one). No reading of any of the
+     six kinds clears or confirms. A good reading older than the suspicion, noted after it, is ignored. A
+     skewed reading does not re-anchor the drift (3 s since the last good reading is a drift), and the drift
+     up to it is judged (a step seen only in its wall time is a halt). A halt, a drift and an untrusted
+     `now` outrank a suspicion; a suspicion outranks no reading and a stale one. A slot that is a number,
+     negative, 2^63, missing, a string or null makes no reading (it neither starts, clears nor confirms);
+     2^63 - 1 is a slot. The rules and the actions pinned with 'chain-suspect' and `chainConfirmGapMs`.
+   - The day observation: 'chain-suspect' writes nothing, as the other entries-off verdicts. The engine:
+     its one guard turns one skewed reading into 'chain-suspect' and a second a minute later, of a later
+     slot, into 'chain-skew'.
+   - Planted bugs: `mut/run54.py` 34, 32 caught; the 2 left cannot change any result (CHAIN_DESIGN.md
+     s.28 gives each reason).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

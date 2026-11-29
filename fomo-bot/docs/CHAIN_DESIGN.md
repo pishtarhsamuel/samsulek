@@ -1161,3 +1161,57 @@ Conditions, each due by the step or phase named:
   150 slots above an honest one (the feed's two-channel limit; tokens expire early) and can force a recycle
   once a minute, so flapping can hold entries off; `recycle()` throws only if its injected clocks or timers
   do, and the read client catches it.
+
+## 28. D18: a chain skew halts only when a second reading confirms it (design, written before the code)
+
+Status: DESIGN, then built tests first on the unreviewed branch (the "as built" notes follow below once
+the code exists). Decision D18 (2026-11-29) amends D16's response to one reading against block time;
+D16's thresholds and the wall-against-monotonic rules are unchanged.
+
+The rules, in app/time-guard.ts only (nothing else changes shape):
+- A good reading (wall time within 60 s of the block time, either way) is what it was: the fresh reading
+  for the 10-minute stale rule, and the new anchor of the wall-against-monotonic drift. It also clears a
+  held suspicion (recommended in the handoff, decided here): two skewed readings confirm each other only
+  with no good one between them.
+- A skewed reading (more than 60 s apart, either way) with no suspicion held becomes the suspicion: its
+  monotonic time and its slot are kept, and the verdict is the new 'chain-suspect', entries off. It is
+  not a good reading: the 10-minute stale rule keeps running from the last good one (so it "still
+  applies"), and it does not re-anchor the drift; the drift up to it is still judged, as for any reading.
+- A skewed reading while a suspicion is held is the chain-skew halt (latched, owner-only, as before) when
+  it is at least 60 s (monotonic, `chainConfirmGapMs`) after the suspicion AND of a later slot (a
+  separate read of a different block). Otherwise nothing changes: the suspicion keeps its first time and
+  slot, so a reading too soon, or of the same or an older block, neither confirms nor moves it. The
+  second need not be skewed the same way as the first (the stricter reading of D18: with no wall step,
+  which the drift check catches, opposite skews mean erratic answers, and the owner should look).
+- No reading of any kind ('none': failed, null-time, not-readable, implausible, unjudged, lagging)
+  neither clears nor confirms. A suspicion has no expiry: it ends with a good reading, the halt or a
+  restart; entries stay off meanwhile. Example: if the chain itself stalls, the finalized block and its
+  time stand still while our clock moves on, so readings turn skewed; they share one slot, so they never
+  confirm a halt, and entries stay off until the chain moves again and a good reading clears it.
+- Order: a reading older (monotonic) than the newest usable one noted, good or skewed, is ignored, so a
+  late good reading cannot clear a newer suspicion. A reading counts as usable only with a valid slot
+  (core/solana.ts's bounds), read field by field as before.
+- Verdict order: a latched halt; then 'wall-mono-drift' (a drifting clock, or a `now` that is not this
+  clock's fresh reading); then 'chain-suspect'; then 'no-reading'; then 'stale-reading'; then 'trusted'.
+  `VERDICT_ACTIONS['chain-suspect']` is 'entries-off'; `CLOCK_HALTS` is unchanged. The day observation
+  writes nothing on it and alerts `day-clock-untrusted` with the verdict, as for every entries-off verdict.
+- Rules: `TIME_GUARD_RULES.chainConfirmGapMs` = 60_000 (D18's "at least a minute"); `chainSkewMs` stays
+  60_000 for both readings.
+
+What this does not change: the client's filters before a reading exists (review AB: 'unjudged', 'lagging'
+within 75 slots); the wall-against-monotonic drift and its halt; exits, which never consult the guard; a
+halt's latch until a restart and the owner's reset.
+
+As built (tests first; UNREVIEWED, on the unreviewed branch): as designed above, in app/time-guard.ts
+only (`TimeVerdict` and `VERDICT_ACTIONS` gain 'chain-suspect', `TIME_GUARD_RULES` gains
+`chainConfirmGapMs`; the reading's slot is read through core/solana.ts's `slot`, a reading without one is
+no reading). The guard keeps the last good reading, the suspicion, and the monotonic time of the newest
+usable reading for the order rule. No other file changes in src/: app/day-tx.ts already writes nothing
+and alerts `day-clock-untrusted` with the verdict for any untrusted verdict that is not one of the two
+halts. The tests changed where one skewed reading used to be the halt (the guard's, and the engine's,
+which now notes two readings a minute apart). Planted bugs (scratchpad `mut/run54.py`, a new runner
+`mut/mutate.py`): 34, 32 caught; the 2 left cannot change any result: the gap measured with `Math.abs`
+(the order rule already makes a later reading's monotonic time no smaller than the suspicion's), and a
+skewed reading kept as the fresh one for the stale rule (while a suspicion is held the verdict is
+'chain-suspect' whatever the stale rule says, and only a good reading, itself the fresh one, ends it).
+Tests: TEST_PLAN.md s.3, "Done for D18".
