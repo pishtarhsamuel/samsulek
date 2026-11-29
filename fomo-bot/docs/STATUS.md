@@ -13,10 +13,10 @@ asked; still ask when a decision is needed, and before anything that touches mon
   the 2026-11-29 session was not allowed to push to it (the owner can fast-forward it to the unreviewed
   branch's head, or allow the push). Keep working on the unreviewed branch; merge into the working line only
   after the reviews (`--no-ff`, first parent the last reviewed merge), then fast-forward the unreviewed branch.
-- Open owner question (asked 2026-11-29, CHAIN_DESIGN.md s.27): should one clock reading more than 60 s off
-  the chain's time only stop new buys, with the halt only when a second, separate reading at least a minute
-  later agrees? Recommended: yes. Until answered, one reading is a halt (D16 as written). Record the answer
-  as D18, and build it (tests first, planted bugs) if yes.
+- Owner's answer of 2026-11-29 recorded as D18 (yes): one clock reading more than 60 s off the chain's time
+  only stops new buys; the halt comes when a second, separate reading at least a minute later agrees. Not
+  built yet: build it first next session (app/time-guard.ts, tests first, planted bugs, both reviewers),
+  before Phase 3 wires chainTime; update RISK_POLICY s.8's CLOCK row and ARCHITECTURE s.12 with it.
 - Next, in order:
   1. Step 7h (CHAIN_DESIGN.md s.14): first the researcher settles U7 (the exact answers of
      getSignaturesForAddress, getTransaction v1, simulateTransaction and getProgramAccounts, from the docs and
@@ -454,7 +454,8 @@ can trade, and no key or account exists anywhere.
   the bot halts until you lift it at the server. On the server (VPS) this does not happen. For paper on
   your PC we can decide then whether a long sleep should instead just restart the bot's checks.
 - Next: part 7h (reading transactions, for the strategies' signals), after the researcher checks the
-  exact answers of the four methods it needs. One question is open (the clock halt, above).
+  exact answers of the four methods it needs. First, your answer D18 (the clock halt) gets built. No
+  question is open.
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;

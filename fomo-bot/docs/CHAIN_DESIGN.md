@@ -1139,8 +1139,9 @@ Fixed now (the review AB fix):
   verdict's own reading had no test; added, `mut/run53b.py` 1, 1 caught).
 
 For the owner (asked 2026-11-29): security 1's second half, two skewed readings from separate reads at least
-a minute apart before the chain-skew halt, the first turning entries off. Recommended: yes. It changes D16's
-response to a single reading, so it waits for the owner; until then one reading over 60 s is a halt.
+a minute apart before the chain-skew halt, the first turning entries off. Recommended: yes. ANSWERED
+2026-11-29: yes (DECISIONS.md D18); to be built in app/time-guard.ts before Phase 3 wires chainTime. Until
+it is built, one reading over 60 s is a halt.
 
 Conditions, each due by the step or phase named:
 - Phase 3:
