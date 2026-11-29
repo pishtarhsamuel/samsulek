@@ -2,7 +2,7 @@
 
 Updated: 2026-11-29
 
-## Handoff for the next session (written 2026-11-29 at the end of the second session, read this first)
+## Handoff for the next session (written 2026-11-29 at 19:15 UTC, at the end of the second session, read this first)
 
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything
@@ -23,6 +23,9 @@ Start of session:
   first parent c8eb845) joins d07bf42, 7h-3, 7h-4 and the review AE fix, all CONFIRMED by both reviewers
   (REVIEWS.md AE and "AE re-check"). The head of `claude/fomo-bot-status-continuation-0jto41` passes every
   check (fomo-bot: typecheck, lockfile, 1,715 of 1,715 tests, the coverage gate; root: pytest, ruff, mypy).
+  Nothing is unreviewed and nothing is uncommitted.
+- Tools: Node 26.13.0 must be fetched again in each new container (see "Tools" below); this session's
+  planted-bug runner (scratchpad `mut/mutate.py`) and its sets run54 to run72b will be gone with it.
 
 Branches:
 - This session could push only to `claude/fomo-bot-status-continuation-0jto41`; it holds the merge 595f292
@@ -39,10 +42,31 @@ Branches:
 
 Next, in order:
 1. The rest of Phase 2, in the brief's words "execution in simulate-only mode, paper engine, basic
-   Telegram, logging" (ARCHITECTURE s.2, s.4, s.5, s.8; TEST_PLAN s.7 and s.9): the researcher first for the
-   Telegram Bot API facts, the architect next for the step plan (a design doc like CHAIN_DESIGN), then tests
-   first, planted bugs and both reviews per sub-step (D14). Stop at the end of Phase 2 with a short Greek
-   summary and wait for the owner's OK.
+   Telegram, logging" (ARCHITECTURE s.2, s.4, s.5, s.8; TEST_PLAN s.7 and s.9), then tests first, planted
+   bugs and both reviews per sub-step (D14). Stop at the end of Phase 2 with a short Greek summary and wait
+   for the owner's OK. Not started yet: on 2026-11-29 two helpers were sent and both stopped before writing
+   anything (the account's 5-hour usage limit, then the session ended); start both afresh, in the
+   background, with these tasks:
+   - researcher: the Telegram Bot API facts from official pages only (core.telegram.org/bots/api, /faq,
+     /features): getUpdates (offset, limit, timeout, allowed_updates, how long updates are kept, the 409
+     conflict, deleteWebhook), the response envelope (ok, error_code, description, parameters.retry_after),
+     the fields of Update, Message, User, Chat and CallbackQuery the bot needs (the 52-bit ids, which are
+     optional), sendMessage (4,096 characters, parse_mode none, link_preview_options, inline keyboards,
+     callback_data 1 to 64 bytes), answerCallbackQuery, the rate limits, the token format and that it sits in
+     the request URL path (never logged); the Bot API version shown; into VERIFIED_FACTS.md (a new section)
+     and `docs/research/phase2-telegram.md`. Never create a bot, never use a token.
+   - architect: `docs/PAPER_DESIGN.md`, design only, in the style of CHAIN_DESIGN s.30: the paper engine
+     (the planner's OrderPlan, the paper executor and its fills, the paper reconciler; the realism of
+     ARCHITECTURE s.5 and TEST_PLAN s.9: the quote after the measured latency, the real fees, landing
+     failures, rent, priority fees, no look-ahead; the 2x-cost shadow ledger if it belongs here; exits always
+     allowed) and the decision log (JSONL with inputs and reasons; never another person's address or
+     signature, D13; no secrets; ASCII, LF; rotation, size bounds, crash safety, Windows paths), with types,
+     data flow, failure modes, a split into reviewable sub-steps with the tests first and planted-bug
+     targets, UNVERIFIED items and owner questions only where really the owner's. It reads ARCHITECTURE s.2
+     to s.5 and s.12, RISK_POLICY, STORAGE_DESIGN s.15 to s.17, CHAIN_DESIGN s.30 to s.36, and src/app
+     (engine, approve-tx, token-store, exit-watch), src/risk (plan, approve), src/venues/math.ts,
+     src/portfolio/ledger.ts, the storage repos and the import-graph test. Basic Telegram is designed in a
+     second round, after the researcher's facts.
 2. D19 is recorded (the 30 minutes, "yes"). The owner's "yes" also said to start Phase 3; it was given on
    the wrong premise that Phase 2 was done, so Phase 3 waits for the end of Phase 2 and a new OK.
 3. Phase 3 (data and safety) starts only with the owner's OK. Its open conditions are in CHAIN_DESIGN
