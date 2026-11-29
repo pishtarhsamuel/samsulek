@@ -1682,3 +1682,161 @@ Conditions, each due by the step named:
   third-party address or signature from SimResult, TxMeta (logs, inner instructions, loaded addresses) or a
   token balance's owner is stored, logged, alerted or put in the AI review; persisted probe outcomes pass the
   address scan (to be built: `assertNoSecrets` does not flag 32 to 44 base58 characters).
+
+## 34. As built in step 7h-3 (the read client's four 7h methods), and what changed
+
+Status: UNREVIEWED, on the unreviewed branch; reviewed with 7h-4 in one round (review AE), which also
+re-checks the review AD re-check fix (d07bf42).
+
+Built, tests first: chain/client.ts `recentSignatures`, `transaction`, `simulate`, `programAccounts`,
+`API_VERSION_EVENTS` (8) and the version set; chain/decode.ts `UntrustedText` and `untrustedText` (s.33's
+7h-3 condition, security 5).
+
+Differences from s.30:
+- getSignaturesForAddress's method is `recentSignatures`, not `signatures`: the no-send type test refuses
+  every member whose name starts with "sign", and that guard stays as it is. The builder keeps its name
+  (`calls.signatures`).
+- `recentSignatures` and `transaction` send no slot judgement: they have no context, so they are never
+  reported and never move the mark. `recentSignatures` still sends the mark as its minContextSlot (the node
+  honours it). The decoder gets the query that was sent, so a page longer than its limit is 'count' and one
+  that repeats its `before` or `until` is `shape`. A transaction more than 150 slots above a known feed slot
+  is refused `ahead` with `chain-stale` and is not reported (exactly 150 passes; no feed slot, nothing to
+  judge against). `transaction` decodes for the signature asked with (review AD, risk 2).
+- `simulate` and `programAccounts` are judged and reported as getMultipleAccounts is (went-back, stale,
+  ahead, the mark raised to min(slot, feed)). `programAccounts` takes P1 to P4 by type; at P0 the governor
+  refuses it (`denied`, 'refused-method'), and nothing is sent.
+- A builder's TypeError (a signed transaction, a query that is not narrow, a bad limit or signature) is
+  `{kind: 'our-bug', code: 0}` with one `chain-our-bug` event, before the budget is asked; code 0 means
+  "refused here, never sent". Any other error a builder throws reaches the caller: it is not ours to hide.
+- apiVersion: the first version seen is kept silently, each later version seen for the first time fires one
+  event, at most 8 in a process; after that no event and the set grows no further. A version seen before
+  fires nothing, so a mixed pool (4.4.2, 4.3.0-beta.2) no longer flaps.
+- Log lines (TxMeta.logs, SimResult.logs) are `UntrustedText`: a frozen object whose only key is a
+  module-private symbol, so it is no string, no event or log writer takes it by type, and JSON prints it as
+  `{}`. Parsing code reads it with `untrustedText`.
+
+Tests: TEST_PLAN.md s.3, "Done in step 7h-3". Planted bugs (scratchpad `mut/run65.py`, `mut/run66.py`):
+client.ts 24, 23 caught on the first run (a test added: the client decodes with the query it sent;
+`mut/run65b.py` 1, 1 caught); decode.ts 4, 4 caught. Coverage: every line and branch of client.ts and
+decode.ts.
+
+## 35. As built in step 7h-4 (the logs subscriptions on the live feed), and what changed
+
+Status: UNREVIEWED, on the session branch (`ccr-6542f2ab-1hty2d`, from the unreviewed head a8762ae); reviewed
+with 7h-3 in one round (review AE), which also re-checks d07bf42.
+
+Built, tests first: chain/ws.ts `logs` (the option), `drainLogs`, `LogsNote`, `LogsStats` (in `StreamStats`),
+`STREAM_RULES.maxLogs` (2), `logsQueueMax` (5,000), `logsQueueMaxChars` (64 MiB; since review AE `logsQueueMaxBytes`, s.36), `logsShedMs` (5 minutes);
+chain/decode.ts `LogsResult` and `decodeLogsResult`; chain/events.ts `chain-ws-sub-refused`, `chain-ws-logs-shed`,
+`chain-ws-logs-back`. Review AA risks 4 and 5 are closed here; review AD's 7h-4 condition (security 5 for
+`LogsNote.logs`) is met: the log lines are `UntrustedText`.
+
+Differences from s.30:
+- `LogsNote.sub` is the index of the address in the `logs` option (0 or 1), not the node's subscription id,
+  which is node-wide and means nothing to a consumer. The option is copied once (each address read once, a
+  canonical address, at most 2, each once; anything else a TypeError when the client is made).
+- Request ids: per generation from 2 (1 is slotSubscribe), one per logsSubscribe and per logsUnsubscribe; each
+  answer is taken once, only for a request of this generation; anything else is malformed, as in 7f.
+- A logs ack must be a new u64 id: an error, `true`, a negative number, an extra key, the slot id, the other
+  logs id or an id shed earlier in this generation is a refusal of that one (`chain-ws-sub-refused`, counted in
+  `stats().logs.refused`); it is asked for again only by the next generation. There is no ack timer for logs: a
+  request never answered stays unmapped, which `stats().logs.live` shows (the slot watchdog alone decides a
+  stall). A logs request the socket will not take ends the socket, as for slotSubscribe; one of 4,000 bytes or
+  more is the refusal above, never `chain-our-bug` (no real one comes near: about 150 bytes).
+- The queue is bounded twice, 5,000 notes and a second bound, tighter than s.30.5. As first built that bound was
+  64 MiB of message text, which review AE (security 1) showed wrong: a note's lines cost far more heap than its
+  characters. Now it is 128 MiB of estimated heap (s.36). A drop is counted (`stats().logs.dropped`), no event:
+  crowd flow reads the counters (Phase 3).
+- Shedding: only with addresses (without any, an over-share is only counted, as in 7f). On the first
+  over-share message the pending logs requests are marked unwanted, each mapped id is unsubscribed and
+  silenced, and `live` goes to 0; an unwanted ack is unsubscribed at once. The 5 minutes start at the first
+  message charged under the share and start again at any message over it; the logs come back on the first
+  message 5 minutes after (`chain-ws-logs-back`), then on this socket if live, else with the next go-live.
+  Shedding lasts across generations. A logsUnsubscribe the socket will not take ends the socket (a new one
+  subscribes none while shed). Binary data is charged and can shed before it ends the socket.
+- `chain-ws-logs-back` is new (s.30.5 names only the shed): the pair tells the owner when the logs return.
+
+Planted bugs (scratchpad `mut/run67.py`, `mut/run68.py`, runner `mut/mutate.py`): ws.ts 71, 70 caught on the
+first run; the survivor (an under-share message while not shedding starting a wait, which would ask for the
+logs again every 5 minutes) led to a test, never shed never back (`mut/run67b.py` 1, 1 caught). decode.ts 10, 9
+caught; the 1 left cannot change any result: without the context's own check a missing context leaves its
+slot undefined, which the slot check refuses. Coverage: every line and branch of ws.ts and decode.ts. Tests:
+TEST_PLAN.md s.3, "Done in step 7h-4".
+
+Conditions carried, unchanged: review AA security 2 (terminated sockets still open) before Phase 7's soak;
+Phase 3 treats a logs gap (generation changes, `dropped`, `refused`, `shedding`, `live` below the addresses
+asked) as incomplete data for crowd flow; s.30.4a's move to `finalized` includes LOGS_COMMITMENT.
+
+## 36. Review AE (7h-3, 7h-4 and the d07bf42 re-check): the fixes, and the conditions for later steps
+
+Review AE (REVIEWS.md AE), of 7h-3 and 7h-4 at f4e7a5e with the re-check of d07bf42, by fresh reviewers given
+the diff from c8eb845 and the open conditions: risk-guardian APPROVED WITH NOTES; security-auditor APPROVED
+WITH NOTES. Both CONFIRMED d07bf42 and found every open condition of this round met (review AA risks 4 and 5,
+review AD risk 5 and security 5 and 6). Nothing blocks.
+
+Fixed now (tests first; to be re-checked by both):
+- Security 1 (MEDIUM): the queue's second bound is an estimate of each note's heap, not its message length:
+  `logsBytesPerChar` 2 x the message's characters + `logsBytesPerLine` 96 x its lines + `logsBytesPerNote`
+  512, bounded at `logsQueueMaxBytes` 128 MiB. Measured on Node 26.13.0 (scratchpad `mem/measure.ts`): an
+  empty line keeps 64.5 bytes, a one-character line 65.3, typical lines (85 of about 79 characters) 14,346
+  bytes a note against an estimate of 22,066, two-byte text at most 2.2 bytes a character within the estimate,
+  one long line 1.0 a character. So a flood of empty lines fills the bound in 60 notes (about 85 MB kept,
+  where 1,024 of them were 1.4 GB), and at the recorded mean the 5,000 notes bind first. Decoding such a
+  message takes about 17 ms (most of it the lossless parse, which any message of that many items costs since
+  7f); counted in Phase 7's soak, not bounded here.
+- Security 2 (LOW): `UntrustedText`'s symbol key is not enumerable, so `util.inspect`, a spread and
+  `Object.assign` show nothing; `Object.getOwnPropertySymbols` still sees it, so the storage codec still
+  refuses it.
+- Security 3 (LOW): the `logs` option's length is read once, and each address by its index; the list's own
+  iterator is never used (a list of one whose iterator gave four had subscribed four). A length that is not a
+  number is a TypeError.
+- Risk 2 and security 4 (LOW): `checkSignaturesQuery` (rpc.ts, new) and `checkProgramQuery` each read the
+  caller's query once into a frozen copy; the client sends that copy and decodes the answer against the same
+  copy, never the caller's object again. A limit read 5 then 0 no longer rejects the promise after the budget
+  was spent, a `before` getter no longer gets past the paging guard, and a caller's scratch bytes changed
+  during the wait no longer change the check. `built` returns the builder's value or null (one event), and
+  each method answers `OUR_BUG` (code 0) for null.
+- Risk 1 (MEDIUM, due before Phase 3 reads `drainLogs`, done now): a gap shows. Each `LogsNote` carries `seq`
+  (every notification of a mapped id gets the next number, whether it is queued, dropped by a full queue or
+  malformed) and `round` (each go-live and each return after a shed starts a round; a shed or a new generation
+  clears the mapped ids first, so every mapped id is of the current round). `stats().logs` adds `rounds`,
+  `sheds`, `malformed` (logsNotification messages dropped as malformed, also in `dropped.malformed`; an
+  oversize message cannot be told apart and is only in `dropped.oversize`) and `late`.
+- Security 5 (NOTE, done now with risk 1): the subscription id is read before the body; a shed id's
+  notification is counted in `late` and never decoded. A logsNotification whose envelope holds but whose id is
+  no logs id of ours (the slot id among them) is an unknown subscription, no longer malformed (a 7f test's
+  count changed accordingly).
+
+Planted bugs for the fixes (scratchpad `mut/run69.py` to `mut/run72.py`): ws.ts 28, 25 caught on the first
+run; the survivors led to two tests (a length that is not a number, a malformed message that is no logs
+message) and one simplification (a note's round is the current round, which the per-id round always equalled):
+`mut/run69b.py` 4, 4 caught. client.ts 8, 7 caught (a test added: a `dataSize` read once, for the request and
+the check; `mut/run70b.py` 1, 1 caught). rpc.ts 5, 2 caught (a test added: checkSignaturesQuery's frozen copy,
+each field read once, the builder sending exactly it; `mut/run71b.py` 3, 3 caught). decode.ts 3, 3 caught.
+Coverage: every line and branch of ws.ts, client.ts, rpc.ts and decode.ts.
+
+Conditions, each due by the step named:
+- Before Phase 3 passes any address to `logs`: risk 3, a subscription live at the node but unmapped here (an
+  ack that never came, a refused id) keeps sending after a shed; recycle the socket when the stream is still
+  over its share some time (for example 60 s) after the shed's unsubscribes went out.
+- Phase 3: risk 4, a logsSubscribe never answered raises nothing until the next reconnect: an ack timeout
+  counted as refused (`chain-ws-sub-refused`, the socket kept), or Phase 3 alerts when `live` is below the
+  addresses asked (the no-ack-timer choice is accepted only with one of them). Risk 6: drop duplicate
+  signatures across `sub` 0 and 1 and across generations; judge each note's slot against the feed (and a
+  transaction's slot when no feed slot is known) before using it for timing; age stale notes out by slot (the
+  queue drops the newest); `confirmed` logs may come from an abandoned fork. Security 7: an architecture test
+  that only named parser modules import `untrustedText`, with the planned address scan (s.33). Crowd flow
+  reads a gap from `seq`, `round`, `generation`, `sheds`, `malformed`, `late` and `dropped.oversize`.
+- Phase 7's soak: risk 5, count the sheds (about two events every 5 minutes if heavy logs keep crossing the
+  share) and consider a stream cap below the shared limit; the decode time of messages with many items;
+  review AA security 2 (force-destroy a terminated transport after a short close timeout; 7h-4 makes it worse
+  in volume, not in kind).
+- Note (risk 7): `quiet` and `requests` grow by up to 4 entries a shed cycle within one generation; negligible.
+
+The re-check (128e8cc): risk-guardian CONFIRMED, no new findings; security-auditor CONFIRMED (and d07bf42
+still), with two notes, both for Phase 7: under a two-byte flood the estimate is within 0.4% of the real
+heap (122 to 127.5 MiB at the bound), so the soak checks the process's RSS then and raises `logsBytesPerChar`
+if V8 ever keeps the whole message and the copied lines; and risk 3's recycle (still over the share some time
+after a shed) applies with no logs subscribed as well, so a flood without logs is not only counted. So 7h-3
+and 7h-4 join the working line, and with them Phase 2 is complete (s.30.1): 7h-1 to 7h-4 reviewed and
+joined, review AA's risks 4 and 5 closed.

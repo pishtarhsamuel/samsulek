@@ -333,7 +333,7 @@ describe('live: slots, the watchdog and the messages', () => {
       '[]',
       '"text"',
       note(SLOT).replace('"jsonrpc":"2.0",', ''),
-      note(SLOT).replace('slotNotification', 'logsNotification'),
+      note(SLOT).replace('slotNotification', 'logsNotification'), // 7h-4: the logs envelope holds; its id is no logs id of ours
       note(SLOT, 7, SLOT), // parent must be below slot
       note(SLOT, 7, SLOT - 1n, SLOT + 1n), // root at most slot
       note(1n << 63n, 7, (1n << 63n) - 1n, 0n), // not a slot
@@ -347,8 +347,8 @@ describe('live: slots, the watchdog and the messages', () => {
       w.last().h.message(bad);
     }
     assert.deepEqual(w.reports, []);
-    assert.equal(w.client.stats().dropped.malformed, 13);
-    assert.equal(w.client.stats().dropped.unknownSub, 1, 'a negative id is no subscription of ours');
+    assert.equal(w.client.stats().dropped.malformed, 12);
+    assert.equal(w.client.stats().dropped.unknownSub, 2, 'a negative id, and the slot id as a logs id, are no subscription of ours');
     assert.equal(w.client.state(), 'live');
   });
 });
@@ -574,6 +574,13 @@ describe('backoff, flapping and stop', () => {
       stableLiveMs: 60_000,
       flappingCount: 6,
       flappingWindowMs: 600_000,
+      maxLogs: 2,
+      logsQueueMax: 5_000,
+      logsQueueMaxBytes: 134_217_728,
+      logsBytesPerChar: 2,
+      logsBytesPerLine: 96,
+      logsBytesPerNote: 512,
+      logsShedMs: 300_000,
     });
     assert.ok(Object.isFrozen(STREAM_RULES));
   });

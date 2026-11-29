@@ -978,9 +978,13 @@ describe('the type has no way to send (s.3)', () => {
       'finalizedBlockHeight',
       'needsClusterCheck',
       'priorityFees',
+      'programAccounts',
       'provider',
+      'recentSignatures',
       'rentExemptMinimum',
+      'simulate',
       'slot',
+      'transaction',
       'verifyCluster',
     ]);
     assert.equal(w.client.provider, 'public-mainnet');

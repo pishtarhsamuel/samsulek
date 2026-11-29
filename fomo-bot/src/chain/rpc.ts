@@ -345,8 +345,31 @@ function exactKeys(v: unknown, required: readonly string[], optional: readonly s
 }
 
 /**
+ * A signatures query checked field by field, each read once, as a frozen copy: the client sends it and
+ * decodes with it, never the caller's object again (review AE, risk 2). A bad query is a TypeError.
+ */
+export function checkSignaturesQuery(q: SignaturesQuery): SignaturesQuery {
+  if (!exactKeys(q, ['limit'], ['before', 'until'])) {
+    throw new TypeError('a signatures query is {limit, before?, until?}');
+  }
+  const limit = q['limit'];
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_SIGNATURES) {
+    throw new TypeError(`a signatures limit is a whole number from 1 to ${MAX_SIGNATURES}`);
+  }
+  const out: { limit: number; before?: Signature; until?: Signature } = { limit };
+  if (Object.hasOwn(q, 'before')) {
+    out.before = signature(q['before']);
+  }
+  if (Object.hasOwn(q, 'until')) {
+    out.until = signature(q['until']);
+  }
+  return Object.freeze(out);
+}
+
+/**
  * A query checked field by field, as a frozen copy (the bytes copied too, so the caller's array cannot
- * change it later). The decoder checks each answer against the same copy. A bad query is a TypeError.
+ * change it later). The client sends it and decodes each answer against the same copy (review AE,
+ * security 4). A bad query is a TypeError.
  */
 export function checkProgramQuery(q: ProgramQuery): ProgramQuery {
   if (!exactKeys(q, ['program', 'dataSize', 'slice', 'memcmp'])) {
@@ -458,19 +481,13 @@ export const calls = Object.freeze({
   rentExemptMinimum: (dataBytes: number): RpcCall => call('getMinimumBalanceForRentExemption', [wholeBytes('an account size', dataBytes), frozen({ commitment: COMMITMENT })]),
   /** Newest first, always with a limit of 1 to 100, never withContext (the node ignores it; s.30.3). */
   signatures: (of: Address, q: SignaturesQuery, minContextSlot: Slot): RpcCall => {
-    if (!exactKeys(q, ['limit'], ['before', 'until'])) {
-      throw new TypeError('a signatures query is {limit, before?, until?}');
+    const c = checkSignaturesQuery(q);
+    const config: Record<string, Json> = { commitment: COMMITMENT, limit: c.limit, minContextSlot: slot(minContextSlot) };
+    if (c.before !== undefined) {
+      config['before'] = c.before;
     }
-    const limit = q['limit'];
-    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_SIGNATURES) {
-      throw new TypeError(`a signatures limit is a whole number from 1 to ${MAX_SIGNATURES}`);
-    }
-    const config: Record<string, Json> = { commitment: COMMITMENT, limit, minContextSlot: slot(minContextSlot) };
-    if (Object.hasOwn(q, 'before')) {
-      config['before'] = signature(q['before']);
-    }
-    if (Object.hasOwn(q, 'until')) {
-      config['until'] = signature(q['until']);
+    if (c.until !== undefined) {
+      config['until'] = c.until;
     }
     return call('getSignaturesForAddress', [address(of), frozen(config)]);
   },

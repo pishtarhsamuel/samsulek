@@ -6,7 +6,7 @@
 // signatures only (the fixture scan). Written before the builders.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { calls, checkProgramQuery, encodeRequest, MAX_ACCOUNT_BYTES, MAX_SIGNATURES, MEMCMP_MAX_BYTES, type Memcmp, type ProgramQuery, type RpcCall } from '../../../src/chain/rpc.ts';
+import { calls, checkProgramQuery, checkSignaturesQuery, encodeRequest, MAX_ACCOUNT_BYTES, MAX_SIGNATURES, MEMCMP_MAX_BYTES, type Memcmp, type ProgramQuery, type RpcCall } from '../../../src/chain/rpc.ts';
 import { base58Of, base64Of } from '../../../src/core/encode.ts';
 import { address, signature, slot, type Address, type Signature } from '../../../src/core/solana.ts';
 
@@ -74,6 +74,30 @@ describe('calls.signatures: getSignaturesForAddress, always with a limit (s.30.3
     assert.throws(() => calls.signatures(a, { limit: 1 }, -1n as typeof S), TypeError);
     const c = calls.signatures(a, { limit: 3, before: sig(1) }, S);
     assert.ok(Object.isFrozen(c) && Object.isFrozen(c.params) && Object.isFrozen(c.params[1]));
+  });
+
+  it('checkSignaturesQuery reads each field once and gives a frozen copy; the builder sends exactly that copy (review AE, risk 2) (P)', () => {
+    const q = checkSignaturesQuery({ limit: 4, before: sig(1), until: sig(2) });
+    assert.deepEqual(q, { limit: 4, before: sig(1), until: sig(2) });
+    assert.ok(Object.isFrozen(q));
+    assert.deepEqual(checkSignaturesQuery({ limit: 1 }), { limit: 1 });
+    const reads = { limit: 0, before: 0, until: 0 };
+    const shifty = {} as { limit: number; before: Signature; until: Signature };
+    const field = <K extends keyof typeof reads>(k: K, first: unknown, then: unknown): void => {
+      Object.defineProperty(shifty, k, {
+        enumerable: true,
+        get: () => {
+          reads[k] += 1;
+          return reads[k] === 1 ? first : then;
+        },
+      });
+    };
+    field('limit', 5, 0);
+    field('before', sig(1), sig(8));
+    field('until', sig(2), sig(9));
+    const c = calls.signatures(key(2), shifty, S);
+    assert.deepEqual(reads, { limit: 1, before: 1, until: 1 });
+    assert.deepEqual(c.params[1], { commitment: 'confirmed', limit: 5, minContextSlot: S, before: sig(1), until: sig(2) }, 'the values of the first read, the checked ones');
   });
 });
 
