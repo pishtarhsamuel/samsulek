@@ -1559,3 +1559,51 @@ TxError object, and as an InstructionError's inner value (a list's keys are digi
 data-length check in decodeProgramAccounts
 (readAccount already requires the slice's length once the size equals `dataSize`). Coverage: every line and
 branch of encode.ts, rpc.ts and decode.ts. Tests: TEST_PLAN.md s.3, "Done in step 7h-1".
+
+## 32. As built in step 7h-2 (getTransaction, simulateTransaction, the local transaction check), and what changed
+
+Status: UNREVIEWED, on the unreviewed branch; reviewed with 7h-1 in one round (review AD).
+
+Built, tests first: chain/rpc.ts `MAX_SIM_TX_BYTES` (1,232), `calls.transaction` and `calls.simulate` with the
+local check (`checkedUnsigned`, not exported: a bad transaction is a TypeError, never sent); chain/decode.ts
+`TokenBalance`, `InnerInstruction`, `InnerSet`, `Balances`, `TokenBalances`, `ReturnData`, `TxMeta`,
+`TxLookup`, `SimResult`, `decodeTransaction` and `decodeSimulation`.
+
+Differences from s.30:
+- The local check copies the bytes first and checks and encodes only the copy. Legacy or v0 is told by the
+  message's first byte: below 0x80 it is the legacy header's signer count, exactly 0x80 is v0 (its signer
+  count follows); anything else is refused. A count byte of 1 to 127 and the 1,232-byte bound leave room for
+  at most 19 signatures, which the check does not need to state.
+- `calls.transaction` writes `maxSupportedTransactionVersion: 1` itself (encodeRequest also forces it, 7d).
+- getTransaction's version is checked against the bytes the same way: 0x81 first is version 1 (and only 1);
+  else the first byte is a signature count of 1 to 127 and the message prefix after the signatures says
+  legacy (below 0x80) or 0 (exactly 0x80); a missing message, or a prefix above 0x80, is `shape`.
+- `transactionIndex` may be absent (nodes before 4.0); `txIndex` is then null. The outer object is otherwise
+  exact (6 keys, or 5 without the index).
+- meta: the 11 always-present keys required, other keys ignored (R7). `status` must agree with `err`:
+  `{"Ok": null}` when `err` is null, else `{"Err": e}` with `e` the same TxError. The optional `returnData`,
+  `computeUnitsConsumed` and `costUnits` are absent or set, never null. Bounds: balances, token balances,
+  loaded addresses, inner instructions per set and accounts per instruction at most 256 each (an index is a
+  u8); return data at most 1,024 bytes (MAX_RETURN_DATA); inner instruction data at most 4,096 bytes of
+  base58 (a longer one makes the transaction unreadable: fails closed, that read only); log lines unbounded
+  but inside the method's byte cap. A token balance's `owner` and `programId` are omitted when unknown (null
+  is `shape`); `uiAmount` is a number, a bigint or null and `uiAmountString` a string, both checked, never
+  returned.
+- simulateTransaction: the pre and post balances are both null (no balances) or both lists of equal length
+  (1 to 256); one null and one list is `shape`. `replacementBlockhash` is null or exactly `{blockhash,
+  lastValidBlockHeight}`, checked, never returned. `executed` is `fee !== null && (unitsConsumed > 0 ||
+  logs.length > 0)`.
+- Nothing calls them yet: the client methods are 7h-3's.
+
+Planted bugs (scratchpad `mut/run59.py`, `mut/run60.py`): rpc.ts 28, 21 caught on the first run (a test
+added: the builder's own version 1; `mut/run59b.py` 1, 1 caught); decode.ts 56, 48 caught on the first run
+and one that did not apply (its text was there twice); two tests added (an unknown message prefix claimed as
+legacy, a context without apiVersion) and the one re-run with more context: `mut/run60b.py` 3, 3 caught. The
+11 left cannot change any result: in the local check, bytes that are not a Uint8Array (base64Of refuses them),
+an empty transaction (its count reads as NaN, refused), no copy (the bytes are encoded at once; the copy
+guards only a view another thread could change), a count of 128 or 0x81 (no room under 1,232 bytes), `<`
+for `<=` before the message (the missing byte names no signer); in the decoders, 21-digit amounts (the u64
+bound refuses them), meta's and the simulation value's required keys left open (each missing key fails its
+own field's check), empty transaction bytes (no version holds for them), and one null balance list (the
+next check refuses it). Coverage: every line and branch of rpc.ts and decode.ts. Tests: TEST_PLAN.md s.3,
+"Done in step 7h-2".

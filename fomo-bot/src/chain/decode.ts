@@ -15,11 +15,16 @@
 // exactly its 7 keys, the memo only as "has one" (its text can carry anything), newest first with
 // distinct signatures; getProgramAccounts with its context, each account matching the query: owner, size,
 // the slice, and the memcmp bytes the slice can see (a node that ignored a filter is refused).
+// Step 7h-2 (s.30.3): getTransaction (null is "not found", an answer, never "did not land"; the version
+// agrees with the first bytes; meta's always-present keys required, its optional ones absent or set but
+// never null, other keys ignored, R7; token amounts exact digits, uiAmount checked but never returned) and
+// simulateTransaction (its 14 value keys required, `accounts` and `innerInstructions` null since we ask
+// for neither, and `executed` false when the run proves nothing: no fee, or no units and no logs).
 // What a refusal means for the caller (a 'chain-shape' event, nothing used) is the client's (7e). Pure.
 import type { Json } from '../core/json.ts';
-import { base58Exact, base64Strict } from '../core/encode.ts';
+import { base58Exact, base58Upto, base64Strict } from '../core/encode.ts';
 import { address, blockHeight, signature, slot, type Address, type BlockHeight, type Signature, type Slot } from '../core/solana.ts';
-import { lamports, microLamportsPerCu, U64_MAX, type Lamports, type MicroLamportsPerCu } from '../core/units.ts';
+import { lamports, microLamportsPerCu, tokenUnits, U64_MAX, type Lamports, type MicroLamportsPerCu, type TokenUnits } from '../core/units.ts';
 import { checkProgramQuery, MAX_ACCOUNT_BYTES, MAX_KEYS, MAX_SIGNATURES, type DataSlice, type ProgramQuery } from './rpc.ts';
 
 /** getRecentPrioritizationFees gives one entry per cached slot, at most 150 (MAX_NUM_RECENT_BLOCKS). */
@@ -36,6 +41,18 @@ const U32_MAX = 4_294_967_295n;
 const SAFE_MAX = BigInt(Number.MAX_SAFE_INTEGER);
 /** A TransactionError's variant name: a plain identifier, never free text. */
 const ERROR_NAME = /^[A-Z][A-Za-z0-9]{0,63}$/;
+/** A version 1 transaction's limit (solana_message::v1::MAX_TRANSACTION_SIZE, VERIFIED_FACTS s.10). */
+const MAX_TX_BYTES = 4_096;
+const V1_FIRST_BYTE = 0x81;
+const V0_PREFIX = 0x80;
+/** Account keys, balances and token balances per transaction, at most (an index is a u8). */
+const MAX_TX_ACCOUNTS = 256;
+/** A program's return data, at most (MAX_RETURN_DATA). */
+const MAX_RETURN_DATA = 1_024;
+/** An inner instruction's data, at most (base58; a longer one is not read). */
+const MAX_INNER_DATA = 4_096;
+/** A token amount: canonical digits of a u64 (no leading zero, at most 20 digits). */
+const AMOUNT = /^(0|[1-9][0-9]{0,19})$/;
 
 export interface RpcContext {
   readonly slot: Slot;
@@ -77,6 +94,78 @@ export interface SigEntry {
 export interface KeyedAccount {
   readonly pubkey: Address;
   readonly account: Account;
+}
+
+export interface TokenBalance {
+  readonly accountIndex: number;
+  readonly mint: Address;
+  readonly amount: TokenUnits;
+  readonly decimals: number;
+  readonly owner: Address | null;
+  readonly programId: Address | null;
+}
+
+export interface InnerInstruction {
+  readonly programIdIndex: number;
+  readonly accounts: readonly number[];
+  readonly data: Uint8Array;
+  readonly stackHeight: number | null;
+}
+
+export interface InnerSet {
+  readonly index: number;
+  readonly instructions: readonly InnerInstruction[];
+}
+
+/** Lamports per account key, before and after: equal lengths. */
+export interface Balances {
+  readonly pre: readonly Lamports[];
+  readonly post: readonly Lamports[];
+}
+
+export interface TokenBalances {
+  readonly pre: readonly TokenBalance[] | null;
+  readonly post: readonly TokenBalance[] | null;
+}
+
+export type ReturnData = { readonly programId: Address; readonly data: Uint8Array } | null;
+
+export interface TxMeta {
+  readonly err: TxError | null;
+  readonly fee: Lamports;
+  readonly balances: Balances;
+  readonly tokens: TokenBalances;
+  readonly logs: readonly string[] | null;
+  readonly inner: readonly InnerSet[] | null;
+  readonly computeUnits: bigint | null;
+  readonly loaded: { readonly writable: readonly Address[]; readonly readonly: readonly Address[] };
+  readonly costUnits: bigint | null;
+  readonly returnData: ReturnData;
+}
+
+/** `found: false` is "unknown, ask later": never "did not land" (a double buy in Phase 8). */
+export type TxLookup =
+  | { readonly found: false }
+  | {
+      readonly found: true;
+      readonly slot: Slot;
+      readonly version: 'legacy' | 0 | 1;
+      readonly bytes: Uint8Array;
+      readonly txIndex: number | null;
+      readonly blockTimeSec: number | null;
+      readonly meta: TxMeta;
+    };
+
+export interface SimResult {
+  readonly err: TxError | null;
+  /** False when the run proves nothing: no fee (the payer was refused), or no units and no logs. */
+  readonly executed: boolean;
+  readonly logs: readonly string[];
+  readonly unitsConsumed: bigint;
+  readonly fee: Lamports | null;
+  readonly balances: Balances | null;
+  readonly tokens: TokenBalances;
+  readonly returnData: ReturnData;
 }
 
 export type Decoded<T> = { readonly ok: true; readonly value: T; readonly context: RpcContext | null } | { readonly ok: false; readonly code: 'shape' | 'count' };
@@ -412,4 +501,285 @@ export function decodeProgramAccounts(r: Json, query: ProgramQuery): Decoded<rea
     out.push(Object.freeze({ pubkey: address(pubkey), account }));
   }
   return ok(Object.freeze(out), context);
+}
+
+// ---- step 7h-2: getTransaction and simulateTransaction
+
+const isU8 = (v: Json | undefined): v is bigint => typeof v === 'bigint' && v >= 0n && v <= 255n;
+const isU32 = (v: Json | undefined): v is bigint => typeof v === 'bigint' && v >= 0n && v <= U32_MAX;
+
+/** The object with these keys (each required) and maybe these, any other key ignored (R7), else null. */
+function withKeys(v: Json | undefined, required: readonly string[]): Obj | null {
+  if (typeof v !== 'object' || v === null || isList(v)) {
+    return null;
+  }
+  return required.every((k) => Object.hasOwn(v, k)) ? v : null;
+}
+
+/** Each item through `read`, or null when the list is not one or any item fails; at most `max` items. */
+function listOf<T>(v: Json | undefined, max: number, read: (item: Json) => T | null): readonly T[] | null {
+  if (!isList(v) || v.length > max) {
+    return null;
+  }
+  const out: T[] = [];
+  for (const item of v) {
+    const r = read(item);
+    if (r === null) {
+      return null;
+    }
+    out.push(r);
+  }
+  return Object.freeze(out);
+}
+
+const readLamports = (v: Json): Lamports | null => (isU64(v) ? lamports(v) : null);
+const readAddressText = (v: Json): Address | null => (isAddress(v) ? address(v) : null);
+const readText = (v: Json): string | null => (typeof v === 'string' ? v : null);
+const readU8 = (v: Json): number | null => (isU8(v) ? Number(v) : null);
+
+/** Pre and post balances: equal lengths, 1 to 256 each. */
+function readBalances(pre: Json | undefined, post: Json | undefined): Balances | null {
+  const a = listOf(pre, MAX_TX_ACCOUNTS, readLamports);
+  const b = listOf(post, MAX_TX_ACCOUNTS, readLamports);
+  return a === null || b === null || a.length === 0 || a.length !== b.length ? null : Object.freeze({ pre: a, post: b });
+}
+
+/** {accountIndex, mint, uiTokenAmount, owner?, programId?}: the amount from its exact digits only. */
+function readTokenBalance(v: Json): TokenBalance | null {
+  if (typeof v !== 'object' || v === null || isList(v)) {
+    return null;
+  }
+  const keys = Object.keys(v);
+  const optional = ['owner', 'programId'];
+  if (!['accountIndex', 'mint', 'uiTokenAmount'].every((k) => Object.hasOwn(v, k)) || !keys.every((k) => ['accountIndex', 'mint', 'uiTokenAmount', ...optional].includes(k))) {
+    return null;
+  }
+  const index = v['accountIndex'];
+  const mint = v['mint'];
+  const ui = exact(v['uiTokenAmount'], ['amount', 'decimals', 'uiAmount', 'uiAmountString']);
+  const owner = Object.hasOwn(v, 'owner') ? v['owner'] : undefined;
+  const programId = Object.hasOwn(v, 'programId') ? v['programId'] : undefined;
+  if (!isU8(index) || !isAddress(mint) || ui === null || (owner !== undefined && !isAddress(owner)) || (programId !== undefined && !isAddress(programId))) {
+    return null;
+  }
+  const amount = ui['amount'];
+  const decimals = ui['decimals'];
+  const uiAmount = ui['uiAmount'];
+  if (typeof amount !== 'string' || !AMOUNT.test(amount) || BigInt(amount) > U64_MAX || !isU8(decimals)) {
+    return null;
+  }
+  if ((uiAmount !== null && typeof uiAmount !== 'number' && typeof uiAmount !== 'bigint') || typeof ui['uiAmountString'] !== 'string') {
+    return null; // checked, never returned: the float is not an amount
+  }
+  return Object.freeze({
+    accountIndex: Number(index),
+    mint: address(mint),
+    amount: tokenUnits(BigInt(amount)),
+    decimals: Number(decimals),
+    owner: owner === undefined ? null : address(owner),
+    programId: programId === undefined ? null : address(programId),
+  });
+}
+
+const readTokenList = (v: Json | undefined): readonly TokenBalance[] | null | undefined => (v === null ? null : (listOf(v, MAX_TX_ACCOUNTS, readTokenBalance) ?? undefined));
+
+function readTokens(pre: Json | undefined, post: Json | undefined): TokenBalances | null {
+  const a = readTokenList(pre);
+  const b = readTokenList(post);
+  return a === undefined || b === undefined ? null : Object.freeze({ pre: a, post: b });
+}
+
+function readReturnData(v: Json | undefined): ReturnData | undefined {
+  if (v === null) {
+    return null;
+  }
+  const r = exact(v, ['programId', 'data']);
+  const programId = r === null ? undefined : r['programId'];
+  const data = r === null ? undefined : r['data'];
+  if (!isAddress(programId) || !isList(data) || data.length !== 2 || data[1] !== 'base64' || typeof data[0] !== 'string') {
+    return undefined;
+  }
+  const bytes = base64Strict(data[0], MAX_RETURN_DATA);
+  return bytes === null ? undefined : Object.freeze({ programId: address(programId), data: bytes });
+}
+
+function readLoaded(v: Json | undefined): TxMeta['loaded'] | null {
+  const l = exact(v, ['writable', 'readonly']);
+  const writable = l === null ? null : listOf(l['writable'], MAX_TX_ACCOUNTS, readAddressText);
+  const readonly = l === null ? null : listOf(l['readonly'], MAX_TX_ACCOUNTS, readAddressText);
+  return writable === null || readonly === null ? null : Object.freeze({ writable, readonly });
+}
+
+function readInnerInstruction(v: Json): InnerInstruction | null {
+  const i = exact(v, ['programIdIndex', 'accounts', 'data', 'stackHeight']);
+  if (i === null) {
+    return null;
+  }
+  const program = i['programIdIndex'];
+  const accounts = listOf(i['accounts'], MAX_TX_ACCOUNTS, readU8);
+  const data = i['data'];
+  const height = i['stackHeight'];
+  const bytes = typeof data === 'string' ? base58Upto(data, MAX_INNER_DATA) : null;
+  if (!isU8(program) || accounts === null || bytes === null || (height !== null && !isU32(height))) {
+    return null;
+  }
+  return Object.freeze({ programIdIndex: Number(program), accounts, data: bytes, stackHeight: height === null ? null : Number(height) });
+}
+
+function readInnerSet(v: Json): InnerSet | null {
+  const s = exact(v, ['index', 'instructions']);
+  const index = s === null ? undefined : s['index'];
+  const instructions = s === null ? null : listOf(s['instructions'], MAX_TX_ACCOUNTS, readInnerInstruction);
+  return isU8(index) && instructions !== null ? Object.freeze({ index: Number(index), instructions }) : null;
+}
+
+/** An `err` that is null or a TxError; undefined when it is neither (the key is required by the caller). */
+function readErr(v: Json): TxError | null | undefined {
+  return v === null ? null : (readTxError(v) ?? undefined);
+}
+
+const sameErr = (a: TxError, b: TxError): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** Optional u64 fields: absent is null, present must be a u64, never JSON null. */
+function optionalU64(m: Obj, k: string): bigint | null | undefined {
+  if (!Object.hasOwn(m, k)) {
+    return null;
+  }
+  const v = m[k];
+  return isU64(v) ? v : undefined;
+}
+
+const META_KEYS = ['err', 'status', 'fee', 'preBalances', 'postBalances', 'innerInstructions', 'logMessages', 'preTokenBalances', 'postTokenBalances', 'rewards', 'loadedAddresses'] as const;
+
+function readMeta(v: Json | undefined): TxMeta | null {
+  const m = withKeys(v, META_KEYS);
+  if (m === null) {
+    return null;
+  }
+  const err = readErr(m['err'] as Json);
+  const status = m['status'];
+  const ok = exact(status, ['Ok']);
+  const failed = exact(status, ['Err']);
+  const statusAgrees = err === null ? ok !== null && ok['Ok'] === null : err !== undefined && failed !== null && sameErr(readTxError(failed['Err'] as Json) ?? { kind: 'other', name: '' }, err);
+  const fee = m['fee'];
+  const balances = readBalances(m['preBalances'], m['postBalances']);
+  const tokens = readTokens(m['preTokenBalances'], m['postTokenBalances']);
+  const innerRaw = m['innerInstructions'];
+  const inner = innerRaw === null ? null : listOf(innerRaw, MAX_TX_ACCOUNTS, readInnerSet);
+  const logsRaw = m['logMessages'];
+  const logs = logsRaw === null ? null : listOf(logsRaw, Number.MAX_SAFE_INTEGER, readText);
+  const rewards = m['rewards'];
+  const loaded = readLoaded(m['loadedAddresses']);
+  const computeUnits = optionalU64(m, 'computeUnitsConsumed');
+  const costUnits = optionalU64(m, 'costUnits');
+  const returnData = Object.hasOwn(m, 'returnData') ? (m['returnData'] === null ? undefined : readReturnData(m['returnData'])) : null;
+  if (err === undefined || !statusAgrees || !isU64(fee) || balances === null || tokens === null || (innerRaw !== null && inner === null) || (logsRaw !== null && logs === null)) {
+    return null;
+  }
+  if ((rewards !== null && !isList(rewards)) || loaded === null || computeUnits === undefined || costUnits === undefined || returnData === undefined) {
+    return null;
+  }
+  return Object.freeze({ err, fee: lamports(fee), balances, tokens, logs, inner, computeUnits, loaded, costUnits, returnData });
+}
+
+/** Whether the first bytes say this version: 0x81 is version 1; else a signature count, then legacy or 0x80. */
+function versionHolds(bytes: Uint8Array, version: 'legacy' | 0 | 1): boolean {
+  const first = Number(bytes[0]); // the caller checked at least 1 byte
+  if (first === V1_FIRST_BYTE) {
+    return version === 1;
+  }
+  if (!(first >= 1 && first < V0_PREFIX)) {
+    return false;
+  }
+  const prefix = bytes[1 + first * 64];
+  if (prefix === undefined) {
+    return false;
+  }
+  return prefix === V0_PREFIX ? version === 0 : prefix < V0_PREFIX && version === 'legacy';
+}
+
+/** getTransaction (version 1, base64): null is `{found: false}`, an answer. */
+export function decodeTransaction(r: Json): Decoded<TxLookup> {
+  if (r === null) {
+    return ok(Object.freeze({ found: false }));
+  }
+  if (typeof r !== 'object' || isList(r)) {
+    return SHAPE;
+  }
+  const keys = ['slot', 'transaction', 'meta', 'blockTime', 'version'];
+  const t = Object.hasOwn(r, 'transactionIndex') ? exact(r, [...keys, 'transactionIndex']) : exact(r, keys);
+  if (t === null) {
+    return SHAPE;
+  }
+  const s = t['slot'];
+  const wire = t['transaction'];
+  const blockTime = t['blockTime'];
+  const version = t['version'];
+  const index = Object.hasOwn(t, 'transactionIndex') ? t['transactionIndex'] : null;
+  if (!isU63(s) || !isList(wire) || wire.length !== 2 || wire[1] !== 'base64' || typeof wire[0] !== 'string') {
+    return SHAPE;
+  }
+  const bytes = base64Strict(wire[0], MAX_TX_BYTES);
+  if (bytes === null || bytes.length < 1 || (version !== 'legacy' && version !== 0n && version !== 1n)) {
+    return SHAPE;
+  }
+  const v = version === 'legacy' ? 'legacy' : version === 0n ? 0 : 1;
+  if (!versionHolds(bytes, v) || (blockTime !== null && (typeof blockTime !== 'bigint' || blockTime < 0n || blockTime > SAFE_MAX)) || (index !== null && !isU32(index))) {
+    return SHAPE;
+  }
+  const meta = readMeta(t['meta']);
+  if (meta === null) {
+    return SHAPE;
+  }
+  return ok(
+    Object.freeze({
+      found: true,
+      slot: slot(s),
+      version: v,
+      bytes,
+      txIndex: index === null ? null : Number(index),
+      blockTimeSec: blockTime === null ? null : Number(blockTime),
+      meta,
+    }),
+  );
+}
+
+const SIM_KEYS = ['err', 'logs', 'accounts', 'unitsConsumed', 'loadedAccountsDataSize', 'returnData', 'innerInstructions', 'replacementBlockhash', 'fee', 'preBalances', 'postBalances', 'preTokenBalances', 'postTokenBalances', 'loadedAddresses'] as const;
+
+function blockhashHolds(v: Json | undefined): boolean {
+  if (v === null) {
+    return true;
+  }
+  const b = exact(v, ['blockhash', 'lastValidBlockHeight']);
+  return b !== null && isAddress(b['blockhash']) && isU64(b['lastValidBlockHeight']);
+}
+
+/** simulateTransaction: the 14 value keys required, others ignored (R7); its context. */
+export function decodeSimulation(r: Json): Decoded<SimResult> {
+  const top = exact(r, ['context', 'value']);
+  if (top === null) {
+    return SHAPE;
+  }
+  const context = readContext(top['context']);
+  const value = withKeys(top['value'], SIM_KEYS);
+  if (context === null || value === null) {
+    return SHAPE;
+  }
+  const err = readErr(value['err'] as Json);
+  const logs = listOf(value['logs'], Number.MAX_SAFE_INTEGER, readText);
+  const units = value['unitsConsumed'];
+  const fee = value['fee'];
+  const pre = value['preBalances'];
+  const post = value['postBalances'];
+  const balances = pre === null && post === null ? null : readBalances(pre, post);
+  const tokens = readTokens(value['preTokenBalances'], value['postTokenBalances']);
+  const returnData = readReturnData(value['returnData']);
+  if (err === undefined || logs === null || !isU64(units) || (fee !== null && !isU64(fee)) || (balances === null && !(pre === null && post === null)) || tokens === null || returnData === undefined) {
+    return SHAPE;
+  }
+  if (value['accounts'] !== null || value['innerInstructions'] !== null || !isU32(value['loadedAccountsDataSize']) || !blockhashHolds(value['replacementBlockhash']) || readLoaded(value['loadedAddresses']) === null) {
+    return SHAPE; // we ask for neither accounts nor inner instructions
+  }
+  const executed = fee !== null && (units > 0n || logs.length > 0);
+  return ok(Object.freeze({ err, executed, logs, unitsConsumed: units, fee: fee === null ? null : lamports(fee), balances, tokens, returnData }), context);
 }

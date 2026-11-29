@@ -865,6 +865,43 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      `mut/run57.py` 50 (46 caught on the first run; `mut/run57b.py` 1, 1 caught), `mut/run58.py` 9, 9
      caught; the 5 left cannot change any result (CHAIN_DESIGN.md s.31 gives each reason).
 
+   Done in step 7h-2 (getTransaction, simulateTransaction and the local transaction check; CHAIN_DESIGN.md
+   s.32; UNREVIEWED):
+   - The builders: getTransaction writes the signature and `{commitment, encoding: base64,
+     maxSupportedTransactionVersion: 1}` exactly (the builder itself, not only the encoder), never
+     minContextSlot; anything that is not a signature refused. simulate writes the base64 bytes and exactly
+     `{encoding, commitment, sigVerify: false, replaceRecentBlockhash: true, innerInstructions: false,
+     minContextSlot}`, never `accounts`, for a legacy and a v0 transaction; refused before anything is sent:
+     a non-zero byte at the first, middle and last signature positions; a signature count unequal to the
+     legacy or the v0 header; no signature; a signature with no message; a count byte of 0x80 or 0x81; a
+     message prefix other than legacy or 0x80; 1,233 bytes (exactly 1,232 passes); nothing; an array, a
+     string, a Uint16Array; a bad slot. 1,000 random single-bit flips in the signatures or the count, all
+     refused. The bytes sent are a copy.
+   - getTransaction's decoder: null is `{found: false}` (an answer); the recorded shape decoded (slot, bytes,
+     version, index, block time, fee, balances, logs, units, inner, loaded); the version against the bytes
+     (0x81 only version 1, legacy and v0 by the message prefix, two signatures, a prefix above 0x80 neither,
+     a count byte of 0 or above 0x80 none, no message none; a version of 2, "1", null or missing refused);
+     bad outer fields refused (slot, the transaction not `[base64, "base64"]`, empty, 4,097 bytes, meta null
+     or missing, block time -1 or 1.5, index -1 or 2^32, an extra key), 4,096 bytes pass, the index and the
+     block time may be absent and null. meta: each of the 11 keys required; the optional three absent or set,
+     never null; an unknown key ignored; return data decoded, over 1,024 bytes refused; err and status agree
+     (six disagreements refused, a failed transaction decoded); balances unequal, empty, negative, over u64,
+     257 refused; fee u64 up to 2^64 - 1. Token balances: exact digits up to 2^64 - 1; `01`, 21 digits, 2^64,
+     `1e3`, `-1`, empty, a bare number, decimals 256 or a string, uiAmount a string, uiAmountString missing or
+     a number, an extra key refused; uiAmount never returned; an item that is not an object, an index of
+     256, a bad mint, a null owner, a bad program id refused; owner and program id may be absent; both lists
+     may be null. Inner instructions in the compiled form, exactly (data through base58Upto, empty data, null
+     stack height); nine malformed ones refused; logs null or strings; rewards a list or null; loaded
+     addresses exact.
+   - simulateTransaction's decoder: the live error shape gives err, not executed, its balances and its
+     context; executed with a fee and units or logs, not with neither, not without a fee; each of the 14 keys
+     required, others ignored; accounts and innerInstructions must be null; fifteen bad values refused; both
+     balance lists null is no balances; no context, a context without apiVersion, a bare value, a null value
+     refused.
+   - Planted bugs: `mut/run59.py` 28 (21 caught on the first run; `mut/run59b.py` 1, 1 caught),
+     `mut/run60.py` 56 (48 caught on the first run, 1 not applied; `mut/run60b.py` 3, 3 caught); the 11 left
+     cannot change any result (CHAIN_DESIGN.md s.32 gives each reason).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

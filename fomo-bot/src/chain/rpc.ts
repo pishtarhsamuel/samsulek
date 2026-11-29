@@ -8,7 +8,10 @@
 //   data slice or a size outside an account's 10 MiB. Step 7h-1 (s.30.3): getSignaturesForAddress always
 //   with a limit of 1 to 100 and never `withContext`; getProgramAccounts always narrow, `dataSize` plus 1
 //   to 3 memcmp (the node takes 4 filters at most, s.30.4c), one of 32 bytes or more, each memcmp and the
-//   slice within `dataSize`.
+//   slice within `dataSize`. Step 7h-2: getTransaction always version 1 in base64 and never minContextSlot
+//   (4.4 only, s.30.4b); simulateTransaction only for an unsigned legacy or v0 transaction (1 to 1,232
+//   bytes, a signature count of 1 to 127 that the message header repeats, every signature byte zero, R10),
+//   with sigVerify false, replaceRecentBlockhash true and innerInstructions false, never `accounts`.
 // - Answers: every transport outcome, status and node error maps to exactly one failure kind (s.4's
 //   table), never to a default value. The envelope is exact: `jsonrpc` "2.0", our id, and exactly one of
 //   `result` and `error`. No failure carries the node's message: it may echo our parameters.
@@ -37,6 +40,11 @@ export const MAX_SIGNATURES = 100;
 export const MEMCMP_MAX_BYTES = 128;
 /** A query is narrow only with a memcmp of at least this many bytes (an address). */
 const MEMCMP_NARROW_BYTES = 32;
+/** The legacy and v0 packet limit: the largest transaction simulate takes (a v1 one is refused, s.30.3). */
+export const MAX_SIM_TX_BYTES = 1_232;
+const SIGNATURE_BYTES = 64;
+/** A v0 message starts with this byte; a legacy one with its header's signer count, below it. */
+const V0_PREFIX = 0x80;
 /** The longest error message read (it is never logged; a longer one is not an answer). */
 const MAX_MESSAGE_LENGTH = 1_024;
 const I32_MIN = -(2n ** 31n);
@@ -347,6 +355,39 @@ export function checkProgramQuery(q: ProgramQuery): ProgramQuery {
   return frozen({ program, dataSize, slice, memcmp: frozen(memcmp) as unknown as ProgramQuery['memcmp'] });
 }
 
+/**
+ * A copy of `tx` when it is an unsigned legacy or v0 transaction, else a TypeError (our own mistake, never
+ * sent): 1 to 1,232 bytes; the first byte is the signature count n, 1 to 127 (a v1 transaction starts with
+ * 0x81, whose signature layout is not recorded, so its zeroes cannot be checked); the n x 64 signature bytes
+ * are all zero (R10); the message is legacy (its first byte, the signer count, below 0x80) or v0 (0x80, then
+ * the signer count), and the signer count is n.
+ */
+function checkedUnsigned(tx: Uint8Array): Uint8Array {
+  if (!(tx instanceof Uint8Array) || tx.length < 1 || tx.length > MAX_SIM_TX_BYTES) {
+    throw new TypeError(`a simulated transaction is 1 to ${MAX_SIM_TX_BYTES} bytes`);
+  }
+  const bytes = tx.slice();
+  const n = Number(bytes[0]); // the length is at least 1
+  if (!(n >= 1 && n < V0_PREFIX)) {
+    throw new TypeError('a simulated transaction has 1 to 127 signatures (legacy or v0)');
+  }
+  const messageAt = 1 + n * SIGNATURE_BYTES;
+  if (bytes.length <= messageAt) {
+    throw new TypeError('a simulated transaction has a message after its signatures');
+  }
+  for (let i = 1; i < messageAt; i += 1) {
+    if (bytes[i] !== 0) {
+      throw new TypeError('a simulated transaction is unsigned: every signature byte is zero');
+    }
+  }
+  const first = Number(bytes[messageAt]); // within the length, checked above
+  const signers = first === V0_PREFIX ? bytes[messageAt + 1] : first < V0_PREFIX ? first : undefined;
+  if (signers !== n) {
+    throw new TypeError('a simulated transaction is legacy or v0, its header naming as many signers as it has signatures');
+  }
+  return bytes;
+}
+
 const call = (method: ReadMethod, params: readonly Json[]): RpcCall => frozen({ method, params: frozen(params) });
 const commitmentAndMin = (minContextSlot: Slot): Json => frozen({ commitment: COMMITMENT, minContextSlot: slot(minContextSlot) });
 
@@ -399,6 +440,21 @@ export const calls = Object.freeze({
       config['until'] = signature(q['until']);
     }
     return call('getSignaturesForAddress', [address(of), frozen(config)]);
+  },
+  /** Version 1, base64; no minContextSlot, which only 4.4 reads (s.30.4b). */
+  transaction: (of: Signature): RpcCall => call('getTransaction', [signature(of), frozen({ commitment: COMMITMENT, encoding: 'base64', maxSupportedTransactionVersion: 1n })]),
+  /** An unsigned legacy or v0 transaction only (checkedUnsigned), never with `accounts` (s.30.3). */
+  simulate: (tx: Uint8Array, minContextSlot: Slot): RpcCall => {
+    const bytes = checkedUnsigned(tx);
+    const config = frozen({
+      encoding: 'base64',
+      commitment: COMMITMENT,
+      sigVerify: false,
+      replaceRecentBlockhash: true,
+      innerInstructions: false,
+      minContextSlot: slot(minContextSlot),
+    });
+    return call('simulateTransaction', [base64Of(bytes), config]);
   },
   /** One narrow query (checkProgramQuery), always with its context (s.30.3). */
   programAccounts: (q: ProgramQuery, minContextSlot: Slot): RpcCall => {

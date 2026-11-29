@@ -42,8 +42,9 @@ Next, in order:
    designed 7h in CHAIN_DESIGN s.30 (2026-11-29): it stays in Phase 2, in four sub-steps 7h-1 to 7h-4
    (reviewed in pairs, D14), no owner question. 7h-1 is built, tests first, UNREVIEWED (CHAIN_DESIGN s.31;
    96 planted bugs, 91 caught, 5 that cannot change any result), and s.30.8's list of earlier lines is
-   applied. Next: 7h-2 (getTransaction and simulateTransaction, s.30.3 and s.30.6), tests first; then one
-   review round for 7h-1 and 7h-2 together (both reviewers, D14; the next REVIEWS entry is AD).
+   applied. 7h-2 is built, tests first, UNREVIEWED (CHAIN_DESIGN s.32; 84 planted bugs, 73 caught, 11 that
+   cannot change any result). Review AD (both reviewers, D14) covers the s.30 design, 7h-1 and 7h-2 in one
+   round; then 7h-3 (the client methods) and 7h-4 (logsSubscribe), reviewed together.
 3. The conditions written in CHAIN_DESIGN.md s.26, s.27 and s.29 for Phase 3, 7 and 8 stay open; each names
    its step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the
    first and the confirming skewed readings from different providers, the owner's restart after lifting a
@@ -514,7 +515,11 @@ can trade, and no key or account exists anywhere.
   built (tests first), NOT YET REVIEWED: reading a wallet's or program's recent transactions list, and
   reading a program's accounts with a narrow filter, each answer checked field by field (a server that
   ignores a filter is caught). 96 deliberate bugs were planted: 91 caught, 5 cannot change anything (each
-  reason written down). Next: part 7h-2. One question is open (the 30 minutes, above).
+  reason written down). Part 7h-2 is built (tests first), NOT YET REVIEWED: reading one transaction, and
+  checking a trial sale without signing anything (only an unsigned transaction can be sent for a check: a
+  single non-zero signature byte is refused before anything leaves the bot). 84 deliberate bugs were
+  planted: 73 caught, 11 cannot change anything (each reason written down). Next: the reviewers' round for
+  7h-1 and 7h-2, then parts 7h-3 and 7h-4. One question is open (the 30 minutes, above).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
