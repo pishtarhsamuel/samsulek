@@ -827,6 +827,44 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      monotonic moment both count. Planted bugs: `mut/run54b.py` 1, 1 caught; `mut/run55.py` 41, 38 caught
      on the first run (two tests added: `mut/run55b.py` 2, 2 caught); the 1 left cannot change any result.
 
+   Done in step 7h-1 (the signatures and program-accounts reads, TxError, base58Upto; CHAIN_DESIGN.md s.31;
+   UNREVIEWED):
+   - `base58Upto`: 1,000 random byte strings of 0 to 96 bytes (leading zeros included) round-trip at their
+     length and above it, and are refused one byte under it; the empty text is no bytes, "1" one zero byte,
+     a bound of 0 takes only the empty text; foreign characters anywhere refused; a text over two characters
+     per byte refused before decoding (200,000 characters in under 50 ms); a non-string, or a bound that is
+     negative, a fraction, NaN, infinite or over 4,096, a TypeError.
+   - The builders: getSignaturesForAddress writes the address, `confirmed`, the limit and the
+     minContextSlot, `before` and `until` only when given, never `withContext`; a limit of 0, 101, a
+     fraction, NaN, a bigint, a string or none, a bad address or signature, an extra key and a bad slot
+     refused. getProgramAccounts writes every key in order (dataSize first, each memcmp in base64 with its
+     encoding, the slice, withContext, minContextSlot), at most 4 filters; 0 or 4 memcmps refused by type
+     (`@ts-expect-error`) and at runtime; no memcmp of 32 bytes or more refused; a memcmp of 0 or 129 bytes,
+     one ending past `dataSize`, a negative or fractional offset, bytes as an array or a string, an extra
+     key refused; one ending exactly at `dataSize` and one of 128 bytes pass; a slice past `dataSize`
+     refused, an empty one at the end and the whole account pass; a bad program, a bad or too small
+     `dataSize`, an extra or a missing key, a bad slot refused; `checkProgramQuery`'s copy frozen and its
+     bytes copied; a value that changes between reads (an accessor) is sent as checked; rent at exactly
+     10 MiB sent, one byte more refused.
+   - The decoders: TxError's three forms (a unit name, an InstructionError with a name, a custom code up to
+     2^32 - 1 or an old one-key form, any other one-key object by its key); refused: names that are not
+     plain identifiers (lowercase, empty, 65 characters, a space, a newline), two keys or none, an index of
+     256, -1 or a float, a pair of 1 or 3, a custom code of 2^32, -1 or a float, an inner object with two
+     keys, none or a bad name, and anything that is not a string or an object. getSignaturesForAddress: the
+     recorded shape decoded with the memo only as "has one" (its text never returned); more entries than
+     the limit 'count'; each of the 7 fields missing, extra, mistyped, a float or out of range refused (a
+     32-byte signature, slot 2^63, `1e3`, a bad err, a memo of 8,193 characters, block time -1 or 2^53, a
+     null or `processed` status, index -1 or 2^32); the edges pass (memo 8,192, block time 0 and 2^53 - 1,
+     index 0 and 2^32 - 1, slot 0 and 2^63 - 1); a rising slot or a signature seen twice refused, equal slots
+     pass. getProgramAccounts: the recorded shape with its context; another owner, another size, a short,
+     long or whole-account slice refused; the memcmp bytes checked where the slice sees them (fully and
+     partly); a pubkey twice, a bad pubkey, an extra key, a null or missing account, a bare list, a context
+     without apiVersion, a value that is not a list refused; a bad query a TypeError. Rent: 0, 82 and 165
+     bytes cost 650,240, 1,066,800 and 1,488,440 lamports (U7, live).
+   - Planted bugs: `mut/run56.py` 37 (33 caught on the first run; `mut/run56b.py` 2, 2 caught),
+     `mut/run57.py` 50 (46 caught on the first run; `mut/run57b.py` 1, 1 caught), `mut/run58.py` 9, 9
+     caught; the 5 left cannot change any result (CHAIN_DESIGN.md s.31 gives each reason).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

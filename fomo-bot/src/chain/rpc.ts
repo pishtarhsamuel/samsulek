@@ -5,13 +5,17 @@
 //   written here whatever the caller passed. The call builders fix the commitment (`confirmed`, R6, but
 //   `finalized` for the clock's slot and the expiry height, which no exit reads) and
 //   the encoding (`base64`) and refuse what a node would refuse: 0 or more than 100 keys, a key twice, a
-//   data slice or a size outside an account's 10 MiB.
+//   data slice or a size outside an account's 10 MiB. Step 7h-1 (s.30.3): getSignaturesForAddress always
+//   with a limit of 1 to 100 and never `withContext`; getProgramAccounts always narrow, `dataSize` plus 1
+//   to 3 memcmp (the node takes 4 filters at most, s.30.4c), one of 32 bytes or more, each memcmp and the
+//   slice within `dataSize`.
 // - Answers: every transport outcome, status and node error maps to exactly one failure kind (s.4's
 //   table), never to a default value. The envelope is exact: `jsonrpc` "2.0", our id, and exactly one of
 //   `result` and `error`. No failure carries the node's message: it may echo our parameters.
 // chain/ never retries (R5): a failure goes back with the time to retry at, where known.
+import { base64Of } from '../core/encode.ts';
 import { parseLossless, stringifyLossless, type Json } from '../core/json.ts';
-import { address, slot, type Address, type Slot } from '../core/solana.ts';
+import { address, signature, slot, type Address, type Signature, type Slot } from '../core/solana.ts';
 import type { DenyReason, RateHeaders } from './budget.ts';
 import type { HttpOutcome } from './http.ts';
 import { BUDGET_RULES, METHOD_TABLE, REFUSED_METHODS, type ReadMethod } from './limits.ts';
@@ -27,6 +31,12 @@ export const FINALIZED = 'finalized';
 export const MAX_KEYS = 100;
 /** The largest account (MAX_PERMITTED_DATA_LENGTH): every size and slice bound. */
 export const MAX_ACCOUNT_BYTES = 10 * 1024 * 1024;
+/** The most signatures one getSignaturesForAddress asks for (the node's default and maximum is 1,000). */
+export const MAX_SIGNATURES = 100;
+/** A memcmp's bytes, at most (the node's own limit is 128). */
+export const MEMCMP_MAX_BYTES = 128;
+/** A query is narrow only with a memcmp of at least this many bytes (an address). */
+const MEMCMP_NARROW_BYTES = 32;
 /** The longest error message read (it is never logged; a longer one is not an answer). */
 const MAX_MESSAGE_LENGTH = 1_024;
 const I32_MIN = -(2n ** 31n);
@@ -67,6 +77,25 @@ export interface RpcCall {
 export interface DataSlice {
   readonly offset: number;
   readonly length: number;
+}
+
+export interface Memcmp {
+  readonly offset: number;
+  readonly bytes: Uint8Array;
+}
+
+/** getProgramAccounts' one query shape (s.30.2): `dataSize` and 1 to 3 memcmp make at most 4 filters. */
+export interface ProgramQuery {
+  readonly program: Address;
+  readonly dataSize: number;
+  readonly slice: DataSlice;
+  readonly memcmp: readonly [Memcmp] | readonly [Memcmp, Memcmp] | readonly [Memcmp, Memcmp, Memcmp];
+}
+
+export interface SignaturesQuery {
+  readonly limit: number;
+  readonly before?: Signature;
+  readonly until?: Signature;
 }
 
 function isObject(v: unknown): v is Readonly<Record<string, Json>> {
@@ -268,6 +297,56 @@ function wholeBytes(what: string, n: unknown): number {
   return n;
 }
 
+function exactKeys(v: unknown, required: readonly string[], optional: readonly string[] = []): v is Readonly<Record<string, unknown>> {
+  if (!isPlainObject(v)) {
+    return false;
+  }
+  const own = Object.keys(v);
+  return required.every((k) => Object.hasOwn(v, k)) && own.every((k) => required.includes(k) || optional.includes(k));
+}
+
+/**
+ * A query checked field by field, as a frozen copy (the bytes copied too, so the caller's array cannot
+ * change it later). The decoder checks each answer against the same copy. A bad query is a TypeError.
+ */
+export function checkProgramQuery(q: ProgramQuery): ProgramQuery {
+  if (!exactKeys(q, ['program', 'dataSize', 'slice', 'memcmp'])) {
+    throw new TypeError('a program query is exactly {program, dataSize, slice, memcmp}');
+  }
+  const program = address(q['program']);
+  const dataSize = wholeBytes('a dataSize', q['dataSize']);
+  const rawSlice = q['slice'];
+  if (!exactKeys(rawSlice, ['offset', 'length'])) {
+    throw new TypeError('a data slice is {offset, length}');
+  }
+  const slice = frozen({ offset: wholeBytes('a slice offset', rawSlice['offset']), length: wholeBytes('a slice length', rawSlice['length']) });
+  if (slice.offset + slice.length > dataSize) {
+    throw new TypeError('a slice lies within dataSize');
+  }
+  const rawMemcmp = q['memcmp'];
+  if (!Array.isArray(rawMemcmp) || rawMemcmp.length < 1 || rawMemcmp.length > 3) {
+    throw new TypeError('a query has 1 to 3 memcmp (with dataSize, the node\'s 4 filters at most)');
+  }
+  const memcmp = rawMemcmp.map((m: unknown): Memcmp => {
+    if (!exactKeys(m, ['offset', 'bytes'])) {
+      throw new TypeError('a memcmp is exactly {offset, bytes}');
+    }
+    const offset = wholeBytes('a memcmp offset', m['offset']);
+    const bytes = m['bytes'];
+    if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > MEMCMP_MAX_BYTES) {
+      throw new TypeError(`a memcmp compares 1 to ${MEMCMP_MAX_BYTES} bytes`);
+    }
+    if (offset + bytes.length > dataSize) {
+      throw new TypeError('a memcmp lies within dataSize');
+    }
+    return frozen({ offset, bytes: bytes.slice() });
+  });
+  if (!memcmp.some((m) => m.bytes.length >= MEMCMP_NARROW_BYTES)) {
+    throw new TypeError(`a query is narrow only with a memcmp of ${MEMCMP_NARROW_BYTES} bytes or more`);
+  }
+  return frozen({ program, dataSize, slice, memcmp: frozen(memcmp) as unknown as ProgramQuery['memcmp'] });
+}
+
 const call = (method: ReadMethod, params: readonly Json[]): RpcCall => frozen({ method, params: frozen(params) });
 const commitmentAndMin = (minContextSlot: Slot): Json => frozen({ commitment: COMMITMENT, minContextSlot: slot(minContextSlot) });
 
@@ -303,4 +382,39 @@ export const calls = Object.freeze({
   /** One writable account: the fee floor for transactions that lock it (VERIFIED_FACTS s.9). */
   priorityFees: (writable: Address): RpcCall => call('getRecentPrioritizationFees', [frozen([address(writable)])]),
   rentExemptMinimum: (dataBytes: number): RpcCall => call('getMinimumBalanceForRentExemption', [wholeBytes('an account size', dataBytes), frozen({ commitment: COMMITMENT })]),
+  /** Newest first, always with a limit of 1 to 100, never withContext (the node ignores it; s.30.3). */
+  signatures: (of: Address, q: SignaturesQuery, minContextSlot: Slot): RpcCall => {
+    if (!exactKeys(q, ['limit'], ['before', 'until'])) {
+      throw new TypeError('a signatures query is {limit, before?, until?}');
+    }
+    const limit = q['limit'];
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_SIGNATURES) {
+      throw new TypeError(`a signatures limit is a whole number from 1 to ${MAX_SIGNATURES}`);
+    }
+    const config: Record<string, Json> = { commitment: COMMITMENT, limit, minContextSlot: slot(minContextSlot) };
+    if (Object.hasOwn(q, 'before')) {
+      config['before'] = signature(q['before']);
+    }
+    if (Object.hasOwn(q, 'until')) {
+      config['until'] = signature(q['until']);
+    }
+    return call('getSignaturesForAddress', [address(of), frozen(config)]);
+  },
+  /** One narrow query (checkProgramQuery), always with its context (s.30.3). */
+  programAccounts: (q: ProgramQuery, minContextSlot: Slot): RpcCall => {
+    const c = checkProgramQuery(q);
+    const filters: Json[] = [frozen({ dataSize: c.dataSize })];
+    for (const m of c.memcmp) {
+      filters.push(frozen({ memcmp: frozen({ offset: m.offset, bytes: base64Of(m.bytes), encoding: 'base64' }) }));
+    }
+    const config = frozen({
+      commitment: COMMITMENT,
+      encoding: 'base64',
+      filters: frozen(filters),
+      dataSlice: frozen({ offset: c.slice.offset, length: c.slice.length }),
+      withContext: true,
+      minContextSlot: slot(minContextSlot),
+    });
+    return call('getProgramAccounts', [c.program, config]);
+  },
 });

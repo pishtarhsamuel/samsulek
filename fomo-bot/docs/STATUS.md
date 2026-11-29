@@ -15,7 +15,7 @@ Start of session:
   `uv sync --locked` in the samsulek folder. The script is unproven until a fresh session starts on it:
   if `uv run --offline pytest -q` fails for missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `claude/exciting-hamilton-2d7lto-6d2-unreviewed` passes every check
-  (fomo-bot: typecheck, lockfile, 1,583 of 1,583 tests, the coverage gate; root: pytest, ruff, mypy).
+  (fomo-bot: typecheck, lockfile, 1,612 of 1,612 tests, the coverage gate; root: pytest, ruff, mypy).
 - The owner asked on 2026-11-29: say the overall progress percentage whenever you report what was done.
 
 Branches:
@@ -40,8 +40,10 @@ Next, in order:
    mainnet (`confirmed` equals `finalized`); the endpoint mixes agave versions; getProgramAccounts takes at
    most 4 filters; a simulation checks the fee payer, so paper's sell check needs a design. The architect
    designed 7h in CHAIN_DESIGN s.30 (2026-11-29): it stays in Phase 2, in four sub-steps 7h-1 to 7h-4
-   (reviewed in pairs, D14), no owner question. Build 7h-1 next, tests first. With 7h-1's docs, apply
-   s.30.8's list of earlier lines to change (s.5, s.8, s.12 to s.14, s.22; ARCHITECTURE s.5 and s.6).
+   (reviewed in pairs, D14), no owner question. 7h-1 is built, tests first, UNREVIEWED (CHAIN_DESIGN s.31;
+   96 planted bugs, 91 caught, 5 that cannot change any result), and s.30.8's list of earlier lines is
+   applied. Next: 7h-2 (getTransaction and simulateTransaction, s.30.3 and s.30.6), tests first; then one
+   review round for 7h-1 and 7h-2 together (both reviewers, D14; the next REVIEWS entry is AD).
 3. The conditions written in CHAIN_DESIGN.md s.26, s.27 and s.29 for Phase 3, 7 and 8 stay open; each names
    its step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the
    first and the confirming skewed readings from different providers, the owner's restart after lifting a
@@ -506,8 +508,13 @@ can trade, and no key or account exists anywhere.
   run, 41 deliberate bugs were planted: 40 caught, 1 cannot change anything (reason written down).
 - For you to know (Phase 3): one server that stays behind for a long time can still halt the bot after
   two readings (about 10 minutes); it fails safe. A second data provider would fix it.
-- Next: part 7h (reading transactions, for the strategies' signals), after the researcher checks the
-  exact answers of the methods it needs. One question is open (the 30 minutes, above).
+- Part 7h (reading transactions, for the strategies' signals) has started. The researcher checked the exact
+  answers of the five methods it needs (from the documents, the server's source code and one live read
+  each; nobody's wallet address was kept), and the architect designed it in four small parts. Part 7h-1 is
+  built (tests first), NOT YET REVIEWED: reading a wallet's or program's recent transactions list, and
+  reading a program's accounts with a narrow filter, each answer checked field by field (a server that
+  ignores a filter is caught). 96 deliberate bugs were planted: 91 caught, 5 cannot change anything (each
+  reason written down). Next: part 7h-2. One question is open (the 30 minutes, above).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;

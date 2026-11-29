@@ -243,11 +243,11 @@ header limit and the table below. Commitment is fixed by chain/, never chosen by
 | getBlockTime | 7g | `[slot]` (takes no commitment) | 1 | 1 | 5 s | 1 KiB |
 | getMultipleAccounts | 7e | `[keys<=100, {commitment, encoding:'base64', dataSlice?, minContextSlot}]` | 20 | 8 | 5 s | 1 MiB |
 | getRecentPrioritizationFees | 7e | `[[one writable address]]` (no commitment) | 4 | 2 | 5 s | 64 KiB |
-| getMinimumBalanceForRentExemption | 7e | `[bytes, {commitment}]` (shape U7) | 1 | 1 | 5 s | 1 KiB |
+| getMinimumBalanceForRentExemption | 7e | `[bytes, {commitment}]` (U7 settled: `commitment` is accepted, nothing else; s.30.3) | 1 | 1 | 5 s | 1 KiB |
 | getSignaturesForAddress | 7h | `[addr, {commitment, limit<=100, before?, until?, minContextSlot}]` | 3 | 2 | 5 s | 256 KiB |
 | getTransaction | 7h | `[sig, {commitment, encoding:'base64', maxSupportedTransactionVersion: 1}]` | 3 | 2 | 5 s | 256 KiB |
-| simulateTransaction | 7h | `[tx, {encoding:'base64', commitment, sigVerify:false, replaceRecentBlockhash:true, minContextSlot}]` | 4 | 2 | 5 s | 256 KiB |
-| getProgramAccounts | 7h | `[program, {commitment, encoding:'base64', filters (dataSize + 1..4 memcmp), dataSlice, withContext:true, minContextSlot}]` | 4 | 0 | 15 s | 2 MiB |
+| simulateTransaction | 7h | `[tx, {encoding:'base64', commitment, sigVerify:false, replaceRecentBlockhash:true, innerInstructions:false, minContextSlot}]`, legacy or v0 only, at most 1,232 bytes (s.30.3) | 4 | 2 | 5 s | 256 KiB |
+| getProgramAccounts | 7h | `[program, {commitment, encoding:'base64', filters (dataSize + 1..3 memcmp, s.30.4c), dataSlice, withContext:true, minContextSlot}]` | 4 | 0 | 15 s | 2 MiB |
 | getTokenLargestAccounts | never | refused before encoding (header limit 0) | 0 | - | - | - |
 
 Total: our cap 60/10 s (documented 100); the method caps add up to 49. P0 reserve on the total is 27.
@@ -269,7 +269,7 @@ strictly, and their other keys are ignored. Specific rules:
   distinct slots, sorted locally (the order is UNVERIFIED, U13).
 - Rent: u64 lamports. If it differs from (128 + bytes) x 5,080, the chain's value is returned (the chain
   is the truth) and a `chain-rent-formula` event fires.
-- getProgramAccounts (7h): the type requires `dataSize` and at least one `memcmp` (a typed filter
+- getProgramAccounts (7h): the type requires `dataSize` and at least one `memcmp`, at most 3, one of 32 bytes or more (s.30.4c) (a typed filter
   list), so an unfiltered query cannot be written (the 243 MB answer). It also needs a `dataSlice` and
   P1 or lower, and the 2 MiB cap is hard.
 - simulateTransaction (7h): refuses locally any transaction whose signatures are not all 64 zero bytes
@@ -375,7 +375,8 @@ latches `wrong-cluster` until a restart: the boot refuses, every call fails, and
 fires. The check runs again every hour and after every unblock, with the same latch.
 
 apiVersion: the first `context.apiVersion` seen is kept, and a different one fires `chain-api-version`
-(info, once per change). The value goes into the event only when it matches the version pattern.
+(info, once per change; superseded by s.30.4b, built in 7h-3: the first sight of each version, at most 8
+per process, since one endpoint mixes versions). The value goes into the event only when it matches the version pattern.
 
 Clock (contract 8, security 5, security W1 note 4):
 - `chainTime(P0, 'clock')` every 5 min (ARCHITECTURE s.2): `getSlot({commitment: 'finalized'})`, then
@@ -468,7 +469,7 @@ Clock (contract 8, security 5, security W1 note 4):
 | U4 | The window behind the header limits and rps-limit; how the 100 MB/30 s is counted; what exceeding it returns | VPS soak at our caps, logging headers | sliding 10 s, decoded bytes, half the limits |
 | U5 | A 403 body | none safe to provoke; observe in the soak | classify by status only |
 | U6 | getBlockHeight, and getBlockTime's -32004/-32007/-32009/null cases, live | one call each on a known skipped slot and a fresh slot | decoders follow the docs and the agave source |
-| U7 | Exact result shapes of getSignaturesForAddress, getTransaction (v1, base64), simulateTransaction, getProgramAccounts with `withContext`, getMinimumBalanceForRentExemption (and whether it accepts `commitment`) | researcher: docs at `e52cba1` plus one live call each on non-user accounts, recorded in VERIFIED_FACTS | 7h is not built; rent stays behind a decoder test against the recorded shape |
+| U7 | (SETTLED 2026-11-29, VERIFIED_FACTS s.10, except U15 in s.30.8) Exact result shapes of getSignaturesForAddress, getTransaction (v1, base64), simulateTransaction, getProgramAccounts with `withContext`, getMinimumBalanceForRentExemption (and whether it accepts `commitment`) | researcher: docs at `e52cba1` plus one live call each on non-user accounts, recorded in VERIFIED_FACTS | 7h is not built; rent stays behind a decoder test against the recorded shape |
 | U8 | Keep-alive reuse and the idle timeout of Node's fetch against the public RPC | count new connections over 100 calls (diagnostics_channel `undici:client:connected`, in the scratch script only) | the 6-in-flight cap bounds connections |
 | U9 | `Uint8Array.fromBase64` and its `lastChunkHandling: 'strict'` on Node 26.13.0 | scratch run with padded, unpadded and non-canonical inputs | core/encode.ts hand-writes a strict decoder |
 | U10 | The public WebSocket over 24/7 (idle drops, proxy pings, a 6th connection) | Phase 7 soak | the watchdog plus reconnect |
@@ -494,7 +495,7 @@ hash). So no FOMO user's or creator's address can get in (A16, D13).
 | 7e | genesis lock (unverified, wrong cluster latched, hourly re-check); commitment always `confirmed` and encoding always `base64` on the wire (asserted on the request text, P); minContextSlot sent and `went-back`; staleness at 150; reports to 'http' only, never 'http-2'; apiVersion event; settle in `finally` on a throwing transport; the type test (`@ts-expect-error` on `client.sendTransaction` and `client.rpc`; `Extract<keyof ReadClient, \`send${string}\`>` is never; `ReadMethod` has no send). |
 | 7f | fake `SocketFactory`: slotSubscribe first; ack timeout; stall at 5 s; `close` never fires and late events of an old generation ignored (P); resubscribe with new ids; unknown subscription; oversize and binary; client message over 4,000 bytes refused; backoff bounds with a fixed jitter; flapping count; stop(). One integration test with a hand-written in-process WebSocket server (`node:http` upgrade, RFC 6455 frames, test code only): the real `webSocketFactory` connects, receives, and terminates when the server sends a close frame without the TCP close. |
 | 7g | `chainTime`: null, -32004, error, implausible gives `none` (P); finalized slot then blockTime; TimeGuard verdicts at each boundary (2 s, 60 s, 10 min; P); a feed or DayDeps given a raw clock does not type-check; `provablyExpired` at equal and one above (P). |
-| 7h | after U7: each new decoder as in 7d; getTransaction always carries version 1 (P); simulate refuses a non-zero signature (P); getProgramAccounts without `dataSize` or `memcmp` does not type-check and is refused at runtime too (P); logsSubscribe one address. |
+| 7h | (superseded by s.30.6) after U7: each new decoder as in 7d; getTransaction always carries version 1 (P); simulate refuses a non-zero signature (P); getProgramAccounts without `dataSize` or `memcmp` does not type-check and is refused at runtime too (P); logsSubscribe one address. |
 
 Property tests (1,000 cases in CI, TEST_PLAN s.4 style):
 - Budget bound: random acquire and settle sequences, random priorities, clock steps and header values.
@@ -523,7 +524,7 @@ Property tests (1,000 cases in CI, TEST_PLAN s.4 style):
 | 7e | chain/client.ts: genesis lock, minContextSlot, staleness, slot reports, events | 7b-7d |
 | 7f | chain/ws.ts, chain/ws-socket.ts: slotSubscribe, watchdog, reconnect | 7a, 7b |
 | 7g | chain/time.ts, chain/expiry.ts, app/time-guard.ts, `GuardedClock` in slots.ts and day-tx.ts deps, rule 6 | 7e |
-| 7h | getSignaturesForAddress, getTransaction v1, simulateTransaction, getProgramAccounts, logsSubscribe (may move into Phase 3 with their consumers) | U7, 7e, 7f |
+| 7h | getSignaturesForAddress, getTransaction v1, simulateTransaction, getProgramAccounts, logsSubscribe; stays in Phase 2, split into 7h-1 to 7h-4 (s.30.1, s.30.6) | U7, 7e, 7f |
 
 ## 15. Decisions to challenge
 
@@ -844,7 +845,7 @@ Differences from s.3, s.5 and s.8:
   has no slot. Before the first reading it is 0, sent as `minContextSlot: 0`.
 - Events: `chain-shape` for every bad response of the envelope or a decoder; `chain-stale` for
   `went-back` and `stale`; `chain-our-bug` for our bug, the size check included; `chain-wrong-cluster`
-  once, at the latch; `chain-api-version` once per change after the first version seen, the version
+  once, at the latch; `chain-api-version` once per change after the first version seen (s.30.4b, 7h-3: the first sight of each version, at most 8), the version
   only in its plain form (security 8); `chain-rent-formula` when the chain's rent differs from the
   formula. A node behind, a missing block, a timeout and the other failures send no event: the app counts
   them by `FAILURE_RULES`.
@@ -1520,3 +1521,41 @@ which release removes `confirmed` (watch agave release notes; the switch conditi
 Owner questions: none. Nothing here loosens a rule; (d) follows decision 2 as approved. One trade-off to know, not
 to decide: until the first real probe shows the simulation's success shape, a mismatch would stop every paper buy
 until a small fix; it never buys on a misread answer.
+
+## 31. As built in step 7h-1 (the signatures and program-accounts reads, TxError, base58Upto), and what changed
+
+Status: UNREVIEWED, on the unreviewed branch; reviewed with 7h-2 in one round (s.30.6).
+
+Built, tests first: core/encode.ts `base58Upto` (0 to N bytes, N up to 4,096; every text in the alphabet is
+canonical, so only the alphabet and the bound are checked, the length before decoding); chain/rpc.ts
+`MAX_SIGNATURES` (100), `MEMCMP_MAX_BYTES` (128), `Memcmp`, `ProgramQuery` (the memcmp a 1-to-3 tuple),
+`SignaturesQuery`, `checkProgramQuery`, `calls.signatures` and `calls.programAccounts`; chain/decode.ts
+`TxError`, `SigEntry`, `KeyedAccount`, `decodeTxError`, `decodeSignatures` and `decodeProgramAccounts`.
+
+Differences from s.30:
+- `checkProgramQuery` is exported from chain/rpc.ts (the builder and the decoder check one query the same
+  way). It reads each field once and returns a frozen copy, the memcmp bytes copied, so a value that
+  changes between reads (an accessor) or a caller's array changed later cannot get past the check; the
+  builder and the decoder use only the copy. A plain array of numbers is not bytes.
+- The decoder also checks the memcmp bytes wherever the slice can see them (the overlap of the slice and
+  the memcmp): a node that ignored a memcmp filter is `shape`, not only one that ignored the owner, size or
+  slice. Where the slice cannot see a memcmp, only the owner, size and slice are checked (s.30.3).
+- getSignaturesForAddress's builder takes `{limit, before?, until?}` exactly (an extra key, `withContext`
+  among them, is a TypeError) and writes `{commitment, limit, minContextSlot, before?, until?}` in that
+  order. The decoder takes the limit asked for, and more entries than that are 'count'.
+- `decodeTxError` returns a `Decoded<TxError>` ('shape' when it is none of the three forms); a transaction's
+  `err: null` is the caller's to read. An `InstructionError` whose inner value is a one-key object other than
+  `Custom` reads as that key's name, as s.30.3 says for `BorshIoError`; names are plain identifiers of at most
+  64 characters (`/^[A-Z][A-Za-z0-9]{0,63}$/`), so no free text gets through.
+- Nothing calls these yet: the client methods are 7h-3's.
+
+Planted bugs (scratchpad `mut/run56.py` to `mut/run58.py`): rpc.ts 37, 33 caught on the first run (two
+tests added: a plain array as memcmp bytes, a value that changes between reads; `mut/run56b.py` 2, 2
+caught); decode.ts 50, 46 caught on the first run (a test added: an inner error name that is not an
+identifier; `mut/run57b.py` 1, 1 caught); encode.ts 9, 9 caught. The 5 left cannot change any result:
+exactKeys without its "every required key" half (each required field's own check refuses it missing); the
+memcmp count without its lower bound (no memcmp means no 32-byte one, which is refused); a list taken as a
+TxError object, and as an InstructionError's inner value (a list's keys are digits, never a name); the
+data-length check in decodeProgramAccounts
+(readAccount already requires the slice's length once the size equals `dataSize`). Coverage: every line and
+branch of encode.ts, rpc.ts and decode.ts. Tests: TEST_PLAN.md s.3, "Done in step 7h-1".

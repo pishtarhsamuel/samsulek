@@ -10,12 +10,17 @@
 //   `min(length, max(0, space - offset))` (the node reports the full `space` even with a slice);
 // - a batch has exactly one answer per key, in request order ('count'); fees at most 150 entries with
 //   distinct slots, sorted here (their order is UNVERIFIED, U13).
+// Step 7h-1 (s.30.3): the shared TransactionError (a unit name, an InstructionError with its index and a
+// name or a custom code, or any other one-key object by its key); getSignaturesForAddress, each entry
+// exactly its 7 keys, the memo only as "has one" (its text can carry anything), newest first with
+// distinct signatures; getProgramAccounts with its context, each account matching the query: owner, size,
+// the slice, and the memcmp bytes the slice can see (a node that ignored a filter is refused).
 // What a refusal means for the caller (a 'chain-shape' event, nothing used) is the client's (7e). Pure.
 import type { Json } from '../core/json.ts';
 import { base58Exact, base64Strict } from '../core/encode.ts';
-import { address, blockHeight, slot, type Address, type BlockHeight, type Slot } from '../core/solana.ts';
+import { address, blockHeight, signature, slot, type Address, type BlockHeight, type Signature, type Slot } from '../core/solana.ts';
 import { lamports, microLamportsPerCu, U64_MAX, type Lamports, type MicroLamportsPerCu } from '../core/units.ts';
-import { MAX_ACCOUNT_BYTES, MAX_KEYS, type DataSlice } from './rpc.ts';
+import { checkProgramQuery, MAX_ACCOUNT_BYTES, MAX_KEYS, MAX_SIGNATURES, type DataSlice, type ProgramQuery } from './rpc.ts';
 
 /** getRecentPrioritizationFees gives one entry per cached slot, at most 150 (MAX_NUM_RECENT_BLOCKS). */
 export const MAX_FEE_ENTRIES = 150;
@@ -25,6 +30,12 @@ const ACCOUNT_OVERHEAD_BYTES = 128n;
 /** apiVersion is text of at most this many characters ("4.4.0" today); events take it only in its plain form. */
 const MAX_API_VERSION_LENGTH = 64;
 const I63_MAX = (1n << 63n) - 1n;
+/** A memo is read only to say there is one; a longer one is not an answer (s.30.3). */
+const MAX_MEMO_LENGTH = 8_192;
+const U32_MAX = 4_294_967_295n;
+const SAFE_MAX = BigInt(Number.MAX_SAFE_INTEGER);
+/** A TransactionError's variant name: a plain identifier, never free text. */
+const ERROR_NAME = /^[A-Z][A-Za-z0-9]{0,63}$/;
 
 export interface RpcContext {
   readonly slot: Slot;
@@ -45,6 +56,27 @@ export interface Account {
 export interface FeeEntry {
   readonly slot: Slot;
   readonly fee: MicroLamportsPerCu;
+}
+
+/** A transaction's error (serde, externally tagged; the enum is non_exhaustive). Any non-null one is a failure. */
+export type TxError =
+  | { readonly kind: 'unit'; readonly name: string }
+  | { readonly kind: 'instruction'; readonly index: number; readonly custom: number | null; readonly name: string | null }
+  | { readonly kind: 'other'; readonly name: string };
+
+export interface SigEntry {
+  readonly signature: Signature;
+  readonly slot: Slot;
+  readonly err: TxError | null;
+  readonly hasMemo: boolean;
+  readonly blockTimeSec: number | null;
+  readonly status: 'confirmed' | 'finalized';
+  readonly txIndex: number;
+}
+
+export interface KeyedAccount {
+  readonly pubkey: Address;
+  readonly account: Account;
 }
 
 export type Decoded<T> = { readonly ok: true; readonly value: T; readonly context: RpcContext | null } | { readonly ok: false; readonly code: 'shape' | 'count' };
@@ -121,6 +153,56 @@ function readAccount(v: Json, slice: DataSlice | null): Account | null {
     return null;
   }
   return Object.freeze({ lamports: lamports(lam), owner: address(owner), executable, rentEpoch, space: full, data: bytes });
+}
+
+const isName = (v: unknown): v is string => typeof v === 'string' && ERROR_NAME.test(v);
+
+/** One TransactionError, or null when it is none of the three forms. */
+function readTxError(v: Json): TxError | null {
+  if (isName(v)) {
+    return Object.freeze({ kind: 'unit', name: v });
+  }
+  if (typeof v !== 'object' || v === null || isList(v)) {
+    return null;
+  }
+  const keys = Object.keys(v);
+  const name = keys[0];
+  if (keys.length !== 1 || !isName(name)) {
+    return null;
+  }
+  if (name !== 'InstructionError') {
+    return Object.freeze({ kind: 'other', name }); // its value unread
+  }
+  const pair = v[name];
+  if (!isList(pair) || pair.length !== 2) {
+    return null;
+  }
+  const [index, inner] = pair;
+  if (typeof index !== 'bigint' || index < 0n || index > 255n) {
+    return null;
+  }
+  if (isName(inner)) {
+    return Object.freeze({ kind: 'instruction', index: Number(index), custom: null, name: inner });
+  }
+  if (typeof inner !== 'object' || inner === null || isList(inner)) {
+    return null;
+  }
+  const innerKeys = Object.keys(inner);
+  const innerName = innerKeys[0];
+  if (innerKeys.length !== 1 || !isName(innerName)) {
+    return null;
+  }
+  if (innerName !== 'Custom') {
+    return Object.freeze({ kind: 'instruction', index: Number(index), custom: null, name: innerName });
+  }
+  const code = inner[innerName];
+  return typeof code === 'bigint' && code >= 0n && code <= U32_MAX ? Object.freeze({ kind: 'instruction', index: Number(index), custom: Number(code), name: null }) : null;
+}
+
+/** A transaction's `err` when it is not null (null means no error and is the caller's to read). */
+export function decodeTxError(r: Json): Decoded<TxError> {
+  const e = readTxError(r);
+  return e === null ? SHAPE : ok(e);
 }
 
 export function decodeGenesisHash(r: Json): Decoded<string> {
@@ -215,4 +297,119 @@ export function decodePriorityFees(r: Json): Decoded<readonly FeeEntry[]> {
   }
   out.sort((a, b) => (a.slot < b.slot ? -1 : 1)); // distinct slots: never equal
   return ok(Object.freeze(out));
+}
+
+const SIG_ENTRY_KEYS = ['signature', 'slot', 'err', 'memo', 'blockTime', 'confirmationStatus', 'transactionIndex'] as const;
+
+function readSigEntry(v: Json): SigEntry | null {
+  const e = exact(v, SIG_ENTRY_KEYS);
+  if (e === null) {
+    return null;
+  }
+  const sig = e['signature'];
+  const s = e['slot'];
+  const errText = e['err'];
+  const memo = e['memo'];
+  const blockTime = e['blockTime'];
+  const status = e['confirmationStatus'];
+  const index = e['transactionIndex'];
+  if (typeof sig !== 'string' || base58Exact(sig, 64) === null || !isU63(s)) {
+    return null;
+  }
+  const err = errText === null ? null : readTxError(errText as Json);
+  if (errText !== null && err === null) {
+    return null;
+  }
+  if (memo !== null && (typeof memo !== 'string' || memo.length > MAX_MEMO_LENGTH)) {
+    return null;
+  }
+  if (blockTime !== null && (typeof blockTime !== 'bigint' || blockTime < 0n || blockTime > SAFE_MAX)) {
+    return null;
+  }
+  if (status !== 'confirmed' && status !== 'finalized') {
+    return null;
+  }
+  if (typeof index !== 'bigint' || index < 0n || index > U32_MAX) {
+    return null;
+  }
+  return Object.freeze({
+    signature: signature(sig),
+    slot: slot(s),
+    err,
+    hasMemo: memo !== null,
+    blockTimeSec: blockTime === null ? null : Number(blockTime),
+    status,
+    txIndex: Number(index),
+  });
+}
+
+/** getSignaturesForAddress asked with this limit (1 to 100): at most that many entries, newest first. */
+export function decodeSignatures(r: Json, limit: number): Decoded<readonly SigEntry[]> {
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_SIGNATURES) {
+    throw new TypeError(`a signatures limit is a whole number from 1 to ${MAX_SIGNATURES}`);
+  }
+  if (!isList(r)) {
+    return SHAPE;
+  }
+  if (r.length > limit) {
+    return COUNT;
+  }
+  const out: SigEntry[] = [];
+  const seen = new Set<string>();
+  for (const v of r) {
+    const e = readSigEntry(v);
+    const previous = out.at(-1);
+    if (e === null || seen.has(e.signature) || (previous !== undefined && e.slot > previous.slot)) {
+      return SHAPE; // paging with `before` relies on the order
+    }
+    seen.add(e.signature);
+    out.push(e);
+  }
+  return ok(Object.freeze(out));
+}
+
+/** Whether the account's sliced data shows each memcmp's bytes where the slice and the memcmp overlap. */
+function memcmpHolds(q: ProgramQuery, data: Uint8Array): boolean {
+  const { offset: from, length } = q.slice;
+  for (const m of q.memcmp) {
+    const start = Math.max(from, m.offset);
+    const end = Math.min(from + length, m.offset + m.bytes.length);
+    for (let at = start; at < end; at += 1) {
+      if (data[at - from] !== m.bytes[at - m.offset]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** getProgramAccounts with withContext, for this query: every account must match it (s.30.3). */
+export function decodeProgramAccounts(r: Json, query: ProgramQuery): Decoded<readonly KeyedAccount[]> {
+  const q = checkProgramQuery(query);
+  const top = exact(r, ['context', 'value']);
+  if (top === null) {
+    return SHAPE;
+  }
+  const context = readContext(top['context']);
+  const value = top['value'];
+  if (context === null || !isList(value)) {
+    return SHAPE;
+  }
+  const out: KeyedAccount[] = [];
+  const seen = new Set<string>();
+  for (const v of value) {
+    const k = exact(v, ['pubkey', 'account']);
+    const pubkey = k === null ? undefined : k['pubkey'];
+    const raw = k === null ? undefined : k['account'];
+    if (!isAddress(pubkey) || raw === undefined || raw === null || seen.has(pubkey)) {
+      return SHAPE;
+    }
+    const account = readAccount(raw, q.slice);
+    if (account === null || account.owner !== q.program || account.space !== q.dataSize || account.data.length !== q.slice.length || !memcmpHolds(q, account.data)) {
+      return SHAPE; // a node that ignored a filter, or answered for another query
+    }
+    seen.add(pubkey);
+    out.push(Object.freeze({ pubkey: address(pubkey), account }));
+  }
+  return ok(Object.freeze(out), context);
 }
