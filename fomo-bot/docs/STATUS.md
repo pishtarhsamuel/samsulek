@@ -19,10 +19,11 @@ Start of session:
 - The owner asked on 2026-11-29: say the overall progress percentage whenever you report what was done.
 
 Branches:
-- Steps 7f, 7g and D18 are reviewed and merged (7f at 7b4f28f, review AA; 7g at 07ceebe, review AB; D18
-  and the review AC fix at c7fd28f, review AC, first parent 4362e0a). The owner fast-forwarded
+- Steps 7f, 7g, D18, 7h-1 and 7h-2 are reviewed and merged (7f at 7b4f28f, review AA; 7g at 07ceebe,
+  review AB; D18 and the review AC fix at c7fd28f, review AC, first parent 4362e0a; 7h-1, 7h-2 and the
+  review AD fix at c8eb845, review AD, first parent c7fd28f). The owner fast-forwarded
   `claude/exciting-hamilton-2d7lto` to 4362e0a by hand on 2026-11-29 (the session was not allowed to push
-  to it); it still needs the owner's fast-forward to c7fd28f or later (the command below);
+  to it); it still needs the owner's fast-forward to c8eb845 or later (the command below);
   `claude/exciting-hamilton-2d7lto-6d2-unreviewed` is at the merge plus docs-only commits (this handoff).
 - Keep working on the unreviewed branch; merge into the working line only after both reviews (`--no-ff`,
   first parent the last reviewed merge), then fast-forward the unreviewed branch to the merge.
@@ -43,10 +44,13 @@ Next, in order:
    (reviewed in pairs, D14), no owner question. 7h-1 is built, tests first, UNREVIEWED (CHAIN_DESIGN s.31;
    96 planted bugs, 91 caught, 5 that cannot change any result), and s.30.8's list of earlier lines is
    applied. 7h-2 is built, tests first, UNREVIEWED (CHAIN_DESIGN s.32; 84 planted bugs, 73 caught, 11 that
-   cannot change any result). Review AD (REVIEWS.md AD): both APPROVED WITH NOTES; the fixes due now are
-   built, tests first (CHAIN_DESIGN s.33; 55 planted bugs, 50 caught, 5 that cannot change any result) and go
-   to both reviewers for a re-check. Then merge 7h-1 and 7h-2 with the fix (`--no-ff`), then 7h-3 (the client
-   methods, with s.33's 7h-3 conditions) and 7h-4 (logsSubscribe), reviewed together.
+   cannot change any result). Review AD (REVIEWS.md AD): both APPROVED WITH NOTES; the fixes (CHAIN_DESIGN
+   s.33; 55 planted bugs, 50 caught, 5 that cannot change any result) were CONFIRMED by both, and 7h-1 and
+   7h-2 joined the working line at c8eb845. The re-check's one LOW (the simulate backstop sends what it
+   checked) is fixed in d07bf42 and is re-checked with the next round. Next: 7h-3 (the client methods, with
+   s.33's 7h-3 conditions: a builder's TypeError as `our-bug`, log lines in a type no event writer takes, the
+   "no address in any event" test with the payer in a simulation's tokens and logs), then 7h-4
+   (logsSubscribe), tests first, then review AE for both together.
 3. The conditions written in CHAIN_DESIGN.md s.26, s.27 and s.29 for Phase 3, 7 and 8 stay open; each names
    its step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the
    first and the confirming skewed readings from different providers, the owner's restart after lifting a
@@ -524,17 +528,19 @@ can trade, and no key or account exists anywhere.
   and 7h-2 with notes (Nov 29, REVIEWS.md AD), and their fixes are in: a transaction must be the one asked
   for; a list of token holders must be of the right token; token balances are read only when unambiguous;
   error names come only from the official list, so a server cannot slip an address or a message into one;
-  and a hostile answer can no longer slow the bot down. For you to know (no decision needed): when the bot
-  checks whether a token can be sold, the data server sees which holder's wallet it tried. Next: the
-  reviewers' re-check, then parts 7h-3 and 7h-4. One question is open (the 30 minutes, above).
+  and a hostile answer can no longer slow the bot down. Both reviewers confirmed the fixes, and 7h-1 and
+  7h-2 joined the main work. For you to know (no decision needed): when the bot checks whether a token can
+  be sold, the data server sees which holder's wallet it tried. Next: parts 7h-3 and 7h-4. One question is
+  open (the 30 minutes, above).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
   before Phase 7, turn on GitHub 2FA.
-- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 88% (settings,
+- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 92% (settings,
   accounting, risk engine, the storage files, the approval transactions, the start-up checks, the
   daily money check, the bot's settings step, your setting commands and the chain connection with the
-  clock check and D18 (all but part 7h) done, reviewed and in the main work); the whole build about 38%. At the pace so far
+  clock check, D18, and parts 7h-1 and 7h-2 (all but 7h-3 and 7h-4) done, reviewed and in the main work);
+  the whole build about 39%. At the pace so far
   (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live
   decision.
