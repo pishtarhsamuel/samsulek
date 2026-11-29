@@ -1234,8 +1234,8 @@ Review AC (REVIEWS.md AC), of D18 at cfed8e3 and of the review AB fix (458ff30),
 the diffs and the open conditions: risk-guardian APPROVED WITH NOTES; security-auditor APPROVED WITH NOTES;
 both CONFIRMED the review AB fix. Nothing blocks.
 
-Fixed now (on the unreviewed branch, tests first, c9cef99; re-check: security-auditor CONFIRMED, two new
-notes below; risk-guardian pending):
+Fixed now (on the unreviewed branch, tests first, c9cef99; re-check: both reviewers CONFIRMED, with the
+new notes below):
 - Risk 1 (MEDIUM): "a good reading clears the suspicion" was Claude's choice, not the owner's, and went
   beyond D18's words. With a wall clock about 75 to 100 s slow, a reading's skew is the block's age (about
   13 to 40 s, the client takes a finalized slot up to 75 slots below the feed) minus the clock's error, so
@@ -1270,6 +1270,9 @@ Conditions, each due by the step named:
     honest finalized slot to pass it (about 2 minutes; with a feed wrongly anchored far ahead at a cold
     start, until the 30 minutes end and a new suspicion starts). Preferred fix with security 4: chainTime
     treats a finalized slot above the feed as no reading.
+- With the owner's answer on the 30 minutes: the re-check's risk 1 (NOTE), two skewed readings more than 30
+  minutes apart never confirm each other, so a clock wrong only now and then gets short buy windows and
+  never a halt (told to the owner with the question).
 - Phase 7 (the setup guide's clock notes): the re-check's security 2 (NOTE), the cost of the 30 minutes:
   one glitch from an honest but flaky node stops entries for 30 minutes (at cfed8e3, about 5), and two
   among the about six readings in 30 minutes halt the bot, good readings between or not; risk 4, during a long suspicion (a stalled chain) good readings
