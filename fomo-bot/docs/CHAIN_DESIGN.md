@@ -1828,3 +1828,12 @@ decode.ts 13, 13 caught; ws.ts 15, 15 caught (the budget tests land exactly on 1
 `>` for `>=` is caught); client.ts 5, 5 caught; rpc.ts 12, 11 caught on the first run (a test added: the
 checked signatures query is a frozen exact copy; `mut/run72b.py` 1, 1 caught). Coverage: every line and
 branch of decode.ts, ws.ts, client.ts and rpc.ts.
+
+The re-check (REVIEWS.md "AE re-check"): both reviewers CONFIRMED the fix at 7a380bc; nothing blocks, and 7h-3
+and 7h-4 join the main work. Their new notes, as conditions:
+- Phase 3, before crowd flow depends on logs notes: settle U19 (if the runtime allows more than 32,768
+  characters of logs, real notes would be dropped as malformed: safe, but less complete data).
+- Phase 3, if transactions or simulations are kept in memory: TxMeta.logs and SimResult.logs get the same
+  bounds (today they are bounded by the 256 KiB answer cap and never queued).
+- If `calls.simulate` or the encodeRequest backstop ever changes on its own: the catch around encodeRequest
+  (risk 5), with a test.
