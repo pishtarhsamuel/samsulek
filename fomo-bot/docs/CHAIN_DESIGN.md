@@ -1682,3 +1682,40 @@ Conditions, each due by the step named:
   third-party address or signature from SimResult, TxMeta (logs, inner instructions, loaded addresses) or a
   token balance's owner is stored, logged, alerted or put in the AI review; persisted probe outcomes pass the
   address scan (to be built: `assertNoSecrets` does not flag 32 to 44 base58 characters).
+
+## 34. As built in step 7h-3 (the read client's four 7h methods), and what changed
+
+Status: UNREVIEWED, on the unreviewed branch; reviewed with 7h-4 in one round (review AE), which also
+re-checks the review AD re-check fix (d07bf42).
+
+Built, tests first: chain/client.ts `recentSignatures`, `transaction`, `simulate`, `programAccounts`,
+`API_VERSION_EVENTS` (8) and the version set; chain/decode.ts `UntrustedText` and `untrustedText` (s.33's
+7h-3 condition, security 5).
+
+Differences from s.30:
+- getSignaturesForAddress's method is `recentSignatures`, not `signatures`: the no-send type test refuses
+  every member whose name starts with "sign", and that guard stays as it is. The builder keeps its name
+  (`calls.signatures`).
+- `recentSignatures` and `transaction` send no slot judgement: they have no context, so they are never
+  reported and never move the mark. `recentSignatures` still sends the mark as its minContextSlot (the node
+  honours it). The decoder gets the query that was sent, so a page longer than its limit is 'count' and one
+  that repeats its `before` or `until` is `shape`. A transaction more than 150 slots above a known feed slot
+  is refused `ahead` with `chain-stale` and is not reported (exactly 150 passes; no feed slot, nothing to
+  judge against). `transaction` decodes for the signature asked with (review AD, risk 2).
+- `simulate` and `programAccounts` are judged and reported as getMultipleAccounts is (went-back, stale,
+  ahead, the mark raised to min(slot, feed)). `programAccounts` takes P1 to P4 by type; at P0 the governor
+  refuses it (`denied`, 'refused-method'), and nothing is sent.
+- A builder's TypeError (a signed transaction, a query that is not narrow, a bad limit or signature) is
+  `{kind: 'our-bug', code: 0}` with one `chain-our-bug` event, before the budget is asked; code 0 means
+  "refused here, never sent". Any other error a builder throws reaches the caller: it is not ours to hide.
+- apiVersion: the first version seen is kept silently, each later version seen for the first time fires one
+  event, at most 8 in a process; after that no event and the set grows no further. A version seen before
+  fires nothing, so a mixed pool (4.4.2, 4.3.0-beta.2) no longer flaps.
+- Log lines (TxMeta.logs, SimResult.logs) are `UntrustedText`: a frozen object whose only key is a
+  module-private symbol, so it is no string, no event or log writer takes it by type, and JSON prints it as
+  `{}`. Parsing code reads it with `untrustedText`.
+
+Tests: TEST_PLAN.md s.3, "Done in step 7h-3". Planted bugs (scratchpad `mut/run65.py`, `mut/run66.py`):
+client.ts 24, 23 caught on the first run (a test added: the client decodes with the query it sent;
+`mut/run65b.py` 1, 1 caught); decode.ts 4, 4 caught. Coverage: every line and branch of client.ts and
+decode.ts.

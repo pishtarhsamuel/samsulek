@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseLossless, type Json } from '../../../src/core/json.ts';
 import { base58Of, base64Of } from '../../../src/core/encode.ts';
-import { decodeSimulation, decodeTransaction, MAX_INNER_TEXT, type Decoded, type TxLookup } from '../../../src/chain/decode.ts';
+import { decodeSimulation, decodeTransaction, MAX_INNER_TEXT, untrustedText, type Decoded, type TxLookup, type UntrustedText } from '../../../src/chain/decode.ts';
 import { signature, type Signature } from '../../../src/core/solana.ts';
 
 const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -105,7 +105,12 @@ describe('decodeTransaction: null, the outer shape and the version (s.30.3)', ()
     assert.deepEqual([v.slot, v.version, v.txIndex, v.blockTimeSec, [...v.bytes]], [385_000_000n, 'legacy', 221, 1_795_513_826, [...txBytes('legacy')]]);
     assert.equal(v.meta.fee, 5_037n);
     assert.deepEqual(v.meta.balances, { pre: [1_000_000n, 2_039_280n], post: [994_963n, 2_039_280n] });
-    assert.deepEqual(v.meta.logs, ['Program log: one', 'Program log: two']);
+    assert.deepEqual(v.meta.logs?.map(untrustedText), ['Program log: one', 'Program log: two']);
+    assert.equal(JSON.stringify(v.meta.logs), '[{},{}]', 'log lines are untrusted text: they print as nothing (review AD, security 5)');
+    assert.ok(v.meta.logs?.every((l) => Object.isFrozen(l) && typeof l === 'object'));
+    // @ts-expect-error: untrusted text is not a string, so no event or log writer takes it by type
+    const asText: string = v.meta.logs?.[0] as UntrustedText;
+    assert.equal(typeof asText, 'object');
     assert.deepEqual([v.meta.computeUnits, v.meta.costUnits, v.meta.returnData, v.meta.err], [23_195n, 42_272n, null, null]);
     assert.deepEqual(v.meta.inner, []);
     assert.deepEqual(v.meta.loaded, { writable: [], readonly: [] });
@@ -356,6 +361,8 @@ describe('decodeSimulation: the 14 value keys, nothing we did not ask for, and w
   it('a run that executed: fee set and units or logs; a fee with no units and no logs did not (P)', () => {
     const ran = valueOf(decodeSimulation(sim(simValue({ err: 'null', fee: '5000', unitsConsumed: '23195', logs: '["Program log: x"]', preBalances: '[1000000,2039280]', postBalances: '[995000,2039280]' }))));
     assert.deepEqual([ran.err, ran.executed, ran.fee, ran.unitsConsumed], [null, true, 5_000n, 23_195n]);
+    assert.deepEqual(ran.logs.map(untrustedText), ['Program log: x']);
+    assert.equal(JSON.stringify(ran.logs), '[{}]');
     assert.equal(valueOf(decodeSimulation(sim(simValue({ err: 'null', fee: '5000', unitsConsumed: '0', logs: '["Program log: x"]' })))).executed, true, 'logs are enough');
     assert.equal(valueOf(decodeSimulation(sim(simValue({ err: 'null', fee: '5000', unitsConsumed: '1', logs: '[]' })))).executed, true, 'units are enough');
     assert.equal(valueOf(decodeSimulation(sim(simValue({ err: 'null', fee: '5000', unitsConsumed: '0', logs: '[]' })))).executed, false, 'neither: it never ran');

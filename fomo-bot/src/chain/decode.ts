@@ -133,6 +133,23 @@ export interface KeyedAccount {
   readonly account: Account;
 }
 
+const UNTRUSTED: unique symbol = Symbol('untrusted text');
+/**
+ * Text a node wrote (a log line): it may carry another person's address or anything else, so it is no
+ * string. No event, log or alert writer takes it by type, and JSON prints it as `{}` (review AD, security
+ * 5). Only parsing code reads it, with untrustedText.
+ */
+export interface UntrustedText {
+  readonly [UNTRUSTED]: string;
+}
+
+const untrusted = (text: string): UntrustedText => Object.freeze({ [UNTRUSTED]: text });
+
+/** The text itself, for parsing only: never for an event, a log, an alert, the AI review or the database. */
+export function untrustedText(u: UntrustedText): string {
+  return u[UNTRUSTED];
+}
+
 export interface TokenBalance {
   readonly accountIndex: number;
   readonly mint: Address;
@@ -172,7 +189,7 @@ export interface TxMeta {
   readonly fee: Lamports;
   readonly balances: Balances;
   readonly tokens: TokenBalances;
-  readonly logs: readonly string[] | null;
+  readonly logs: readonly UntrustedText[] | null;
   readonly inner: readonly InnerSet[] | null;
   readonly computeUnits: bigint | null;
   readonly loaded: { readonly writable: readonly Address[]; readonly readonly: readonly Address[] };
@@ -197,7 +214,7 @@ export interface SimResult {
   readonly err: TxError | null;
   /** False when the run proves nothing: no fee (the payer was refused), or no units and no logs. */
   readonly executed: boolean;
-  readonly logs: readonly string[];
+  readonly logs: readonly UntrustedText[];
   readonly unitsConsumed: bigint;
   readonly fee: Lamports | null;
   readonly balances: Balances | null;
@@ -578,7 +595,7 @@ function listOf<T>(v: Json | undefined, max: number, read: (item: Json) => T | n
 
 const readLamports = (v: Json): Lamports | null => (isU64(v) ? lamports(v) : null);
 const readAddressText = (v: Json): Address | null => (isAddress(v) ? address(v) : null);
-const readText = (v: Json): string | null => (typeof v === 'string' ? v : null);
+const readLogLine = (v: Json): UntrustedText | null => (typeof v === 'string' ? untrusted(v) : null);
 const readU8 = (v: Json): number | null => (isU8(v) ? Number(v) : null);
 
 /** Pre and post balances: equal lengths, 1 to 256 each. */
@@ -739,7 +756,7 @@ function readMeta(v: Json | undefined): TxMeta | null {
   const budget: TextBudget = { left: MAX_INNER_TEXT };
   const inner = innerRaw === null ? null : listOf(innerRaw, MAX_TX_ACCOUNTS, (set) => readInnerSet(set, budget));
   const logsRaw = m['logMessages'];
-  const logs = logsRaw === null ? null : listOf(logsRaw, Number.MAX_SAFE_INTEGER, readText);
+  const logs = logsRaw === null ? null : listOf(logsRaw, Number.MAX_SAFE_INTEGER, readLogLine);
   const rewards = m['rewards'];
   const loaded = readLoaded(m['loadedAddresses']);
   const computeUnits = optionalU64(m, 'computeUnitsConsumed');
@@ -850,7 +867,7 @@ export function decodeSimulation(r: Json): Decoded<SimResult> {
     return SHAPE;
   }
   const err = readErr(value['err'] as Json);
-  const logs = listOf(value['logs'], Number.MAX_SAFE_INTEGER, readText);
+  const logs = listOf(value['logs'], Number.MAX_SAFE_INTEGER, readLogLine);
   const units = value['unitsConsumed'];
   const fee = value['fee'];
   const pre = value['preBalances'];

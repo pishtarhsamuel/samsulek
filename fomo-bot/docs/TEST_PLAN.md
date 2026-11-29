@@ -925,6 +925,29 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      and a params array whose first item turns into a signed transaction after its first read, are both sent as
      checked (`mut/run64.py` 5, 4 caught, the 1 left equivalent).
 
+   Done in step 7h-3 (the read client's 7h methods; CHAIN_DESIGN.md s.34; UNREVIEWED):
+   - recentSignatures: the builder's request with the mark as minContextSlot (0, then the feed after a read
+     raised it), the entries decoded, never reported; more entries than the limit 'count', its own `before`
+     `shape`. transaction: the builder's request (version 1, base64, no minContextSlot), the lookup for the
+     signature asked, never reported; null is `{found: false}`; another transaction coming back `shape`; a
+     slot exactly 150 above the feed passes, 151 is 'ahead' with `chain-stale`, unreported; no feed slot,
+     nothing judged. simulate: the builder's request with the mark, the result, reported on 'http', the mark
+     raised; programAccounts: withContext sent, the accounts, reported; both 'went-back' below the slot sent
+     and 'stale' 151 behind the feed, neither reported; programAccounts at P0 refused by type
+     (`@ts-expect-error`) and by the governor, nothing sent.
+   - A builder's refusal (a signed transaction, a query that is not narrow, a limit of 0, a non-signature):
+     `{kind: 'our-bug', code: 0}`, one `chain-our-bug` event each, nothing sent, the budget untouched; a
+     builder's RangeError reaches the caller. Before the genesis check all four are `unverified` and send
+     nothing.
+   - apiVersion: the first kept; four alternations of two versions give one event; ten new ones give 8 in
+     all. No address reaches an event: a simulation whose token owner and logs carry the payer's address, a
+     stale one and a malformed one with an address in its apiVersion; the result keeps the address inside,
+     its logs print as `{}`. The member list has the four new reads, none named send, sign, rpc or request.
+     Log lines are untrusted text: frozen objects, read with untrustedText, not assignable to a string
+     (`@ts-expect-error`), printed as `{}`.
+   - Planted bugs: `mut/run65.py` 24 (23 caught on the first run; `mut/run65b.py` 1, 1 caught),
+     `mut/run66.py` 4, 4 caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |
