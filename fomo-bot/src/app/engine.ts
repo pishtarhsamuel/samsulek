@@ -1,6 +1,8 @@
 // The paper engine's start (STORAGE_DESIGN.md s.16.6; conditions C1, C7, C13, C21, C64, C65 and review
 // T's conditions for 6d-3), the process's composition root for storage and approvals:
-// 1. the inputs are checked (a TypeError) and the slot feed is made, before anything touches a file;
+// 1. the inputs are checked (a TypeError), the time guard is made from the raw wall and monotonic clocks
+//    (step 7g: its guarded clock is the one clock every part below reads, R11), and the slot feed, before
+//    anything touches a file;
 // 2. bootStorage (app/storage-boot.ts) runs every start-up check, with the KILL file and the audit
 //    anchor of the run folder; its refusal (a BootError, the database already closed) comes through;
 // 3. on the boot's latch (KILL already marked when it is on): the fault sink, whose disk trouble
@@ -11,20 +13,25 @@
 // and Phase 8 adds one with its own review. Only cli/ may import this file (the architecture test),
 // and nothing in cli/ starts it yet (a later step, with the run lock of the ops step).
 import path from 'node:path';
+import type { MonoClock, WallClock } from '../core/clock.ts';
 import type { Rng } from '../core/rng.ts';
+import type { ChainTimeReading } from '../chain/time.ts';
 import type { ApprovalRedeemer } from '../risk/approval.ts';
 import { persistHaltTx, type BreakerSource, type EngineDeps, type MarkReader, type PaperIdentity, type RentSource, type StoreDeps } from './approve-tx.ts';
 import { createEngineAuthority } from './authority.ts';
 import { createExitWatch } from './exit-watch.ts';
 import { createFaultSink, type AlertSink } from './faults.ts';
 import { createAnchorFile, createKillSentinel } from './run-files.ts';
-import { createSlotFeed, type Clock, type SlotFeed, type SlotFeedOptions } from './slots.ts';
+import { createSlotFeed, type SlotFeed, type SlotFeedOptions } from './slots.ts';
 import { bootStorage, type BootOptions, type BootReport } from './storage-boot.ts';
+import { createTimeGuard, type VerdictGuard } from './time-guard.ts';
 
 export interface PaperEngineOptions {
   /** The boot's options but the four the engine makes or shares: the clock, the alerts, the KILL file and the anchor. */
   readonly boot: Omit<BootOptions, 'clock' | 'alerts' | 'sentinel' | 'anchors'>;
-  readonly clock: Clock;
+  /** systemWall and systemMono from cli/ (the same ones the read client gets); the engine guards them. */
+  readonly wall: WallClock;
+  readonly mono: MonoClock;
   /** systemRng from cli/; tests pass their own. */
   readonly rng: Rng;
   readonly alerts: AlertSink;
@@ -44,6 +51,8 @@ export interface PaperEngine {
   readonly redeemer: ApprovalRedeemer;
   /** The chain clients report the slot here (a later step); the deps and the authority read it. */
   readonly slotFeed: SlotFeed;
+  /** The one time guard: the loop notes each chainTime reading, and the day observation takes the guard. */
+  readonly time: { readonly guard: VerdictGuard; note(r: ChainTimeReading): void };
   readonly ids: { positionId(): string; orderId(): string };
   readonly report: BootReport;
   /** Closes the database; a second call does nothing. */
@@ -66,12 +75,11 @@ export function assertPaperAuthority(a: { readonly issuer: unknown; readonly red
 }
 
 export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
-  const { clock, rng, alerts, marks, rent, breakers, identity, slotOptions, onFatal } = o; // each read once
+  const { wall, mono, rng, alerts, marks, rent, breakers, identity, slotOptions, onFatal } = o; // each read once
   const boot = typeof o.boot === 'object' && o.boot !== null ? { ...o.boot } : null;
   if (
     typeof onFatal !== 'function' ||
     !hasFns(rng, 'approvalKey', 'tokenId', 'positionId', 'orderId') ||
-    !hasFns(clock, 'now') ||
     !hasFns(alerts, 'alert') ||
     !hasFns(marks, 'marks') ||
     !hasFns(rent, 'wsolHelperRent') ||
@@ -83,8 +91,12 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
     typeof boot.dataDir !== 'string' ||
     typeof boot.runDir !== 'string'
   ) {
-    throw new TypeError('the paper engine needs onFatal, an Rng, a clock, the alerts, the marks, the rent, the breakers, the paper identity and the boot options');
+    throw new TypeError('the paper engine needs onFatal, an Rng, the wall and monotonic clocks, the alerts, the marks, the rent, the breakers, the paper identity and the boot options');
   }
+  const guarded = createTimeGuard({ raw: wall, mono }); // no clocks, or clocks that give no numbers: a TypeError here, before the boot
+  const clock = guarded.clock;
+  // the guard's own functions are only called here (the restricted-file rule): the loop gets a wrapper
+  const time = Object.freeze({ guard: guarded.guard, note: (r: ChainTimeReading): void => guarded.note(r) });
   const slotFeed = createSlotFeed({ ...slotOptions, clock, alerts }); // bad slot options throw here, before the boot
   // the boot checks that runDir is a plain name inside the data folder before either file is touched
   const runDir = path.join(boot.dataDir, boot.runDir);
@@ -117,7 +129,7 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
       anchors,
     });
     const ids = Object.freeze({ positionId: (): string => rng.positionId(), orderId: (): string => rng.orderId() });
-    return Object.freeze({ deps, redeemer: authority.redeemer, slotFeed, ids, report: booted.report, close: (): void => db.close() });
+    return Object.freeze({ deps, redeemer: authority.redeemer, slotFeed, time, ids, report: booted.report, close: (): void => db.close() });
   } catch (e) {
     db.close();
     try {

@@ -15,6 +15,7 @@ import { StorageError, type Db } from '../../../src/storage/sqlite.ts';
 import { dump } from '../storage/helpers.ts';
 import { HOUR, PAPER, dayWorld, holding, type DayWorld } from './day-world.ts';
 import { T } from './world.ts';
+import { guarded } from './guarded.ts';
 
 const HELD_AT = T + HOUR;
 const HELD = 900_000_000n;
@@ -96,7 +97,7 @@ describe('confirmJumpTx (s.17.5.2)', () => {
     const w = heldWorld();
     let reads = 0;
     const clock = { now: (): number => (reads++ === 0 ? HELD_AT + 1_000 : HELD_AT + 1_999) };
-    assert.deepEqual(confirmJumpTx({ ...w.deps, clock }, lamports(HELD)), { kind: 'confirmed', at: HELD_AT + 1_000, ackEquity: HELD });
+    assert.deepEqual(confirmJumpTx({ ...w.deps, clock: guarded(clock) }, lamports(HELD)), { kind: 'confirmed', at: HELD_AT + 1_000, ackEquity: HELD });
     assert.equal(reads, 1);
     assert.equal(w.db.get("SELECT updated_at FROM day_state WHERE mode = 'paper'")?.['updated_at'], BigInt(HELD_AT + 1_000));
     assert.deepEqual(readDayState(w.db, 'paper').jumpAck, { equity: HELD, at: HELD_AT + 1_000 });

@@ -8,6 +8,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { SLOT_FEED_DEFAULTS, createSlotFeed } from '../../../src/app/slots.ts';
+import { guarded } from '../../unit/app/guarded.ts';
 
 const T0 = Date.UTC(2026, 11, 1, 12);
 const S = 400_000_000n;
@@ -23,7 +24,7 @@ describe('slot feed properties (review T, risk 1)', () => {
     fc.assert(
       fc.property(fc.array(stepArb, { minLength: 1, maxLength: 200 }), (steps) => {
         let now = T0;
-        const feed = createSlotFeed({ ...SLOT_FEED_DEFAULTS, clock: { now: () => now }, alerts: { alert: () => undefined } });
+        const feed = createSlotFeed({ ...SLOT_FEED_DEFAULTS, clock: guarded({ now: () => now }), alerts: { alert: () => undefined } });
         feed.report('stream', S);
         now += 500;
         feed.report('stream', S);

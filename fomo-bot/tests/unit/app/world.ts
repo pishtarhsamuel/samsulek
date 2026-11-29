@@ -11,6 +11,7 @@ import type { Rng } from '../../../src/core/rng.ts';
 import { setUpConfig, setUpLedger } from '../../../src/storage/repo-server.ts';
 import type { Db } from '../../../src/storage/sqlite.ts';
 import { TEST_NOW, migratedDb } from '../storage/helpers.ts';
+import { guarded } from './guarded.ts';
 
 export const T = TEST_NOW;
 
@@ -21,15 +22,15 @@ export interface TestClock extends Clock {
 
 export function testClock(start = T): TestClock {
   let now = start;
-  return {
+  return guarded({
     now: () => now,
-    set: (ms) => {
+    set: (ms: number) => {
       now = ms;
     },
-    advance: (ms) => {
+    advance: (ms: number) => {
       now += ms;
     },
-  };
+  });
 }
 
 export interface RecordingAlerts extends AlertSink {

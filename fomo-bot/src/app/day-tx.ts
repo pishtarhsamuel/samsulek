@@ -10,6 +10,11 @@
 // owner is alerted (C40): never a retry with an edited state, the next tick observes the stored state
 // again. Paper only: a live position refuses (the live day state is a Phase 8 step). Selling never
 // reads any of this.
+// The clock first (contract 8; D16; step 7g): the guard's verdict on this step's one clock reading. Only
+// 'trusted' observes. A halt verdict (a wall-mono or chain skew) is a halt, not an observation: its
+// CLOCK_HALTS reason is set in this step, with its own engine:halt-set row, and nothing else is written;
+// the owner lifts it at the server. Any other verdict writes nothing (entries stay off without a fresh
+// observation: app/snapshot.ts refuses a buy after 30 s without one, s.17.6).
 import { valueEquity } from '../portfolio/equity.ts';
 import { observeEquity, type EquityTrip } from '../risk/daystate.ts';
 import { readAccount, readActivePositions } from '../storage/repo-book.ts';
@@ -20,23 +25,22 @@ import { alertSafely, anchorAfter, persistHaltTx, type EngineDeps, type StoreDep
 import { MARK_POLICY, dayPolicyOf, lowEquityStopOf } from './caps.ts';
 import { AppError, classify, type AlertSink, type EntryLatch, type FaultScope } from './faults.ts';
 import { ledgerOf, readActiveConfig } from './snapshot.ts';
-
-/** Contract 8's verdict on one clock reading. The guarded clock (core/clock.ts) is a later step; tests use fakes. */
-export interface TimeGuard {
-  trusted(now: number): boolean;
-}
+import type { TimeVerdict, VerdictGuard } from './time-guard.ts';
 
 /** In memory, one per engine: rate-limited alerts about the observations. Never throws. */
 export interface DayWatch {
   note(o: ObserveOutcome, now: number): void;
 }
 
-/** The small-write deps of 6d plus the marks, the clock guard and the watch. */
+/** The small-write deps of 6d (their clock the guarded one) plus the marks, the clock guard and the watch. */
 export type DayDeps = StoreDeps &
   Pick<EngineDeps, 'marks'> & {
-    readonly time: TimeGuard;
+    readonly time: VerdictGuard;
     readonly watch: DayWatch;
   };
+
+/** The halt each halting clock verdict stores (contract 8; D16); only the server's reset lifts it. */
+export const CLOCK_HALTS: Readonly<Record<'wall-mono-skew' | 'chain-skew', string>> = Object.freeze({ 'wall-mono-skew': 'clock-wall-mono:paper', 'chain-skew': 'clock-chain:paper' });
 
 /** The trips that become a halt row `<trip>:paper` (contract 2); the daily stop and the jump hold live in day_state. */
 export const DAY_HALT_TRIPS: readonly EquityTrip[] = Object.freeze(['equity-zero', 'sanity-max', 'sanity-bankroll', 'clock-backwards', 'peak-halt', 'daily-stop-twice'] as const);
@@ -74,10 +78,11 @@ export type ObserveOutcome =
       readonly base: JumpBase;
       readonly equityKnown: boolean;
     }
-  | { readonly kind: 'not-run'; readonly code: 'clock-untrusted' }
+  /** The clock's verdict was not 'trusted'; haltsSet holds the clock halt this step set, if any. */
+  | { readonly kind: 'not-run'; readonly code: 'clock-untrusted'; readonly verdict: TimeVerdict; readonly haltsSet: readonly string[] }
   | { readonly kind: 'error'; readonly code: string; readonly scope: FaultScope; readonly halt: 'set' | 'already' | 'failed' | 'not-tried' };
 
-const NOT_RUN: ObserveOutcome = Object.freeze({ kind: 'not-run', code: 'clock-untrusted' });
+const NONE: readonly string[] = Object.freeze([]);
 const MISSING: JumpBase = Object.freeze({ state: 'missing', at: null });
 
 /** One equity observation of the paper account, in one transaction. Never throws. */
@@ -89,8 +94,12 @@ export function observeDayTx(deps: DayDeps): ObserveOutcome {
     outcome = deps.db.transaction((tx) => {
       const at = deps.clock.now();
       seen.now = at;
-      if (!deps.time.trusted(at)) {
-        return NOT_RUN; // nothing written: the transaction commits nothing
+      const verdict = deps.time.verdict(at);
+      if (verdict !== 'trusted') {
+        // contract 8: a reading that does not agree is a halt, not an observation; else nothing is written
+        const reason = verdict === 'wall-mono-skew' || verdict === 'chain-skew' ? CLOCK_HALTS[verdict] : null;
+        const haltsSet = reason !== null && setHalt(tx, reason, at) ? Object.freeze([reason]) : NONE;
+        return Object.freeze({ kind: 'not-run', code: 'clock-untrusted', verdict, haltsSet });
       }
       // phase R: the reads and the pure step
       const state = readDayState(tx, 'paper');
@@ -133,7 +142,7 @@ export function observeDayTx(deps: DayDeps): ObserveOutcome {
     // busy: the next tick observes again (the busy storm counts it); anything else halts (C40)
     outcome = Object.freeze({ kind: 'error', code: f.code, scope: f.scope, halt: f.busy ? 'not-tried' : persistHaltTx(deps, DAY_STATE_ERROR_HALT) });
   }
-  if (outcome.kind === 'observed' && outcome.haltsSet.length > 0) {
+  if (outcome.kind !== 'error' && outcome.haltsSet.length > 0) {
     anchorAfter(deps);
   }
   deps.watch.note(outcome, seen.now ?? deps.clock.now());
@@ -159,7 +168,10 @@ export function createDayWatch(o: { readonly alerts: AlertSink; readonly latch: 
   return Object.freeze({
     note(outcome: ObserveOutcome, now: number): void {
       if (outcome.kind === 'not-run') {
-        limited('day-clock-untrusted', now, 'warn');
+        if (outcome.haltsSet.length > 0) {
+          say('day-halt-set', 'warn', outcome.haltsSet);
+        }
+        limited('day-clock-untrusted', now, 'warn', [outcome.verdict]);
         return;
       }
       if (outcome.kind === 'error') {

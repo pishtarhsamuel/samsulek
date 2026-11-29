@@ -127,6 +127,9 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   'app/authority.ts': { allows: (rel) => rel === 'app/engine.ts', who: 'app/engine.ts (one authority per process)' },
   'app/storage-boot.ts': { allows: (rel) => rel === 'app/engine.ts', who: 'app/engine.ts (the boot runs once, before the authority)' },
   'app/engine.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry)' },
+  // one time guard per process, made by the engine (step 7g; CHAIN_DESIGN s.10, rule 6): the guarded
+  // clock and the guard's verdict are the engine's to hand out, never a second guard's
+  'app/time-guard.ts': { allows: (rel) => rel === 'app/engine.ts', who: 'app/engine.ts (one time guard per process)' },
   // clearing a held equity jump: no strategy, Telegram or AI path may (contract 3; 6e-2, STORAGE_DESIGN
   // s.17.3); the server's confirm command is cli/, and Phase 3 adds its verification file by name
   'app/jump-tx.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the server confirms; Phase 3 names the verification file)' },
@@ -1747,6 +1750,89 @@ export function noCatchProblems(program: ts.Program, srcRoot: string): NoCatchRe
   return { problems, callbacks, followed };
 }
 
+/** What the time guard rule saw (step 7g; CHAIN_DESIGN s.10, rule 6). */
+export interface TimeGuardResult {
+  readonly problems: string[];
+  /** Type assertions checked. */
+  readonly assertions: number;
+  /** Object literals and classes checked. */
+  readonly shapes: number;
+}
+
+const TIME_GUARD_FILE = 'app/time-guard.ts';
+const TIME_GUARD_RULE = 'only app/time-guard.ts mints a guarded clock or makes a time guard (rule 6, R11)';
+
+/**
+ * Rule 6 (step 7g; CHAIN_DESIGN s.10, R11): contract 8's clock is the guarded one by construction, so
+ * outside app/time-guard.ts nothing in src/ mints its brand or stands in for the guard:
+ * - no type assertion to a type that carries GuardedClock's brand or is a TimeGuard (an assertion
+ *   through an alias, an intersection or a union member counts);
+ * - no object literal whose own type is a TimeGuard (any object with trusted(now): boolean), or whose
+ *   contextual type carries the brand or is one (a fake guard, or a raw clock under an assertion);
+ * - no class whose instances are one, or carry the brand.
+ * A tripwire for mistakes like the other rules (a Proxy or Reflect could still build one): review is
+ * the guard there. With RESTRICTED_FILES, only app/engine.ts makes the one guard.
+ */
+export function timeGuardProblems(program: ts.Program, srcRoot: string): TimeGuardResult {
+  const checker = program.getTypeChecker();
+  const relOf = (sf: ts.SourceFile): string => path.relative(srcRoot, sf.fileName).split(path.sep).join('/');
+  const inSrc = (rel: string): boolean => !rel.startsWith('..') && !path.isAbsolute(rel);
+  const problems: string[] = [];
+  let assertions = 0;
+  let shapes = 0;
+  const guardFile = program.getSourceFiles().find((sf) => relOf(sf) === TIME_GUARD_FILE);
+  const declared = (name: string): ts.InterfaceDeclaration | undefined =>
+    guardFile?.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === name);
+  const clockDecl = declared('GuardedClock');
+  const guardDecl = declared('TimeGuard');
+  if (clockDecl === undefined || guardDecl === undefined) {
+    return { problems: [`${TIME_GUARD_FILE}: declares GuardedClock and TimeGuard (the rule has nothing to check against)`], assertions, shapes };
+  }
+  const guardType = checker.getTypeAtLocation(guardDecl.name);
+  /** The type carries GuardedClock's brand, or is a TimeGuard; unions and intersections member by member. */
+  const isGuardish = (t: ts.Type): boolean => {
+    if ((t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0) {
+      return false;
+    }
+    if (t.isUnionOrIntersection() && t.types.some(isGuardish)) {
+      return true;
+    }
+    const branded = checker.getPropertiesOfType(t).some((p) => (p.declarations ?? []).some((d) => d.parent === clockDecl));
+    return branded || checker.isTypeAssignableTo(t, guardType);
+  };
+  for (const sf of program.getSourceFiles()) {
+    const rel = relOf(sf);
+    if (!inSrc(rel) || sf.isDeclarationFile || rel === TIME_GUARD_FILE) {
+      continue;
+    }
+    const visit = (node: ts.Node): void => {
+      if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
+        assertions += 1;
+        if (isGuardish(checker.getTypeFromTypeNode(node.type))) {
+          problems.push(`${rel}: an assertion to a guarded clock or a time guard: ${TIME_GUARD_RULE}`);
+        }
+      } else if (ts.isObjectLiteralExpression(node)) {
+        shapes += 1;
+        const contextual = checker.getContextualType(node);
+        if (isGuardish(checker.getTypeAtLocation(node)) || (contextual !== undefined && isGuardish(contextual))) {
+          problems.push(`${rel}: an object literal that is a time guard or a guarded clock: ${TIME_GUARD_RULE}`);
+        }
+      } else if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+        shapes += 1;
+        // the instances' type: a declaration's own type, an expression's what its constructor makes
+        const own = checker.getTypeAtLocation(node);
+        const instances = [own, ...own.getConstructSignatures().map((s) => s.getReturnType())];
+        if (instances.some(isGuardish)) {
+          problems.push(`${rel}: a class whose instances are a time guard or a guarded clock: ${TIME_GUARD_RULE}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return { problems, assertions, shapes };
+}
+
 /** A program over virtual source files (for the canaries), checked with the project's options. */
 function virtualProgram(files: Readonly<Record<string, string>>): { readonly program: ts.Program; readonly srcRoot: string } {
   const srcRoot = path.join(tmpdir(), 'fomo-sql-canary', 'src');
@@ -3011,5 +3097,82 @@ describe('architecture: the approval transactions of step 6d-2 (STORAGE_DESIGN s
     const { problems } = noCatchProblems(program, srcRoot);
     typedFlaggedFor(problems, bad);
     assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('storage/repo-ok.ts:')), []);
+  });
+});
+
+describe('architecture: the time guard (step 7g; CHAIN_DESIGN s.10, rule 6, R11)', () => {
+  it('nothing in src/ but app/time-guard.ts mints a guarded clock or makes a time guard', () => {
+    const files = sourceFiles().map((rel) => path.join(SRC, rel));
+    const { problems, assertions, shapes } = timeGuardProblems(ts.createProgram(files, compilerOptions()), SRC);
+    assert.deepEqual(problems, []);
+    assert.ok(assertions >= 50, `the rule saw ${assertions} assertions`);
+    assert.ok(shapes >= 200, `the rule saw ${shapes} object literals and classes`);
+  });
+
+  it('CANARY: only app/engine.ts imports app/time-guard.ts at runtime (one guard per process); types are fine everywhere', () => {
+    flagged([
+      ['app/x.ts', "import { createTimeGuard } from './time-guard.ts'; export const g = createTimeGuard;"],
+      ['app/day-tx.ts', "import { VERDICT_ACTIONS } from './time-guard.ts'; export const a = VERDICT_ACTIONS;"],
+      ['cli/x.ts', "import { createTimeGuard } from '../app/time-guard.ts'; export const g = createTimeGuard;"],
+      ['app/x.ts', "export * from './time-guard.ts';"],
+      ['app/x.ts', "export const load = async () => (await import('./time-guard.ts')).createTimeGuard;"],
+    ]);
+    assert.deepEqual(checkSource('app/engine.ts', "import { createTimeGuard } from './time-guard.ts'; export const g = createTimeGuard;"), []);
+    assert.deepEqual(checkSource('app/slots.ts', "import type { GuardedClock } from './time-guard.ts'; export type Clock = GuardedClock;"), []);
+  });
+
+  it('CANARY: each way to mint the brand or stand in for the guard is caught, outside app/time-guard.ts only', () => {
+    const GUARD = [
+      'interface WallClock { now(): number }',
+      'declare const guarded: unique symbol;',
+      'export interface GuardedClock extends WallClock { readonly [guarded]: true }',
+      'export interface TimeGuard { trusted(now: number): boolean }',
+      "export type TimeVerdict = 'trusted' | 'no-reading';",
+      'export interface VerdictGuard extends TimeGuard { verdict(now: number): TimeVerdict }',
+      // its own minting is allowed here
+      'export const mint = (raw: WallClock): GuardedClock => Object.freeze({ now: () => raw.now() }) as GuardedClock;',
+      "export const make = (): VerdictGuard => ({ trusted: () => true, verdict: () => 'trusted' });",
+    ].join('\n');
+    const HEAD = "import type { GuardedClock, TimeGuard, VerdictGuard } from './time-guard.ts';\n";
+    const lit = 'an object literal that is a time guard or a guarded clock';
+    const cast = 'an assertion to a guarded clock or a time guard';
+    const cls = 'a class whose instances are a time guard or a guarded clock';
+    const bad: Record<string, readonly [string, ...string[]]> = {
+      'app/g1.ts': [`${HEAD}export const g: TimeGuard = { trusted: () => true };`, lit],
+      'app/g2.ts': [`${HEAD}export const c = { now: () => 1 } as GuardedClock;`, cast],
+      'app/g3.ts': [`${HEAD}export class Fake implements TimeGuard { trusted(): boolean { return true; } }`, cls],
+      // no contextual type at all: the literal's own type is a guard
+      'app/g4.ts': [`${HEAD}const fake = { trusted: (): boolean => true };\nexport const use = (f: (g: TimeGuard) => void): void => f(fake);`, lit],
+      'app/g5.ts': [`${HEAD}type Clock = GuardedClock;\nexport const c = { now: () => 1 } as unknown as Clock;`, cast],
+      // a raw clock inside an asserted object: its contextual type is the guarded clock
+      'app/g6.ts': [`${HEAD}interface Deps { readonly clock: GuardedClock; readonly n: number }\nexport const d = { clock: { now: () => 1 }, n: 1 } as Deps;`, lit],
+      'app/g7.ts': [`${HEAD}export const v: VerdictGuard = Object.freeze({ trusted: () => true, verdict: () => 'trusted' as const });`, lit],
+      'chain/g8.ts': [`${HEAD.replace('./time-guard.ts', '../app/time-guard.ts')}export const f = <T extends object>(x: T): T & GuardedClock => x as T & GuardedClock;`, cast],
+      'app/g9.ts': [`${HEAD}class Clockish { now(): number { return 1; } }\nexport const k = new Clockish() as unknown as GuardedClock;`, cast],
+      'app/g10.ts': [`${HEAD}export const pick = (a: boolean): TimeGuard | null => (a ? { trusted: () => true } : null);`, lit],
+      'app/g11.ts': [`${HEAD}export const C = class { trusted(_now: number): boolean { return false; } };`, cls],
+      'app/g12.ts': [`${HEAD}export const g = <TimeGuard>(<unknown>{ trusted: () => true });`, cast, lit],
+      // a union member: neither its common members nor the whole union is a guard, the member is
+      'app/g13.ts': [`${HEAD}export const c = { now: () => 1 } as GuardedClock | number;`, cast, lit],
+    };
+    const ok: Record<string, string> = {
+      'app/ok.ts': [
+        HEAD,
+        // using a guard and a guarded clock handed in is the point
+        'export const f = (g: TimeGuard, c: GuardedClock): boolean => g.trusted(c.now());',
+        // a plain clock, and an object that holds a guarded clock, are neither
+        'export const plain = { now: (): number => 1 };',
+        'interface Deps { readonly clock: GuardedClock; readonly time: VerdictGuard; readonly n: number }',
+        'export const g = (d: Deps): Deps => ({ ...d, n: 2 });',
+        'export const h = (d: Deps): number => (d as { readonly n: number }).n;',
+        "export const k = { trusted: 'yes', verdict: 1 };",
+      ].join('\n'),
+    };
+    const { program, srcRoot } = virtualProgram({ 'app/time-guard.ts': GUARD, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok });
+    const { problems } = timeGuardProblems(program, srcRoot);
+    typedFlaggedFor(problems, bad);
+    assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('app/time-guard.ts:')), []);
+    const none = virtualProgram({ 'app/ok.ts': "export const x = 1;" });
+    assert.deepEqual(timeGuardProblems(none.program, none.srcRoot).problems, ['app/time-guard.ts: declares GuardedClock and TimeGuard (the rule has nothing to check against)']);
   });
 });

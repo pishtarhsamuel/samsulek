@@ -26,6 +26,7 @@ import { StorageError, type Db } from '../../../src/storage/sqlite.ts';
 import { WSOL } from '../risk/fixtures.ts';
 import { removeDir, tempDir } from '../storage/helpers.ts';
 import { RENT, SLOT, entryRequest } from './tx-world.ts';
+import { slot } from '../../../src/core/solana.ts';
 import { T, recordingAlerts, setUpDb, testClock, testRng, type RecordingAlerts, type TestClock, type TestRng } from './world.ts';
 
 interface EngineWorld {
@@ -69,7 +70,8 @@ function engineWorld(prepare: (db: Db) => void = () => undefined, seed = 1): Eng
       fs: nodeFsProbe,
       runLock: { held: true },
     },
-    clock,
+    wall: clock,
+    mono: { nowMs: () => clock.now() - T }, // real time: both move together
     rng,
     alerts,
     marks: { marks: () => new Map() },
@@ -135,14 +137,24 @@ describe('the paper engine: a start', { skip: !POSIX }, () => {
   it('boots, then builds one paper authority and the deps the transactions need; frozen; the key drawn once and wiped', () => {
     withEngine(engineWorld(), (w) => {
       started(w, (e) => {
-        assert.deepEqual(Object.keys(e).sort(), ['close', 'deps', 'ids', 'redeemer', 'report', 'slotFeed']);
+        assert.deepEqual(Object.keys(e).sort(), ['close', 'deps', 'ids', 'redeemer', 'report', 'slotFeed', 'time']);
         assert.ok(Object.isFrozen(e) && Object.isFrozen(e.deps) && Object.isFrozen(e.ids));
         assert.deepEqual(Object.keys(e.deps).sort(), ['alerts', 'anchors', 'breakers', 'clock', 'db', 'exitWatch', 'faults', 'identity', 'issuer', 'latch', 'marks', 'mode', 'rent', 'sentinel', 'slots']);
         assert.equal(e.deps.mode, 'paper');
         assert.equal(e.redeemer.mode, 'paper');
         assert.ok(!('verifier' in e) && !('issuer' in e) && !('verify' in e.redeemer), 'the executor gets the redeemer only (C65)');
         assert.equal(e.deps.slots, e.slotFeed, 'one feed for the deps and the authority');
-        assert.equal(e.deps.clock, w.clock);
+        assert.notEqual(e.deps.clock, w.clock, 'the guarded clock, made by the engine (7g)');
+        assert.equal(e.deps.clock.now(), w.clock.now(), 'reading the raw clock');
+        w.clock.advance(1_234);
+        assert.equal(e.deps.clock.now(), T + 1_234);
+        assert.ok(Object.isFrozen(e.time));
+        assert.deepEqual(Object.keys(e.time).sort(), ['guard', 'note']);
+        // the one guard watches the clock the deps read: no reading yet, then a reading 61 s off the chain
+        assert.equal(e.time.guard.verdict(e.deps.clock.now()), 'no-reading');
+        const now = e.deps.clock.now();
+        e.time.note({ kind: 'time', slot: slot(SLOT), blockTimeMs: now - 61_000, wallAtMs: now, monoAtMs: now - T });
+        assert.equal(e.time.guard.verdict(e.deps.clock.now()), 'chain-skew');
         assert.equal(e.deps.alerts, w.alerts);
         assert.equal(e.deps.marks, w.options.marks);
         assert.equal(e.deps.rent, w.options.rent);
@@ -308,7 +320,10 @@ describe('the paper engine: refusals', { skip: !POSIX }, () => {
       ['onFatal', { onFatal: 'exit' as unknown as PaperEngineOptions['onFatal'] }],
       ['rng ids', { rng: { approvalKey: () => new Uint8Array(32).fill(1), tokenId: () => 'tk_1', positionId: () => 'ps_1' } as unknown as PaperEngineOptions['rng'] }],
       ['rng', { rng: null as unknown as PaperEngineOptions['rng'] }],
-      ['clock', { clock: { now: 1 } as unknown as PaperEngineOptions['clock'] }],
+      ['wall', { wall: { now: 1 } as unknown as PaperEngineOptions['wall'] }],
+      ['mono', { mono: {} as unknown as PaperEngineOptions['mono'] }],
+      ['a wall clock with no number', { wall: { now: () => Number.NaN } }],
+      ['a monotonic clock with no number', { mono: { nowMs: () => Number.NaN } }],
       ['alerts', { alerts: {} as unknown as PaperEngineOptions['alerts'] }],
       ['marks', { marks: {} as unknown as PaperEngineOptions['marks'] }],
       ['rent', { rent: { wsolHelperRent: RENT } as unknown as PaperEngineOptions['rent'] }],

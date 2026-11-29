@@ -12,18 +12,41 @@
 //   to the feed, on 'http' (never 'http-2', R4).
 // The minContextSlot mark rises only with slots the feed accepts: by at most feed.currentSlot(), never
 // by a raw answer alone, so one wild answer cannot make every honest node look behind (review X, risk 1).
+// An answer far ahead of the feed is refused but reported, so the feed's agreement rule sees it, and
+// three of them within 30 s recycle the stream: a stream on a lagging node cannot hold the feed, and
+// with it every read, behind the chain (review AA, risk 1).
+// The clock and expiry reads (7g) are the two finalized ones: chainTime (the finalized slot, then its
+// block time) and finalizedBlockHeight (no slot at all). chainTime's slot is judged like any other's
+// and never moves the mark; it is reported only when it is ahead of the feed, as every read's is (a
+// finalized slot is not a reading of the tip). chainTime reads only next to a feed that knows the slot,
+// and takes a finalized slot only within 75 slots of it, so a lagging node gives no reading, never a
+// false 60 s skew, which would be a halt only the owner lifts (review AB, risk 1 and security 1).
 // chain/ never retries (R5). Events carry codes only, and a failing sink never stops a read.
-import type { MonoClock } from '../core/clock.ts';
+import type { MonoClock, WallClock } from '../core/clock.ts';
 import type { Json } from '../core/json.ts';
 import type { Address, BlockHeight, Slot } from '../core/solana.ts';
 import type { Lamports } from '../core/units.ts';
 import type { BudgetGovernor, Settlement } from './budget.ts';
-import { decodeAccounts, decodeBlockHeight, decodeGenesisHash, decodePriorityFees, decodeRent, decodeSlot, rentFormula, type Account, type Decoded, type FeeEntry, type RpcContext } from './decode.ts';
+import {
+  decodeAccounts,
+  decodeBlockHeight,
+  decodeBlockTime,
+  decodeGenesisHash,
+  decodePriorityFees,
+  decodeRent,
+  decodeSlot,
+  rentFormula,
+  type Account,
+  type Decoded,
+  type FeeEntry,
+  type RpcContext,
+} from './decode.ts';
 import type { ChainEvent, ChainEventCode, ChainEvents } from './events.ts';
 import { MAX_REQUEST_BYTES, type HttpOutcome, type HttpTransport } from './http.ts';
 import { METHOD_TABLE, PRIORITIES, type Priority, type ProviderId, type ReadMethod } from './limits.ts';
 import { MAINNET_GENESIS_HASH, type ProviderEndpoint } from './providers.ts';
 import { calls, encodeRequest, readEnvelope, type ChainFailure, type ChainResult, type DataSlice, type Envelope, type RpcCall } from './rpc.ts';
+import { toChainTime, type ChainTimeReading } from './time.ts';
 
 /** A context this many slots behind the feed is stale (ARCHITECTURE s.12; plans keep their own 25). */
 export const STALE_SLOTS = 150n;
@@ -33,6 +56,17 @@ export const STALE_SLOTS = 150n;
  * agreeSlots is the same 150.
  */
 export const AHEAD_SLOTS = 150n;
+/**
+ * This many answers ahead of the feed within windowMs: the feed is behind the chain, most likely held
+ * there by a stream on a lagging node, so the stream is recycled, at most once per everyMs (review AA,
+ * risk 1). A wild HTTP node can cause a recycle too: it costs the stream a reconnect, never a slot.
+ */
+export const AHEAD_RULES = Object.freeze({ count: 3, windowMs: 30_000, everyMs: 60_000 });
+/**
+ * chainTime takes a finalized slot at most this far below the feed: about 30 s at 400 ms a slot, half of
+ * D16's 60 s, so the block's own age cannot use up the skew budget (review AB, risk 1).
+ */
+export const CLOCK_LAG_SLOTS = 75n;
 /** The cluster check is due again after this long (s.8). */
 const CLUSTER_RECHECK_MS = 3_600_000;
 /** apiVersion goes into an event only in this form (s.3; review Y, security 8). */
@@ -70,6 +104,10 @@ export interface SlotReporter {
 }
 export interface SlotView {
   currentSlot(): bigint | null;
+}
+/** chain/ws.ts's stream client fits (its recycle never throws; a throw here is caught all the same). */
+export interface StreamRecycler {
+  recycle(): void;
 }
 
 /**
@@ -115,6 +153,10 @@ export interface ReadClient {
   priorityFees(writable: Address, o: CallOpts): Promise<ChainResult<readonly FeeEntry[]>>;
   /** The chain's value, even when it differs from the formula (then chain-rent-formula fires). */
   rentExemptMinimum(dataBytes: number, o: CallOpts): Promise<ChainResult<Lamports>>;
+  /** The finalized slot, then its block time (s.8): a reading, or no reading with why; never a guess. */
+  chainTime(o: CallOpts): Promise<ChainTimeReading>;
+  /** finalized, for provablyExpired only (chain/expiry.ts); never reported, no context. */
+  finalizedBlockHeight(o: CallOpts): Promise<ChainResult<BlockHeight>>;
 }
 
 export interface ReadClientOptions {
@@ -123,6 +165,10 @@ export interface ReadClientOptions {
   readonly budget: BudgetGovernor;
   readonly mono: MonoClock;
   readonly slots: SlotReporter & SlotView;
+  /** The clock chainTime reads on receipt: the one the time guard watches (app/time-guard.ts). */
+  readonly wall: WallClock;
+  /** The stream that feeds the same slot feed, recycled when HTTP keeps answering ahead of it. */
+  readonly stream: StreamRecycler;
   readonly events: ChainEvents;
   /** Only tighter than MAX_REQUEST_BYTES (a test reaches the size check with it); production passes none. */
   readonly tighten?: { readonly maxRequestBytes?: number };
@@ -152,6 +198,8 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
   let nextId = 1n;
   let mark = 0n as Slot;
   let apiVersion: string | null = null;
+  let aheadAt: number[] = [];
+  let recycledAtMs = Number.NEGATIVE_INFINITY;
 
   const emit = (code: ChainEventCode, method: ReadMethod, extra: { readonly apiVersion?: string } = {}): void => {
     const e: ChainEvent = Object.freeze({ code, provider, method, ...extra });
@@ -203,8 +251,28 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     }
   };
 
-  /** One request: the size check, the budget, the post, the settle, the envelope, the decoder, the slot checks. */
-  const run = async <T>(call: RpcCall, opts: CallOpts, check: (result: Json) => Refusal | Checked<T>, minSent: Slot | null): Promise<ChainResult<T>> => {
+  /** An answer ahead of the feed: the third within the window recycles the stream (review AA, risk 1). */
+  const noteAhead = (): void => {
+    const now = o.mono.nowMs();
+    aheadAt = aheadAt.filter((t) => now - t < AHEAD_RULES.windowMs);
+    aheadAt.push(now);
+    // everyMs is at least windowMs, so the answers before one recycle have aged out by the next
+    if (aheadAt.length < AHEAD_RULES.count || now - recycledAtMs < AHEAD_RULES.everyMs) {
+      return;
+    }
+    recycledAtMs = now;
+    try {
+      o.stream.recycle();
+    } catch {
+      // the stream's failure is the stream's: a read never stops for it
+    }
+  };
+
+  /**
+   * One request: the size check, the budget, the post, the settle, the envelope, the decoder, the slot
+   * checks. `tip` is false for the finalized reads: their slot is judged, but not reported or marked.
+   */
+  const run = async <T>(call: RpcCall, opts: CallOpts, check: (result: Json) => Refusal | Checked<T>, minSent: Slot | null, tip = true): Promise<ChainResult<T>> => {
     const method = call.method;
     const rule = METHOD_TABLE[method];
     const id = nextId;
@@ -251,7 +319,14 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       }
       if (feed !== null && s > feed + AHEAD_SLOTS) {
         emit('chain-stale', method);
-        return fail({ kind: 'bad-response', code: 'ahead' }); // a wild node: never used or reported
+        // never used and never marked; reported, so a stream that agrees with it can be adopted, and
+        // counted, so a feed held behind by a lagging stream recovers (review AA, risk 1)
+        o.slots.report('http', s);
+        noteAhead();
+        return fail({ kind: 'bad-response', code: 'ahead' });
+      }
+      if (!tip) {
+        return Object.freeze({ ok: true, value: checked.value, contextSlot: null, latencyMs }); // a bare slot: no apiVersion
       }
       o.slots.report('http', s);
       // the mark rises only as far as the feed has accepted (review X, risk 1)
@@ -292,6 +367,24 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     }
     return mark;
   };
+
+  /** A wall clock that throws reads as NaN: no reading, never a guess. */
+  const readWall = (): number => {
+    try {
+      return o.wall.now();
+    } catch {
+      return Number.NaN;
+    }
+  };
+
+  /** No reading, before or instead of asking for the block time. */
+  const timeNone = (why: 'unjudged' | 'lagging'): ChainTimeReading => {
+    emit('chain-time-none', 'getBlockTime');
+    return Object.freeze({ kind: 'none', why });
+  };
+
+  /** A failed read as no reading: a skipped or missing block is no RPC error (review Z, risk 7). */
+  const noReading = (f: ChainFailure): ChainTimeReading => Object.freeze(f.kind === 'not-readable' ? { kind: 'none', why: 'not-readable' } : { kind: 'none', why: 'failed', failure: f });
 
   const gate = <T>(opts: unknown): ChainResult<T> | null => {
     checkOpts(opts);
@@ -369,6 +462,38 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       }
       return r;
     },
+    chainTime: async (opts) => {
+      const closed = gate<Slot>(opts);
+      if (closed !== null && !closed.ok) {
+        return noReading(closed.failure);
+      }
+      if (o.slots.currentSlot() === null) {
+        return timeNone('unjudged'); // nothing to judge an answer against: nothing is asked
+      }
+      const s = await run(calls.finalizedSlot(), opts, (x) => {
+        const d = decodeSlot(x);
+        return d.ok ? { value: d.value, slot: d.value, apiVersion: null } : d;
+      }, null, false);
+      if (!s.ok) {
+        return noReading(s.failure);
+      }
+      const feed = o.slots.currentSlot();
+      if (feed === null) {
+        return timeNone('unjudged');
+      }
+      if (s.value + CLOCK_LAG_SLOTS < feed) {
+        return timeNone('lagging');
+      }
+      const t = await run(calls.blockTime(s.value), opts, (x) => bare(decodeBlockTime(x)), null);
+      const wallAtMs = readWall(); // on receipt
+      const monoAtMs = o.mono.nowMs();
+      const reading = t.ok ? toChainTime(s.value, t.value, wallAtMs, monoAtMs) : noReading(t.failure);
+      if (reading.kind === 'none' && reading.why !== 'failed') {
+        emit('chain-time-none', 'getBlockTime');
+      }
+      return reading;
+    },
+    finalizedBlockHeight: async (opts) => gate<BlockHeight>(opts) ?? run(calls.finalizedBlockHeight(), opts, (x) => bare(decodeBlockHeight(x)), null),
   };
   return Object.freeze(client);
 }

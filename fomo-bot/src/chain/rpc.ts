@@ -2,7 +2,8 @@
 // outer layer means. Pure.
 // - Requests: only read methods (never a refused or unknown one), a positive id, params as a list, written
 //   losslessly (bigints as digits). getTransaction always carries maxSupportedTransactionVersion 1,
-//   written here whatever the caller passed. The call builders fix the commitment (`confirmed`, R6) and
+//   written here whatever the caller passed. The call builders fix the commitment (`confirmed`, R6, but
+//   `finalized` for the clock's slot and the expiry height, which no exit reads) and
 //   the encoding (`base64`) and refuse what a node would refuse: 0 or more than 100 keys, a key twice, a
 //   data slice or a size outside an account's 10 MiB.
 // - Answers: every transport outcome, status and node error maps to exactly one failure kind (s.4's
@@ -17,6 +18,11 @@ import { BUDGET_RULES, METHOD_TABLE, REFUSED_METHODS, type ReadMethod } from './
 
 /** Every read is `confirmed` (R6): at least as fresh as the stream, and no caller chooses. */
 export const COMMITMENT = 'confirmed';
+/**
+ * The one exception, written only by the two builders below (7g): the clock reads a finalized block's
+ * recorded time, and provable expiry needs the finalized height (s.8). Neither is an exit read.
+ */
+export const FINALIZED = 'finalized';
 /** The most keys getMultipleAccounts takes (the node's setting, VERIFIED_FACTS s.9). */
 export const MAX_KEYS = 100;
 /** The largest account (MAX_PERMITTED_DATA_LENGTH): every size and slice bound. */
@@ -269,6 +275,12 @@ export const calls = Object.freeze({
   genesisHash: (): RpcCall => call('getGenesisHash', []),
   slot: (minContextSlot: Slot): RpcCall => call('getSlot', [commitmentAndMin(minContextSlot)]),
   blockHeight: (minContextSlot: Slot): RpcCall => call('getBlockHeight', [commitmentAndMin(minContextSlot)]),
+  /** The clock's slot (s.8): no minContextSlot, since the mark is a confirmed slot, above the finalized one. */
+  finalizedSlot: (): RpcCall => call('getSlot', [frozen({ commitment: FINALIZED })]),
+  /** For provablyExpired only (s.8). */
+  finalizedBlockHeight: (): RpcCall => call('getBlockHeight', [frozen({ commitment: FINALIZED })]),
+  /** A slot only: getBlockTime takes no commitment (VERIFIED_FACTS s.9). */
+  blockTime: (of: Slot): RpcCall => call('getBlockTime', [slot(of)]),
   /** 1 to 100 distinct keys, in the order their answers come back. */
   accounts: (keys: readonly Address[], slice: DataSlice | null, minContextSlot: Slot): RpcCall => {
     if (!Array.isArray(keys) || keys.length < 1 || keys.length > MAX_KEYS) {

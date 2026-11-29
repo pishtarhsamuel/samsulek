@@ -14,6 +14,7 @@ import type { Alert } from '../../../src/app/faults.ts';
 import * as slotsFile from '../../../src/app/slots.ts';
 import { MAX_SLOT_AGE_MS, SLOT_FEED_DEFAULTS, SLOT_FEED_RULES, createSlotFeed, type SlotChannel, type SlotFeedOptions } from '../../../src/app/slots.ts';
 import { HARD_CAPS } from '../../../src/config/caps.ts';
+import { guarded } from './guarded.ts';
 
 const T0 = Date.UTC(2026, 10, 19, 12);
 const S = 400_000_000n; // about where mainnet is (VERIFIED_FACTS)
@@ -21,7 +22,7 @@ const S = 400_000_000n; // about where mainnet is (VERIFIED_FACTS)
 function world(options: Partial<SlotFeedOptions> = {}) {
   let now = T0;
   const alerts: Alert[] = [];
-  const feed = createSlotFeed({ ...SLOT_FEED_DEFAULTS, clock: { now: () => now }, alerts: { alert: (a) => alerts.push(a) }, ...options });
+  const feed = createSlotFeed({ ...SLOT_FEED_DEFAULTS, clock: guarded({ now: () => now }), alerts: { alert: (a) => alerts.push(a) }, ...options });
   return {
     feed,
     alerts,
@@ -513,14 +514,14 @@ describe('the feed never throws once made, and refuses options it cannot use', (
     let fail = false;
     const feed = createSlotFeed({
       ...SLOT_FEED_DEFAULTS,
-      clock: {
+      clock: guarded({
         now: () => {
           if (fail) {
             throw new Error('clock broke');
           }
           return T0;
         },
-      },
+      }),
       alerts: {
         alert: () => {
           throw new Error('alerts broke');
@@ -540,7 +541,7 @@ describe('the feed never throws once made, and refuses options it cannot use', (
   it('a clock that gives a fraction of a millisecond or NaN: each reading is malformed, and the alert is not repeated while the clock is unreadable', () => {
     let now = T0;
     const alerts: Alert[] = [];
-    const feed = createSlotFeed({ ...SLOT_FEED_DEFAULTS, clock: { now: () => now }, alerts: { alert: (a) => alerts.push(a) } });
+    const feed = createSlotFeed({ ...SLOT_FEED_DEFAULTS, clock: guarded({ now: () => now }), alerts: { alert: (a) => alerts.push(a) } });
     now = T0 + 0.5;
     feed.report('stream', S);
     assert.deepEqual(
@@ -560,12 +561,12 @@ describe('the feed never throws once made, and refuses options it cannot use', (
 
   it('a feed is not made on a clock that does not give whole milliseconds', () => {
     for (const bad of [T0 + 0.5, Number.NaN, Number.POSITIVE_INFINITY, '0']) {
-      assert.throws(() => createSlotFeed({ ...SLOT_FEED_DEFAULTS, clock: { now: () => bad as number }, alerts: { alert: () => undefined } }), TypeError);
+      assert.throws(() => createSlotFeed({ ...SLOT_FEED_DEFAULTS, clock: guarded({ now: () => bad as number }), alerts: { alert: () => undefined } }), TypeError);
     }
   });
 
   it('options outside their ranges are refused', () => {
-    const ok: SlotFeedOptions = { ...SLOT_FEED_DEFAULTS, clock: { now: () => T0 }, alerts: { alert: () => undefined } };
+    const ok: SlotFeedOptions = { ...SLOT_FEED_DEFAULTS, clock: guarded({ now: () => T0 }), alerts: { alert: () => undefined } };
     const bad: readonly Partial<Record<keyof SlotFeedOptions, unknown>>[] = [
       { maxAgeMs: 0 },
       { maxAgeMs: 2_501 },

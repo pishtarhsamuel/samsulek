@@ -15,6 +15,7 @@ import { fileDb, removeDir, tempDir } from '../storage/helpers.ts';
 import { dayWorld, plantDayState } from './day-world.ts';
 import { T, setUpDb } from './world.ts';
 import { entryRequest, txWorld } from './tx-world.ts';
+import { guarded } from './guarded.ts';
 
 const show = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'bigint' ? x.toString() : x));
 const state = (dayStart: bigint, peak: bigint): EquityState =>
@@ -41,7 +42,7 @@ describe('races: the money check and a buy on one file (6e-2)', () => {
             return T;
           },
         };
-        const o = observeDayTx({ ...a.deps, clock });
+        const o = observeDayTx({ ...a.deps, clock: guarded(clock) });
         assert.equal(o.kind, 'observed', show(o));
         assert.deepEqual(inner, { kind: 'error', code: 'error:storage-busy', scope: 'intent', recorded: false });
         const after = approveBuyTx(b.deps, entryRequest());
