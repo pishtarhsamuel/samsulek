@@ -9,8 +9,12 @@ asked; ask only when a decision is needed, one question with a recommendation, a
 that touches money). The owner writes in Greek: answer in Greek. The owner asked on 2026-11-29 to be told
 the overall progress percentage with every report (now: the whole build about 41%, Phase 2 done).
 
-**Phase 2 is complete (2026-11-29). Stop here: per the Definition of Done, wait for the owner's OK before
-Phase 3.** The owner was given the short Greek summary at the end of the session.
+**Phase 2 as planned in CHAIN_DESIGN s.30.1 and TEST_PLAN s.3 is complete (2026-11-29), but not the
+brief's whole Phase 2.** BUILD_PROMPT s.15 also lists in Phase 2 "execution in simulate-only mode, paper
+engine, basic Telegram, logging"; none of the four is built (the designs put the Telegram owner check in
+Phase 3, STORAGE_DESIGN s.16; the paper engine's settlement, T3, has its storage design only), and no owner
+decision moved them. Claude told the owner "Phase 2 is done" and then corrected it the same day; the owner
+said "yes" to Phase 3 before the correction, so one question went out (below) before any Phase 3 work.
 
 Start of session:
 - Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D19).
@@ -30,15 +34,18 @@ Branches:
 - `claude/exciting-hamilton-2d7lto` (the working line) was fast-forwarded by the owner to 4362e0a; sessions
   may not push to it. It needs the owner's fast-forward to the last reviewed head; in their copy
   (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
-  `git push origin origin/ccr-6542f2ab-1hty2d:refs/heads/claude/exciting-hamilton-2d7lto` (a fast-forward:
-  95d6010 descends from 4362e0a). To move the old unreviewed name up as well:
-  `git push origin origin/ccr-6542f2ab-1hty2d:refs/heads/claude/exciting-hamilton-2d7lto-6d2-unreviewed`.
+  `git push origin 142561e:refs/heads/claude/exciting-hamilton-2d7lto` (a fast-forward: 142561e, the
+  handoff on top of the merge 95d6010, descends from 4362e0a). Always a commit hash, never the session
+  branch's name: that branch moves on with unreviewed work. The owner said on 2026-11-29 they would run it
+  later (away from the laptop); if the working line is still at 4362e0a, remind them once.
 - New work goes on the branch the session is told to use, marked UNREVIEWED until both reviews; merge
   `--no-ff`, first parent the last reviewed merge (95d6010).
 
 Next, in order:
-1. Wait for the owner's OK before Phase 3 (Definition of Done). Phase 3 (data and safety) is designed in
-   ARCHITECTURE.md; start it with the architect and the researcher, as the earlier phases did.
+1. The owner's answer (asked 2026-11-29): "Build the four missing Phase 2 parts first (the paper engine,
+   simulate-only execution, decision logging, basic Telegram), then Phase 3; or start Phase 3 now and add
+   them alongside? Recommended: the four first." Record the answer as D20. Either way, each new module starts
+   with the architect (and the researcher where it integrates a service), tests first, with D14's full review.
 2. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33 and s.36 for Phase 3, 7 and 8 stay open; each names
    its step. Among them for Phase 3: U18 (the v1 transaction layout) before other people's transactions are
    read; the decode audit skips v1 instead of counting it; the sell probe's rules (s.33); the address scan
@@ -546,20 +553,23 @@ blocks; nothing can trade, and no key or account exists anywhere.
   44 deliberate bugs were planted in the fixes: all caught in the end (seven found weak spots, now tested).
   Both reviewers confirmed the fixes, and 7h-3 and 7h-4 joined the main work (95d6010). Their remaining
   notes are conditions for Phase 3 and the Phase 7 test run (CHAIN_DESIGN s.36).
-- **Phase 2 is done.** Everything the paper bot needs underneath its strategies is built, reviewed and in
-  the main work: money units and math, the ledger, the risk engine and its hard limits, your settings, the
-  database and its safety checks, and the read-only connection to the blockchain with its clock check.
+- **Phase 2 as planned is done, but not all of the brief's Phase 2.** Built, reviewed and in the main work:
+  money units and math, the ledger, the risk engine and its hard limits, your settings, the database and
+  its safety checks, and the read-only connection to the blockchain with its clock check. Not built yet,
+  though your brief lists them in Phase 2: the paper engine (the part that pretends to trade and records
+  the result), execution in simulate-only mode, decision logging, and basic Telegram.
 - Your answer of Nov 29 is recorded as D19: one bad clock reading stops new buys for 30 minutes, and a
   second within them halts (as built, no change).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
   before Phase 7, turn on GitHub 2FA.
-- Progress, roughly, by building effort: Phases 0, 1 and 2 done (Phase 2: settings, accounting, the risk
-  engine, the storage files, the approval transactions, the start-up checks, the daily money check, the
-  bot's settings step, your setting commands, and the chain connection with the clock check and the
-  transaction reads, all reviewed and in the main work); the whole build about 41%. Next is Phase 3 (data
-  and safety: the token safety checks and the FOMO signal), after your OK. At the pace so far
+- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 as planned done (settings,
+  accounting, the risk engine, the storage files, the approval transactions, the start-up checks, the
+  daily money check, the bot's settings step, your setting commands, and the chain connection with the
+  clock check and the transaction reads, all reviewed and in the main work), with four parts of the
+  brief's Phase 2 still to build (the paper engine, simulate-only execution, decision logging, basic
+  Telegram; the estimate already counted them as work left); the whole build about 41%. At the pace so far
   (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live
   decision.
