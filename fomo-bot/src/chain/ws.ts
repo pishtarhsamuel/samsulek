@@ -28,7 +28,8 @@
 //   id or with an id already mapped, no ack in 5 s, or a request of 4,000 bytes or more turns only that
 //   one off (`chain-ws-sub-refused`); slotSubscribe and the stream stay. A late ack is unsubscribed.
 // - Each logsNotification of a mapped id, read exactly (chain/decode.ts decodeLogsResult), goes into a
-//   queue of at most 5,000 (beyond: dropped and counted), drained by the caller. Logs never feed the
+//   queue of at most 5,000 notes, 16 MiB as charged and 200,000 lines (beyond any: dropped and counted;
+//   review AE, security 1: a note's own lines are bounded by the decoder), drained by the caller. Logs never feed the
 //   watchdog or the slot feed: a transaction's slot is not the tip.
 // - When the budget says the shared part of the data bucket is over its share, every logs subscription
 //   is unsubscribed (`chain-ws-logs-shed`) until 5 minutes under it (review AA, risk 5); late
@@ -67,6 +68,10 @@ export const STREAM_RULES = Object.freeze({
   maxLogsSubscriptions: 2,
   /** Logs notes waiting to be drained, at most; beyond, each is dropped and counted. */
   logsQueueMax: 5_000,
+  /** Their bytes as charged, at most (each message's UTF-8 bytes; review AE, security 1). */
+  logsQueueMaxBytes: 16_777_216,
+  /** Their log lines, at most: each line is an object of its own (review AE, security 1). */
+  logsQueueMaxLines: 200_000,
   /** Under the share this long after shedding, and the logs are subscribed again (review AA, risk 5). */
   logsShedMs: 300_000,
 });
@@ -120,7 +125,7 @@ export interface StreamStats {
     readonly binary: number;
     readonly malformed: number;
     readonly unknownSub: number;
-    /** Logs notes dropped because the queue was full. */
+    /** Logs notes dropped because the queue was full (its notes, bytes or lines). */
     readonly queueFull: number;
     /** Late logs notes of an id we unsubscribed (shedding, or a late ack), dropped silently. */
     readonly late: number;
@@ -129,6 +134,9 @@ export interface StreamStats {
     /** One per configured address, in order. */
     readonly subs: readonly LogsSubState[];
     readonly queued: number;
+    /** The queued notes' bytes, as charged, and their lines. */
+    readonly queuedBytes: number;
+    readonly queuedLines: number;
     readonly shedding: boolean;
     /** The generation the next note would carry. */
     readonly generation: number;
@@ -262,7 +270,10 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   let shedding = false;
   let lastOverAtMs = 0;
   let logsGen = 0;
-  let queue: LogsNote[] = [];
+  /** Each queued note with what it holds against the queue's budgets. */
+  let queue: { readonly note: LogsNote; readonly bytes: number; readonly lines: number }[] = [];
+  let queuedBytes = 0;
+  let queuedLines = 0;
 
   const emit = (code: ChainEventCode): void => {
     const e: ChainEvent = Object.freeze({ code, provider });
@@ -476,7 +487,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     gap();
   };
 
-  const onLogsNote = (msg: Obj): void => {
+  const onLogsNote = (msg: Obj, bytes: number): void => {
     const top = exact(msg, ['jsonrpc', 'method', 'params']);
     const params = top === null ? null : exact(top['params'], ['result', 'subscription']);
     const id = params === null ? undefined : params['subscription'];
@@ -495,12 +506,15 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       }
       return;
     }
-    if (queue.length >= R.logsQueueMax) {
+    const lines = d.value.logs.length;
+    if (queue.length >= R.logsQueueMax || queuedBytes + bytes > R.logsQueueMaxBytes || queuedLines + lines > R.logsQueueMaxLines) {
       dropped.queueFull += 1;
       gap();
       return;
     }
-    queue.push(Object.freeze({ sub: index, generation: logsGen, ...d.value }));
+    queue.push({ note: Object.freeze({ sub: index, generation: logsGen, ...d.value }), bytes, lines });
+    queuedBytes += bytes;
+    queuedLines += lines;
   };
 
   /** An answer to a request of this generation other than slotSubscribe. */
@@ -552,7 +566,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     }
     if (Object.hasOwn(msg, 'method')) {
       if (msg['method'] === 'logsNotification') {
-        onLogsNote(msg);
+        onLogsNote(msg, bytes);
         return;
       }
       const n = readNotification(msg);
@@ -671,8 +685,13 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       if (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > R.logsQueueMax) {
         throw new TypeError(`drainLogs takes a whole number from 1 to ${R.logsQueueMax}`);
       }
-      const out = queue.slice(0, max);
-      queue = queue.slice(out.length);
+      const taken = queue.slice(0, max);
+      queue = queue.slice(taken.length);
+      for (const t of taken) {
+        queuedBytes -= t.bytes;
+        queuedLines -= t.lines;
+      }
+      const out = taken.map((t) => t.note);
       return Object.freeze(out);
     },
     state: () => state,
@@ -684,7 +703,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
         lastSlotAtMs,
         overShare,
         dropped: Object.freeze({ ...dropped }),
-        logs: Object.freeze({ subs: Object.freeze([...subs]), queued: queue.length, shedding, generation: logsGen }),
+        logs: Object.freeze({ subs: Object.freeze([...subs]), queued: queue.length, queuedBytes, queuedLines, shedding, generation: logsGen }),
       }),
   };
   return Object.freeze(client);

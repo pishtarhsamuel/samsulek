@@ -352,7 +352,8 @@ sequenceDiagram
   Then `parseLossless` and an exact decoder for `slotNotification` (`{result: {slot, parent, root},
   subscription}`, all u64, `parent < slot`, `root <= slot`); anything else is dropped and counted.
 - 7h adds `logsSubscribe [{mentions: [one address]}, {commitment: 'confirmed'}]`, into a queue
-  bounded at 5,000 (beyond it: drop and count, the incomplete-data breaker). Built in 7h-4 (s.35).
+  bounded at 5,000 (beyond it: drop and count, the incomplete-data breaker). Built in 7h-4 (s.35); review AE
+  added budgets of 16 MiB and 200,000 lines, and bounds on each note's lines (s.36).
 - The WebSocket URL comes from the same `ProviderEndpoint` as the HTTP host, so its genesis check
   covers it (there is no genesis call over WebSocket).
 
@@ -453,7 +454,7 @@ Clock (contract 8, security 5, security W1 note 4):
 | Our request is wrong; new transaction version | -32600/-32601/-32602/-32700, 400/405/413/415, size checks; -32015 | `our-bug`, bug event, never retried; -32015 also "upgrade needed" (DECODE breaker, app) |
 | apiVersion changes | `context.apiVersion` | info event; strict decoders catch real shape changes |
 | WebSocket drops, never fires close, or flaps | error/close, watchdog 5 s, ack timeout; over 6 reconnects in 10 min | terminate, backoff 1-60 s with jitter, resubscribe; DATA_STALE entries off (app); exits on HTTP; flapping: entries stay off |
-| WebSocket flood, unknown subscription | length over 65,536, queue over 5,000 (7h), per-generation id map | dropped and counted after receipt; breaker (app) |
+| WebSocket flood, unknown subscription | length over 65,536, queue over 5,000 notes, 16 MiB or 200,000 lines, a note over 1,024 lines or 32,768 characters (7h, s.36), per-generation id map | dropped and counted after receipt; breaker (app) |
 | A huge WebSocket frame | none before receipt: the built-in WebSocket buffers a whole frame first | a crash, not a drop: memory can run out and the process dies, exits stopping until the restart and boot; the ops memory limit is the guard, unless 7f reads frames by hand (review X, security 3; s.17) |
 | Clock wrong, or block time missing | TimeGuard verdict; getBlockTime null or error | skew: halt (contract 8); no or stale reading (after 10 min): entries off; exits continue |
 | A key in a URL or header (later) | `registerOwnSecret` at construction | refused everywhere it could leak; codes only in events |
@@ -477,6 +478,7 @@ Clock (contract 8, security 5, security W1 note 4):
 | U12 | Whether WebSocket bytes count toward the 100 MB/30 s | not testable cheaply | counted anyway (`chargeStream`) |
 | U13 | The order of getRecentPrioritizationFees entries | from the recorded live answer, or one call | sorted locally, duplicates refused |
 | U14 | Whether Node 26.13.0's fetch follows `HTTPS_PROXY` without `NODE_USE_ENV_PROXY` (review X, security 1) | a local proxy on 127.0.0.1: fetch with each variable set and unset, counting what reaches the proxy | the start refuses every proxy variable either way |
+| U19 | The runtime's own per-transaction log limit, and the largest logsNotification in a day (review AE, s.36) | the agave source for the log collector's byte limit (researcher); in Phase 7's soak, the count of notes refused as over 1,024 lines or 32,768 characters | a note over either bound is dropped as malformed with a gap: crowd flow sees incomplete data, never a cut note |
 
 ## 13. Tests to write first (unit tests only, fake transports and in-process fake servers, never the network)
 
@@ -1500,7 +1502,7 @@ transaction are always refused locally. Each sub-step is its own commit and plan
 | `confirmed` removed by a release (U16) | most likely -32602 on every read | our-bug, BUG latch, alert; exits without reads until the switch to `finalized` |
 | A node's blockstore error on getSignaturesForAddress | -32602 | our-bug, BUG latch until a restart (fail closed, counted in the soak) |
 | Out-of-order or duplicate signatures | decoder | `shape`; paging stops |
-| Logs flood, or stream bytes over the shared share | queue 5,000; `chargeStream` | drop and count; logs shed for 5 min; crowd flow incomplete (Phase 3) |
+| Logs flood, or stream bytes over the shared share | queue 5,000 notes, 16 MiB, 200,000 lines; each note at most 1,024 lines, 32,768 characters (s.36); `chargeStream` | drop and count; logs shed for 5 min; crowd flow incomplete (Phase 3) |
 | The node refuses a logs subscription | error answer to its request | that subscription off, event; the slot stream stays live |
 
 ### 30.8 Lines to change, UNVERIFIED, owner questions
@@ -1777,3 +1779,52 @@ unsubscribe ids on a new one); `mut/run67b.py` 7, 6 caught. The 1 left cannot ch
 shedding going on unsubscribing after one unsubscribe failed (the socket is gone by then, so every later
 send goes nowhere and writes only into maps the next socket replaces). decode.ts 16, 16 caught. Coverage:
 every line and branch of ws.ts and decode.ts.
+
+## 36. Review AE (7h-3, 7h-4 and the d07bf42 re-check): the fixes, and the conditions for later steps
+
+Review AE (REVIEWS.md AE), of 7h-3 at a8762ae and 7h-4 at 251b622 with a re-check of d07bf42, by fresh
+reviewers given the diff from c8eb845 and the open conditions: risk-guardian APPROVED WITH NOTES;
+security-auditor APPROVED WITH NOTES. Both CONFIRMED d07bf42. Nothing blocks the merge: review AA risk 4 and
+5 and the review AD conditions due by 7h-3 and 7h-4 are met. The fixes both recommended now are in
+(UNREVIEWED until the re-check):
+- Security 1 (MEDIUM) and risk 4 (LOW), the memory bound of the logs queue. chain/decode.ts
+  `MAX_NOTE_LOG_LINES` (1,024) and `MAX_NOTE_LOG_CHARS` (32,768 in all), checked before any line is wrapped;
+  a note over either is `shape` (malformed, a gap), never cut. chain/ws.ts `logsQueueMaxBytes` (16 MiB as
+  charged) and `logsQueueMaxLines` (200,000) beside the 5,000 notes; a note over any budget is `queueFull`
+  with a gap; the stats show `queuedBytes` and `queuedLines`. Measured on Node 26.13.0 (scratchpad
+  `mem-ae.ts`), a full queue retains at most about 21 MiB: 1,024 empty lines a note, 195 notes, 20.3 MiB; one
+  32,768-character line, 508 notes, 16.1 MiB; 1,024 lines of 32 characters, 21.4 MiB; typical notes (30 lines
+  of 230), 2,321 notes, 21.4 MiB. Before the fix the reviewer measured about 854 MB for the 610 hostile notes
+  that fit before the shedding starts. The bounds rest on the largest note seen live (9,716 bytes in all,
+  VERIFIED_FACTS s.9); the runtime's own log limit is U19 (s.12).
+- Security 2 (LOW) and risk 3 (LOW): `UntrustedText` is an empty frozen object and its text sits in a
+  module-private WeakMap, so `util.inspect` (even with `showHidden`), JSON, `String()` and its own keys show
+  nothing; the type is a brand with no run-time key. `untrustedText` of anything a decoder did not make is a
+  TypeError.
+- Risk 1 (MEDIUM) and security 3 (NOTE): the caller's query is checked once. chain/client.ts `builtWith`
+  runs `checkProgramQuery`, or chain/rpc.ts's new `checkSignaturesQuery`, inside `built` (a bad query is
+  still `our-bug` code 0, before the budget), and the builder and the decoder both get that frozen copy;
+  `calls.signatures` uses `checkSignaturesQuery` too. Tests with counting getters: each field is read once,
+  and a slice or a limit that changes after the first read changes nothing.
+
+Not done, with the reason: risk 5 (NOTE), `encodeRequest` outside `built`'s catch. Its simulate backstop and
+`calls.simulate` run the same checks, so today they cannot disagree, and no test can reach a catch for it: it
+would be code no test runs. A change to either check keeps them in step (the backstop's own tests pin it).
+Risk 6 (NOTE): `pending` and `lateIds` grow by about 4 entries per shed cycle while a socket lives; accepted.
+
+Conditions, each due by the step named:
+- Phase 3, crowd flow (risk 2, MEDIUM): a refused, timed-out or shed logs subscription changes no note
+  generation while it is off, so notes alone cannot tell "quiet" from "off". Completeness must also read
+  `stats().logs.subs[i] !== 'on'` and `shedding` as incomplete data; better, the consumer gets the states with
+  each drain (decided with crowd flow's design).
+- Before Phase 7's soak (security 4, NOTE): a hostile node can cause one `chain-ws-unknown-sub` per message,
+  now for logs ids too. Review AA security 4's Phase 3 condition (the alert rate limit absorbs it, or the event
+  fires once per generation) covers it; the sink's rate limit is due with it.
+- U19 (s.12): the runtime's per-transaction log limit, and in the soak the count of notes refused as over the
+  bounds.
+
+Tests: TEST_PLAN.md s.3, "The review AE fix". Planted bugs (scratchpad `mut/run69.py` to `mut/run72.py`):
+decode.ts 13, 13 caught; ws.ts 15, 15 caught (the budget tests land exactly on 16 MiB and 200,000 lines, so
+`>` for `>=` is caught); client.ts 5, 5 caught; rpc.ts 12, 11 caught on the first run (a test added: the
+checked signatures query is a frozen exact copy; `mut/run72b.py` 1, 1 caught). Coverage: every line and
+branch of decode.ts, ws.ts, client.ts and rpc.ts.

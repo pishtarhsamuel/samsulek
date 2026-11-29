@@ -999,6 +999,21 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      tests and simplifications; the 1 left cannot change any result, CHAIN_DESIGN.md s.35), `mut/run68.py`
      16, 16 caught.
 
+   The review AE fix (CHAIN_DESIGN.md s.36; UNREVIEWED until the re-check):
+   - A note's lines: 1,024 empty lines pass, 1,025 refused; 32,768 characters in one line or across lines
+     pass, one more refused; twenty refusals of a 21,000-line note in under 50 ms. An untrusted line shows
+     nothing to JSON, util.inspect (with showHidden, also inside an object) or String(), has no own keys or
+     symbols, is frozen; untrustedText of a frozen or plain object, a string, null or a number is a TypeError.
+   - The queue's budgets: notes of exactly 16,384 bytes, 1,024 fit exactly in 16 MiB and the 1,025th is
+     dropped with a new generation, a drained note gives its bytes back, the next one fits; notes of 1,000
+     lines, 200 fit exactly in 200,000 lines and the 201st is dropped; the stats show the bytes and lines.
+   - The query read once: programAccounts and recentSignatures with counting getters read each field once,
+     and a slice or a limit that changes after the first read changes nothing (sent and decoded with the
+     first); checkSignaturesQuery gives a frozen exact copy and refuses a limit of 0, 101 or 1.5, a bad before
+     or until, an extra key and null.
+   - Planted bugs: `mut/run69.py` 13 (13), `mut/run70.py` 15 (15), `mut/run71.py` 5 (5), `mut/run72.py` 12
+     (11 on the first run; `mut/run72b.py` 1, 1 caught after a test was added).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

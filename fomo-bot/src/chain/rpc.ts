@@ -389,6 +389,28 @@ export function checkProgramQuery(q: ProgramQuery): ProgramQuery {
 }
 
 /**
+ * A signatures query checked field by field, as a frozen copy, each field read once: the builder sends it and
+ * the decoder checks the answer against the same copy (review AE, risk 1). A bad query is a TypeError.
+ */
+export function checkSignaturesQuery(q: SignaturesQuery): SignaturesQuery {
+  if (!exactKeys(q, ['limit'], ['before', 'until'])) {
+    throw new TypeError('a signatures query is {limit, before?, until?}');
+  }
+  const limit = q['limit'];
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_SIGNATURES) {
+    throw new TypeError(`a signatures limit is a whole number from 1 to ${MAX_SIGNATURES}`);
+  }
+  const out: { limit: number; before?: Signature; until?: Signature } = { limit };
+  if (Object.hasOwn(q, 'before')) {
+    out.before = signature(q['before']);
+  }
+  if (Object.hasOwn(q, 'until')) {
+    out.until = signature(q['until']);
+  }
+  return frozen(out);
+}
+
+/**
  * A copy of `tx` when it is an unsigned legacy or v0 transaction, else a TypeError (our own mistake, never
  * sent): 1 to 1,232 bytes; the first byte is the signature count n, 1 to 127 (a v1 transaction starts with
  * 0x81, whose signature layout is not recorded, so its zeroes cannot be checked); the n x 64 signature bytes
@@ -458,19 +480,13 @@ export const calls = Object.freeze({
   rentExemptMinimum: (dataBytes: number): RpcCall => call('getMinimumBalanceForRentExemption', [wholeBytes('an account size', dataBytes), frozen({ commitment: COMMITMENT })]),
   /** Newest first, always with a limit of 1 to 100, never withContext (the node ignores it; s.30.3). */
   signatures: (of: Address, q: SignaturesQuery, minContextSlot: Slot): RpcCall => {
-    if (!exactKeys(q, ['limit'], ['before', 'until'])) {
-      throw new TypeError('a signatures query is {limit, before?, until?}');
+    const c = checkSignaturesQuery(q);
+    const config: Record<string, Json> = { commitment: COMMITMENT, limit: c.limit, minContextSlot: slot(minContextSlot) };
+    if (c.before !== undefined) {
+      config['before'] = c.before;
     }
-    const limit = q['limit'];
-    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_SIGNATURES) {
-      throw new TypeError(`a signatures limit is a whole number from 1 to ${MAX_SIGNATURES}`);
-    }
-    const config: Record<string, Json> = { commitment: COMMITMENT, limit, minContextSlot: slot(minContextSlot) };
-    if (Object.hasOwn(q, 'before')) {
-      config['before'] = signature(q['before']);
-    }
-    if (Object.hasOwn(q, 'until')) {
-      config['until'] = signature(q['until']);
+    if (c.until !== undefined) {
+      config['until'] = c.until;
     }
     return call('getSignaturesForAddress', [address(of), frozen(config)]);
   },

@@ -386,6 +386,55 @@ describe('notifications into the queue (s.30.5)', () => {
     assert.deepEqual(w.client.drainLogs(1), []);
   });
 
+  it('the queue holds at most 16 MiB of notes, as charged: beyond, dropped and counted with a new generation; draining makes room (review AE) (P)', () => {
+    assert.equal(STREAM_RULES.logsQueueMaxBytes, 16_777_216);
+    const w = subscribed();
+    // notes of exactly 16,384 bytes: 1,024 of them are exactly the budget
+    const pad = 16_384 - new TextEncoder().encode(logsNote(21, 0, { logs: [''] })).byteLength;
+    const big = (n: number): string => logsNote(21, n, { logs: ['x'.repeat(pad)] });
+    const size = new TextEncoder().encode(big(0)).byteLength;
+    assert.equal(size, 16_384);
+    const fits = STREAM_RULES.logsQueueMaxBytes / size;
+    assert.equal(fits, 1_024, 'the last one fills the budget exactly, and fits');
+    for (let i = 0; i <= fits; i += 1) {
+      w.last().h.message(big(i));
+    }
+    const st = w.client.stats();
+    assert.equal(st.logs.queued, fits, 'the byte budget binds long before 5,000 notes');
+    assert.equal(st.logs.queuedBytes, fits * size);
+    assert.ok(st.logs.queuedBytes <= STREAM_RULES.logsQueueMaxBytes);
+    assert.equal(st.dropped.queueFull, 1);
+    const first = w.client.drainLogs(1)[0] as LogsNote;
+    assert.equal(w.client.stats().logs.queuedBytes, (fits - 1) * size, 'a drained note gives its bytes back');
+    w.last().h.message(big(9_999));
+    assert.equal(w.client.stats().logs.queued, fits);
+    const last = w.client.drainLogs(5_000).at(-1) as LogsNote;
+    assert.equal(last.signature, sig(9_999));
+    assert.ok(last.generation > first.generation, 'after the drop: a new generation');
+    assert.deepEqual([w.client.stats().logs.queuedBytes, w.client.stats().logs.queuedLines], [0, 0]);
+  });
+
+  it('the queue holds at most 200,000 lines: notes of 1,000 lines each, 200 fit exactly and the 201st is dropped (review AE) (P)', () => {
+    assert.equal(STREAM_RULES.logsQueueMaxLines, 200_000);
+    const w = subscribed();
+    const many = (n: number): string => logsNote(21, n, { logs: new Array<string>(1_000).fill('a') });
+    for (let i = 0; i < 201; i += 1) {
+      w.last().h.message(many(i));
+    }
+    const st = w.client.stats();
+    assert.equal(st.logs.queued, 200);
+    assert.equal(st.logs.queuedLines, 200_000);
+    assert.ok(st.logs.queuedBytes < STREAM_RULES.logsQueueMaxBytes, 'the line budget bound first');
+    assert.equal(st.dropped.queueFull, 1);
+    const g = st.logs.generation;
+    w.client.drainLogs(1);
+    w.last().h.message(many(500));
+    const notes = w.client.drainLogs(5_000);
+    assert.equal(notes.at(-1)?.signature, sig(500));
+    assert.equal(notes.at(-1)?.generation, g, 'the drop already moved the generation; the next note carries it');
+    assert.ok((notes[0] as LogsNote).generation < g);
+  });
+
   it('drainLogs takes a whole number from 1 to 5,000', () => {
     const w = subscribed();
     for (const bad of [0, -1, 1.5, 5_001, Number.NaN, '3']) {
@@ -693,12 +742,14 @@ describe('events, timers and stop', () => {
     const w = subscribed();
     const st = w.client.stats();
     assert.ok(Object.isFrozen(st.logs) && Object.isFrozen(st.logs.subs) && Object.isFrozen(st.dropped));
-    assert.deepEqual(Object.keys(st.logs).sort(), ['generation', 'queued', 'shedding', 'subs']);
+    assert.deepEqual(Object.keys(st.logs).sort(), ['generation', 'queued', 'queuedBytes', 'queuedLines', 'shedding', 'subs']);
   });
 
   it('the rules are as designed', () => {
     assert.equal(STREAM_RULES.logsShedMs, 300_000);
     assert.equal(STREAM_RULES.logsQueueMax, 5_000);
+    assert.equal(STREAM_RULES.logsQueueMaxBytes, 16_777_216);
+    assert.equal(STREAM_RULES.logsQueueMaxLines, 200_000);
     assert.equal(STREAM_RULES.maxLogsSubscriptions, 2);
   });
 });

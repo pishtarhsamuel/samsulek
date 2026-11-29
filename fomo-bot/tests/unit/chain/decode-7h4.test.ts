@@ -4,11 +4,15 @@
 // and each log line UntrustedText (review AD, security 5, due in 7h-4 for LogsNote.logs). Synthetic fixtures
 // in the recorded shape (the fixture scan), parsed from text as the stream client does. Written before the
 // decoder.
+// Review AE (CHAIN_DESIGN.md s.36): a note's lines are bounded (MAX_NOTE_LOG_LINES, MAX_NOTE_LOG_CHARS), and
+// an untrusted line shows its text to nothing but untrustedText: not JSON, not util.inspect even with
+// showHidden, not its own keys or symbols.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { inspect } from 'node:util';
 import { parseLossless } from '../../../src/core/json.ts';
 import { base58Of } from '../../../src/core/encode.ts';
-import { decodeLogsResult, untrustedText, type Decoded, type LogsValue } from '../../../src/chain/decode.ts';
+import { decodeLogsResult, MAX_NOTE_LOG_CHARS, MAX_NOTE_LOG_LINES, untrustedText, type Decoded, type LogsValue, type UntrustedText } from '../../../src/chain/decode.ts';
 
 const SLOT = 385_000_123n;
 const I63_MAX = (1n << 63n) - 1n;
@@ -114,6 +118,52 @@ describe('decodeLogsResult: anything else is refused as shape (P)', () => {
   it('logs is a list of strings: null, a string, an object, or any item not a string is refused', () => {
     for (const bad of ['null', '"one line"', '{}', '[null]', '["a",7]', '[["a"]]', '[{"a":"b"}]', '[true]']) {
       refused(resultText({ logs: bad }), `logs ${bad}`);
+    }
+  });
+});
+
+describe('decodeLogsResult: a note is bounded, so a queue of them is (review AE, security 1)', () => {
+  it('at most 1,024 lines: 1,024 empty lines pass, 1,025 are refused', () => {
+    assert.equal(MAX_NOTE_LOG_LINES, 1_024);
+    assert.equal(valueOf(decode(resultText({ logs: JSON.stringify(new Array<string>(1_024).fill('')) }))).logs.length, 1_024);
+    refused(resultText({ logs: JSON.stringify(new Array<string>(1_025).fill('')) }), '1,025 lines');
+  });
+
+  it('at most 32,768 characters of line text in all: exactly that passes, one more is refused, in one line or across lines', () => {
+    assert.equal(MAX_NOTE_LOG_CHARS, 32_768);
+    assert.equal(valueOf(decode(resultText({ logs: JSON.stringify(['a'.repeat(32_768)]) }))).logs.length, 1);
+    refused(resultText({ logs: JSON.stringify(['a'.repeat(32_769)]) }), 'one line one character over');
+    const half = 'b'.repeat(16_384);
+    assert.equal(valueOf(decode(resultText({ logs: JSON.stringify([half, half]) }))).logs.length, 2);
+    refused(resultText({ logs: JSON.stringify([half, half, 'c']) }), 'across lines, one character over');
+  });
+
+  it('a hostile note of 21,000 empty lines is refused fast, before any line is wrapped', () => {
+    const text = resultText({ logs: JSON.stringify(new Array<string>(21_000).fill('')) });
+    const v = parseLossless(text);
+    const started = performance.now();
+    for (let i = 0; i < 20; i += 1) {
+      assert.deepEqual(decodeLogsResult(v), { ok: false, code: 'shape' });
+    }
+    assert.ok(performance.now() - started < 50, 'twenty refusals in under 50 ms');
+  });
+});
+
+describe('an untrusted line shows its text to untrustedText only (review AE, risk 3 and security 2)', () => {
+  it('not JSON, not util.inspect even with showHidden, no own keys or symbols', () => {
+    const line = valueOf(decode(resultText({ logs: JSON.stringify(['Program log: secret-looking text']) }))).logs[0] as UntrustedText;
+    assert.equal(JSON.stringify(line), '{}');
+    for (const shown of [inspect(line), inspect(line, { showHidden: true, depth: 9 }), inspect({ logs: [line] }, { showHidden: true, depth: 9 }), String(line)]) {
+      assert.ok(!shown.includes('secret-looking'), shown);
+    }
+    assert.deepEqual(Reflect.ownKeys(line), []);
+    assert.ok(Object.isFrozen(line));
+    assert.equal(untrustedText(line), 'Program log: secret-looking text');
+  });
+
+  it('untrustedText reads only a line a decoder made: anything else is a TypeError', () => {
+    for (const fake of [Object.freeze({}), {}, 'Program log: x', null, 7]) {
+      assert.throws(() => untrustedText(fake as unknown as UntrustedText), TypeError, String(fake));
     }
   });
 });

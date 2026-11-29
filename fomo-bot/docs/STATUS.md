@@ -15,7 +15,7 @@ Start of session:
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `claude/fomo-bot-status-continuation-0jto41` passes every check
-  (fomo-bot: typecheck, lockfile, 1,705 of 1,705 tests, the coverage gate; root: pytest, ruff, mypy).
+  (fomo-bot: typecheck, lockfile, 1,715 of 1,715 tests, the coverage gate; root: pytest, ruff, mypy).
 
 Branches:
 - 2026-11-29, second session: this session could push only to `claude/fomo-bot-status-continuation-0jto41`,
@@ -39,11 +39,14 @@ Branches:
   first parent the last reviewed merge), then fast-forward the unreviewed branch to the merge.
 
 Next, in order:
-1. Step 7h-4 is built (tests first, planted bugs, docs: CHAIN_DESIGN s.35, TEST_PLAN s.3), UNREVIEWED.
-2. Review AE: fresh risk-guardian and security-auditor, in the background, for 7h-3 and 7h-4 together, also
-   re-checking d07bf42; the diff from c8eb845. Record their verdicts in REVIEWS.md (the next entry is AE),
-   fix what is due, get both to confirm, then merge `--no-ff` onto c8eb845. If the review was started in a
-   session that ended, check REVIEWS.md for AE first; never start a duplicate of a review still running.
+1. Step 7h-4 is built (tests first, planted bugs, docs: CHAIN_DESIGN s.35, TEST_PLAN s.3).
+2. Review AE is done (REVIEWS.md AE): both reviewers APPROVED WITH NOTES, both CONFIRMED d07bf42; nothing
+   blocks. The fixes both recommended now are built (CHAIN_DESIGN s.36: the logs queue's memory bound, the
+   UntrustedText wrapper in a WeakMap, the query read once), UNREVIEWED until the re-check: send the fix
+   commit's diff to the same two reviewers (SendMessage if they are still reachable, else fresh ones given
+   s.36 and the diff); record the re-check in REVIEWS.md as "(AE re-check)"; once both confirm, merge
+   `--no-ff` onto c8eb845 (first parent c8eb845), then fast-forward the unreviewed line to the merge. The
+   working line `claude/exciting-hamilton-2d7lto` takes it only by the owner's fast-forward.
 3. Then Phase 2 is done (CHAIN_DESIGN s.30.1: 7h-1 to 7h-4 reviewed and joined, review AA's risk 4 and 5
    closed, TEST_PLAN and this file updated). Per the Definition of Done, stop at the end of the phase with a
    short Greek summary and wait for the owner's OK before Phase 3.
@@ -67,7 +70,7 @@ two bad readings more than 30 minutes apart never make a halt):
 How we work (D14):
 - Tests first; full checks; a planted-bug run per sub-step (a Python script that applies one mutation at a
   time to a source file, runs that file's tests, restores it and checks its hash; this session's runner and
-  sets were in the scratchpad `mut/` (mutate.py, run54.py to run68.py), which will be gone: write a new one;
+  sets were in the scratchpad `mut/` (mutate.py, run54.py to run72b.py), which will be gone: write a new one;
   a survivor gets a test, or a written reason why it cannot change any result); then the docs (a
   CHAIN_DESIGN "as built" section, TEST_PLAN s.3, this file).
 - Review every two sub-steps with fresh risk-guardian and security-auditor agents, run in the background,
@@ -549,6 +552,16 @@ can trade, and no key or account exists anywhere.
   a message or a log by mistake. While building it I found and fixed a small memory leak in the feed (old
   timer entries piled up while it stayed connected). 108 deliberate bugs were planted: 100 caught on the first
   run; tests added for 4 of the rest, 3 led to simpler code, and the last one cannot change any result.
+- Parts 7h-3 and 7h-4 were reviewed (Nov 29, REVIEWS.md AE): both reviewers approved with notes, and nothing
+  stops them joining the main work. Both recommended three small fixes now, and they are in, waiting for the
+  reviewers' re-check:
+  - A hostile server could have filled the bot's memory through the waiting messages (about 850 MB with a few
+    hundred crafted messages). Now each message and the whole waiting list have size limits; the worst case
+    measured is about 21 MB.
+  - The text lines from the chain could still have shown up in a debug printout; now they cannot.
+  - A request's settings are now read exactly once, so an answer is always checked against what was asked.
+  45 deliberate bugs were planted in the fixes: 44 caught on the first run, and the last after a test was
+  added. The reviewers' other notes are conditions for Phase 3 and the server soak (CHAIN_DESIGN s.36).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
@@ -556,8 +569,8 @@ can trade, and no key or account exists anywhere.
 - Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 96% (settings,
   accounting, risk engine, the storage files, the approval transactions, the start-up checks, the
   daily money check, the bot's settings step, your setting commands and the chain connection with the
-  clock check, D18, and parts 7h-1 and 7h-2 done, reviewed and in the main work; 7h-3 and 7h-4 built, not
-  yet reviewed; left: their review round and its fixes);
+  clock check, D18, and parts 7h-1 and 7h-2 done, reviewed and in the main work; 7h-3 and 7h-4 built and
+  reviewed, their review fixes built; left: the reviewers' re-check of the fixes and the merge);
   the whole build about 40%. At the pace so far
   (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live

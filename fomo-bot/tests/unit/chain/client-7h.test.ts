@@ -15,7 +15,7 @@ import type { ChainEvent } from '../../../src/chain/events.ts';
 import type { HttpOutcome, HttpRequest, HttpTransport } from '../../../src/chain/http.ts';
 import type { ReadMethod } from '../../../src/chain/limits.ts';
 import { MAINNET_GENESIS_HASH, PUBLIC_MAINNET } from '../../../src/chain/providers.ts';
-import type { ChainFailure, ChainResult, ProgramQuery } from '../../../src/chain/rpc.ts';
+import type { ChainFailure, ChainResult, ProgramQuery, SignaturesQuery } from '../../../src/chain/rpc.ts';
 import { base58Exact, base58Of, base64Of } from '../../../src/core/encode.ts';
 import { parseLossless, stringifyLossless, type Json } from '../../../src/core/json.ts';
 import { address, signature, type Address, type Signature } from '../../../src/core/solana.ts';
@@ -290,6 +290,41 @@ describe('a builder\'s refusal is our bug: the result, one event, nothing sent, 
     }
     assert.deepEqual(w.sent, []);
     assert.equal(w.usage('total'), total, 'not even the budget was asked');
+  });
+});
+
+describe('the caller\'s query is read once: the answer is checked against the query sent (review AE, risk 1 and security 3) (P)', () => {
+  /** The query with each field behind a getter that counts its reads and may give another value after the first. */
+  function counted<T extends object>(q: T, later: Partial<T>): { q: T; reads: Record<string, number> } {
+    const reads: Record<string, number> = {};
+    const out = {} as Record<string, unknown>;
+    for (const [k, v] of Object.entries(q)) {
+      reads[k] = 0;
+      Object.defineProperty(out, k, {
+        enumerable: true,
+        get: () => {
+          reads[k] = (reads[k] ?? 0) + 1;
+          return reads[k] === 1 || !Object.hasOwn(later, k) ? v : later[k as keyof T];
+        },
+      });
+    }
+    return { q: out as T, reads };
+  }
+
+  it('programAccounts: each field read once; a slice that changes after the check changes nothing', async () => {
+    const w = await verified();
+    const { q, reads } = counted(holders(), { slice: { offset: 50, length: 72 } });
+    const v = value(await w.client.programAccounts(q, P1));
+    assert.deepEqual(v.map((k) => k.pubkey), [key(20)]);
+    assert.deepEqual(reads, { program: 1, dataSize: 1, slice: 1, memcmp: 1 });
+    assert.deepEqual((w.sent[0]?.params[1] as { readonly dataSlice: unknown }).dataSlice, { offset: 0n, length: 72n }, 'the slice sent is the first one');
+  });
+
+  it('recentSignatures: each field read once; a limit that changes after the check changes nothing', async () => {
+    const w = await verified();
+    const { q, reads } = counted({ limit: 5, before: sig(9) } as SignaturesQuery, { limit: 1 });
+    assert.equal(value(await w.client.recentSignatures(key(7), q, P3)).length, 2, 'decoded with the limit sent, 5');
+    assert.deepEqual(reads, { limit: 1, before: 1 });
   });
 });
 
