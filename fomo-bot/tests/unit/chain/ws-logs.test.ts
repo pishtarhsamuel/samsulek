@@ -288,6 +288,7 @@ describe('logs subscriptions: sent after the slot ack, mapped per generation', (
   it('a new generation subscribes again after its own slot ack, with ids 2 and 3 again; the old ids are unknown subscriptions', () => {
     const w = logsLive();
     w.last().h.closed();
+    assert.equal(w.client.stats().logs.live, 0, 'no logs subscription while not live');
     w.advance(1_000);
     w.last().h.open();
     assert.deepEqual(w.last().sent, [SUBSCRIBE]);
@@ -314,12 +315,14 @@ describe('logs subscriptions: sent after the slot ack, mapped per generation', (
     old.h.message(ack(70, 2)); // the old socket: dead
     w.last().h.message(ack(70, 9)); // an id never used
     w.last().h.message(ack(70, 1)); // the slot request's id, answered again while live
-    assert.equal(w.client.stats().dropped.malformed, 2);
+    w.last().h.message('{"jsonrpc":"2.0","result":70,"id":"2"}'); // an id that is no number
+    w.last().h.message('{"jsonrpc":"2.0","result":70}'); // no id at all
+    assert.equal(w.client.stats().dropped.malformed, 4);
     assert.equal(w.client.stats().logs.live, 0);
     w.last().h.message(ack(70, 2));
     w.last().h.message(ack(70, 2)); // the same request answered twice: the second is no answer of ours
     assert.equal(w.client.stats().logs.live, 1);
-    assert.equal(w.client.stats().dropped.malformed, 3);
+    assert.equal(w.client.stats().dropped.malformed, 5);
   });
 });
 
@@ -350,6 +353,7 @@ describe('logs notifications: exact, queued, never the feed or the watchdog', ()
     const bad = [
       good.replace('"jsonrpc":"2.0",', ''),
       good.replace('"jsonrpc":"2.0"', '"jsonrpc":"1.0"'),
+      good.replace('"jsonrpc":"2.0",', '"jsonrpc":"2.0","id":3,'),
       good.replace('"subscription":70', '"subscription":70,"extra":1'),
       good.replace('"subscription":70', '"subscription":"70"'),
       good.replace(',"subscription":70', ''),
@@ -533,6 +537,29 @@ describe('shedding the logs when the stream is over its share (review AA, risk 5
     assert.equal(count(w, 'chain-ws-logs-shed'), 1, 'one shed in all');
   });
 
+  it('an ack naming an id shed before in this generation is a refusal; a new generation forgets the shed ids and the old requests (P)', () => {
+    const w = logsLive();
+    w.overShare = true;
+    w.last().h.message(note(SLOT)); // shed: 70 and 71 unsubscribed by requests 4 and 5
+    w.overShare = false;
+    seconds(w, 301); // back: requests 6 and 7
+    assert.deepEqual(w.last().sent.slice(5), [logsSub(6, A), logsSub(7, B)]);
+    w.last().h.message(ack(70, 6)); // a shed id given again: its late notifications would be read as new
+    assert.deepEqual([w.client.stats().logs.refused, w.client.stats().logs.live], [1, 0]);
+    const n = logsLive();
+    n.overShare = true;
+    n.last().h.message(note(SLOT)); // shed; the unsubscribe requests 4 and 5 not answered
+    n.overShare = false;
+    n.last().h.closed();
+    n.advance(1_000);
+    n.last().h.open();
+    n.last().h.message(ack(7));
+    n.last().h.message(logsNote(70)); // a shed id of the old generation: unknown here, and counted
+    n.last().h.message('{"jsonrpc":"2.0","result":true,"id":4}'); // the old generation's request, not this one's
+    assert.equal(n.client.stats().dropped.unknownSub, 1);
+    assert.equal(n.client.stats().dropped.malformed, 1);
+  });
+
   it('a logs ack that comes while shedding is unsubscribed at once, and its notifications dropped silently', () => {
     const w = slotLive(); // requests 2 and 3 sent, not answered
     w.overShare = true;
@@ -574,6 +601,14 @@ describe('shedding the logs when the stream is over its share (review AA, risk 5
     s.last().h.message(ack(9));
     assert.deepEqual(s.codes().slice(-2), ['chain-ws-logs-back', 'chain-ws-up']);
     assert.deepEqual(s.last().sent, [SUBSCRIBE, logsSub(2, A), logsSub(3, B)]);
+  });
+
+  it('never shed, never back: 5 minutes and more under the share ask for nothing again (P)', () => {
+    const w = logsLive();
+    seconds(w, 301);
+    assert.equal(count(w, 'chain-ws-logs-back'), 0);
+    assert.deepEqual(w.last().sent, [SUBSCRIBE, logsSub(2, A), logsSub(3, B)]);
+    assert.equal(w.client.stats().logs.live, 2);
   });
 
   it('without logs addresses an over-share is only counted: no shed, no event', () => {

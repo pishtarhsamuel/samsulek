@@ -948,6 +948,46 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: `mut/run65.py` 24 (23 caught on the first run; `mut/run65b.py` 1, 1 caught),
      `mut/run66.py` 4, 4 caught.
 
+   Done in step 7h-4 (the logs subscriptions on the live feed; CHAIN_DESIGN.md s.35; UNREVIEWED;
+   tests/unit/chain/ws-logs.test.ts and the stream property test):
+   - Sending: nothing but slotSubscribe before its ack; after it one logsSubscribe per address, in order, ids
+     2 and 3, the exact text (`mentions` one address, `confirmed`); none without addresses or with an empty
+     list. The option: 3 addresses, a duplicate, a non-address, a number, a non-list refused (TypeError); a
+     copy kept, each address read once (an accessor that changes after its first read).
+   - Refusals: an error answer, `true`, -1, a string, a float, an extra key, the slot id or the other logs id
+     as the answer turn only that one off (`chain-ws-sub-refused`, counted); the slot stream and the other
+     stay live; no ack timer (the slot watchdog alone, at exactly 5 s). A logs request at the tightened cap
+     refused, one byte under it sent; at a cap that lets slotSubscribe through, both logs requests refused,
+     no `chain-our-bug`, the stream live (review AA, risk 4). A logs request the socket refuses ends the socket.
+   - Generations: a new one sends slotSubscribe, then after its ack the logs again with ids 2 and 3; the old
+     ids, the old shed ids and the old requests are unknown there (counted); `live` is 0 when not live; an
+     answer of an older socket, to an id never used, to the slot id while live, with a string id or none, or
+     a second answer to one request is malformed.
+   - Notifications: queued with the address index, generation, slot, signature, err and logs (frozen; log
+     lines untrusted text, printed as `{}`, not assignable to a string); 26 malformed forms dropped and counted
+     (each key missing, extra, mistyped; the context with apiVersion; slots `.0`, a string, -1, 2^63; a
+     32-byte or non-base58 signature; a bad err; logs null, a string, a number); the decoder's err forms; an
+     unmapped id, the slot id, and a slotNotification on a logs id are unknown subscriptions. Logs never feed
+     the watchdog or the slot feed (a stall 5 s after the last slotNotification while logs keep coming). Every
+     logs message is charged.
+   - The queue: 5,000 notes, the 5,001st dropped and counted; drainLogs oldest first, at most its max, room
+     again after; 64 MiB of message text (1,024 messages of 65,536 characters fit exactly, a small one past it
+     dropped, room again after a drain); drainLogs refuses 0, -1, 1.5, NaN, Infinity, a string, null.
+   - Shedding (review AA, risk 5): over the share, one `chain-ws-logs-shed` and both ids unsubscribed (ids 4
+     and 5); their late notifications and the unsubscribe answers silent; no second shed. Back after exactly 5
+     minutes under the share (an over-share in between starts the wait again) with `chain-ws-logs-back` and
+     new requests; an ack naming a shed id refused; an ack while shedding unsubscribed at once; a new
+     generation while shed subscribes slots only, the logs back when the shed ends, live or with the next
+     go-live; never shed, never back (301 s under the share ask for nothing); no shed without addresses; an
+     unsubscribe the socket refuses ends the socket and the message is not read on; binary data over the
+     share sheds, then ends the socket. No event carries an address, a signature or a log line.
+   - Property: 1,000 random runs with two logs subscriptions (acks, refusals, notes, over-share on and off,
+     5-minute steps): a logsSubscribe only on the current, live socket and never while shed; a queued note
+     only from the current, live socket, on an id it mapped and has not shed since, of this generation; logs
+     never reach the slot feed; an unsubscribe only names an id the socket's acks gave.
+   - Planted bugs: `mut/run67.py` 71 (70 caught on the first run; a test added, never shed never back;
+     `mut/run67b.py` 1, 1 caught), `mut/run68.py` 10 (9 caught; the 1 left cannot change any result).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

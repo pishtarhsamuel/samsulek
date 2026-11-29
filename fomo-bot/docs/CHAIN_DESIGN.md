@@ -1719,3 +1719,50 @@ Tests: TEST_PLAN.md s.3, "Done in step 7h-3". Planted bugs (scratchpad `mut/run6
 client.ts 24, 23 caught on the first run (a test added: the client decodes with the query it sent;
 `mut/run65b.py` 1, 1 caught); decode.ts 4, 4 caught. Coverage: every line and branch of client.ts and
 decode.ts.
+
+## 35. As built in step 7h-4 (the logs subscriptions on the live feed), and what changed
+
+Status: UNREVIEWED, on the session branch (`ccr-6542f2ab-1hty2d`, from the unreviewed head a8762ae); reviewed
+with 7h-3 in one round (review AE), which also re-checks d07bf42.
+
+Built, tests first: chain/ws.ts `logs` (the option), `drainLogs`, `LogsNote`, `LogsStats` (in `StreamStats`),
+`STREAM_RULES.maxLogs` (2), `logsQueueMax` (5,000), `logsQueueMaxChars` (64 MiB), `logsShedMs` (5 minutes);
+chain/decode.ts `LogsResult` and `decodeLogsResult`; chain/events.ts `chain-ws-sub-refused`, `chain-ws-logs-shed`,
+`chain-ws-logs-back`. Review AA risks 4 and 5 are closed here; review AD's 7h-4 condition (security 5 for
+`LogsNote.logs`) is met: the log lines are `UntrustedText`.
+
+Differences from s.30:
+- `LogsNote.sub` is the index of the address in the `logs` option (0 or 1), not the node's subscription id,
+  which is node-wide and means nothing to a consumer. The option is copied once (each address read once, a
+  canonical address, at most 2, each once; anything else a TypeError when the client is made).
+- Request ids: per generation from 2 (1 is slotSubscribe), one per logsSubscribe and per logsUnsubscribe; each
+  answer is taken once, only for a request of this generation; anything else is malformed, as in 7f.
+- A logs ack must be a new u64 id: an error, `true`, a negative number, an extra key, the slot id, the other
+  logs id or an id shed earlier in this generation is a refusal of that one (`chain-ws-sub-refused`, counted in
+  `stats().logs.refused`); it is asked for again only by the next generation. There is no ack timer for logs: a
+  request never answered stays unmapped, which `stats().logs.live` shows (the slot watchdog alone decides a
+  stall). A logs request the socket will not take ends the socket, as for slotSubscribe; one of 4,000 bytes or
+  more is the refusal above, never `chain-our-bug` (no real one comes near: about 150 bytes).
+- The queue is bounded twice, 5,000 notes and 64 MiB of message text (each note counted at its whole message's
+  length), tighter than s.30.5: 5,000 notes of 65,536 characters would hold about 330 million characters (up
+  to about 650 MB as strings), above Phase 7's memory headroom; at the recorded mean (7,118 bytes) the count
+  binds first. A drop is counted (`stats().logs.dropped`), no event: crowd flow reads the counters (Phase 3).
+- Shedding: only with addresses (without any, an over-share is only counted, as in 7f). On the first
+  over-share message the pending logs requests are marked unwanted, each mapped id is unsubscribed and
+  silenced, and `live` goes to 0; an unwanted ack is unsubscribed at once. The 5 minutes start at the first
+  message charged under the share and start again at any message over it; the logs come back on the first
+  message 5 minutes after (`chain-ws-logs-back`), then on this socket if live, else with the next go-live.
+  Shedding lasts across generations. A logsUnsubscribe the socket will not take ends the socket (a new one
+  subscribes none while shed). Binary data is charged and can shed before it ends the socket.
+- `chain-ws-logs-back` is new (s.30.5 names only the shed): the pair tells the owner when the logs return.
+
+Planted bugs (scratchpad `mut/run67.py`, `mut/run68.py`, runner `mut/mutate.py`): ws.ts 71, 70 caught on the
+first run; the survivor (an under-share message while not shedding starting a wait, which would ask for the
+logs again every 5 minutes) led to a test, never shed never back (`mut/run67b.py` 1, 1 caught). decode.ts 10, 9
+caught; the 1 left cannot change any result: without the context's own check a missing context leaves its
+slot undefined, which the slot check refuses. Coverage: every line and branch of ws.ts and decode.ts. Tests:
+TEST_PLAN.md s.3, "Done in step 7h-4".
+
+Conditions carried, unchanged: review AA security 2 (terminated sockets still open) before Phase 7's soak;
+Phase 3 treats a logs gap (generation changes, `dropped`, `refused`, `shedding`, `live` below the addresses
+asked) as incomplete data for crowd flow; s.30.4a's move to `finalized` includes LOGS_COMMITMENT.
