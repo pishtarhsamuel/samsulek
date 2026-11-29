@@ -7,52 +7,47 @@ Updated: 2026-11-29
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything
 that touches money). The owner writes in Greek: answer in Greek. The owner asked on 2026-11-29 to be told
-the overall progress percentage with every report (now: the whole build about 40%, Phase 2 about 95%).
+the overall progress percentage with every report (now: the whole build about 41%, Phase 2 done).
+
+**Phase 2 is complete (2026-11-29). Stop here: per the Definition of Done, wait for the owner's OK before
+Phase 3.** The owner was given the short Greek summary at the end of the session.
 
 Start of session:
-- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D18).
+- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D19).
 - Cloud environment: the owner's personal environment "samsulek" (docs and data hosts, package managers and
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `ccr-6542f2ab-1hty2d` passes every check (fomo-bot: typecheck, lockfile,
-  1,693 of 1,693 tests, the coverage gate; root: pytest, ruff, mypy). Step 7h-4 and the review AE fix are
-  built there; the fix waits for both reviewers' re-check.
+  1,693 of 1,693 tests, the coverage gate; root: pytest, ruff, mypy). Everything on it is reviewed.
 
 Branches:
-- Reviewed and merged into the working line: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the
-  review AC fix (c7fd28f, first parent 4362e0a), 7h-1 and 7h-2 with the review AD fix (c8eb845, first
-  parent c7fd28f).
-- On the unreviewed branch after c8eb845, NOT YET REVIEWED: d07bf42 (the review AD re-check's LOW: the
-  simulate backstop sends what it checked) and step 7h-3 (the read client's four 7h methods, CHAIN_DESIGN
-  s.34), plus docs-only commits; it ends at a8762ae.
-- The session of 2026-11-29 (second) could push only to `ccr-6542f2ab-1hty2d`, which starts at a8762ae: step
-  7h-4 (the logs subscriptions, CHAIN_DESIGN s.35, NOT YET REVIEWED) and D19 are there. Treat it as the
-  unreviewed line from now on (or, in the owner's copy, `git push origin
-  origin/ccr-6542f2ab-1hty2d:refs/heads/claude/exciting-hamilton-2d7lto-6d2-unreviewed` to move the old name up).
-- `claude/exciting-hamilton-2d7lto` (the working line) was fast-forwarded by the owner to 4362e0a; the
-  session may not push to it. It needs the owner's fast-forward to c8eb845 (the last reviewed merge); in
-  their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
-  `git push origin c8eb845:refs/heads/claude/exciting-hamilton-2d7lto` (or, to take the unreviewed head as
-  well, `origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed` in place of `c8eb845`).
-- Keep working on the unreviewed branch; merge into the working line only after both reviews (`--no-ff`,
-  first parent the last reviewed merge), then fast-forward the unreviewed branch to the merge.
+- Reviewed and merged: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the review AC fix
+  (c7fd28f, first parent 4362e0a), 7h-1 and 7h-2 with the review AD fix (c8eb845, first parent c7fd28f),
+  7h-3 and 7h-4 with the review AE fix and D19 (95d6010, first parent c8eb845). Nothing unreviewed is left.
+- The session of 2026-11-29 (second) could push only to `ccr-6542f2ab-1hty2d`; the merge 95d6010 is there
+  (the docs-only handoff commit after it too). `claude/exciting-hamilton-2d7lto-6d2-unreviewed` stays at
+  a8762ae, an ancestor of 95d6010.
+- `claude/exciting-hamilton-2d7lto` (the working line) was fast-forwarded by the owner to 4362e0a; sessions
+  may not push to it. It needs the owner's fast-forward to the last reviewed head; in their copy
+  (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
+  `git push origin origin/ccr-6542f2ab-1hty2d:refs/heads/claude/exciting-hamilton-2d7lto` (a fast-forward:
+  95d6010 descends from 4362e0a). To move the old unreviewed name up as well:
+  `git push origin origin/ccr-6542f2ab-1hty2d:refs/heads/claude/exciting-hamilton-2d7lto-6d2-unreviewed`.
+- New work goes on the branch the session is told to use, marked UNREVIEWED until both reviews; merge
+  `--no-ff`, first parent the last reviewed merge (95d6010).
 
 Next, in order:
-1. Step 7h-4 is built (CHAIN_DESIGN s.35; tests, planted bugs `mut/run67.py`, `mut/run68.py`, docs).
-2. Review AE (REVIEWS.md AE, CHAIN_DESIGN s.36): both reviewers APPROVED WITH NOTES and CONFIRMED d07bf42;
-   the findings due now are fixed (the queue's heap estimate, untrusted text not enumerable, the logs option
-   by index, the queries read once, gaps shown by `seq` and `round`). Next: the re-check of the fix by the
-   same two reviewers (or fresh ones, given the fix's diff and s.36), recorded as "AE re-check"; then merge
-   `--no-ff` onto c8eb845 (in this session: on the session branch, a merge commit whose first parent is
-   c8eb845 and second the reviewed head, then the session branch moved to it).
-3. Then Phase 2 is done (CHAIN_DESIGN s.30.1: 7h-1 to 7h-4 reviewed and joined, review AA's risk 4 and 5
-   closed, TEST_PLAN and this file updated). Per the Definition of Done, stop at the end of the phase with a
-   short Greek summary and wait for the owner's OK before Phase 3.
-4. The owner answered the clock question "yes" (D19): no code change.
-5. The conditions in CHAIN_DESIGN s.26, s.27, s.29 and s.33 for Phase 3, 7 and 8 stay open; each names its
-   step (among them: U18, the v1 transaction layout, before Phase 3 reads other people's transactions; the
-   decode audit skips v1 instead of counting it; the sell probe's rules; the address scan for persisted
-   probe outcomes; the first and the confirming skewed clock readings from different providers).
+1. Wait for the owner's OK before Phase 3 (Definition of Done). Phase 3 (data and safety) is designed in
+   ARCHITECTURE.md; start it with the architect and the researcher, as the earlier phases did.
+2. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33 and s.36 for Phase 3, 7 and 8 stay open; each names
+   its step. Among them for Phase 3: U18 (the v1 transaction layout) before other people's transactions are
+   read; the decode audit skips v1 instead of counting it; the sell probe's rules (s.33); the address scan
+   for persisted probe outcomes; before any address is passed to the logs subscriptions, recycle the socket
+   when the stream stays over its share after a shed (review AE risk 3); an ack timeout for logsSubscribe or
+   an alert when `live` is below the addresses asked (risk 4); crowd flow reads gaps from `seq`, `round`,
+   `generation`, `sheds`, `malformed`, `late` and `dropped.oversize`; duplicates, slots and stale notes
+   (risk 6); only named parser modules import `untrustedText` (security 7). For Phase 7's soak: review AA
+   security 2 (terminated sockets), the RSS under a two-byte logs flood, the sheds count and the decode time.
 
 For the owner (no question open; D19 answered the 30 minutes):
 - Make the GitHub repository private (D2); send the Helius email when you like; turn on GitHub 2FA before
@@ -87,8 +82,8 @@ Tools:
   name: put scripts in a file with the Write tool and run the file, and use the Grep tool on narrow paths
   (never on fomo-bot/ as a whole). Never read .env or key files.
 
-**Phase 2 (foundations, tests first): in progress.** Paper-only building blocks; nothing
-can trade, and no key or account exists anywhere.
+**Phase 2 (foundations, tests first): done (2026-11-29), reviewed and joined.** Paper-only building
+blocks; nothing can trade, and no key or account exists anywhere.
 
 - Done: the toolchain the security reviewer approved (Node 26.13.0, TypeScript 6.0.3,
   fast-check; 5 dev packages, exact pins, no install scripts), with gates that keep it that
@@ -531,30 +526,40 @@ can trade, and no key or account exists anywhere.
   7h-2 joined the main work. For you to know (no decision needed): when the bot checks whether a token can
   be sold, the data server sees which holder's wallet it tried. Next: parts 7h-3 and 7h-4. One question is
   open (the 30 minutes, above).
-- Part 7h-3 is built (tests first), NOT YET REVIEWED: the bot's connection to the chain can now ask for
+- Part 7h-3 is built (tests first) and REVIEWED (review AE, below): the bot's connection to the chain can now ask for
   those four kinds of answers, under the same request budget and checks as every other read. A wrong request
   made by the bot's own code is caught and reported before anything is sent. Lines of text written by the
   chain's programs are kept in a form that can never be written into a message or a log by mistake. 28
-  deliberate bugs were planted: all caught. Next: part 7h-4, then the reviewers' round.
-- Part 7h-4 is built (tests first), NOT YET REVIEWED: the live block feed can now also listen to the
+  deliberate bugs were planted: all caught.
+- Part 7h-4 is built (tests first) and REVIEWED (review AE, below): the live block feed can now also listen to the
   transactions that mention up to two chosen addresses (the FOMO signal's source in Phase 3). They are asked
   for only once the block feed itself works; if the server refuses one, only that one is off. Arrivals wait
   in a bounded queue (5,000, and at most about 128 MiB of memory since review AE) and never count as a
   sign that the block feed is alive. If the live feed's data ever uses up the room kept for selling, these
   extra subscriptions are switched off at once and come back only after 5 calm minutes. 82 deliberate bugs
   were planted: 81 caught, and the last one cannot change any result; one found a missing test, now added.
+- Review AE (Nov 29, REVIEWS.md AE): both reviewers approved 7h-3 and 7h-4 with notes, and the fixes they
+  asked for are in: the queue now counts what each arrival really costs in memory (a flood of tiny lines
+  had cost about 20 times its size; now it fills the limit in 60 messages, about 85 MB); text written by
+  other people's programs can no longer show up when the bot prints its data; each query is read once, so
+  what is checked is what was sent; and every arrival is numbered, so a gap in the data can always be seen.
+  44 deliberate bugs were planted in the fixes: all caught in the end (seven found weak spots, now tested).
+  Both reviewers confirmed the fixes, and 7h-3 and 7h-4 joined the main work (95d6010). Their remaining
+  notes are conditions for Phase 3 and the Phase 7 test run (CHAIN_DESIGN s.36).
+- **Phase 2 is done.** Everything the paper bot needs underneath its strategies is built, reviewed and in
+  the main work: money units and math, the ledger, the risk engine and its hard limits, your settings, the
+  database and its safety checks, and the read-only connection to the blockchain with its clock check.
 - Your answer of Nov 29 is recorded as D19: one bad clock reading stops new buys for 30 minutes, and a
   second within them halts (as built, no change).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
   before Phase 7, turn on GitHub 2FA.
-- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 95% (settings,
-  accounting, risk engine, the storage files, the approval transactions, the start-up checks, the
-  daily money check, the bot's settings step, your setting commands and the chain connection with the
-  clock check, D18, and parts 7h-1 and 7h-2 done, reviewed and in the main work; 7h-3 and 7h-4 built,
-  not yet reviewed; the reviewers' round AE left);
-  the whole build about 40%. At the pace so far
+- Progress, roughly, by building effort: Phases 0, 1 and 2 done (Phase 2: settings, accounting, the risk
+  engine, the storage files, the approval transactions, the start-up checks, the daily money check, the
+  bot's settings step, your setting commands, and the chain connection with the clock check and the
+  transaction reads, all reviewed and in the main work); the whole build about 41%. Next is Phase 3 (data
+  and safety: the token safety checks and the FOMO signal), after your OK. At the pace so far
   (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live
   decision.
