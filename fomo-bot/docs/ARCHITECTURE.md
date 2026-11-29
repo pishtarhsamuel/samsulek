@@ -357,6 +357,8 @@ holder who bought on the curve, never the creator, a top-10 or a launch-slot buy
 is never stored or logged. Probe bytes carry zeroed signatures; the paper ProviderClient has
 no send capability. Blind spots: THREAT_MODEL s.6. Optional `probe-payer-sim`: an owner-owned
 public address (server file) pays a create-ATA, buy, sell round trip. No probe = reject.
+The holder's own wallet is the simulated fee payer and seller (CHAIN_DESIGN s.30.4d): it must be
+System-owned and funded, and its address lives in memory for one probe only (D13).
 
 ## 6. Provider layer and budget governor
 
@@ -370,7 +372,7 @@ provider blocked (all entries off).
 |---|---|---|---|---|
 | getMultipleAccounts | 40 | 20 | 8 | open-position reserves (1 batched call/5 s), plan re-reads, mints, fee configs (60 s cache), pool-to-mint lookups, twins |
 | getProgramAccounts (memcmp mint) | 10 | 4 | 0 | holder lists (safety, launch) |
-| simulateTransaction | 40 | 4 | 2 | sell probes; Phase 8 pre-send |
+| simulateTransaction | 150 (header limit, VERIFIED_FACTS s.10) | 4 | 2 | sell probes; Phase 8 pre-send |
 | getRecentPrioritizationFees | 20 | 4 | 2 | one writable account per call, 30 s cache |
 | getSignaturesForAddress | 10 | 3 | 2 | anchors and stream audit (3 calls/2 min); Phase 8 own wallet |
 | getTransaction (v1) | 10 | 3 | 2 | Phase 8 own trades; decode audit 1/30 s (P3) |

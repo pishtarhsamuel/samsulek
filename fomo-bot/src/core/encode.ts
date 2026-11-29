@@ -3,9 +3,10 @@
 // recognized in any of those forms. Written by hand, because pure code may use neither Buffer nor
 // node:crypto (the architecture test). Each takes a Uint8Array (a Buffer is one), never changes it,
 // and returns a new string: hex in lower case, base64 with padding, base64url without (as Node's
-// Buffer writes them), base58 in the Bitcoin alphabet that Solana uses. And two strict decoders for
-// the chain clients (docs/CHAIN_DESIGN.md s.2, step 7a): base58 of exactly N bytes and padded base64 of
-// at most N bytes, each in its one canonical form only, with the size bound checked before decoding.
+// Buffer writes them), base58 in the Bitcoin alphabet that Solana uses. And three strict decoders for
+// the chain clients (docs/CHAIN_DESIGN.md s.2, step 7a; s.30.2, step 7h-1): base58 of exactly N bytes,
+// base58 of at most N bytes, and padded base64 of at most N bytes, each in its one canonical form only,
+// with the size bound checked before decoding.
 // Bad data is null; a call that is not a string is a TypeError. Pure.
 
 const HEX = '0123456789abcdef';
@@ -126,6 +127,49 @@ export function base58Exact(text: string, length: number): Uint8Array | null {
   out.set(body, zeros);
   // canonical by construction: the leading '1's are the leading zero bytes, and the digits after them
   // start with a non-zero digit, so base58Of(out) is the text itself (the tests check the round trip)
+  return out;
+}
+
+/**
+ * The bytes of `text` when it is the base58 of 0 to `maxBytes` bytes (step 7h-1: instruction data, whose
+ * length is not fixed). Every text in the alphabet is canonical (its leading '1's are its leading zero
+ * bytes), so only the alphabet and the bound are checked. A text longer than the longest base58 of
+ * `maxBytes` bytes (ceil(maxBytes x 8 / log2(58)), about 1.366 characters per byte; a zero byte takes one)
+ * is refused before decoding (review AD, security 3: the decode's cost grows faster than the text). The
+ * empty text is no bytes.
+ */
+export function base58Upto(text: string, maxBytes: number): Uint8Array | null {
+  if (typeof text !== 'string') {
+    throw new TypeError('base58Upto takes a string');
+  }
+  if (!Number.isInteger(maxBytes) || maxBytes < 0 || maxBytes > BASE58_MAX_BYTES) {
+    throw new TypeError(`base58Upto takes a byte bound from 0 to ${BASE58_MAX_BYTES}`);
+  }
+  if (text.length > Math.ceil((maxBytes * 8) / Math.log2(58))) {
+    return null;
+  }
+  let zeros = 0;
+  while (zeros < text.length && text.charAt(zeros) === '1') {
+    zeros += 1;
+  }
+  let value = 0n;
+  for (let i = zeros; i < text.length; i += 1) {
+    const digit = BASE58.indexOf(text.charAt(i));
+    if (digit < 0) {
+      return null;
+    }
+    value = value * 58n + BigInt(digit);
+  }
+  const body: number[] = [];
+  while (value > 0n) {
+    body.unshift(Number(value & 255n));
+    value >>= 8n;
+  }
+  if (zeros + body.length > maxBytes) {
+    return null;
+  }
+  const out = new Uint8Array(zeros + body.length);
+  out.set(body, zeros);
   return out;
 }
 

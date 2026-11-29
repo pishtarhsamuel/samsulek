@@ -827,6 +827,104 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      monotonic moment both count. Planted bugs: `mut/run54b.py` 1, 1 caught; `mut/run55.py` 41, 38 caught
      on the first run (two tests added: `mut/run55b.py` 2, 2 caught); the 1 left cannot change any result.
 
+   Done in step 7h-1 (the signatures and program-accounts reads, TxError, base58Upto; CHAIN_DESIGN.md s.31;
+   UNREVIEWED):
+   - `base58Upto`: 1,000 random byte strings of 0 to 96 bytes (leading zeros included) round-trip at their
+     length and above it, and are refused one byte under it; the empty text is no bytes, "1" one zero byte,
+     a bound of 0 takes only the empty text; foreign characters anywhere refused; a text over two characters
+     per byte refused before decoding (200,000 characters in under 50 ms); a non-string, or a bound that is
+     negative, a fraction, NaN, infinite or over 4,096, a TypeError.
+   - The builders: getSignaturesForAddress writes the address, `confirmed`, the limit and the
+     minContextSlot, `before` and `until` only when given, never `withContext`; a limit of 0, 101, a
+     fraction, NaN, a bigint, a string or none, a bad address or signature, an extra key and a bad slot
+     refused. getProgramAccounts writes every key in order (dataSize first, each memcmp in base64 with its
+     encoding, the slice, withContext, minContextSlot), at most 4 filters; 0 or 4 memcmps refused by type
+     (`@ts-expect-error`) and at runtime; no memcmp of 32 bytes or more refused; a memcmp of 0 or 129 bytes,
+     one ending past `dataSize`, a negative or fractional offset, bytes as an array or a string, an extra
+     key refused; one ending exactly at `dataSize` and one of 128 bytes pass; a slice past `dataSize`
+     refused, an empty one at the end and the whole account pass; a bad program, a bad or too small
+     `dataSize`, an extra or a missing key, a bad slot refused; `checkProgramQuery`'s copy frozen and its
+     bytes copied; a value that changes between reads (an accessor) is sent as checked; rent at exactly
+     10 MiB sent, one byte more refused.
+   - The decoders: TxError's three forms (a unit name, an InstructionError with a name, a custom code up to
+     2^32 - 1 or an old one-key form, any other one-key object by its key); refused: names that are not
+     plain identifiers (lowercase, empty, 65 characters, a space, a newline), two keys or none, an index of
+     256, -1 or a float, a pair of 1 or 3, a custom code of 2^32, -1 or a float, an inner object with two
+     keys, none or a bad name, and anything that is not a string or an object. getSignaturesForAddress: the
+     recorded shape decoded with the memo only as "has one" (its text never returned); more entries than
+     the limit 'count'; each of the 7 fields missing, extra, mistyped, a float or out of range refused (a
+     32-byte signature, slot 2^63, `1e3`, a bad err, a memo of 8,193 characters, block time -1 or 2^53, a
+     null or `processed` status, index -1 or 2^32); the edges pass (memo 8,192, block time 0 and 2^53 - 1,
+     index 0 and 2^32 - 1, slot 0 and 2^63 - 1); a rising slot or a signature seen twice refused, equal slots
+     pass. getProgramAccounts: the recorded shape with its context; another owner, another size, a short,
+     long or whole-account slice refused; the memcmp bytes checked where the slice sees them (fully and
+     partly); a pubkey twice, a bad pubkey, an extra key, a null or missing account, a bare list, a context
+     without apiVersion, a value that is not a list refused; a bad query a TypeError. Rent: 0, 82 and 165
+     bytes cost 650,240, 1,066,800 and 1,488,440 lamports (U7, live).
+   - Planted bugs: `mut/run56.py` 37 (33 caught on the first run; `mut/run56b.py` 2, 2 caught),
+     `mut/run57.py` 50 (46 caught on the first run; `mut/run57b.py` 1, 1 caught), `mut/run58.py` 9, 9
+     caught; the 5 left cannot change any result (CHAIN_DESIGN.md s.31 gives each reason).
+
+   Done in step 7h-2 (getTransaction, simulateTransaction and the local transaction check; CHAIN_DESIGN.md
+   s.32; UNREVIEWED):
+   - The builders: getTransaction writes the signature and `{commitment, encoding: base64,
+     maxSupportedTransactionVersion: 1}` exactly (the builder itself, not only the encoder), never
+     minContextSlot; anything that is not a signature refused. simulate writes the base64 bytes and exactly
+     `{encoding, commitment, sigVerify: false, replaceRecentBlockhash: true, innerInstructions: false,
+     minContextSlot}`, never `accounts`, for a legacy and a v0 transaction; refused before anything is sent:
+     a non-zero byte at the first, middle and last signature positions; a signature count unequal to the
+     legacy or the v0 header; no signature; a signature with no message; a count byte of 0x80 or 0x81; a
+     message prefix other than legacy or 0x80; 1,233 bytes (exactly 1,232 passes); nothing; an array, a
+     string, a Uint16Array; a bad slot. 1,000 random single-bit flips in the signatures or the count, all
+     refused. The bytes sent are a copy.
+   - getTransaction's decoder: null is `{found: false}` (an answer); the recorded shape decoded (slot, bytes,
+     version, index, block time, fee, balances, logs, units, inner, loaded); the version against the bytes
+     (0x81 only version 1, legacy and v0 by the message prefix, two signatures, a prefix above 0x80 neither,
+     a count byte of 0 or above 0x80 none, no message none; a version of 2, "1", null or missing refused);
+     bad outer fields refused (slot, the transaction not `[base64, "base64"]`, empty, 4,097 bytes, meta null
+     or missing, block time -1 or 1.5, index -1 or 2^32, an extra key), 4,096 bytes pass, the index and the
+     block time may be absent and null. meta: each of the 11 keys required; the optional three absent or set,
+     never null; an unknown key ignored; return data decoded, over 1,024 bytes refused; err and status agree
+     (six disagreements refused, a failed transaction decoded); balances unequal, empty, negative, over u64,
+     257 refused; fee u64 up to 2^64 - 1. Token balances: exact digits up to 2^64 - 1; `01`, 21 digits, 2^64,
+     `1e3`, `-1`, empty, a bare number, decimals 256 or a string, uiAmount a string, uiAmountString missing or
+     a number, an extra key refused; uiAmount never returned; an item that is not an object, an index of
+     256, a bad mint, a null owner, a bad program id refused; owner and program id may be absent; both lists
+     may be null. Inner instructions in the compiled form, exactly (data through base58Upto, empty data, null
+     stack height); nine malformed ones refused; logs null or strings; rewards a list or null; loaded
+     addresses exact.
+   - simulateTransaction's decoder: the live error shape gives err, not executed, its balances and its
+     context; executed with a fee and units or logs, not with neither, not without a fee; each of the 14 keys
+     required, others ignored; accounts and innerInstructions must be null; fifteen bad values refused; both
+     balance lists null is no balances; no context, a context without apiVersion, a bare value, a null value
+     refused.
+   - Planted bugs: `mut/run59.py` 28 (21 caught on the first run; `mut/run59b.py` 1, 1 caught),
+     `mut/run60.py` 56 (48 caught on the first run, 1 not applied; `mut/run60b.py` 3, 3 caught); the 11 left
+     cannot change any result (CHAIN_DESIGN.md s.32 gives each reason).
+   - The review AD fix (CHAIN_DESIGN.md s.33; UNREVIEWED until the re-check): token balances, one account
+     twice in a list, an index past the keys, one list null and the other not, refused (in a transaction and
+     in a simulation with balances; without balances any index under 256 passes); getTransaction for the
+     signature asked with (another first signature refused, at its first and last byte, for legacy and v0;
+     the first of two signatures is the one; a v1 transaction refused; a legacy one of 1,233 bytes refused,
+     1,232 passes; a non-signature asked a TypeError); a 32-byte memcmp must lie wholly inside the slice (the
+     mint outside a 32..72 slice, a slice ending or starting inside the mint, a narrow one outside next to a
+     short one inside, an empty slice: refused; exactly the mint, another 32-byte memcmp inside: pass); a page
+     repeating `before` or `until` refused, a null query a TypeError; error names only from the 40 + 55
+     variants (the lists pinned and frozen; a synthetic address and a CamelCase message as a unit name, a key,
+     an instruction error and an old-form key all read `unknown`; a transaction error name is not an
+     instruction error name); base58Upto's bound (the longest text of 1, 32, 64 and 4,096 bytes passes, one
+     character more refused; 64 zero bytes pass, 65 refused; the longest 4,096-byte text decodes in under
+     100 ms; twenty 8,192-character texts refused in under 50 ms); inner data at most 22,400 characters per
+     transaction (exactly the total passes, one character more refused, in one set or across sets; the most
+     allowed decodes in under 1 s); encodeRequest's simulateTransaction backstop (a signed transaction, each
+     config value changed, `accounts` added, a bad slot, a missing slot, one or three params, non-canonical
+     base64 twice, raw bytes: refused; the builder's own call passes). Planted bugs: `mut/run61.py` 32 (28),
+     `mut/run62.py` 18 (15), `mut/run63.py` 5 (2) on the first run; `mut/run61b.py` 2, `mut/run62b.py` 2,
+     `mut/run63b.py` 1, all caught after tests were added; the 5 left cannot change any result (CHAIN_DESIGN.md
+     s.33 gives each reason). The re-check's fix: a `sigVerify` accessor that turns true after its first read,
+     and a params array whose first item turns into a signed transaction after its first read, are both sent as
+     checked (`mut/run64.py` 5, 4 caught, the 1 left equivalent).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |
