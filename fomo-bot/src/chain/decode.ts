@@ -20,6 +20,7 @@
 // never null, other keys ignored, R7; token amounts exact digits, uiAmount checked but never returned) and
 // simulateTransaction (its 14 value keys required, `accounts` and `innerInstructions` null since we ask
 // for neither, and `executed` false when the run proves nothing: no fee, or no units and no logs).
+// Step 7h-4 (s.30.5): a logsNotification's result, exactly its keys, the log lines UntrustedText.
 // What a refusal means for the caller (a 'chain-shape' event, nothing used) is the client's (7e). Pure.
 import type { Json } from '../core/json.ts';
 import { base58Exact, base58Upto, base64Strict } from '../core/encode.ts';
@@ -133,6 +134,36 @@ export interface KeyedAccount {
   readonly account: Account;
 }
 
+/** A type-only brand: no value of it exists at run time, so nothing outside this file can make one. */
+declare const UNTRUSTED: unique symbol;
+/**
+ * Text a node wrote (a log line): it may carry another person's address or anything else, so it is no
+ * string. No event, log or alert writer takes it by type (review AD, security 5). The object itself is an
+ * empty frozen object and the text sits in a module-private WeakMap, so JSON, util.inspect (even with
+ * showHidden) and an error message show nothing of it (review AE, risk 3 and security 2). Only parsing
+ * code reads it, with untrustedText.
+ */
+export interface UntrustedText {
+  readonly [UNTRUSTED]: true;
+}
+
+const TEXTS = new WeakMap<UntrustedText, string>();
+
+const untrusted = (text: string): UntrustedText => {
+  const u = Object.freeze({}) as UntrustedText;
+  TEXTS.set(u, text);
+  return u;
+};
+
+/** The text itself, for parsing only: never for an event, a log, an alert, the AI review or the database. */
+export function untrustedText(u: UntrustedText): string {
+  const text = TEXTS.get(u);
+  if (text === undefined) {
+    throw new TypeError('not a line a decoder read');
+  }
+  return text;
+}
+
 export interface TokenBalance {
   readonly accountIndex: number;
   readonly mint: Address;
@@ -172,7 +203,7 @@ export interface TxMeta {
   readonly fee: Lamports;
   readonly balances: Balances;
   readonly tokens: TokenBalances;
-  readonly logs: readonly string[] | null;
+  readonly logs: readonly UntrustedText[] | null;
   readonly inner: readonly InnerSet[] | null;
   readonly computeUnits: bigint | null;
   readonly loaded: { readonly writable: readonly Address[]; readonly readonly: readonly Address[] };
@@ -197,7 +228,7 @@ export interface SimResult {
   readonly err: TxError | null;
   /** False when the run proves nothing: no fee (the payer was refused), or no units and no logs. */
   readonly executed: boolean;
-  readonly logs: readonly string[];
+  readonly logs: readonly UntrustedText[];
   readonly unitsConsumed: bigint;
   readonly fee: Lamports | null;
   readonly balances: Balances | null;
@@ -578,7 +609,7 @@ function listOf<T>(v: Json | undefined, max: number, read: (item: Json) => T | n
 
 const readLamports = (v: Json): Lamports | null => (isU64(v) ? lamports(v) : null);
 const readAddressText = (v: Json): Address | null => (isAddress(v) ? address(v) : null);
-const readText = (v: Json): string | null => (typeof v === 'string' ? v : null);
+const readLogLine = (v: Json): UntrustedText | null => (typeof v === 'string' ? untrusted(v) : null);
 const readU8 = (v: Json): number | null => (isU8(v) ? Number(v) : null);
 
 /** Pre and post balances: equal lengths, 1 to 256 each. */
@@ -739,7 +770,7 @@ function readMeta(v: Json | undefined): TxMeta | null {
   const budget: TextBudget = { left: MAX_INNER_TEXT };
   const inner = innerRaw === null ? null : listOf(innerRaw, MAX_TX_ACCOUNTS, (set) => readInnerSet(set, budget));
   const logsRaw = m['logMessages'];
-  const logs = logsRaw === null ? null : listOf(logsRaw, Number.MAX_SAFE_INTEGER, readText);
+  const logs = logsRaw === null ? null : listOf(logsRaw, Number.MAX_SAFE_INTEGER, readLogLine);
   const rewards = m['rewards'];
   const loaded = readLoaded(m['loadedAddresses']);
   const computeUnits = optionalU64(m, 'computeUnitsConsumed');
@@ -850,7 +881,7 @@ export function decodeSimulation(r: Json): Decoded<SimResult> {
     return SHAPE;
   }
   const err = readErr(value['err'] as Json);
-  const logs = listOf(value['logs'], Number.MAX_SAFE_INTEGER, readText);
+  const logs = listOf(value['logs'], Number.MAX_SAFE_INTEGER, readLogLine);
   const units = value['unitsConsumed'];
   const fee = value['fee'];
   const pre = value['preBalances'];
@@ -866,4 +897,65 @@ export function decodeSimulation(r: Json): Decoded<SimResult> {
   }
   const executed = fee !== null && (units > 0n || logs.length > 0);
   return ok(Object.freeze({ err, executed, logs, unitsConsumed: units, fee: fee === null ? null : lamports(fee), balances, tokens, returnData }), context);
+}
+
+// ---- step 7h-4: the logs subscription's notifications
+
+/**
+ * A logsNotification's result (s.30.5): the slot of the transaction (never a reading of the tip), its
+ * signature, its error and its log lines, each line UntrustedText (review AD, security 5).
+ */
+export interface LogsValue {
+  readonly slot: Slot;
+  readonly signature: Signature;
+  readonly err: TxError | null;
+  readonly logs: readonly UntrustedText[];
+}
+
+/**
+ * A logs note's lines, at most, and their characters in all (review AE, security 1): a note is queued, so
+ * the message cap alone (65,536 characters) would let a note of empty lines hold some 21,000 objects. The
+ * largest note seen live was 9,716 bytes in all (VERIFIED_FACTS s.9); the runtime's own per-transaction log
+ * limit is UNVERIFIED (U19). A note over either bound is `shape`: dropped and counted, a gap, never cut.
+ */
+export const MAX_NOTE_LOG_LINES = 1_024;
+export const MAX_NOTE_LOG_CHARS = 32_768;
+
+/** A note's lines, within both bounds, checked before any is wrapped; else null. */
+function readNoteLines(v: Json | undefined): readonly UntrustedText[] | null {
+  if (!isList(v) || v.length > MAX_NOTE_LOG_LINES) {
+    return null;
+  }
+  let chars = 0;
+  for (const line of v) {
+    if (typeof line !== 'string') {
+      return null;
+    }
+    chars += line.length;
+    if (chars > MAX_NOTE_LOG_CHARS) {
+      return null;
+    }
+  }
+  return Object.freeze(v.map((line) => untrusted(line as string)));
+}
+
+/**
+ * A logsNotification's `params.result`: exactly `{context: {slot}, value: {signature, err, logs}}` (VERIFIED_FACTS
+ * s.9: this context has no apiVersion, so none is returned), the lines within MAX_NOTE_LOG_LINES and
+ * MAX_NOTE_LOG_CHARS; anything else is `shape`.
+ */
+export function decodeLogsResult(r: Json): Decoded<LogsValue> {
+  const top = exact(r, ['context', 'value']);
+  const context = top === null ? null : exact(top['context'], ['slot']);
+  const value = top === null ? null : exact(top['value'], ['signature', 'err', 'logs']);
+  if (context === null || value === null || !isU63(context['slot'])) {
+    return SHAPE;
+  }
+  const sig = value['signature'];
+  const err = readErr(value['err'] as Json);
+  const logs = readNoteLines(value['logs']);
+  if (typeof sig !== 'string' || base58Exact(sig, 64) === null || err === undefined || logs === null) {
+    return SHAPE;
+  }
+  return ok(Object.freeze({ slot: slot(context['slot']), signature: signature(sig), err, logs }));
 }

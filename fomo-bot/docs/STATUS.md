@@ -6,51 +6,56 @@ Updated: 2026-11-29
 
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything
-that touches money). The owner wrote last in Greek; answer in the language of the owner's message.
+that touches money). The owner writes in Greek: answer in Greek. The owner asked on 2026-11-29 to be told
+the overall progress percentage with every report (now: the whole build about 40%, Phase 2 about 96%).
 
 Start of session:
 - Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D18).
-- Cloud environment: the owner's personal environment "samsulek" (created 2026-11-29) has the docs and data
-  hosts the owner listed, package managers and MCP servers allowed, and a setup script that runs
-  `uv sync --locked` in the samsulek folder. The script is unproven until a fresh session starts on it:
-  if `uv run --offline pytest -q` fails for missing packages, run `uv sync --locked` by hand.
-- Where things stand: the head of `claude/exciting-hamilton-2d7lto-6d2-unreviewed` passes every check
-  (fomo-bot: typecheck, lockfile, 1,645 of 1,645 tests, the coverage gate; root: pytest, ruff, mypy).
-- The owner asked on 2026-11-29: say the overall progress percentage whenever you report what was done.
+- Cloud environment: the owner's personal environment "samsulek" (docs and data hosts, package managers and
+  MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
+  missing packages, run `uv sync --locked` by hand.
+- Where things stand: the head of `claude/fomo-bot-status-continuation-0jto41` passes every check
+  (fomo-bot: typecheck, lockfile, 1,715 of 1,715 tests, the coverage gate; root: pytest, ruff, mypy).
 
 Branches:
-- Steps 7f, 7g and D18 are reviewed and merged (7f at 7b4f28f, review AA; 7g at 07ceebe, review AB; D18
-  and the review AC fix at c7fd28f, review AC, first parent 4362e0a). The owner fast-forwarded
-  `claude/exciting-hamilton-2d7lto` to 4362e0a by hand on 2026-11-29 (the session was not allowed to push
-  to it); it still needs the owner's fast-forward to c7fd28f or later (the command below);
-  `claude/exciting-hamilton-2d7lto-6d2-unreviewed` is at the merge plus docs-only commits (this handoff).
+- 2026-11-29, second session: this session could push only to `claude/fomo-bot-status-continuation-0jto41`,
+  so step 7h-4 (UNREVIEWED) went there, on top of a8762ae (the head of the unreviewed branch below). Treat
+  it as the unreviewed line from here: work on whichever branch the session may push to, starting from the
+  newer of the two. To bring the old name along, in the owner's copy: `git fetch origin`, then
+  `git push origin origin/claude/fomo-bot-status-continuation-0jto41:refs/heads/claude/exciting-hamilton-2d7lto-6d2-unreviewed`
+  (a fast-forward; nothing is lost).
+- Reviewed and merged into the working line: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the
+  review AC fix (c7fd28f, first parent 4362e0a), 7h-1 and 7h-2 with the review AD fix (c8eb845, first
+  parent c7fd28f).
+- On the unreviewed line after c8eb845, NOT YET REVIEWED: d07bf42 (the review AD re-check's LOW: the
+  simulate backstop sends what it checked), step 7h-3 (the read client's four 7h methods, CHAIN_DESIGN
+  s.34) and step 7h-4 (the logs subscriptions, CHAIN_DESIGN s.35), plus docs-only commits.
+- `claude/exciting-hamilton-2d7lto` (the working line) was fast-forwarded by the owner to 4362e0a; the
+  session may not push to it. It needs the owner's fast-forward to c8eb845 (the last reviewed merge); in
+  their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
+  `git push origin c8eb845:refs/heads/claude/exciting-hamilton-2d7lto` (or, to take the unreviewed head as
+  well, `origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed` in place of `c8eb845`).
 - Keep working on the unreviewed branch; merge into the working line only after both reviews (`--no-ff`,
   first parent the last reviewed merge), then fast-forward the unreviewed branch to the merge.
-- If a session cannot push the working branch, the owner runs, in their copy of the repository
-  (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
-  `git push origin origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed:claude/exciting-hamilton-2d7lto`.
 
 Next, in order:
-1. D18 is done: built, reviewed (review AC: both APPROVED WITH NOTES; the fix of risk 1, a suspicion lasts
-   30 minutes good readings or not, CONFIRMED by both; the review AB fix CONFIRMED by both) and merged
-   (c7fd28f). The owner's answer on the 30 minutes is pending: record it as D19 (a "yes" changes no code;
-   another number changes `chainSuspectForMs`, its tests and the docs, with a re-check by both reviewers).
-2. Step 7h (CHAIN_DESIGN.md s.14): U7 is settled (2026-11-29, VERIFIED_FACTS s.10 and
-   docs/research/phase2-chain-7h.md, commit 26eb995). Surprises for the design: Alpenglow is live on
-   mainnet (`confirmed` equals `finalized`); the endpoint mixes agave versions; getProgramAccounts takes at
-   most 4 filters; a simulation checks the fee payer, so paper's sell check needs a design. The architect
-   designed 7h in CHAIN_DESIGN s.30 (2026-11-29): it stays in Phase 2, in four sub-steps 7h-1 to 7h-4
-   (reviewed in pairs, D14), no owner question. 7h-1 is built, tests first, UNREVIEWED (CHAIN_DESIGN s.31;
-   96 planted bugs, 91 caught, 5 that cannot change any result), and s.30.8's list of earlier lines is
-   applied. 7h-2 is built, tests first, UNREVIEWED (CHAIN_DESIGN s.32; 84 planted bugs, 73 caught, 11 that
-   cannot change any result). Review AD (REVIEWS.md AD): both APPROVED WITH NOTES; the fixes due now are
-   built, tests first (CHAIN_DESIGN s.33; 55 planted bugs, 50 caught, 5 that cannot change any result) and go
-   to both reviewers for a re-check. Then merge 7h-1 and 7h-2 with the fix (`--no-ff`), then 7h-3 (the client
-   methods, with s.33's 7h-3 conditions) and 7h-4 (logsSubscribe), reviewed together.
-3. The conditions written in CHAIN_DESIGN.md s.26, s.27 and s.29 for Phase 3, 7 and 8 stay open; each names
-   its step (among them: a buy refused right after a clock drift verdict, rule 6's remaining gaps, the
-   first and the confirming skewed readings from different providers, the owner's restart after lifting a
-   clock halt, never re-signing on one node's finalized height).
+1. Step 7h-4 is built (tests first, planted bugs, docs: CHAIN_DESIGN s.35, TEST_PLAN s.3).
+2. Review AE is done (REVIEWS.md AE): both reviewers APPROVED WITH NOTES, both CONFIRMED d07bf42; nothing
+   blocks. The fixes both recommended now are built (CHAIN_DESIGN s.36: the logs queue's memory bound, the
+   UntrustedText wrapper in a WeakMap, the query read once), UNREVIEWED until the re-check: send the fix
+   commit's diff to the same two reviewers (SendMessage if they are still reachable, else fresh ones given
+   s.36 and the diff); record the re-check in REVIEWS.md as "(AE re-check)"; once both confirm, merge
+   `--no-ff` onto c8eb845 (first parent c8eb845), then fast-forward the unreviewed line to the merge. The
+   working line `claude/exciting-hamilton-2d7lto` takes it only by the owner's fast-forward.
+3. Then Phase 2 is done (CHAIN_DESIGN s.30.1: 7h-1 to 7h-4 reviewed and joined, review AA's risk 4 and 5
+   closed, TEST_PLAN and this file updated). Per the Definition of Done, stop at the end of the phase with a
+   short Greek summary and wait for the owner's OK before Phase 3.
+4. The owner's answer on the clock question (below) is pending: record it as D19. A "yes" changes no code;
+   another number of minutes changes `chainSuspectForMs`, its tests and the docs, with a re-check by both.
+5. The conditions in CHAIN_DESIGN s.26, s.27, s.29 and s.33 for Phase 3, 7 and 8 stay open; each names its
+   step (among them: U18, the v1 transaction layout, before Phase 3 reads other people's transactions; the
+   decode audit skips v1 instead of counting it; the sell probe's rules; the address scan for persisted
+   probe outcomes; the first and the confirming skewed clock readings from different providers).
 
 For the owner (one question asked on 2026-11-29, unanswered: should one bad clock reading stop new buys
 for 30 minutes, with any second bad reading in those 30 minutes a halt? Recommended: yes. Told with it:
@@ -64,25 +69,28 @@ two bad readings more than 30 minutes apart never make a halt):
 
 How we work (D14):
 - Tests first; full checks; a planted-bug run per sub-step (a Python script that applies one mutation at a
-  time to a source file, runs that file's tests, restores it and checks its hash; the runner and the D18
-  sets were in the session scratchpad `mut/` (mutate.py, run54.py to run55b.py), which will be gone: write
-  a new one); then the docs (CHAIN_DESIGN "as built" section, TEST_PLAN s.3, this file).
+  time to a source file, runs that file's tests, restores it and checks its hash; this session's runner and
+  sets were in the scratchpad `mut/` (mutate.py, run54.py to run72b.py), which will be gone: write a new one;
+  a survivor gets a test, or a written reason why it cannot change any result); then the docs (a
+  CHAIN_DESIGN "as built" section, TEST_PLAN s.3, this file).
 - Review every two sub-steps with fresh risk-guardian and security-auditor agents, run in the background,
-  given only the diff and the open conditions. Record their verdicts verbatim in REVIEWS.md (the next entry
-  is AC) and the fixes and conditions in CHAIN_DESIGN.
+  given only the diff and the open conditions; re-checks can go to the same agents. Record their verdicts in
+  REVIEWS.md and the fixes and conditions in CHAIN_DESIGN.
+- Subagents can stop on the account's usage limit: resume them with SendMessage once it resets, never start
+  a duplicate.
 - Commit messages via `git commit -F <file>`, ending with the session's attribution lines.
 
 Tools:
 - Node 26.13.0 exactly (VERIFIED_FACTS s.8): if the session has none, fetch the official linux-x64 build of
-  26.13.0 from nodejs.org/dist and check it against that release's SHASUMS256 before use (it worked on
-  2026-11-29 through the package-manager allowance), then `npm ci --ignore-scripts` in fomo-bot/.
+  26.13.0 from nodejs.org/dist and check it against that release's SHASUMS256 before use, then
+  `npm ci --ignore-scripts` in fomo-bot/.
 - Full checks: from fomo-bot/, `npm run -s typecheck`, `npm run -s check:lockfile`,
   `npm run -s test:coverage`; from the repository root, `uv run --offline pytest -p no:cacheprovider -q`,
   `uv run --offline ruff check src tests`, `uv run --offline mypy`.
 - The guard hook blocks shell commands that contain words like halt, kill, stop, state, `.env`, a bare `*`
-  or a wildcard that could match .env, and recursive grep: put scripts in a file with the Write tool and run
-  the file, and use the Grep tool on narrow paths (never on fomo-bot/ as a whole). Never read .env or key
-  files.
+  or a wildcard that could match .env, and recursive grep, and some inline scripts for reasons it does not
+  name: put scripts in a file with the Write tool and run the file, and use the Grep tool on narrow paths
+  (never on fomo-bot/ as a whole). Never read .env or key files.
 
 **Phase 2 (foundations, tests first): in progress.** Paper-only building blocks; nothing
 can trade, and no key or account exists anywhere.
@@ -524,17 +532,46 @@ can trade, and no key or account exists anywhere.
   and 7h-2 with notes (Nov 29, REVIEWS.md AD), and their fixes are in: a transaction must be the one asked
   for; a list of token holders must be of the right token; token balances are read only when unambiguous;
   error names come only from the official list, so a server cannot slip an address or a message into one;
-  and a hostile answer can no longer slow the bot down. For you to know (no decision needed): when the bot
-  checks whether a token can be sold, the data server sees which holder's wallet it tried. Next: the
-  reviewers' re-check, then parts 7h-3 and 7h-4. One question is open (the 30 minutes, above).
+  and a hostile answer can no longer slow the bot down. Both reviewers confirmed the fixes, and 7h-1 and
+  7h-2 joined the main work. For you to know (no decision needed): when the bot checks whether a token can
+  be sold, the data server sees which holder's wallet it tried. Next: parts 7h-3 and 7h-4. One question is
+  open (the 30 minutes, above).
+- Part 7h-3 is built (tests first), NOT YET REVIEWED: the bot's connection to the chain can now ask for
+  those four kinds of answers, under the same request budget and checks as every other read. A wrong request
+  made by the bot's own code is caught and reported before anything is sent. Lines of text written by the
+  chain's programs are kept in a form that can never be written into a message or a log by mistake. 28
+  deliberate bugs were planted: all caught. Next: part 7h-4, then the reviewers' round.
+- Part 7h-4 is built (tests first), NOT YET REVIEWED: the live block feed can now also follow the activity of
+  up to two chosen public addresses, such as a program's (the text lines written by the transactions that
+  name them, which the strategies will read in Phase 3). It asks for them only after the block feed itself works; if the server refuses one, only that one
+  stops and the block feed goes on. At most 5,000 waiting messages are kept, the rest are dropped and counted.
+  When the feed uses too much of the free server's data allowance, these extra messages are switched off for
+  5 minutes, so selling and price checks always keep their room. They can never move the bot's clock or its
+  view of the latest block. Each message carries a number that changes whenever something may be missing, so
+  a strategy can tell its data is incomplete. The text lines are kept in a form that can never be written into
+  a message or a log by mistake. While building it I found and fixed a small memory leak in the feed (old
+  timer entries piled up while it stayed connected). 108 deliberate bugs were planted: 100 caught on the first
+  run; tests added for 4 of the rest, 3 led to simpler code, and the last one cannot change any result.
+- Parts 7h-3 and 7h-4 were reviewed (Nov 29, REVIEWS.md AE): both reviewers approved with notes, and nothing
+  stops them joining the main work. Both recommended three small fixes now, and they are in, waiting for the
+  reviewers' re-check:
+  - A hostile server could have filled the bot's memory through the waiting messages (about 850 MB with a few
+    hundred crafted messages). Now each message and the whole waiting list have size limits; the worst case
+    measured is about 21 MB.
+  - The text lines from the chain could still have shown up in a debug printout; now they cannot.
+  - A request's settings are now read exactly once, so an answer is always checked against what was asked.
+  45 deliberate bugs were planted in the fixes: 44 caught on the first run, and the last after a test was
+  added. The reviewers' other notes are conditions for Phase 3 and the server soak (CHAIN_DESIGN s.36).
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
   before Phase 7, turn on GitHub 2FA.
-- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 88% (settings,
+- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 96% (settings,
   accounting, risk engine, the storage files, the approval transactions, the start-up checks, the
   daily money check, the bot's settings step, your setting commands and the chain connection with the
-  clock check and D18 (all but part 7h) done, reviewed and in the main work); the whole build about 38%. At the pace so far
+  clock check, D18, and parts 7h-1 and 7h-2 done, reviewed and in the main work; 7h-3 and 7h-4 built and
+  reviewed, their review fixes built; left: the reviewers' re-check of the fixes and the merge);
+  the whole build about 40%. At the pace so far
   (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live
   decision.

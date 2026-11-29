@@ -21,10 +21,17 @@
 // finalized slot is not a reading of the tip). chainTime reads only next to a feed that knows the slot,
 // and takes a finalized slot only within 75 slots of it, so a lagging node gives no reading, never a
 // false 60 s skew, which would be a halt only the owner lifts (review AB, risk 1 and security 1).
+// The 7h reads (s.30.3, step 7h-3): simulate and programAccounts carry a context and are judged and
+// reported as getMultipleAccounts is; recentSignatures and transaction have none, so they are never
+// reported and never move the mark, and a transaction slot far above a known feed is refused all the same.
+// A builder's refusal (a signed transaction, a query that is not narrow, a bad limit or signature) is the
+// `our-bug` result, code 0, with one event, before the budget is asked (review AD, risk 5). apiVersion fires
+// on the first sight of each new version, at most API_VERSION_EVENTS in a process: one endpoint mixes
+// versions (s.30.4b).
 // chain/ never retries (R5). Events carry codes only, and a failing sink never stops a read.
 import type { MonoClock, WallClock } from '../core/clock.ts';
 import type { Json } from '../core/json.ts';
-import type { Address, BlockHeight, Slot } from '../core/solana.ts';
+import type { Address, BlockHeight, Signature, Slot } from '../core/solana.ts';
 import type { Lamports } from '../core/units.ts';
 import type { BudgetGovernor, Settlement } from './budget.ts';
 import {
@@ -33,19 +40,27 @@ import {
   decodeBlockTime,
   decodeGenesisHash,
   decodePriorityFees,
+  decodeProgramAccounts,
   decodeRent,
+  decodeSignatures,
+  decodeSimulation,
   decodeSlot,
+  decodeTransaction,
   rentFormula,
   type Account,
   type Decoded,
   type FeeEntry,
+  type KeyedAccount,
   type RpcContext,
+  type SigEntry,
+  type SimResult,
+  type TxLookup,
 } from './decode.ts';
 import type { ChainEvent, ChainEventCode, ChainEvents } from './events.ts';
 import { MAX_REQUEST_BYTES, type HttpOutcome, type HttpTransport } from './http.ts';
 import { METHOD_TABLE, PRIORITIES, type Priority, type ProviderId, type ReadMethod } from './limits.ts';
 import { MAINNET_GENESIS_HASH, type ProviderEndpoint } from './providers.ts';
-import { calls, encodeRequest, readEnvelope, type ChainFailure, type ChainResult, type DataSlice, type Envelope, type RpcCall } from './rpc.ts';
+import { calls, checkProgramQuery, checkSignaturesQuery, encodeRequest, readEnvelope, type ChainFailure, type ChainResult, type DataSlice, type Envelope, type ProgramQuery, type RpcCall, type SignaturesQuery } from './rpc.ts';
 import { toChainTime, type ChainTimeReading } from './time.ts';
 
 /** A context this many slots behind the feed is stale (ARCHITECTURE s.12; plans keep their own 25). */
@@ -67,6 +82,8 @@ export const AHEAD_RULES = Object.freeze({ count: 3, windowMs: 30_000, everyMs: 
  * D16's 60 s, so the block's own age cannot use up the skew budget (review AB, risk 1).
  */
 export const CLOCK_LAG_SLOTS = 75n;
+/** apiVersion events in one process, at most: one per new version, so a mixed pool cannot flap (s.30.4b). */
+export const API_VERSION_EVENTS = 8;
 /** The cluster check is due again after this long (s.8). */
 const CLUSTER_RECHECK_MS = 3_600_000;
 /** apiVersion goes into an event only in this form (s.3; review Y, security 8). */
@@ -157,6 +174,14 @@ export interface ReadClient {
   chainTime(o: CallOpts): Promise<ChainTimeReading>;
   /** finalized, for provablyExpired only (chain/expiry.ts); never reported, no context. */
   finalizedBlockHeight(o: CallOpts): Promise<ChainResult<BlockHeight>>;
+  /** getSignaturesForAddress, newest first (1 to 100); no context, so never reported (s.30.3). */
+  recentSignatures(of: Address, q: SignaturesQuery, o: CallOpts): Promise<ChainResult<readonly SigEntry[]>>;
+  /** getTransaction for this signature: `found: false` is "unknown, ask later", never "did not land". */
+  transaction(of: Signature, o: CallOpts): Promise<ChainResult<TxLookup>>;
+  /** An unsigned legacy or v0 transaction only; judged and reported like getMultipleAccounts. */
+  simulate(tx: Uint8Array, o: CallOpts): Promise<ChainResult<SimResult>>;
+  /** One narrow query; never P0; judged and reported like getMultipleAccounts. */
+  programAccounts(q: ProgramQuery, o: CallOpts & { readonly priority: 'P1' | 'P2' | 'P3' | 'P4' }): Promise<ChainResult<readonly KeyedAccount[]>>;
 }
 
 export interface ReadClientOptions {
@@ -197,7 +222,9 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
   let verifiedAtMs = Number.NEGATIVE_INFINITY;
   let nextId = 1n;
   let mark = 0n as Slot;
-  let apiVersion: string | null = null;
+  /** The versions seen; the first is kept silently, each later new one fires once, at most API_VERSION_EVENTS. */
+  const versions = new Set<string>();
+  let versionEvents = 0;
   let aheadAt: number[] = [];
   let recycledAtMs = Number.NEGATIVE_INFINITY;
 
@@ -241,14 +268,48 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
   };
 
   const noteApiVersion = (v: string | null, method: ReadMethod): void => {
-    if (v === null || v === apiVersion) {
+    if (v === null || versions.has(v)) {
       return;
     }
-    const first = apiVersion === null;
-    apiVersion = v;
-    if (!first) {
-      emit('chain-api-version', method, PLAIN_VERSION.test(v) ? { apiVersion: v } : {});
+    if (versions.size === 0) {
+      versions.add(v); // the first one is kept
+      return;
     }
+    if (versionEvents >= API_VERSION_EVENTS) {
+      return; // no more events, and the set grows no further
+    }
+    versions.add(v);
+    versionEvents += 1;
+    emit('chain-api-version', method, PLAIN_VERSION.test(v) ? { apiVersion: v } : {});
+  };
+
+  /** A builder's refusal is our bug: never sent, so the budget is never asked (review AD, risk 5). */
+  const built = (method: ReadMethod, make: () => RpcCall): RpcCall | ChainResult<never> => {
+    try {
+      return make();
+    } catch (e) {
+      if (!(e instanceof TypeError)) {
+        throw e;
+      }
+      emit('chain-our-bug', method);
+      return fail({ kind: 'our-bug', code: 0 });
+    }
+  };
+  const isCall = (c: RpcCall | ChainResult<never>): c is RpcCall => 'method' in c;
+
+  /**
+   * The caller's query checked once, inside `built` (a bad one is our bug): the builder sends that checked
+   * copy and the decoder checks the answer against the same copy, never the caller's object again (review AE,
+   * risk 1).
+   */
+  const builtWith = <Q>(method: ReadMethod, check: () => Q, make: (q: Q) => RpcCall): { readonly call: RpcCall; readonly q: Q } | ChainResult<never> => {
+    let checked: { readonly q: Q } | null = null;
+    const c = built(method, () => {
+      const q = check();
+      checked = { q };
+      return make(q);
+    });
+    return isCall(c) ? { call: c, q: (checked as unknown as { readonly q: Q }).q } : c;
   };
 
   /** An answer ahead of the feed: the third within the window recycles the stream (review AA, risk 1). */
@@ -494,6 +555,49 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       return reading;
     },
     finalizedBlockHeight: async (opts) => gate<BlockHeight>(opts) ?? run(calls.finalizedBlockHeight(), opts, (x) => bare(decodeBlockHeight(x)), null),
+    recentSignatures: async (of, q, opts) => {
+      const closed = gate<readonly SigEntry[]>(opts);
+      if (closed !== null) {
+        return closed;
+      }
+      const b = builtWith('getSignaturesForAddress', () => checkSignaturesQuery(q), (sent) => calls.signatures(of, sent, markNow()));
+      return 'call' in b ? run(b.call, opts, (x) => bare(decodeSignatures(x, b.q)), null) : b;
+    },
+    transaction: async (of, opts) => {
+      const closed = gate<TxLookup>(opts);
+      if (closed !== null) {
+        return closed;
+      }
+      const c = built('getTransaction', () => calls.transaction(of));
+      if (!isCall(c)) {
+        return c;
+      }
+      const r = await run(c, opts, (x) => bare(decodeTransaction(x, of)), null);
+      const feed = o.slots.currentSlot();
+      if (r.ok && r.value.found && feed !== null && r.value.slot > feed + AHEAD_SLOTS) {
+        emit('chain-stale', 'getTransaction');
+        return fail({ kind: 'bad-response', code: 'ahead' }); // never reported: not a reading of the tip
+      }
+      return r;
+    },
+    simulate: async (tx, opts) => {
+      const closed = gate<SimResult>(opts);
+      if (closed !== null) {
+        return closed;
+      }
+      const sent = markNow();
+      const c = built('simulateTransaction', () => calls.simulate(tx, sent));
+      return isCall(c) ? run(c, opts, (x) => withContext(decodeSimulation(x)), sent) : c;
+    },
+    programAccounts: async (q, opts) => {
+      const closed = gate<readonly KeyedAccount[]>(opts);
+      if (closed !== null) {
+        return closed;
+      }
+      const sent = markNow();
+      const b = builtWith('getProgramAccounts', () => checkProgramQuery(q), (asked) => calls.programAccounts(asked, sent));
+      return 'call' in b ? run(b.call, opts, (x) => withContext(decodeProgramAccounts(x, b.q)), sent) : b;
+    },
   };
   return Object.freeze(client);
 }

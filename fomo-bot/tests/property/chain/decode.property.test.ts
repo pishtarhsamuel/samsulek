@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { parseLossless, stringifyLossless, type Json } from '../../../src/core/json.ts';
 import { base58Of, base64Of } from '../../../src/core/encode.ts';
-import { decodeAccounts, decodePriorityFees, type Account } from '../../../src/chain/decode.ts';
+import { decodeAccounts, decodeLogsResult, decodePriorityFees, untrustedText, type Account } from '../../../src/chain/decode.ts';
 
 const U64_MAX = (1n << 64n) - 1n;
 const I63_MAX = (1n << 63n) - 1n;
@@ -215,6 +215,76 @@ describe('decodePriorityFees against random answers', () => {
         }
         const d = decodePriorityFees(parseLossless(textOf(entries, respelled)));
         assert.equal(d.ok, false, JSON.stringify(m));
+      }),
+      { numRuns: 1_000 },
+    );
+  });
+});
+
+// Step 7h-4 (s.30.5): a logsNotification's result, exactly {context: {slot}, value: {signature, err, logs}}.
+const errArb = fc.constantFrom<Mutable>(null, 'InvalidAccountForFee', { InstructionError: [3n, { Custom: 6001n }] }, { InstructionError: [0n, 'InvalidArgument'] });
+const logsArb = fc.record({
+  slot: fc.bigInt({ min: 0n, max: I63_MAX }),
+  signature: fc.uint8Array({ minLength: 64, maxLength: 64 }).map((b) => base58Of(b)),
+  err: errArb,
+  logs: fc.array(fc.string({ unit: 'binary', maxLength: 40 }), { maxLength: 6 }),
+});
+type LogsSpec = { slot: bigint; signature: string; err: Mutable; logs: string[] };
+const logsObject = (l: LogsSpec): { [k: string]: Mutable } => ({
+  context: { slot: l.slot },
+  value: { signature: l.signature, err: l.err, logs: [...l.logs] },
+});
+/** Values the err field does not accept (null would be one it does, so it is not here). */
+const ERR_BAD: Mutable[] = [7n, true, [], {}, 'x'];
+
+describe('decodeLogsResult against random answers', () => {
+  it('a valid answer decodes to exactly its values, each log line as untrusted text', () => {
+    fc.assert(
+      fc.property(logsArb, (l) => {
+        const d = decodeLogsResult(parseLossless(textOf(logsObject(l), null)));
+        assert.ok(d.ok);
+        assert.equal(d.value.slot, l.slot);
+        assert.equal(d.value.signature, l.signature);
+        assert.equal(d.value.err === null, l.err === null);
+        assert.deepEqual(d.value.logs.map(untrustedText), l.logs);
+      }),
+      { numRuns: 1_000 },
+    );
+  });
+
+  it('a structural mutation of the top, the context or the value is always refused', () => {
+    fc.assert(
+      fc.property(logsArb, mutationArb, fc.constantFrom('top', 'context', 'value'), (l, m, where) => {
+        const top = logsObject(l);
+        const obj = where === 'top' ? top : (top[where] as { [k: string]: Mutable });
+        const keys = Object.keys(obj);
+        const k = keys[m.keyPick % keys.length] as string;
+        let respelled: string | null = null;
+        switch (m.op) {
+          case 'remove':
+            delete obj[k];
+            break;
+          case 'add':
+            obj[`extra${m.valuePick % 3}`] = 1n;
+            break;
+          case 'rename':
+            obj[`${k}X`] = obj[k] as Mutable;
+            delete obj[k];
+            break;
+          case 'retype':
+          case 'respell': {
+            const v = obj[k];
+            if (m.op === 'respell' && typeof v === 'bigint') {
+              respelled = m.form === 'string' ? `"${v}"` : `${v}${m.form}`;
+              obj[k] = RESPELL;
+            } else {
+              obj[k] = k === 'err' ? (ERR_BAD[m.valuePick % ERR_BAD.length] as Mutable) : otherType(v as Mutable, m.valuePick);
+            }
+            break;
+          }
+        }
+        const d = decodeLogsResult(parseLossless(textOf(top, respelled)));
+        assert.equal(d.ok, false, JSON.stringify({ m, where, k }));
       }),
       { numRuns: 1_000 },
     );

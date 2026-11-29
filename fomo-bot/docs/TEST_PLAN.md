@@ -925,6 +925,95 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      and a params array whose first item turns into a signed transaction after its first read, are both sent as
      checked (`mut/run64.py` 5, 4 caught, the 1 left equivalent).
 
+   Done in step 7h-3 (the read client's 7h methods; CHAIN_DESIGN.md s.34; UNREVIEWED):
+   - recentSignatures: the builder's request with the mark as minContextSlot (0, then the feed after a read
+     raised it), the entries decoded, never reported; more entries than the limit 'count', its own `before`
+     `shape`. transaction: the builder's request (version 1, base64, no minContextSlot), the lookup for the
+     signature asked, never reported; null is `{found: false}`; another transaction coming back `shape`; a
+     slot exactly 150 above the feed passes, 151 is 'ahead' with `chain-stale`, unreported; no feed slot,
+     nothing judged. simulate: the builder's request with the mark, the result, reported on 'http', the mark
+     raised; programAccounts: withContext sent, the accounts, reported; both 'went-back' below the slot sent
+     and 'stale' 151 behind the feed, neither reported; programAccounts at P0 refused by type
+     (`@ts-expect-error`) and by the governor, nothing sent.
+   - A builder's refusal (a signed transaction, a query that is not narrow, a limit of 0, a non-signature):
+     `{kind: 'our-bug', code: 0}`, one `chain-our-bug` event each, nothing sent, the budget untouched; a
+     builder's RangeError reaches the caller. Before the genesis check all four are `unverified` and send
+     nothing.
+   - apiVersion: the first kept; four alternations of two versions give one event; ten new ones give 8 in
+     all. No address reaches an event: a simulation whose token owner and logs carry the payer's address, a
+     stale one and a malformed one with an address in its apiVersion; the result keeps the address inside,
+     its logs print as `{}`. The member list has the four new reads, none named send, sign, rpc or request.
+     Log lines are untrusted text: frozen objects, read with untrustedText, not assignable to a string
+     (`@ts-expect-error`), printed as `{}`.
+   - Planted bugs: `mut/run65.py` 24 (23 caught on the first run; `mut/run65b.py` 1, 1 caught),
+     `mut/run66.py` 4, 4 caught.
+
+   Done in step 7h-4 (the logs subscriptions; CHAIN_DESIGN.md s.35; UNREVIEWED):
+   - decodeLogsResult (tests/unit/chain/decode-7h4.test.ts): the recorded shape decoded, no context returned,
+     every line untrusted text (frozen, printed as `{}`); an empty list, slot 0 and 2^63 - 1 pass; err in each
+     form (a unit name, a custom code, a named instruction error, the old BorshIoError object, a snake_case
+     variant, a name off the list as `unknown`). Refused as shape: null, a list, a string, no value, no
+     context, an extra key at the top, a context with an apiVersion, an empty, null or list context; the slot
+     as a float, an exponent, a string, -1, 2^63, null or true; the value without logs, err or signature, with
+     an extra key, null or a list; a signature of 32 or 65 bytes, a non-base58 character, a leading 1, a
+     number or null; ten bad errs; logs null, a string, an object, or an item not a string.
+   - The logs subscriptions (tests/unit/chain/ws-logs.test.ts): sent only after the slot ack, one address
+     each, in order, the exact request text; none without addresses; 3 addresses, a repeat, a bad address, a
+     non-list, a Set and a list that grows between two reads refused at construction; the caller's array
+     changed later changes nothing. A refusal (an error answer; true, -1, "21", 21.0, null, 2^64 or an extra
+     key as the ack; the slot's id or the other one's; no ack in 5 s, at 4,999 ms not yet) turns only that
+     one off with `chain-ws-sub-refused`, the slots keep coming; an answer to an id we did not ask with is
+     junk. A late ack is unsubscribed (the exact request), its notes dropped silently, its unsubscribe answer
+     not junk; a late ack naming the other one's id is not unsubscribed. A logs request at the 4,000-byte cap
+     never sent, one byte under it sent, no `chain-our-bug`, the stream live; a logs request the socket refuses
+     ends the socket.
+   - Notes: queued with the address index, generation, slot, signature, err and lines (printed as `{}`),
+     frozen; ten inexact notifications malformed; unmapped ids, the slot's id on a logs note and a logs id on
+     a slot note unknown; another method and an extra top key malformed. The queue at 5,000 (5,003 sent: 3
+     dropped and counted, drained oldest first in order); drainLogs takes 1 to 5,000 only. The generation the
+     same between two notes with nothing dropped, higher after a full queue, an oversize or a malformed
+     message, the same after an unknown one, higher on a new socket; the stats show it.
+   - Only logs notes for 5 s is a stall; none reported as a slot; lastSlotAtMs unmoved.
+   - Shedding: one `chain-ws-logs-shed`, both unsubscribed (exact text), the states 'shed', the tipping slot
+     still reported, late notes silent and counted, the unsubscribe answers (true, or an id) read as nothing
+     and nothing sent for them, one event per shedding; back only 5 minutes after the last over-share answer
+     (an over-share answer at 200 s starts them again; 299 s not enough, 300 s back), with new ids, old ids
+     still silent, a new generation; shed while an ack is pending: the late ack unsubscribed, no ack timeout;
+     a new socket while shedding sends no logs until the 5 minutes are up, then does, and the old socket's ids
+     (subscription and request) mean nothing on it; a socket coming up after the 5 minutes subscribes at once;
+     an unsubscribe the socket refuses ends the socket, the tipping message unused, the shedding standing;
+     without addresses an over-share answer only counts.
+   - Every new socket: slotSubscribe, its ack, then both logs requests with ids 2 and 3; 'idle' while backing
+     off; the old ids unknown; a note queued before the close kept; a refused one asked again; a late answer
+     of an older socket changes nothing. Events carry only the code and provider (no address, signature or
+     line). An hour live: stop cancels only the live timers (the fired ones are forgotten). After stop
+     nothing is sent or queued, the queue still drains, the states 'idle'. Stats frozen; the rules pinned.
+   - Property (tests/property/chain/ws.property.test.ts): the step 7f property with no logs, and again with
+     one or two addresses, logs acks, refusals, notes and the over-share answer switched on and off, 1,000
+     runs each: logs requests only after that socket's slot ack, each naming one configured address; a note
+     only from the current live socket, never while shedding, on an id that socket's logs ack mapped to that
+     address; logs never reported as slots; the queue at most 5,000; generations never go back.
+     tests/property/chain/decode.property.test.ts: a random valid logs result decodes exactly; a random
+     structural mutation of the top, the context or the value is always refused (1,000 runs each).
+   - Planted bugs: `mut/run67.py` 92 (84 caught on the first run; `mut/run67b.py` 7, 6 caught after the
+     tests and simplifications; the 1 left cannot change any result, CHAIN_DESIGN.md s.35), `mut/run68.py`
+     16, 16 caught.
+
+   The review AE fix (CHAIN_DESIGN.md s.36; UNREVIEWED until the re-check):
+   - A note's lines: 1,024 empty lines pass, 1,025 refused; 32,768 characters in one line or across lines
+     pass, one more refused; twenty refusals of a 21,000-line note in under 50 ms. An untrusted line shows
+     nothing to JSON, util.inspect (with showHidden, also inside an object) or String(), has no own keys or
+     symbols, is frozen; untrustedText of a frozen or plain object, a string, null or a number is a TypeError.
+   - The queue's budgets: notes of exactly 16,384 bytes, 1,024 fit exactly in 16 MiB and the 1,025th is
+     dropped with a new generation, a drained note gives its bytes back, the next one fits; notes of 1,000
+     lines, 200 fit exactly in 200,000 lines and the 201st is dropped; the stats show the bytes and lines.
+   - The query read once: programAccounts and recentSignatures with counting getters read each field once,
+     and a slice or a limit that changes after the first read changes nothing (sent and decoded with the
+     first); checkSignaturesQuery gives a frozen exact copy and refuses a limit of 0, 101 or 1.5, a bad before
+     or until, an extra key and null.
+   - Planted bugs: `mut/run69.py` 13 (13), `mut/run70.py` 15 (15), `mut/run71.py` 5 (5), `mut/run72.py` 12
+     (11 on the first run; `mut/run72b.py` 1, 1 caught after a test was added).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

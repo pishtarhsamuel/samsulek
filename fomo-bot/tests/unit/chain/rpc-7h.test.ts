@@ -6,7 +6,7 @@
 // signatures only (the fixture scan). Written before the builders.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { calls, checkProgramQuery, encodeRequest, MAX_ACCOUNT_BYTES, MAX_SIGNATURES, MEMCMP_MAX_BYTES, type Memcmp, type ProgramQuery, type RpcCall } from '../../../src/chain/rpc.ts';
+import { calls, checkProgramQuery, checkSignaturesQuery, encodeRequest, MAX_ACCOUNT_BYTES, MAX_SIGNATURES, MEMCMP_MAX_BYTES, type Memcmp, type ProgramQuery, type RpcCall } from '../../../src/chain/rpc.ts';
 import { base58Of, base64Of } from '../../../src/core/encode.ts';
 import { address, signature, slot, type Address, type Signature } from '../../../src/core/solana.ts';
 
@@ -166,6 +166,18 @@ describe('calls.programAccounts: always narrow, at most 4 filters in all (s.30.4
     b[0] = 99;
     assert.equal(q.memcmp[0].bytes[0], 7, 'a copy');
     assert.equal(q.program, TOKEN_PROGRAM);
+  });
+
+  it('checkSignaturesQuery gives a frozen copy of exactly the fields given, each checked (review AE, risk 1)', () => {
+    const full = checkSignaturesQuery({ limit: 7, before: sig(1), until: sig(2) });
+    assert.deepEqual(full, { limit: 7, before: sig(1), until: sig(2) });
+    assert.ok(Object.isFrozen(full));
+    const bare = checkSignaturesQuery({ limit: 1 });
+    assert.deepEqual(Object.keys(bare), ['limit']);
+    assert.ok(Object.isFrozen(bare));
+    for (const bad of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { limit: 5, before: 'x' }, { limit: 5, until: 7 }, { limit: 5, withContext: true }, null]) {
+      assert.throws(() => checkSignaturesQuery(bad as never), TypeError, JSON.stringify(bad));
+    }
   });
 
   it('checkProgramQuery takes bytes only as a Uint8Array, never a plain array of numbers', () => {
