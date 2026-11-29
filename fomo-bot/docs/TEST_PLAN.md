@@ -948,6 +948,57 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: `mut/run65.py` 24 (23 caught on the first run; `mut/run65b.py` 1, 1 caught),
      `mut/run66.py` 4, 4 caught.
 
+   Done in step 7h-4 (the logs subscriptions; CHAIN_DESIGN.md s.35; UNREVIEWED):
+   - decodeLogsResult (tests/unit/chain/decode-7h4.test.ts): the recorded shape decoded, no context returned,
+     every line untrusted text (frozen, printed as `{}`); an empty list, slot 0 and 2^63 - 1 pass; err in each
+     form (a unit name, a custom code, a named instruction error, the old BorshIoError object, a snake_case
+     variant, a name off the list as `unknown`). Refused as shape: null, a list, a string, no value, no
+     context, an extra key at the top, a context with an apiVersion, an empty, null or list context; the slot
+     as a float, an exponent, a string, -1, 2^63, null or true; the value without logs, err or signature, with
+     an extra key, null or a list; a signature of 32 or 65 bytes, a non-base58 character, a leading 1, a
+     number or null; ten bad errs; logs null, a string, an object, or an item not a string.
+   - The logs subscriptions (tests/unit/chain/ws-logs.test.ts): sent only after the slot ack, one address
+     each, in order, the exact request text; none without addresses; 3 addresses, a repeat, a bad address, a
+     non-list, a Set and a list that grows between two reads refused at construction; the caller's array
+     changed later changes nothing. A refusal (an error answer; true, -1, "21", 21.0, null, 2^64 or an extra
+     key as the ack; the slot's id or the other one's; no ack in 5 s, at 4,999 ms not yet) turns only that
+     one off with `chain-ws-sub-refused`, the slots keep coming; an answer to an id we did not ask with is
+     junk. A late ack is unsubscribed (the exact request), its notes dropped silently, its unsubscribe answer
+     not junk; a late ack naming the other one's id is not unsubscribed. A logs request at the 4,000-byte cap
+     never sent, one byte under it sent, no `chain-our-bug`, the stream live; a logs request the socket refuses
+     ends the socket.
+   - Notes: queued with the address index, generation, slot, signature, err and lines (printed as `{}`),
+     frozen; ten inexact notifications malformed; unmapped ids, the slot's id on a logs note and a logs id on
+     a slot note unknown; another method and an extra top key malformed. The queue at 5,000 (5,003 sent: 3
+     dropped and counted, drained oldest first in order); drainLogs takes 1 to 5,000 only. The generation the
+     same between two notes with nothing dropped, higher after a full queue, an oversize or a malformed
+     message, the same after an unknown one, higher on a new socket; the stats show it.
+   - Only logs notes for 5 s is a stall; none reported as a slot; lastSlotAtMs unmoved.
+   - Shedding: one `chain-ws-logs-shed`, both unsubscribed (exact text), the states 'shed', the tipping slot
+     still reported, late notes silent and counted, the unsubscribe answers (true, or an id) read as nothing
+     and nothing sent for them, one event per shedding; back only 5 minutes after the last over-share answer
+     (an over-share answer at 200 s starts them again; 299 s not enough, 300 s back), with new ids, old ids
+     still silent, a new generation; shed while an ack is pending: the late ack unsubscribed, no ack timeout;
+     a new socket while shedding sends no logs until the 5 minutes are up, then does, and the old socket's ids
+     (subscription and request) mean nothing on it; a socket coming up after the 5 minutes subscribes at once;
+     an unsubscribe the socket refuses ends the socket, the tipping message unused, the shedding standing;
+     without addresses an over-share answer only counts.
+   - Every new socket: slotSubscribe, its ack, then both logs requests with ids 2 and 3; 'idle' while backing
+     off; the old ids unknown; a note queued before the close kept; a refused one asked again; a late answer
+     of an older socket changes nothing. Events carry only the code and provider (no address, signature or
+     line). An hour live: stop cancels only the live timers (the fired ones are forgotten). After stop
+     nothing is sent or queued, the queue still drains, the states 'idle'. Stats frozen; the rules pinned.
+   - Property (tests/property/chain/ws.property.test.ts): the step 7f property with no logs, and again with
+     one or two addresses, logs acks, refusals, notes and the over-share answer switched on and off, 1,000
+     runs each: logs requests only after that socket's slot ack, each naming one configured address; a note
+     only from the current live socket, never while shedding, on an id that socket's logs ack mapped to that
+     address; logs never reported as slots; the queue at most 5,000; generations never go back.
+     tests/property/chain/decode.property.test.ts: a random valid logs result decodes exactly; a random
+     structural mutation of the top, the context or the value is always refused (1,000 runs each).
+   - Planted bugs: `mut/run67.py` 92 (84 caught on the first run; `mut/run67b.py` 7, 6 caught after the
+     tests and simplifications; the 1 left cannot change any result, CHAIN_DESIGN.md s.35), `mut/run68.py`
+     16, 16 caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

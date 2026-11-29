@@ -20,6 +20,7 @@
 // never null, other keys ignored, R7; token amounts exact digits, uiAmount checked but never returned) and
 // simulateTransaction (its 14 value keys required, `accounts` and `innerInstructions` null since we ask
 // for neither, and `executed` false when the run proves nothing: no fee, or no units and no logs).
+// Step 7h-4 (s.30.5): a logsNotification's result, exactly its keys, the log lines UntrustedText.
 // What a refusal means for the caller (a 'chain-shape' event, nothing used) is the client's (7e). Pure.
 import type { Json } from '../core/json.ts';
 import { base58Exact, base58Upto, base64Strict } from '../core/encode.ts';
@@ -883,4 +884,38 @@ export function decodeSimulation(r: Json): Decoded<SimResult> {
   }
   const executed = fee !== null && (units > 0n || logs.length > 0);
   return ok(Object.freeze({ err, executed, logs, unitsConsumed: units, fee: fee === null ? null : lamports(fee), balances, tokens, returnData }), context);
+}
+
+// ---- step 7h-4: the logs subscription's notifications
+
+/**
+ * A logsNotification's result (s.30.5): the slot of the transaction (never a reading of the tip), its
+ * signature, its error and its log lines, each line UntrustedText (review AD, security 5).
+ */
+export interface LogsValue {
+  readonly slot: Slot;
+  readonly signature: Signature;
+  readonly err: TxError | null;
+  readonly logs: readonly UntrustedText[];
+}
+
+/**
+ * A logsNotification's `params.result`: exactly `{context: {slot}, value: {signature, err, logs}}` (VERIFIED_FACTS
+ * s.9: this context has no apiVersion, so none is returned); anything else is `shape`. The line count needs no
+ * bound of its own: the stream client decodes no message over 65,536 characters.
+ */
+export function decodeLogsResult(r: Json): Decoded<LogsValue> {
+  const top = exact(r, ['context', 'value']);
+  const context = top === null ? null : exact(top['context'], ['slot']);
+  const value = top === null ? null : exact(top['value'], ['signature', 'err', 'logs']);
+  if (context === null || value === null || !isU63(context['slot'])) {
+    return SHAPE;
+  }
+  const sig = value['signature'];
+  const err = readErr(value['err'] as Json);
+  const logs = listOf(value['logs'], Number.MAX_SAFE_INTEGER, readLogLine);
+  if (typeof sig !== 'string' || base58Exact(sig, 64) === null || err === undefined || logs === null) {
+    return SHAPE;
+  }
+  return ok(Object.freeze({ slot: slot(context['slot']), signature: signature(sig), err, logs }));
 }

@@ -352,7 +352,7 @@ sequenceDiagram
   Then `parseLossless` and an exact decoder for `slotNotification` (`{result: {slot, parent, root},
   subscription}`, all u64, `parent < slot`, `root <= slot`); anything else is dropped and counted.
 - 7h adds `logsSubscribe [{mentions: [one address]}, {commitment: 'confirmed'}]`, into a queue
-  bounded at 5,000 (beyond it: drop and count, the incomplete-data breaker).
+  bounded at 5,000 (beyond it: drop and count, the incomplete-data breaker). Built in 7h-4 (s.35).
 - The WebSocket URL comes from the same `ProviderEndpoint` as the HTTP host, so its genesis check
   covers it (there is no genesis call over WebSocket).
 
@@ -1719,3 +1719,61 @@ Tests: TEST_PLAN.md s.3, "Done in step 7h-3". Planted bugs (scratchpad `mut/run6
 client.ts 24, 23 caught on the first run (a test added: the client decodes with the query it sent;
 `mut/run65b.py` 1, 1 caught); decode.ts 4, 4 caught. Coverage: every line and branch of client.ts and
 decode.ts.
+
+## 35. As built in step 7h-4 (the logs subscriptions in chain/ws.ts), and what changed
+
+Status: UNREVIEWED, on the unreviewed branch; reviewed with 7h-3 in one round (review AE), which also
+re-checks the review AD re-check fix (d07bf42).
+
+Built, tests first: chain/ws.ts `createStreamClient`'s `logs` option (0 to 2 addresses), `drainLogs`,
+`LogsNote`, `LogsSubState`, the stats' `logs` part and two `dropped` counters (`queueFull`, `late`), and three
+rules (`maxLogsSubscriptions` 2, `logsQueueMax` 5,000, `logsShedMs` 300,000); chain/decode.ts `LogsValue`
+and `decodeLogsResult`; chain/events.ts `chain-ws-sub-refused` and `chain-ws-logs-shed`. Review AA risk 4
+and risk 5 are met here; s.33's 7h-4 condition (security 5 for `LogsNote.logs`) too: the lines are
+`UntrustedText`.
+
+Differences from s.30:
+- The addresses are checked once, at construction: a list (a Set or anything else is a TypeError), read
+  once into a copy (a list that grows between two reads cannot pass 2), each a canonical address, no
+  repeats, frozen. A wrong list is our bug at start-up, not a refused subscription.
+- `LogsNote.sub` is the index of the address (0 or 1), never the node's subscription id (ids are node-wide
+  and mean nothing to a consumer). `generation` is not the socket's: it changes whenever notes may be
+  missing before the next one. It rises with each new set of logs subscriptions (a new socket, the return
+  after shedding) and with each drop that may have been one of ours (a full queue, an oversize or a
+  malformed message); a drop with no logs on rises it too, which changes nothing because the next set
+  rises it again before any note. Two notes in a row with the same generation had nothing of ours dropped
+  between them on this side (the node may still drop: it ends the connection of a client that lags,
+  VERIFIED_FACTS s.9, which is a new socket). Phase 3's crowd flow reads a change as incomplete data.
+- What turns one logs subscription off (`chain-ws-sub-refused`; the slot stream stays): an error answer;
+  an answer without a u64 subscription id (2^64 and a negative refused) or with an extra key; an id this
+  generation already maps (the slot's or the other logs one's); no answer in 5 s (STREAM_RULES.ackTimeoutMs,
+  as for slotSubscribe); a request of 4,000 bytes or more, never sent (review AA risk 4; it cannot happen
+  with a real address, about 150 bytes, and is reached in a test through `tighten`). It is asked again on
+  the next socket and at the return after shedding. A socket that refuses to take a logs request is a
+  failed socket, as for slotSubscribe.
+- A late ack (after the 5 s, or after the shedding began) is unsubscribed at once and its notes are dropped
+  silently, unless it names an id this generation maps: that one is someone else's to keep (unsubscribing it
+  would end the other subscription). The answers to our unsubscribes are read as nothing, whatever they say.
+- Shedding is the client's, not the socket's: once the shared part is over its share, every logs
+  subscription is unsubscribed and a pending ack is marked to be unsubscribed when it comes; a new socket
+  subscribes no logs until 5 minutes have passed since the last over-share answer; the watchdog's tick (every
+  second while live) brings them back, with new request ids. The message that tipped the stream over still
+  counts (a slot is reported). If an unsubscribe cannot be sent, the socket fails and that message is not
+  used. Late notes of an unsubscribed id are `dropped.late`, with no event; on a new socket those ids are
+  unknown again.
+- Notes are decoded before their id is looked up, as slot notifications are, so a malformed one is
+  malformed whatever its id. A logs notification never moves the watchdog, `lastSlotAtMs` or the slot feed.
+- While no socket asks for logs (backing off, stopped) the states read 'idle', or 'shed' while shedding.
+  What is queued stays drainable after `stop()`.
+- Found while building, and fixed (7f code): every timer's cancel stayed in a list until the generation
+  ended, so a socket live for a day kept about 86,400 dead watchdog entries. A fired timer is now forgotten;
+  a test runs an hour live and finds `stop()` cancelling only the live ones.
+
+Tests: TEST_PLAN.md s.3, "Done in step 7h-4". Planted bugs (scratchpad `mut/run67.py`, `mut/run68.py`):
+ws.ts 92, 84 caught on the first run; of the 8 left, two led to simpler code (the "listening" check before
+a gap, gone: a gap with nothing listening changes nothing), one to removing a redundant reset in `connect`,
+four to tests (a list that grows between reads, a Set, an unsubscribe answered with an id, an old socket's
+unsubscribe ids on a new one); `mut/run67b.py` 7, 6 caught. The 1 left cannot change any result: the
+shedding going on unsubscribing after one unsubscribe failed (the socket is gone by then, so every later
+send goes nowhere and writes only into maps the next socket replaces). decode.ts 16, 16 caught. Coverage:
+every line and branch of ws.ts and decode.ts.
