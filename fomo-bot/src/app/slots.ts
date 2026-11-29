@@ -24,11 +24,14 @@
 import { HARD_CAPS } from '../config/caps.ts';
 import type { SlotSource } from '../risk/approval.ts';
 import type { AlertSink } from './faults.ts';
+import type { GuardedClock } from './time-guard.ts';
 
-/** UTC milliseconds; the guarded clock of contract 8 comes later. */
-export interface Clock {
-  now(): number;
-}
+/**
+ * UTC milliseconds: the guarded clock of contract 8 (app/time-guard.ts, R11), so the feed, the boot, the
+ * authority, the token store, the faults and every app/ step read the clock the guard watches; a raw
+ * clock does not type-check here.
+ */
+export type Clock = GuardedClock;
 
 export type SlotChannel = 'stream' | 'http' | 'http-2';
 

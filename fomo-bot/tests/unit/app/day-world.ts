@@ -3,7 +3,8 @@
 // fault sink wired to the disk-db halt, the audit anchor in memory, and a marks map the test fills.
 // Open positions come from tx-world's openPosition (400,000 tokens each), marked here.
 import { persistHaltTx, type StoreDeps } from '../../../src/app/approve-tx.ts';
-import { createDayWatch, type DayDeps, type TimeGuard } from '../../../src/app/day-tx.ts';
+import { createDayWatch, type DayDeps } from '../../../src/app/day-tx.ts';
+import type { TimeVerdict, VerdictGuard } from '../../../src/app/time-guard.ts';
 import { createEntryLatch, createFaultSink, type EntryLatch } from '../../../src/app/faults.ts';
 import { lamports, tokenUnits } from '../../../src/core/units.ts';
 import type { Mark } from '../../../src/portfolio/equity.ts';
@@ -25,7 +26,8 @@ export interface DayWorld {
   readonly latch: EntryLatch;
   readonly anchors: MemoryAnchors;
   readonly marks: Map<string, Mark>;
-  readonly guard: { trusted: boolean };
+  /** trusted false reads as 'no-reading'; a verdict set here wins. */
+  readonly guard: { trusted: boolean; verdict: TimeVerdict | null };
   readonly fatal: string[];
   readonly deps: DayDeps;
 }
@@ -37,7 +39,7 @@ export function dayWorld(db: Db = setUpDb(), start = T, startedAt = start): DayW
   const latch = createEntryLatch();
   const anchors = memoryAnchors();
   const marks = new Map<string, Mark>();
-  const guard = { trusted: true };
+  const guard: DayWorld['guard'] = { trusted: true, verdict: null };
   const fatal: string[] = [];
   const late: { store: StoreDeps | null } = { store: null };
   const faults = createFaultSink({
@@ -51,7 +53,8 @@ export function dayWorld(db: Db = setUpDb(), start = T, startedAt = start): DayW
       }
     },
   });
-  const time: TimeGuard = { trusted: () => guard.trusted };
+  const verdict = (): TimeVerdict => guard.verdict ?? (guard.trusted ? 'trusted' : 'no-reading');
+  const time: VerdictGuard = { verdict, trusted: () => verdict() === 'trusted' };
   const watch = createDayWatch({ alerts, latch, startedAt });
   const deps: DayDeps = Object.freeze({ db, clock, slots: { currentSlot: () => null }, latch, faults, alerts, anchors, marks: { marks: () => marks }, time, watch });
   late.store = deps;

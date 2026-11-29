@@ -29,6 +29,7 @@ import type { ChainFailure, ChainResult } from '../../../src/chain/rpc.ts';
 import { base58Of, base64Of } from '../../../src/core/encode.ts';
 import { parseLossless, stringifyLossless, type Json } from '../../../src/core/json.ts';
 import { address, type Address } from '../../../src/core/solana.ts';
+import { guarded } from '../app/guarded.ts';
 
 const DEVNET = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
 const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -364,7 +365,7 @@ describe('reads never go backwards (s.5; review X, risk 1)', () => {
   it('with the real slot feed: one wild node at a cold start anchors the feed, and honest reads recover without a restart (review Z, risk 3)', async () => {
     const alerts: string[] = [];
     let wall = 1_700_000_000_000;
-    const feed = createSlotFeed({ clock: { now: () => wall }, ...SLOT_FEED_DEFAULTS, alerts: { alert: (a) => alerts.push(a.code) } });
+    const feed = createSlotFeed({ clock: guarded({ now: () => wall }), ...SLOT_FEED_DEFAULTS, alerts: { alert: (a) => alerts.push(a.code) } });
     const w = world({ slots: feed });
     let chain = 400_000_000n; // the honest nodes' confirmed slot
     let wild: bigint | null = null;
@@ -866,7 +867,7 @@ describe('a feed anchored behind the chain recovers (review AA, risk 1)', () => 
   it('with the real slot feed: a stream on a node 500 slots behind anchors the feed; honest reads are ahead, the stream is recycled onto an honest node, and the feed and the reads recover', async () => {
     const alerts: string[] = [];
     let wall = 1_700_000_000_000;
-    const feed = createSlotFeed({ clock: { now: () => wall }, ...SLOT_FEED_DEFAULTS, alerts: { alert: (a) => alerts.push(a.code) } });
+    const feed = createSlotFeed({ clock: guarded({ now: () => wall }), ...SLOT_FEED_DEFAULTS, alerts: { alert: (a) => alerts.push(a.code) } });
     let lagging = true;
     let quietUntil = 0; // the reconnect: no stream reports for a moment
     let recycled = 0;

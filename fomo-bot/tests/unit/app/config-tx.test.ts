@@ -20,6 +20,7 @@ import type { Db } from '../../../src/storage/sqlite.ts';
 import { dump, migratedDb, removeDir, tamper, tempDir } from '../storage/helpers.ts';
 import { DAY, dayWorld } from './day-world.ts';
 import { T, setUpDb } from './world.ts';
+import { guarded } from './guarded.ts';
 
 const V1 = firstVersion(DEFAULT_TUNABLES, T);
 /** A risk value: it touches no strategy's gate. */
@@ -364,7 +365,7 @@ describe('applyDueTx: a due loosening applied exactly as queued, or dropped (s.1
     plant(w.db, row(LATER, T, { from: 9 }));
     let calls = 0;
     const clock = { now: (): number => T + DAY + 1_000 * calls++ };
-    const o = applyDueTx({ ...w.deps, clock });
+    const o = applyDueTx({ ...w.deps, clock: guarded(clock) });
     assert.equal(o.kind, 'applied');
     assert.equal(calls, 1);
     const times = (sql: string): unknown[] => w.db.all(sql).map((r) => r['t']);

@@ -736,6 +736,57 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: scratchpad `mut/run49.py` (7f-1) 17, 16 caught, 1 equivalent; `mut/run50.py` (7f-2) 48,
      47 caught, 1 equivalent.
 
+   Done in step 7g (the clock, provable expiry and review AA's 7g conditions, CHAIN_DESIGN.md s.26;
+   UNREVIEWED):
+   - `toChainTime`: a block time from 2020-01-01 to 2200-01-01 in whole seconds, both ends in, a second
+     outside either implausible; null is no reading; a wall time that is no whole number, a negative one,
+     a monotonic time that is not finite, or a block time that is not a bigint is implausible; a wall time
+     far from the block time is still a reading (the guard judges it). `provablyExpired`: equal is not
+     expired, one above is; anything that is not a block height a TypeError.
+   - The builders and the decoder: `finalized` only in the finalized slot and height reads, with no
+     minContextSlot; getBlockTime takes a slot only; `decodeBlockTime` i64 or null, nothing else.
+   - The client: chainTime asks the finalized slot, then that slot's block time, the times read on
+     receipt; the finalized slot judged (stale, ahead) but never reported and never moving the mark;
+     null-time, implausible and seven not-readable codes as no reading with `chain-time-none` and no
+     failure (review Z risk 7); a timeout, a transport failure, a denial, a shape refusal and the closed
+     genesis lock as `failed` with the failure and no event; a wall clock that throws or gives no whole
+     number as implausible; finalizedBlockHeight's request, its value and no report; `finalized` on the
+     wire only in those two reads.
+   - Review AA risk 1: an 'ahead' answer reported to the feed, the mark unmoved; three within 30 s recycle
+     the stream once, at most once a minute (two are not enough; four over 45 s never; any read counts);
+     a throwing recycler never stops a read; with the real slot feed, a stream 500 slots behind anchors the
+     feed, honest reads are refused 'ahead', one recycle onto an honest node, and the reads and the feed
+     recover.
+   - Review AA risk 3 (the stream): junk, answers, oversize messages and unmapped or non-2.0
+     notifications never feed the watchdog; the backoff starts again after exactly 60 s live, not after
+     59 s; a wrong `jsonrpc` value or type on a notification is dropped. `recycle()`: while live,
+     connecting or subscribing it ends the socket and backs off with `chain-ws-recycle`; idle, backing off
+     or stopped it does nothing. The stream property test recycles at random moments.
+   - The time guard (hand wall and monotonic clocks): no reading, then trusted; stale after exactly
+     10 minutes plus 1 ms; chain skew at 60 s trusted, at 60.001 s a halt, both ways, latched (a later good
+     reading does not lift it, a later wall step does not rename it); wall against monotonic at 2 s
+     trusted, 2.001 s entries off, 10 s entries off, 10.001 s a halt, both ways; the drift measured before
+     the first reading; the latch clearing after exactly 5 minutes under 1 s, a drift of exactly 1 s
+     starting the 5 minutes again; a skew outranking what follows; a step seen only through the guarded
+     clock counted; the drift up to a new reading judged before it re-anchors; a clock or timer that
+     throws, or gives no usable number, a halt; no reading, unusable, non-time or older readings ignored;
+     trusted() true only for trusted; the rules, the actions and the halts pinned; a raw clock is not a
+     guarded clock (a type test).
+   - The day observation: an entries-off verdict writes nothing; each skew sets its clock halt with its
+     own audit row and the anchor, alerts `day-halt-set` and `day-clock-untrusted` with the verdict, writes
+     no day state and no snapshot, sets the halt once only, and the halt stays once the clock is trusted
+     again; DayDeps takes only the guarded clock (a type test). The engine makes the one guard: its deps
+     read the raw clock through it, a chain-skew reading noted through `time.note` is seen by
+     `time.guard`, and clocks without numbers are refused before the boot.
+   - Rule 6 (the architecture test): only app/engine.ts imports app/time-guard.ts at runtime; outside it
+     nothing in src/ asserts to a guarded clock or a time guard (through an alias, an intersection or a
+     union member), makes an object literal that is one (by its own type or by its contextual type, under
+     an assertion too), or a class whose instances are one (declared or as an expression): 13 canaries and
+     a file of allowed uses, and non-vacuity counts on src/.
+   - Planted bugs: scratchpad `mut/run51.py` (7g-1) 56, 56 caught; `mut/run52.py` (7g-2) 58, 56 caught on
+     the first run (trusted() was only tested at two verdicts; no canary needed a union member; both
+     tests added, `mut/run52b.py`: 2, 2 caught).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

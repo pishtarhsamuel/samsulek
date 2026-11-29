@@ -13,6 +13,7 @@ import { RngError } from '../../../src/core/rng.ts';
 import { LedgerError } from '../../../src/portfolio/ledger.ts';
 import { RiskError } from '../../../src/risk/reserve.ts';
 import { StorageError, type StorageErrorCode } from '../../../src/storage/sqlite.ts';
+import { guarded } from './guarded.ts';
 
 const fault = (code: string, scope: Fault['scope'], flags: Partial<Omit<Fault, 'code' | 'scope'>> = {}): Fault => ({
   code,
@@ -202,7 +203,7 @@ function sinkWorld() {
   const sink = createFaultSink({
     latch,
     alerts: { alert: (a) => alerts.push(a) },
-    clock: { now: () => now },
+    clock: guarded({ now: () => now }),
     onFatal: (code) => fatal.push(code),
     onDiskTrouble: (code) => disk.push(code),
   });
@@ -323,7 +324,7 @@ describe('the fault sink: what each scope does', () => {
           throw new Error('telegram down');
         },
       },
-      clock: { now: () => 0 },
+      clock: guarded({ now: () => 0 }),
       onFatal: () => {
         throw new Error('exit failed');
       },
@@ -338,7 +339,7 @@ describe('the fault sink: what each scope does', () => {
   });
 
   it('refuses options it cannot use', () => {
-    const ok = { latch: createEntryLatch(), alerts: { alert: () => undefined }, clock: { now: () => 0 }, onFatal: () => undefined, onDiskTrouble: () => undefined };
+    const ok = { latch: createEntryLatch(), alerts: { alert: () => undefined }, clock: guarded({ now: () => 0 }), onFatal: () => undefined, onDiskTrouble: () => undefined };
     for (const key of Object.keys(ok)) {
       assert.throws(() => createFaultSink({ ...ok, [key]: null } as unknown as typeof ok), TypeError, key);
     }

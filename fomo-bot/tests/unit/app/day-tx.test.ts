@@ -6,7 +6,7 @@
 // and an alert, never a retry with an edited state. Written before src/app/day-tx.ts.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { DAY_ALERT_EVERY_MS, DAY_HALT_TRIPS, DAY_STATE_ERROR_HALT, JUMP_BASE_TOLERANCE_MS, createDayWatch, observeDayTx, type ObserveOutcome } from '../../../src/app/day-tx.ts';
+import { CLOCK_HALTS, DAY_ALERT_EVERY_MS, DAY_HALT_TRIPS, DAY_STATE_ERROR_HALT, JUMP_BASE_TOLERANCE_MS, createDayWatch, observeDayTx, type DayDeps, type ObserveOutcome } from '../../../src/app/day-tx.ts';
 import { athensDay } from '../../../src/core/day.ts';
 import { lamports } from '../../../src/core/units.ts';
 import { dailyStopActive, emptyEquityState } from '../../../src/risk/daystate.ts';
@@ -21,6 +21,7 @@ import { count, dump, fileDb, rawDb, removeDir, tempDir } from '../storage/helpe
 import { DAY, HOUR, PAPER, SOL, dayWorld, holding, mark, plantDayState, setPaperSol, type DayWorld } from './day-world.ts';
 import { T, recordingAlerts, setUpDb } from './world.ts';
 import { createEntryLatch } from '../../../src/app/faults.ts';
+import { guarded } from './guarded.ts';
 
 const observed = (o: ObserveOutcome) => {
   assert.equal(o.kind, 'observed', JSON.stringify(o));
@@ -34,7 +35,7 @@ describe('observeDayTx: the first observation (C38, C39)', () => {
     const w = dayWorld();
     let reads = 0;
     const clock = { now: (): number => (reads++ === 0 ? T : T + 999) }; // a second reading would differ
-    const o = observeDayTx({ ...w.deps, clock });
+    const o = observeDayTx({ ...w.deps, clock: guarded(clock) });
     assert.equal(reads, 1, 'the clock is read once');
     assert.deepEqual(o, { kind: 'observed', at: T, trips: [], haltsSet: [], entriesStopped: false, stopChanged: false, base: { state: 'missing', at: null }, equityKnown: true });
     assert.ok(Object.isFrozen(o));
@@ -225,7 +226,7 @@ describe('observeDayTx: what it refuses, and its failures (C40)', () => {
     const w = dayWorld();
     w.guard.trusted = false;
     const before = dump(w.db);
-    assert.deepEqual(observeDayTx(w.deps), { kind: 'not-run', code: 'clock-untrusted' });
+    assert.deepEqual(observeDayTx(w.deps), { kind: 'not-run', code: 'clock-untrusted', verdict: 'no-reading', haltsSet: [] });
     assert.equal(dump(w.db), before);
     w.clock.advance(DAY_ALERT_EVERY_MS - 1);
     observeDayTx(w.deps);
@@ -233,6 +234,61 @@ describe('observeDayTx: what it refuses, and its failures (C40)', () => {
     w.clock.advance(1);
     observeDayTx(w.deps);
     assert.equal(alerted(w, 'day-clock-untrusted'), 2);
+  });
+
+  it('an entries-off verdict (no reading, a stale one, a drift) writes nothing at all (contract 8; D16; 7g)', () => {
+    for (const verdict of ['no-reading', 'stale-reading', 'wall-mono-drift'] as const) {
+      const w = dayWorld();
+      w.guard.verdict = verdict;
+      const before = dump(w.db);
+      assert.deepEqual(observeDayTx(w.deps), { kind: 'not-run', code: 'clock-untrusted', verdict, haltsSet: [] }, verdict);
+      assert.equal(dump(w.db), before);
+      assert.deepEqual(w.anchors.written, []);
+      assert.equal(alerted(w, 'day-halt-set'), 0);
+    }
+  });
+
+  it('a skew is a halt, not an observation: its clock halt with its own audit row, the anchor, an alert; nothing else (contract 8; D16; 7g)', () => {
+    assert.deepEqual(CLOCK_HALTS, { 'wall-mono-skew': 'clock-wall-mono:paper', 'chain-skew': 'clock-chain:paper' });
+    assert.ok(Object.isFrozen(CLOCK_HALTS));
+    for (const verdict of ['wall-mono-skew', 'chain-skew'] as const) {
+      const w = dayWorld();
+      observed(observeDayTx(w.deps)); // a day state and a snapshot exist
+      w.clock.advance(5_000);
+      w.guard.verdict = verdict;
+      const day = readDayState(w.db, 'paper');
+      const snaps = count(w.db, 'equity_snapshots');
+      const reason: string = CLOCK_HALTS[verdict];
+      assert.deepEqual(observeDayTx(w.deps), { kind: 'not-run', code: 'clock-untrusted', verdict, haltsSet: [reason] });
+      assert.deepEqual(haltReasons(w.db), [reason]);
+      const halt = readHalts(w.db)[0];
+      const row = readAuditRow(w.db, halt?.setAuditId ?? 0);
+      assert.deepEqual([row?.actor, row?.action, row?.detail, halt?.setAt], ['engine', 'engine:halt-set', { reason }, T + 5_000]);
+      assert.deepEqual(readDayState(w.db, 'paper'), day, 'no observation: the day state is as it was');
+      assert.equal(count(w.db, 'equity_snapshots'), snaps, 'and no snapshot');
+      assert.equal(w.anchors.written.at(-1)?.id, verifyAuditChain(w.db).newestId, 'the anchor moves to the halt row');
+      assert.deepEqual(
+        w.alerts.seen.filter((a) => a.code === 'day-halt-set' || a.code === 'day-clock-untrusted').map((a) => [a.code, a.codes]),
+        [['day-halt-set', [reason]], ['day-clock-untrusted', [verdict]]],
+      );
+      const audits = count(w.db, 'audit_log');
+      const anchors = w.anchors.written.length;
+      w.clock.advance(5_000);
+      assert.deepEqual(observeDayTx(w.deps), { kind: 'not-run', code: 'clock-untrusted', verdict, haltsSet: [] }, 'set once, never repeated');
+      assert.equal(count(w.db, 'audit_log'), audits);
+      assert.equal(w.anchors.written.length, anchors);
+      w.guard.verdict = 'trusted';
+      assert.equal(observeDayTx(w.deps).kind, 'observed', 'the observation goes on; the halt stays until the server lifts it');
+      assert.deepEqual(haltReasons(w.db), [reason]);
+    }
+  });
+
+  it('the observation takes only the guarded clock (R11): a raw clock does not type-check', () => {
+    const w = dayWorld();
+    const raw = { now: (): number => T };
+    // @ts-expect-error: DayDeps.clock is the guarded clock, and a plain one lacks its brand
+    const deps: DayDeps = { ...w.deps, clock: raw };
+    assert.equal(deps.clock.now(), T);
   });
 
   it('a live position: live-not-built, the day-state-error halt with its row; the live day state never moves', () => {
@@ -430,14 +486,14 @@ describe('the day watch', () => {
     watch.note({ kind: 'error', code: 'error:storage-busy', scope: 'intent', halt: 'not-tried' }, T);
     watch.note({ kind: 'error', code: 'error:risk', scope: 'intent', halt: 'set' }, T);
     watch.note({ kind: 'error', code: 'error:risk', scope: 'intent', halt: 'already' }, T + 1);
-    watch.note({ kind: 'not-run', code: 'clock-untrusted' }, T);
-    watch.note({ kind: 'not-run', code: 'clock-untrusted' }, T - 1); // the clock stepped back: alert again
+    watch.note({ kind: 'not-run', code: 'clock-untrusted', verdict: 'stale-reading', haltsSet: [] }, T);
+    watch.note({ kind: 'not-run', code: 'clock-untrusted', verdict: 'no-reading', haltsSet: [] }, T - 1); // the clock stepped back: alert again
     assert.deepEqual(
       alerts.seen.map((a) => [a.code, a.severity, a.codes]),
       [
         ['day-state-error', 'bug', ['error:risk']],
-        ['day-clock-untrusted', 'warn', undefined],
-        ['day-clock-untrusted', 'warn', undefined],
+        ['day-clock-untrusted', 'warn', ['stale-reading']],
+        ['day-clock-untrusted', 'warn', ['no-reading']],
       ],
     );
   });

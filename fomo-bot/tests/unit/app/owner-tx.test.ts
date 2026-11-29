@@ -25,6 +25,7 @@ import type { Db, Tx } from '../../../src/storage/sqlite.ts';
 import { dump, fileDb, migratedDb, removeDir, tamper, tempDir } from '../storage/helpers.ts';
 import { DAY, SOL, dayWorld, plantDayState, type DayWorld } from './day-world.ts';
 import { T, setUpDb } from './world.ts';
+import { guarded } from './guarded.ts';
 
 const V1 = firstVersion(DEFAULT_TUNABLES, T);
 /** Lower is safer: 4 applies at once even while live; 12 waits while live. Its default is 8. */
@@ -448,7 +449,7 @@ describe('races: the engine\'s due step and /cancel on one due row (s.17.8)', ()
             return T + DAY;
           },
         };
-        const o = first === 'applyDueTx' ? applyDueTx({ ...a.deps, clock }) : cancelPendingTx({ ...a.deps, clock }, 'owner-telegram', ENTRIES);
+        const o = first === 'applyDueTx' ? applyDueTx({ ...a.deps, clock: guarded(clock) }) : cancelPendingTx({ ...a.deps, clock: guarded(clock) }, 'owner-telegram', ENTRIES);
         assert.equal(o.kind, first === 'applyDueTx' ? 'applied' : 'done');
         assert.deepEqual(inner, { kind: 'error', code: 'error:storage-busy', scope: 'intent' });
         assert.deepEqual(second(), first === 'applyDueTx' ? { kind: 'refused', reason: 'nothing-to-cancel' } : { kind: 'nothing-due' });

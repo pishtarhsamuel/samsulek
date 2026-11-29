@@ -19,7 +19,7 @@ import { applyDueStep, dropDuePending, readConfigHistory, readPendingChanges, ty
 import { demote, readModes, restartGate } from '../storage/repo-flags.ts';
 import type { Reader } from '../storage/sqlite.ts';
 import { alertSafely, anchorAfter, type StoreDeps } from './approve-tx.ts';
-import type { TimeGuard } from './day-tx.ts';
+import type { TimeGuard } from './time-guard.ts';
 import { classify, type FaultScope } from './faults.ts';
 
 /** C60: in paper nothing is armed for live. Phase 8 replaces this with the server's arm flag (never Telegram). */
