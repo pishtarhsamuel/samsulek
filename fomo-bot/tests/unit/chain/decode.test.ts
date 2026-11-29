@@ -11,6 +11,7 @@ import { base64Of } from '../../../src/core/encode.ts';
 import {
   decodeAccounts,
   decodeBlockHeight,
+  decodeBlockTime,
   decodeGenesisHash,
   decodePriorityFees,
   decodeRent,
@@ -56,6 +57,16 @@ describe('bare values: the genesis hash, a slot, a block height, rent', () => {
     for (const bad of [-1n, I63_MAX + 1n, U64_MAX, parseLossless('1e3'), parseLossless('5.0'), 5, '5', null, true, [5n], {}] as Json[]) {
       refusedAs(decodeSlot(bad), 'shape', String(bad));
       refusedAs(decodeBlockHeight(bad), 'shape', String(bad));
+    }
+  });
+
+  it('a block time is an i64 of Unix seconds or null (a rooted block with no recorded time); its plausibility is chain/time.ts\'s (7g)', () => {
+    for (const v of [0n, 1_795_513_826n, -1n, I63_MAX, -I63_MAX - 1n]) {
+      assert.deepEqual(decodeBlockTime(v), { ok: true, value: v, context: null });
+    }
+    assert.deepEqual(decodeBlockTime(null), { ok: true, value: null, context: null });
+    for (const bad of [I63_MAX + 1n, -I63_MAX - 2n, U64_MAX, parseLossless('1e3'), parseLossless('1795513826.0'), 1_795_513_826, '1795513826', true, [1n], {}] as Json[]) {
+      refusedAs(decodeBlockTime(bad), 'shape', String(bad));
     }
   });
 

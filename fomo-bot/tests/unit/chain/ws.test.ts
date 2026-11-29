@@ -274,6 +274,34 @@ describe('live: slots, the watchdog and the messages', () => {
     assert.deepEqual(w.reports, [['stream', SLOT]]);
   });
 
+  it('only a notification of our subscription feeds the watchdog: junk, answers and unmapped ones do not (review AA, risk 3)', () => {
+    const w = live();
+    w.advance(3_000);
+    w.last().h.message(note(SLOT)); // the last real beat
+    for (let i = 0; i < 6; i += 1) {
+      w.advance(900);
+      w.last().h.message(note(SLOT + 1n, 12345)); // unmapped
+      w.last().h.message(note(SLOT + 1n).replace('"jsonrpc":"2.0"', '"jsonrpc":"1.0"')); // not JSON-RPC 2.0
+      w.last().h.message('not json');
+      w.last().h.message(ack(8)); // an answer while live
+      w.last().h.message(`${note(SLOT + 1n)}${' '.repeat(65_537)}`); // oversize
+    }
+    assert.equal(w.client.state(), 'backoff', 'a stall 5 s after the last real notification, whatever else came');
+    assert.ok(w.codes().includes('chain-ws-stall'));
+    assert.deepEqual(w.reports, [['stream', SLOT]]);
+  });
+
+  it('"jsonrpc" is checked on a notification: a wrong value or a wrong type is dropped (review AA, risk 3)', () => {
+    const w = live();
+    for (const bad of ['"1.0"', '"2"', '2.0', '"2.0 "', 'null']) {
+      w.last().h.message(note(SLOT).replace('"jsonrpc":"2.0"', `"jsonrpc":${bad}`));
+    }
+    assert.deepEqual(w.reports, []);
+    assert.equal(w.client.stats().dropped.malformed, 5);
+    w.last().h.message(note(SLOT));
+    assert.deepEqual(w.reports, [['stream', SLOT]]);
+  });
+
   it('a message over 65,536 characters is dropped and counted; binary data ends the socket', () => {
     const w = live();
     w.last().h.message(`${note(SLOT)}${' '.repeat(65_537)}`);
@@ -377,6 +405,77 @@ describe('backoff, flapping and stop', () => {
       v.advance(1);
       assert.equal(v.sockets.length, 2);
     }
+  });
+
+  it('the backoff starts again only after 60 s live, not after any live moment (review AA, risk 3)', () => {
+    const w = world();
+    const waitFor = (): number => {
+      const before = w.sockets.length;
+      let waited = 0;
+      while (w.sockets.length === before) {
+        w.advance(100);
+        waited += 100;
+      }
+      return waited;
+    };
+    w.jitter = 0.999;
+    w.client.start();
+    w.last().h.error();
+    assert.equal(waitFor(), 2_000);
+    w.last().h.error();
+    assert.equal(waitFor(), 4_000);
+    w.last().h.open(); // live for 59 s: not long enough
+    w.last().h.message(ack());
+    for (let i = 0; i < 59; i += 1) {
+      w.last().h.message(note(SLOT + BigInt(i)));
+      w.advance(1_000);
+    }
+    w.last().h.error();
+    assert.equal(waitFor(), 8_000, 'the third failure in a row, though it was live in between');
+    w.last().h.open(); // live for exactly 60 s: the backoff starts again
+    w.last().h.message(ack());
+    for (let i = 0; i < 60; i += 1) {
+      w.last().h.message(note(SLOT + BigInt(i)));
+      w.advance(1_000);
+    }
+    w.last().h.error();
+    assert.equal(waitFor(), 2_000);
+  });
+
+  it('recycle ends the current socket and reconnects after the backoff, as a failure (review AA, risk 1); it does nothing when there is no socket', () => {
+    const w = live();
+    w.last().h.message(note(SLOT));
+    const first = w.last();
+    w.client.recycle();
+    assert.ok(first.terminated);
+    assert.equal(w.client.state(), 'backoff');
+    assert.deepEqual(w.codes().slice(-2), ['chain-ws-down', 'chain-ws-recycle']);
+    w.advance(1_000);
+    assert.equal(w.sockets.length, 2);
+    assert.equal(w.client.stats().reconnects, 1);
+    first.h.message(note(SLOT + 5n)); // the old socket is dead
+    assert.deepEqual(w.reports, [['stream', SLOT]]);
+    w.client.recycle(); // while connecting: that socket ends too
+    assert.ok(w.last().terminated);
+    assert.equal(w.client.state(), 'backoff');
+    w.advance(2_000);
+    w.last().h.open(); // and while subscribing
+    assert.equal(w.client.state(), 'subscribing');
+    w.client.recycle();
+    assert.ok(w.last().terminated);
+    assert.equal(w.client.state(), 'backoff');
+    const events = w.events.length;
+    w.client.recycle(); // while backing off: nothing
+    assert.equal(w.events.length, events);
+    const idle = world();
+    idle.client.recycle();
+    assert.equal(idle.client.state(), 'idle');
+    assert.equal(idle.sockets.length, 0);
+    const stopped = live();
+    stopped.client.stop();
+    stopped.client.recycle();
+    assert.equal(stopped.client.state(), 'stopped');
+    assert.equal(stopped.pending(), 0);
   });
 
   it('more than 6 reconnects in 10 minutes is flapping (one event each time it crosses)', () => {

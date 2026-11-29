@@ -18,6 +18,9 @@
 //   connection at 4,096), and the stream stops.
 // - More than 6 reconnects in 10 minutes is flapping (an event each time it crosses; entries stay off,
 //   the app's). stop() is final. Events carry codes only; a failing sink never stops the stream.
+// - recycle() ends the current socket as a failure (backoff, a new generation, the next connection may
+//   reach another node): the read client calls it when HTTP keeps answering far ahead of the feed, so a
+//   stream on a lagging node cannot hold the feed behind the chain (review AA, risk 1).
 import type { MonoClock, Timers } from '../core/clock.ts';
 import { parseLossless, type Json } from '../core/json.ts';
 import type { BudgetGovernor } from './budget.ts';
@@ -74,6 +77,8 @@ export interface StreamStats {
 export interface StreamClient {
   start(): void;
   stop(): void;
+  /** While connecting, subscribing or live: end this socket and reconnect after the backoff. Else nothing. */
+  recycle(): void;
   state(): StreamState;
   stats(): StreamStats;
 }
@@ -372,6 +377,12 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       }
     },
     stop: stopNow,
+    recycle: () => {
+      if (state === 'connecting' || state === 'subscribing' || state === 'live') {
+        fail(generation);
+        emit('chain-ws-recycle');
+      }
+    },
     state: () => state,
     stats: () =>
       Object.freeze({

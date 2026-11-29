@@ -4,7 +4,8 @@
 // came from the current socket, live, on a subscription that socket's ack mapped; every socket that went
 // live sent slotSubscribe first and nothing else before its ack; nothing is sent on a terminated socket;
 // the stream is live on at most one socket; every wait given to the timers is whole milliseconds, for any
-// jitter (review AA, security 1).
+// jitter (review AA, security 1). A recycle (review AA, risk 1) at any moment ends the current socket and
+// backs off, or does nothing when no socket is active.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -18,7 +19,8 @@ type Ev =
   | { readonly kind: 'open' | 'error' | 'closed' | 'junk'; readonly which: number }
   | { readonly kind: 'ack'; readonly which: number; readonly sub: number }
   | { readonly kind: 'note'; readonly which: number; readonly sub: number; readonly slot: number }
-  | { readonly kind: 'advance'; readonly ms: number };
+  | { readonly kind: 'advance'; readonly ms: number }
+  | { readonly kind: 'recycle' };
 
 const which = fc.oneof(fc.constant(-1), fc.nat({ max: 6 })); // -1: the newest socket; n: the n-th newest
 const evArb: fc.Arbitrary<Ev> = fc.oneof(
@@ -26,6 +28,7 @@ const evArb: fc.Arbitrary<Ev> = fc.oneof(
   fc.record({ kind: fc.constant('ack' as const), which, sub: fc.nat({ max: 4 }) }),
   { weight: 3, arbitrary: fc.record({ kind: fc.constant('note' as const), which, sub: fc.nat({ max: 4 }), slot: fc.integer({ min: 1_000, max: 1_100 }) }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant('advance' as const), ms: fc.oneof(fc.nat({ max: 2_000 }), fc.constantFrom(5_000, 10_000, 61_000)) }) },
+  fc.constant({ kind: 'recycle' as const }),
 );
 
 interface Sock {
@@ -97,6 +100,19 @@ function run(events: readonly Ev[], jitter: number): void {
   for (const ev of events) {
     if (ev.kind === 'advance') {
       advance(ev.ms);
+      continue;
+    }
+    if (ev.kind === 'recycle') {
+      const was = stream.state();
+      const count = sockets.length;
+      stream.recycle();
+      if (was === 'connecting' || was === 'subscribing' || was === 'live') {
+        assert.equal(stream.state(), 'backoff');
+        assert.ok(sockets[sockets.length - 1]?.terminated, 'the current socket ended');
+      } else {
+        assert.equal(stream.state(), was, 'no socket active: nothing changes');
+      }
+      assert.equal(sockets.length, count, 'no socket opened at once: the backoff comes first');
       continue;
     }
     const index = ev.which === -1 ? sockets.length - 1 : sockets.length - 1 - ev.which;

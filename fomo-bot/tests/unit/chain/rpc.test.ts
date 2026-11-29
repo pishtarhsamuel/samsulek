@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import type { HttpOutcome } from '../../../src/chain/http.ts';
 import type { Json } from '../../../src/core/json.ts';
 import type { ReadMethod } from '../../../src/chain/limits.ts';
-import { calls, COMMITMENT, encodeRequest, MAX_ACCOUNT_BYTES, MAX_KEYS, readEnvelope, type ChainFailure, type DataSlice, type RpcCall } from '../../../src/chain/rpc.ts';
+import { calls, COMMITMENT, encodeRequest, FINALIZED, MAX_ACCOUNT_BYTES, MAX_KEYS, readEnvelope, type ChainFailure, type DataSlice, type RpcCall } from '../../../src/chain/rpc.ts';
 import { base58Of } from '../../../src/core/encode.ts';
 import { address, slot, type Address } from '../../../src/core/solana.ts';
 
@@ -205,6 +205,17 @@ describe('the call builders: commitment confirmed and encoding base64, fixed her
     for (const bad of [-1n, 1n << 63n, 5, '5', null] as unknown[]) {
       assert.throws(() => calls.slot(bad as typeof S), TypeError);
       assert.throws(() => calls.blockHeight(bad as typeof S), TypeError);
+    }
+  });
+
+  it('the clock and expiry reads (7g): finalized, the one place it is written, with no minContextSlot (the mark is a confirmed slot); getBlockTime takes a slot only', () => {
+    assert.equal(FINALIZED, 'finalized');
+    assert.equal(wire(calls.finalizedSlot()), '{"jsonrpc":"2.0","id":1,"method":"getSlot","params":[{"commitment":"finalized"}]}');
+    assert.equal(wire(calls.finalizedBlockHeight()), '{"jsonrpc":"2.0","id":1,"method":"getBlockHeight","params":[{"commitment":"finalized"}]}');
+    assert.equal(wire(calls.blockTime(S)), '{"jsonrpc":"2.0","id":1,"method":"getBlockTime","params":[385000000]}');
+    assert.equal(wire(calls.blockTime(slot(0n))), '{"jsonrpc":"2.0","id":1,"method":"getBlockTime","params":[0]}');
+    for (const bad of [-1n, 1n << 63n, 5, '5', null] as unknown[]) {
+      assert.throws(() => calls.blockTime(bad as typeof S), TypeError);
     }
   });
 

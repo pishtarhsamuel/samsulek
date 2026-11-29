@@ -14,8 +14,10 @@ import {
   STALE_SLOTS,
   type CallOpts,
   type ReadClient,
+  AHEAD_RULES,
   type SlotReporter,
   type SlotView,
+  type StreamRecycler,
 } from '../../../src/chain/client.ts';
 import { createSlotFeed, SLOT_FEED_DEFAULTS } from '../../../src/app/slots.ts';
 import { rentFormula } from '../../../src/chain/decode.ts';
@@ -33,6 +35,9 @@ const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const FEED = 385_000_000n;
 const NO_RATE = Object.freeze({ methodLimit: null, methodRemaining: null, retryAfterSec: null });
 const P0: CallOpts = Object.freeze({ priority: 'P0', feature: 'exit-marks' });
+const CLOCK: CallOpts = Object.freeze({ priority: 'P0', feature: 'clock' });
+const WALL = 1_795_513_830_000;
+const BLOCK_TIME = 1_795_513_826n;
 
 // synthetic keys from bytes (the fixture scan allows no literal addresses)
 const key = (n: number): Address => {
@@ -69,6 +74,10 @@ interface World {
   contextSlot: bigint;
   apiVersion: string;
   mono: number;
+  wall: number;
+  wallThrows: boolean;
+  blockTime: bigint | null;
+  recycles: number;
   answer: Answer;
   codes(): string[];
   usage(bucket: string): number | undefined;
@@ -92,12 +101,16 @@ const fixtures: Answer = (s, w) => {
       return result(s, [{ slot: w.contextSlot - 1n, prioritizationFee: 26_041n }, { slot: w.contextSlot - 2n, prioritizationFee: 0n }]);
     case 'getMinimumBalanceForRentExemption':
       return result(s, rentFormula(Number(s.params[0] as bigint)));
+    case 'getBlockTime':
+      return result(s, w.blockTime);
     default:
       throw new Error(`no fixture for ${s.method}`);
   }
 };
 
-function world(o: { tighten?: { maxRequestBytes?: number }; throwingSink?: boolean; budget?: BudgetGovernor; slots?: SlotReporter & SlotView } = {}): World {
+function world(
+  o: { tighten?: { maxRequestBytes?: number }; throwingSink?: boolean; budget?: BudgetGovernor; slots?: SlotReporter & SlotView; stream?: StreamRecycler } = {},
+): World {
   const w = {
     sent: [] as Sent[],
     events: [] as ChainEvent[],
@@ -106,6 +119,10 @@ function world(o: { tighten?: { maxRequestBytes?: number }; throwingSink?: boole
     contextSlot: FEED,
     apiVersion: '4.4.0',
     mono: 1_000_000,
+    wall: WALL,
+    wallThrows: false,
+    blockTime: BLOCK_TIME as bigint | null,
+    recycles: 0,
     answer: fixtures,
   } as World;
   const sink = {
@@ -132,6 +149,19 @@ function world(o: { tighten?: { maxRequestBytes?: number }; throwingSink?: boole
     budget,
     mono,
     slots: o.slots ?? { report: (channel, s) => w.reports.push([channel, s]), currentSlot: () => w.feed },
+    wall: {
+      now: () => {
+        if (w.wallThrows) {
+          throw new Error('the clock failed');
+        }
+        return w.wall;
+      },
+    },
+    stream: o.stream ?? {
+      recycle: () => {
+        w.recycles += 1;
+      },
+    },
     events: sink,
     ...(o.tighten === undefined ? {} : { tighten: o.tighten }),
   });
@@ -320,7 +350,8 @@ describe('reads never go backwards (s.5; review X, risk 1)', () => {
     w.contextSlot = FEED + 151n;
     assert.deepEqual(failed(await w.client.accounts([key(1)], P0)), { kind: 'bad-response', code: 'ahead' });
     assert.deepEqual(failed(await w.client.slot(P0)), { kind: 'bad-response', code: 'ahead' });
-    assert.deepEqual(w.reports, []);
+    // reported, so the feed's agreement rule sees it (review AA, risk 1), but never used, and the mark stays
+    assert.deepEqual(w.reports, [['http', FEED + 151n], ['http', FEED + 151n]]);
     assert.deepEqual(w.events.filter((e) => e.code === 'chain-stale').map((e) => e.method), ['getMultipleAccounts', 'getSlot']);
     assert.ok(w.sent[1]?.text.includes('"minContextSlot":0}'), 'and the mark did not move');
     w.contextSlot = FEED + 150n; // exactly 150 ahead: still within reach
@@ -630,6 +661,248 @@ describe('answers: values exactly, failures with their events', () => {
   });
 });
 
+/** Answers as the fixtures, but the finalized getSlot gives `finalized` (32 slots behind the tip by default). */
+const withFinalized =
+  (finalized: bigint = FEED - 32n): Answer =>
+  (s, w) => {
+    const c = s.params[0] as { readonly commitment?: string } | undefined;
+    if (s.method === 'getSlot' && c?.commitment === 'finalized') {
+      return result(s, finalized);
+    }
+    if (s.method === 'getBlockHeight' && c?.commitment === 'finalized') {
+      return result(s, 349_999_990n);
+    }
+    return fixtures(s, w);
+  };
+
+describe('chainTime and finalizedBlockHeight (s.8, step 7g)', () => {
+  it('chainTime reads the finalized slot, then that slot\'s block time, both at the priority given; wall and monotonic are read on receipt', async () => {
+    const w = await verified();
+    const inner = withFinalized();
+    w.answer = (s, x) => {
+      if (s.method === 'getBlockTime') {
+        x.mono += 7; // the answer takes a while: the times are read when it is in
+        x.wall += 7;
+      }
+      return inner(s, x);
+    };
+    const r = await w.client.chainTime(CLOCK);
+    assert.deepEqual(r, { kind: 'time', slot: FEED - 32n, blockTimeMs: 1_795_513_826_000, wallAtMs: WALL + 7, monoAtMs: 1_000_007 });
+    assert.ok(Object.isFrozen(r));
+    assert.deepEqual(
+      w.sent.map((s) => s.text.replace(/"id":[0-9]+/, '"id":N')),
+      ['{"jsonrpc":"2.0","id":N,"method":"getSlot","params":[{"commitment":"finalized"}]}', `{"jsonrpc":"2.0","id":N,"method":"getBlockTime","params":[${FEED - 32n}]}`],
+    );
+  });
+
+  it('the finalized slot is judged against the feed but never reported, and the mark does not move', async () => {
+    const w = await verified();
+    w.answer = withFinalized();
+    assert.equal((await w.client.chainTime(CLOCK)).kind, 'time');
+    assert.deepEqual(w.reports, [], 'a finalized slot is behind the tip: it is not a reading of the tip');
+    await w.client.blockHeight(P0);
+    assert.ok(w.sent.at(-1)?.text.includes('"minContextSlot":0}'), 'the mark stayed where it was');
+    w.mono += 10_000;
+    w.answer = withFinalized(FEED - 151n); // a node whose finalized slot is far behind the feed
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'stale', contextSlot: FEED - 151n } });
+    w.mono += 10_000;
+    w.answer = withFinalized(FEED + 151n); // or far ahead of it
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'bad-response', code: 'ahead' } });
+    assert.deepEqual(w.reports, [['http', FEED + 151n]], 'an ahead slot is reported, as for every read (review AA, risk 1)');
+    assert.equal(w.sent.filter((s) => s.method === 'getBlockTime').length, 1, 'no block time asked for a slot that was refused');
+  });
+
+  it('no reading: null, a skipped or missing block (not-readable: no failure for RPC_ERRORS, review Z risk 7), an implausible time; each fires chain-time-none (P)', async () => {
+    const w = await verified();
+    const answers: [Answer, string][] = [
+      [(s, x) => (s.method === 'getBlockTime' ? result(s, null) : withFinalized()(s, x)), 'null-time'],
+      [(s, x) => (s.method === 'getBlockTime' ? result(s, 1_000n) : withFinalized()(s, x)), 'implausible'],
+      [(s, x) => (s.method === 'getBlockTime' ? result(s, 7_258_118_401n) : withFinalized()(s, x)), 'implausible'],
+    ];
+    for (const code of [-32001, -32004, -32007, -32009, -32011, -32014, -32019]) {
+      answers.push([(s, x) => (s.method === 'getBlockTime' ? nodeError(s, code) : withFinalized()(s, x)), 'not-readable']);
+    }
+    for (const [answer, why] of answers) {
+      w.mono += 10_000; // getBlockTime: one per 10 s
+      w.answer = answer;
+      const before = w.events.length;
+      assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why }, why);
+      assert.deepEqual(w.events.slice(before), [{ code: 'chain-time-none', provider: 'public-mainnet', method: 'getBlockTime' }]);
+    }
+  });
+
+  it('a failure is `failed` with its failure, which the app counts by FAILURE_RULES; nothing is sent before the genesis lock (P)', async () => {
+    const u = world();
+    assert.deepEqual(await u.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'unverified' } });
+    assert.deepEqual(failed(await u.client.finalizedBlockHeight({ priority: 'P0', feature: 'expiry' })), { kind: 'unverified' });
+    assert.equal(u.sent.length, 0, 'nothing is sent before the lock opens');
+    const w = await verified();
+    w.answer = (s, x) => (s.method === 'getBlockTime' ? { kind: 'timeout', bytes: 0 } : withFinalized()(s, x));
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'timeout' } });
+    w.mono += 10_000;
+    w.answer = () => ({ kind: 'transport', bytes: 0 }); // the finalized getSlot fails: no block time asked
+    const sent = w.sent.length;
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'transport' } });
+    assert.equal(w.sent.length, sent + 1);
+    w.mono += 10_000;
+    w.answer = withFinalized();
+    assert.equal((await w.client.chainTime(CLOCK)).kind, 'time');
+    const denied = await w.client.chainTime(CLOCK); // a second within 10 s: getBlockTime's one is spent
+    assert.equal(denied.kind, 'none');
+    assert.ok(denied.kind === 'none' && denied.why === 'failed' && denied.failure.kind === 'denied');
+    w.mono += 10_000;
+    w.answer = (s, x) => (s.method === 'getBlockTime' ? result(s, '1795513826') : withFinalized()(s, x));
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'bad-response', code: 'shape' } });
+    w.mono += 10_000;
+    w.answer = (s, x) => (s.method === 'getSlot' ? result(s, -5n) : withFinalized()(s, x)); // a finalized slot that is no slot
+    const asked = w.sent.length;
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'bad-response', code: 'shape' } });
+    assert.equal(w.sent.length, asked + 1, 'no block time asked');
+    for (const [kind, rule] of [['timeout', 'RPC_ERRORS'], ['stale', 'DATA_STALE'], ['unverified', 'CLUSTER']] as const) {
+      assert.equal(FAILURE_RULES[kind], rule);
+    }
+    assert.ok(!w.codes().includes('chain-time-none') && !u.codes().includes('chain-time-none'), 'a failure carries its own rule: no chain-time-none');
+  });
+
+  it('a wall clock that throws or gives no whole number gives no reading, never a guess', async () => {
+    for (const bad of [Number.NaN, 1.5, 'x']) {
+      const w = await verified();
+      w.answer = withFinalized();
+      w.wall = bad as number;
+      assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'implausible' }, String(bad));
+    }
+    const t = await verified();
+    t.answer = withFinalized();
+    t.wallThrows = true;
+    assert.deepEqual(await t.client.chainTime(CLOCK), { kind: 'none', why: 'implausible' }, 'a clock that throws');
+  });
+
+  it('finalizedBlockHeight says finalized, sends no minContextSlot, and is never reported (only provablyExpired uses it)', async () => {
+    const w = await verified();
+    w.answer = withFinalized();
+    const r = await w.client.finalizedBlockHeight({ priority: 'P0', feature: 'expiry' });
+    assert.equal(value(r), 349_999_990n);
+    assert.equal(r.ok && r.contextSlot, null);
+    assert.deepEqual(w.sent.map((s) => s.text.replace(/"id":[0-9]+/, '"id":N')), ['{"jsonrpc":"2.0","id":N,"method":"getBlockHeight","params":[{"commitment":"finalized"}]}']);
+    assert.deepEqual(w.reports, []);
+    await assert.rejects(w.client.finalizedBlockHeight({ priority: 'P9', feature: 'expiry' } as unknown as CallOpts), TypeError);
+    await assert.rejects(w.client.chainTime({ priority: 'P0', feature: 'nope' } as unknown as CallOpts), TypeError);
+  });
+
+  it('finalized appears on the wire only in the two finalized reads', async () => {
+    const w = await verified();
+    w.answer = withFinalized();
+    await w.client.slot(P0);
+    await w.client.blockHeight(P0);
+    await w.client.accounts([key(1)], P0);
+    await w.client.priorityFees(key(3), P0);
+    await w.client.rentExemptMinimum(165, P0);
+    assert.ok(w.sent.every((s) => !s.text.includes('finalized')));
+    await w.client.chainTime(CLOCK);
+    await w.client.finalizedBlockHeight({ priority: 'P0', feature: 'expiry' });
+    assert.deepEqual(
+      w.sent.filter((s) => s.text.includes('finalized')).map((s) => s.method),
+      ['getSlot', 'getBlockHeight'],
+    );
+  });
+});
+
+describe('a feed anchored behind the chain recovers (review AA, risk 1)', () => {
+  it(`${AHEAD_RULES.count} answers ahead of the feed within ${AHEAD_RULES.windowMs / 1_000} s recycle the stream once; at most once per ${AHEAD_RULES.everyMs / 1_000} s`, async () => {
+    assert.deepEqual(AHEAD_RULES, { count: 3, windowMs: 30_000, everyMs: 60_000 });
+    assert.ok(AHEAD_RULES.everyMs >= AHEAD_RULES.windowMs, 'the answers before a recycle have aged out by the next');
+    assert.ok(Object.isFrozen(AHEAD_RULES));
+    const w = await verified();
+    w.contextSlot = FEED + 151n;
+    for (let i = 0; i < 2; i += 1) {
+      assert.deepEqual(failed(await w.client.slot(P0)), { kind: 'bad-response', code: 'ahead' });
+      w.mono += 2_000;
+    }
+    assert.equal(w.recycles, 0, 'two are not enough');
+    await w.client.slot(P0);
+    assert.equal(w.recycles, 1, 'the third within 30 s');
+    for (let i = 0; i < 3; i += 1) {
+      w.mono += 2_000;
+      await w.client.slot(P0);
+    }
+    assert.equal(w.recycles, 1, 'the count starts again after a recycle');
+    w.mono += 60_000;
+    for (let i = 0; i < 3; i += 1) {
+      w.mono += 2_000;
+      await w.client.slot(P0);
+    }
+    assert.equal(w.recycles, 2, 'a minute after the first, three more recycle again');
+    const v = await verified();
+    v.contextSlot = FEED + 151n;
+    for (let i = 0; i < 4; i += 1) {
+      await v.client.slot(P0);
+      v.mono += 15_000; // 0, 15, 30 and 45 s: never three within 30 s
+    }
+    assert.equal(v.recycles, 0);
+    const a = await verified();
+    a.contextSlot = FEED + 151n;
+    for (let i = 0; i < 3; i += 1) {
+      await a.client.accounts([key(1)], P0); // any read that comes back ahead counts
+      a.mono += 1_000;
+    }
+    assert.equal(a.recycles, 1);
+  });
+
+  it('a recycler that throws never stops a read', async () => {
+    const w = await verified({
+      stream: {
+        recycle: () => {
+          throw new Error('the stream failed');
+        },
+      },
+    });
+    w.contextSlot = FEED + 151n;
+    for (let i = 0; i < 4; i += 1) {
+      assert.deepEqual(failed(await w.client.slot(P0)), { kind: 'bad-response', code: 'ahead' });
+      w.mono += 1_000;
+    }
+  });
+
+  it('with the real slot feed: a stream on a node 500 slots behind anchors the feed; honest reads are ahead, the stream is recycled onto an honest node, and the feed and the reads recover', async () => {
+    const alerts: string[] = [];
+    let wall = 1_700_000_000_000;
+    const feed = createSlotFeed({ clock: { now: () => wall }, ...SLOT_FEED_DEFAULTS, alerts: { alert: (a) => alerts.push(a.code) } });
+    let lagging = true;
+    let quietUntil = 0; // the reconnect: no stream reports for a moment
+    let recycled = 0;
+    const w = world({
+      slots: feed,
+      stream: {
+        recycle: () => {
+          recycled += 1;
+          lagging = false;
+          quietUntil = wall + 1_000;
+        },
+      },
+    });
+    let chain = 400_000_000n;
+    w.answer = (s) => (s.method === 'getGenesisHash' ? result(s, MAINNET_GENESIS_HASH) : result(s, chain));
+    assert.ok((await w.client.verifyCluster()).ok);
+    const results: boolean[] = [];
+    for (let tick = 0; tick < 75; tick += 1) {
+      wall += 400;
+      w.mono += 400;
+      chain += 1n;
+      if (wall >= quietUntil) {
+        feed.report('stream', lagging ? chain - 500n : chain);
+      }
+      if (tick % 5 === 4) {
+        results.push((await w.client.slot(P0)).ok); // every 2 s, as the exit loop polls
+      }
+    }
+    assert.equal(recycled, 1, 'recycled once');
+    assert.ok(!results.slice(0, 3).some(Boolean), 'while the feed lags, honest reads are refused ahead');
+    assert.ok(results.slice(-5).every(Boolean), `and after the recycle they succeed (${results.join(',')})`);
+    const now = feed.currentSlot();
+    assert.ok(now !== null && now <= chain && now >= chain - 10n, `the feed holds the honest slot (${now} against ${chain})`);
+  });
+});
+
 describe('what each failure means to the app (review Y, risk 8b)', () => {
   it('every failure kind has its rule: a breaker of RISK_POLICY s.8 or a named latch', () => {
     assert.deepEqual(FAILURE_RULES, {
@@ -666,7 +939,18 @@ describe('the type has no way to send (s.3)', () => {
     assert.equal(w.client.sendTransaction, undefined);
     // @ts-expect-error: and has no generic door a send could pass through
     assert.equal(w.client.rpc, undefined);
-    assert.deepEqual(Object.keys(w.client).sort(), ['accounts', 'blockHeight', 'needsClusterCheck', 'priorityFees', 'provider', 'rentExemptMinimum', 'slot', 'verifyCluster']);
+    assert.deepEqual(Object.keys(w.client).sort(), [
+      'accounts',
+      'blockHeight',
+      'chainTime',
+      'finalizedBlockHeight',
+      'needsClusterCheck',
+      'priorityFees',
+      'provider',
+      'rentExemptMinimum',
+      'slot',
+      'verifyCluster',
+    ]);
     assert.equal(w.client.provider, 'public-mainnet');
   });
 });

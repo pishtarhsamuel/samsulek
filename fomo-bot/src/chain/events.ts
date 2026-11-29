@@ -28,6 +28,8 @@ export type ChainEventCode =
   | 'chain-ws-flapping'
   | 'chain-ws-oversize'
   | 'chain-ws-unknown-sub'
+  /** The read client found the feed behind the chain and ended the stream's socket (review AA, risk 1). */
+  | 'chain-ws-recycle'
   | 'chain-time-none';
 
 export interface ChainEvent {

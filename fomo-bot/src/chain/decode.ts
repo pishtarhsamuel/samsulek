@@ -135,6 +135,16 @@ export function decodeBlockHeight(r: Json): Decoded<BlockHeight> {
   return isU63(r) ? ok(blockHeight(r)) : SHAPE;
 }
 
+const I64_MIN = -(1n << 63n);
+
+/** getBlockTime: i64 Unix seconds, or null for a rooted block with no recorded time; chain/time.ts judges it. */
+export function decodeBlockTime(r: Json): Decoded<bigint | null> {
+  if (r === null) {
+    return ok(null);
+  }
+  return typeof r === 'bigint' && r >= I64_MIN && r <= I63_MAX ? ok(r) : SHAPE;
+}
+
 export function decodeRent(r: Json): Decoded<Lamports> {
   return isU64(r) ? ok(lamports(r)) : SHAPE;
 }
