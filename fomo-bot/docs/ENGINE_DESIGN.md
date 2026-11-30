@@ -653,3 +653,61 @@ separators; `or` and 32 `g`; `decisions-2025-13-01` and `-2025-02-30`; a folder 
 first). Two (a second name refused before and after the open) showed one check repeating the other: the lstat before
 the open now refuses only a link (on Windows the only link check, tested with an open that follows links), and the
 second name is refused after the open, on the file actually opened. Re-run: 7 of 7 caught.
+
+## 17. Review AG (the design, 8a and 8b): the fixes, and the conditions for later steps
+
+Both reviewers: APPROVED WITH NOTES (REVIEWS.md AG). Nothing settles or logs yet, so no finding can lose money today.
+
+The review AG fix, due before 8e merges (each with a test and a planted bug; then both reviewers re-check):
+- R1 (HIGH): `settleOrder` compares the fill with the approved order before its first write: a landed fill's inAmount
+  equals the order's `in_amount`, its outAmount is at least `min_out`; a buy's inAmount + networkFee + tip + rentPaid
+  is at most `max_spend`; the attempts are at most the plan's `attempts`. 8f's reconciler repeats each check.
+- R3 = S1 (MEDIUM): rotation never deletes relative to a day more than one day after the newest day file already in
+  the folder (or the open file's), and never the open file or the day before it; a line stamped more than a day ahead
+  of the open file's day is refused ('failed': entries latch, alert). A test writes a far-future line and finds every
+  file still there.
+- R4 (LOW): a compare-and-set on the position's stored amounts (`positionBefore`), like the SOL's.
+- S3: ops/decision-log.ts at runtime only from app/decisions.ts (and, when it exists, its one wiring file), canaries.
+- S4: refs by a grammar per field: orderId `or` + 32 hex, positionId `ps` + 32 hex, intentId `en_`/`ex_` + 40 hex;
+  nothing else (tests then use real-shaped ids).
+- S6: no `mint` on a refused entry.
+- S7, S8, S9a: the open with O_NONBLOCK on POSIX; the fstat check (a regular file of one name, and the same dev and
+  ino as the lstat before the open, or after it for a new file) before any fchmod.
+- S10: a copy that fails C16 is renamed `...unsound.sqlite`.
+- S11: `addressLike` on text longer than MAX_SCAN_CHARS is true (fail closed).
+- S12: in the BIP39 check, tokens of 1 or 2 letters neither count nor break a run.
+- R5: confirm no paused version 1 database exists (none is deployed: the bot has never run outside tests), and say so.
+
+Conditions on later steps:
+- 8c: a buy stopped by the gate before attempt 1 is stored as attempt 1, outcome `gate-closed`, fees 0; `window-passed`
+  charges nothing (R). `sd` and `cf` ids use the exact own-id grammar and pass the filter; a seed never in a Telegram
+  text (S).
+- 8d: a property test that every valid plan passes `secretKinds` (R8).
+- 8e: T3 rebuilds the next ledger from the stored book and the very fill it writes, compares per kind (R2), reads the
+  book with readBook inside BEGIN IMMEDIATE (a canary that settle-tx.ts never uses VALUATION_ONLY), one synchronous
+  transaction with no try/catch inside, a fault injected at each write (one after the order status moved), the same
+  `at = max(guarded now, openedAt)` to the ledger and to `Settlement.at`, a conservation failure rolls back then
+  halts, busy retries cannot settle twice; the BuyGate uses the engine's one EntryLatch; a buy's lines are written
+  before its T2 redeem; a `boot` line at start; an exit's lines can never stop its run (R). T3's lines carry codes and
+  numbers only, mint and pool from the frozen plan, no signature, every built line written through the real log in
+  a test (S). Lines are stamped by the guarded clock only (R3).
+- 8f: an order left approved at a restart is failed through markSubmitted then settleOrder (worst-case fees, then the
+  abandon), never by approved>failed without a fill; `abandonOpening` (repo-book.ts) then requires a fill. The
+  reconciler adds R1's checks and check 3 (fills against the position) before live data; the exit fee budget counts
+  failed close fees; T3 refusing an order the 120-second rule already failed ends in a halt, never silence (R).
+  Reconcile lines carry counts and codes only (S).
+- 8g: S2 (NODE_DEBUG, NODE_DEBUG_NATIVE refused at start, with a canary test; the researcher confirms undici's debug
+  output); the full bot token and its part after the colon registered as the bot's own protected values before any
+  write (C21); the transport's body and anything from strangers never reach a log, alert, error or row (canary of a
+  stranger's message and name); the owner check also drops callbacks with a null chat id and messages with
+  sender_chat, via_bot, forward_origin, is_automatic_forward or business_connection_id (the researcher verifies the
+  names); a pairing code of at least 40 bits, on the TTY only, stored as its hash; until the exit loop exists, a 409
+  must not stop exit management (S).
+- 8h: ids in Telegram texts only through typed template slots checked by the per-field grammar, never by stripping
+  id-shaped text before the scan; /why parses its id by the same grammar; stub counts per kind in /status and the
+  report (S13); `decision-log-failed`'s message says new buys stop until a restart (R6).
+- Phase 3: `stuck`'s settlement pairs in the same change that writes `stuck`, or no position marked stuck while an
+  exit order is approved or submitted (R). Phase 4: each strategy declares a closed list of input keys; others are
+  dropped and counted (S5). Phase 8: the log's synchronous writes re-checked so no exit send queues behind them (R7);
+  an owner-id binding cannot detect a hijacked Telegram account: commands that raise risk or move funds need a factor
+  at the server (S). gitleaks, when approved: allowlist bip39-english.ts by path and its sha256 (S14).
