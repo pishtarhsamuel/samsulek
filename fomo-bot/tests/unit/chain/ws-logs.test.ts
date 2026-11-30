@@ -16,7 +16,8 @@ import type { ChainEvent } from '../../../src/chain/events.ts';
 import { decodeLogsResult, MAX_LOG_LINES, untrustedText, type UntrustedText } from '../../../src/chain/decode.ts';
 import { PUBLIC_MAINNET } from '../../../src/chain/providers.ts';
 import { createStreamClient, STREAM_RULES, type LogsNote, type SocketHandle, type SocketHandlers, type StreamClient } from '../../../src/chain/ws.ts';
-import { parseLossless, type Json } from '../../../src/core/json.ts';
+import { parseLossless, stringifyLossless, type Json } from '../../../src/core/json.ts';
+import { jsonParam } from '../../../src/storage/codec.ts';
 
 const SLOT = 385_000_000n;
 const key = (n: number): Address => {
@@ -844,6 +845,21 @@ describe('the node shares one subscription id per address (VERIFIED_FACTS s.10)'
     assert.deepEqual([w.client.stats().logs.live, w.client.stats().logs.refused], [2, 0]);
     w.last().h.message(logsNote(71));
     assert.deepEqual(w.client.drainLogs(5).map((n) => n.sub), [1], "B's id is B's again");
+  });
+
+  it('a decoded log line is no plain data: the storage codec and the lossless JSON writer refuse it, while JSON and String() print nothing (review AF)', () => {
+    const w = logsLive();
+    w.last().h.message(logsNote(70, { logs: [`Program log: ${A}`] }));
+    const [n] = w.client.drainLogs(1);
+    const line = n?.logs[0] as UntrustedText;
+    assert.throws(() => jsonParam({ logs: [line] }));
+    assert.throws(() => jsonParam(line));
+    assert.throws(() => stringifyLossless([line] as unknown as Json));
+    assert.equal(JSON.stringify([line]), '[{}]');
+    assert.equal(String(line), '[object Object]');
+    assert.ok(!inspect(line, { showHidden: true, depth: 9 }).includes(A));
+    assert.ok(Object.isFrozen(Object.getPrototypeOf(line)), 'its prototype cannot be given a toString or a toJSON that prints every line');
+    assert.equal(untrustedText(line), `Program log: ${A}`);
   });
 
   it('a note of more than 2,048 log lines is malformed; 2,048 pass', () => {

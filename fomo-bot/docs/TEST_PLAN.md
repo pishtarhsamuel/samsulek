@@ -1022,6 +1022,10 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Timers: after an hour live, stopping cancels at most 2 timers.
    - Planted bugs: `mut/run72.py` (ws.ts) 13, 9 caught; `mut/run72b.py` 4, 3 caught after three tests were
      added; `mut/run73.py` (decode.ts) 10, 10 caught. The 1 left cannot change any result (s.37).
+   - The review AF fix: the storage codec's jsonParam (of a line, and of an object holding one) and
+     stringifyLossless refuse a decoded line; JSON prints `[{}]` and String() `[object Object]`; inspect with
+     hidden fields shows nothing; its prototype is frozen. Planted bugs: `mut/run74.py` 5, 4 caught;
+     `mut/run74b.py` 1, 1 caught after a test was added.
 
 ## 4. Property-based tests (fast-check)
 

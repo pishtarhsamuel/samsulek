@@ -155,9 +155,14 @@ export interface UntrustedText {
 }
 
 const TEXTS = new WeakMap<UntrustedText, string>();
+/**
+ * Every log line's prototype, frozen and module-private: a line is no plain data, so the storage codec and the
+ * lossless JSON writer refuse it rather than store `{}` (review AF), while JSON and String() still print nothing.
+ */
+const LINE: object = Object.freeze(Object.create(Object.prototype) as object);
 
 const untrusted = (text: string): UntrustedText => {
-  const u = Object.freeze({}) as UntrustedText;
+  const u = Object.freeze(Object.create(LINE) as object) as UntrustedText;
   TEXTS.set(u, text);
   return u;
 };

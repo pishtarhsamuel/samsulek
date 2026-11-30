@@ -26,7 +26,7 @@ Start of session:
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `ccr-73df8b54-ur4la5` passes every check (fomo-bot: typecheck, lockfile,
-  1,698 of 1,698 tests, the coverage gate; root: pytest, ruff, mypy). After 142561e (the working line, all
+  1,699 of 1,699 tests, the coverage gate; root: pytest, ruff, mypy). After 142561e (the working line, all
   reviewed) it holds the join commit and the port (s.37), UNREVIEWED until review AF.
 
 Branches:
@@ -46,11 +46,11 @@ Branches:
   `--no-ff`, first parent the last reviewed merge (95d6010).
 
 Next, in order:
-1. Review AF of the port (CHAIN_DESIGN s.37): fresh risk-guardian and security-auditor in the background,
-   given the diff from 142561e to the port commit and s.37; record in REVIEWS.md (the next entry is AF), fix
-   what is due, get both to confirm, then merge `--no-ff` with first parent 142561e and fast-forward
-   `ccr-73df8b54-ur4la5` to it; then the owner's fast-forward of the working line to that merge (a
-   fast-forward: it descends from 142561e).
+1. Review AF of the port (CHAIN_DESIGN s.37, REVIEWS.md AF): both APPROVED WITH NOTES on 2026-11-30; the
+   one fix due now (a log line is no plain data, so the storage codec refuses it) is in. Left: both
+   reviewers' re-check of that fix (fresh ones if this session is gone: the fix commit's diff and s.37),
+   then merge `--no-ff` with first parent 142561e and fast-forward `ccr-73df8b54-ur4la5` to it; then the
+   owner's fast-forward of the working line to that merge (a fast-forward: it descends from 142561e).
 2. Then Phase 3 (the owner's OK of 2026-11-30). Phase 3 (data and safety) is designed in ARCHITECTURE.md;
    start it with the architect and the researcher, as the earlier phases did.
 3. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37 for Phase 3, 7 and 8 stay open; each names

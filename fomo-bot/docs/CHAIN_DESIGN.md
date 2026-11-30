@@ -1786,7 +1786,8 @@ Fixed now (tests first; to be re-checked by both):
   7f); counted in Phase 7's soak, not bounded here.
 - Security 2 (LOW): `UntrustedText`'s symbol key is not enumerable, so `util.inspect`, a spread and
   `Object.assign` show nothing; `Object.getOwnPropertySymbols` still sees it, so the storage codec still
-  refuses it.
+  refuses it. (Since s.37 the text lives in a WeakMap and the line is a frozen instance of a frozen
+  module-private prototype: the codec refuses it as no plain data.)
 - Security 3 (LOW): the `logs` option's length is read once, and each address by its index; the list's own
   iterator is never used (a list of one whose iterator gave four had subscribed four). A length that is not a
   number is a TypeError.
@@ -1882,3 +1883,27 @@ caught; decode.ts 10, 10 caught. The 1 left cannot change any result: keeping th
 mapped again (a mapped id is always looked up in the map first, and unsubscribing it again replaces the
 entry). Coverage: every line and branch of ws.ts and decode.ts; 1,698 tests. The old flood test now sends
 notes at the line cap (2,048 empty lines) and checks that a 21,000-line note is refused.
+
+Review AF (REVIEWS.md AF), of the port at 81199e0: risk-guardian APPROVED WITH NOTES; security-auditor
+APPROVED WITH NOTES. Both found the same one thing due now, fixed (to be re-checked by both):
+- Risk 1 and security 1 (LOW): an empty object is plain data, so the storage codec would have stored a line
+  as `{}` without an error (the tripwire gone). Each line is now a frozen instance of a frozen
+  module-private prototype: the codec and the lossless JSON writer refuse it, JSON prints `{}` and String()
+  `[object Object]`. Tests: both writers refuse a decoded line, its prototype is frozen. Planted bugs
+  (scratchpad `mut/run74.py`): 5, 4 caught; `mut/run74b.py` 1, 1 caught after a test was added (the
+  prototype frozen).
+
+Conditions from review AF, each due by the step named:
+- Phase 3 (risk 2): over `MAX_LOG_LINES` a getTransaction or simulation is `shape`, now counted under
+  RPC_ERRORS; a token whose hook prints thousands of lines must be a refusal of that token, not a provider
+  error (so it never pauses entries), and the sell probe treats it as a reject (s.33). Phase 8: no exit
+  requires a readable simulation.
+- Phase 3 (security 3): read each note's lines inside its own try/catch, counting a failure as malformed; never
+  move notes between threads (a cloned line cannot be read).
+- Phase 3 (risk 4, security 5): s.36 risk 3's recycle and risk 4's alert cover an address left off by an
+  unwanted ack whose end is unconfirmed; add that case to their tests.
+- Phase 7 (security 2): the soak's RSS check covers the WeakMap's table, which does not shrink (about 32 MiB
+  after a queue at the bound). Phase 7 (security 4): the production entry point runs with
+  `--frozen-intrinsics --disallow-code-generation-from-strings`, with a test. Phase 7 (risk 3): the re-map
+  relies on agave answering one connection's requests in order (VERIFIED_FACTS s.10); re-verify for any
+  provider that is not agave.
