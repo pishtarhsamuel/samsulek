@@ -21,10 +21,23 @@
 // - recycle() ends the current socket as a failure (backoff, a new generation, the next connection may
 //   reach another node): the read client calls it when HTTP keeps answering far ahead of the feed, so a
 //   stream on a lagging node cannot hold the feed behind the chain (review AA, risk 1).
+// - Logs (step 7h-4, s.30.5): after slotSubscribe's ack, one logsSubscribe per address (at most 2, one
+//   address each), acks mapped per generation. An answer that is not a fresh subscription id turns only
+//   that one off until the next connection (`chain-ws-sub-refused`); a logs request of 4,000 bytes or
+//   more is never sent and that one stays off for good (review AA, risk 4); slotSubscribe and the stream
+//   stay. A logsNotification of
+//   exactly the recorded shape goes into a queue of at most 5,000 (beyond: dropped and counted), its lines
+//   untrusted text; it never feeds the watchdog or the slot feed (a transaction's slot, not the tip). When
+//   the budget says the stream is over its share, every logs subscription is unsubscribed
+//   (`chain-ws-logs-shed`), late notifications of those ids dropped silently, until 5 minutes without an
+//   over-share answer (`chain-ws-logs-resumed`; review AA, risk 5). Gaps show by generation and counters.
 import type { MonoClock, Timers } from '../core/clock.ts';
 import { parseLossless, type Json } from '../core/json.ts';
+import { address, slot as asSlot, type Address, type Signature, type Slot } from '../core/solana.ts';
+import { U64_MAX } from '../core/units.ts';
 import type { BudgetGovernor } from './budget.ts';
 import type { SlotReporter } from './client.ts';
+import { decodeLogsValue, type TxError, type UntrustedText } from './decode.ts';
 import type { ChainEvent, ChainEventCode, ChainEvents } from './events.ts';
 import type { ProviderEndpoint } from './providers.ts';
 
@@ -44,6 +57,12 @@ export const STREAM_RULES = Object.freeze({
   /** More reconnects than this within the window is flapping. */
   flappingCount: 6,
   flappingWindowMs: 600_000,
+  /** One connection holds slotSubscribe and at most this many logs subscriptions (ARCHITECTURE s.6). */
+  maxLogsSubscriptions: 2,
+  /** Logs notifications waiting to be drained, at most; beyond, dropped and counted. */
+  logsQueueMax: 5_000,
+  /** This long without an over-share answer, and the shed logs subscriptions are asked for again. */
+  logsResumeAfterMs: 300_000,
 });
 
 export interface SocketHandlers {
@@ -72,6 +91,36 @@ export interface StreamStats {
   /** Messages charged while the shared part of the data bucket was over its share. */
   readonly overShare: number;
   readonly dropped: { readonly oversize: number; readonly binary: number; readonly malformed: number; readonly unknownSub: number };
+  readonly logs: LogsStats;
+}
+
+export interface LogsStats {
+  /** Logs subscriptions acknowledged on the current socket and not shed. */
+  readonly subscribed: number;
+  /** Over the share, or less than 5 minutes since: no logs subscription is held or asked for. */
+  readonly shedding: boolean;
+  readonly queued: number;
+  /** Notifications put in the queue since the start. */
+  readonly received: number;
+  /** Notifications dropped because the queue was full. */
+  readonly queueFull: number;
+  /** Logs subscriptions refused: by the node's answer, or never sent for their size. */
+  readonly refused: number;
+  /** Notifications of a shed subscription, dropped silently. */
+  readonly late: number;
+}
+
+/** One logsNotification of ours. Its lines are untrusted text (review AD, security 5): for parsing only. */
+export interface LogsNote {
+  /** Which address it mentions: its index in the `logs` option (0 or 1). */
+  readonly sub: number;
+  /** The stream's generation it came on: a change means a gap. */
+  readonly generation: number;
+  /** The transaction's slot: never a reading of the tip. */
+  readonly slot: Slot;
+  readonly signature: Signature;
+  readonly err: TxError | null;
+  readonly logs: readonly UntrustedText[];
 }
 
 export interface StreamClient {
@@ -81,6 +130,8 @@ export interface StreamClient {
   recycle(): void;
   state(): StreamState;
   stats(): StreamStats;
+  /** Up to `max` (1 to 5,000) queued logs notifications, oldest first, taken out of the queue. */
+  drainLogs(max: number): readonly LogsNote[];
 }
 
 export interface StreamClientOptions {
@@ -93,6 +144,8 @@ export interface StreamClientOptions {
   readonly slots: SlotReporter;
   readonly budget: Pick<BudgetGovernor, 'chargeStream'>;
   readonly events: ChainEvents;
+  /** The addresses to watch, 0 to 2, distinct: one logsSubscribe `mentions` each (7h-4). */
+  readonly logs?: readonly Address[];
   /** Only tighter than STREAM_RULES.maxClientMessageBytes (a test reaches the size check with it). */
   readonly tighten?: { readonly maxClientMessageBytes?: number };
 }
@@ -102,6 +155,13 @@ const I63_MAX = (1n << 63n) - 1n;
 const ENCODER = new TextEncoder();
 const SUBSCRIBE_ID = 1n;
 const SUBSCRIBE = '{"jsonrpc":"2.0","id":1,"method":"slotSubscribe"}';
+/** The first id of a generation's logs requests (slotSubscribe is 1). */
+const FIRST_LOGS_ID = 2n;
+const logsSubscribe = (id: bigint, a: Address): string =>
+  `{"jsonrpc":"2.0","id":${id},"method":"logsSubscribe","params":[{"mentions":["${a}"]},{"commitment":"confirmed"}]}`;
+const logsUnsubscribe = (id: bigint, sub: bigint): string => `{"jsonrpc":"2.0","id":${id},"method":"logsUnsubscribe","params":[${sub}]}`;
+/** A pending request of a generation: a logs subscription for that address index, or an unsubscribe. */
+type Pending = { readonly index: number } | 'unsubscribe';
 
 type Obj = Readonly<Record<string, Json>>;
 
@@ -139,12 +199,41 @@ function readNotification(o: Obj): { readonly slot: bigint; readonly subscriptio
   return { slot, subscription: params['subscription'] };
 }
 
+/** A logsNotification's subscription, slot and value, or null when its envelope is not exactly that shape. */
+function readLogsEnvelope(o: Obj): { readonly subscription: bigint; readonly slot: bigint; readonly value: Json } | null {
+  const top = exact(o, ['jsonrpc', 'method', 'params']);
+  const params = top === null ? null : exact(top['params'], ['result', 'subscription']);
+  const result = params === null ? null : exact(params['result'], ['context', 'value']);
+  const context = result === null ? null : exact(result['context'], ['slot']);
+  const s = context === null ? undefined : context['slot'];
+  if (params === null || result === null || !isSlot(s) || typeof params['subscription'] !== 'bigint') {
+    return null;
+  }
+  return { subscription: params['subscription'], slot: s, value: result['value'] as Json };
+}
+
+/** The addresses, checked and copied: 0 to 2, each an address, no two the same. */
+function logsAddresses(v: unknown): readonly Address[] {
+  if (v === undefined) {
+    return Object.freeze([]);
+  }
+  if (!Array.isArray(v) || v.length > R.maxLogsSubscriptions) {
+    throw new TypeError(`the logs addresses are a list of 0 to ${R.maxLogsSubscriptions}`);
+  }
+  const out = v.map((a: unknown) => address(a));
+  if (new Set(out).size !== out.length) {
+    throw new TypeError('the logs addresses are distinct');
+  }
+  return Object.freeze(out);
+}
+
 export function createStreamClient(o: StreamClientOptions): StreamClient {
   const maxClient = o.tighten?.maxClientMessageBytes ?? R.maxClientMessageBytes;
   if (!Number.isInteger(maxClient) || maxClient < 1 || maxClient > R.maxClientMessageBytes) {
     throw new TypeError(`the client message cap may only be tightened: a whole number from 1 to ${R.maxClientMessageBytes}`);
   }
   const provider = o.endpoint.id;
+  const addresses = logsAddresses(o.logs);
   let state: StreamState = 'idle';
   let generation = 0;
   let handle: SocketHandle = NO_SOCKET;
@@ -160,6 +249,21 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   let flapping = false;
   let overShare = 0;
   const dropped = { oversize: 0, binary: 0, malformed: 0, unknownSub: 0 };
+  // logs, per generation: the subscription id of each acknowledged address, the requests waiting for an
+  // answer, the ids shed (their late notifications are dropped silently), the address indexes asked for
+  // (held, waiting for their ack, or refused: a refused one stays off until the next connection), and the
+  // next request id
+  let logsSubs = new Map<bigint, number>();
+  let pending = new Map<bigint, Pending>();
+  let shedIds = new Set<bigint>();
+  let asked = new Set<number>();
+  let nextId = FIRST_LOGS_ID;
+  // logs, for the client's life: the indexes whose request is too big to send, the share and the queue
+  const tooBig = new Set<number>();
+  let shedding = false;
+  let overAtMs = 0;
+  const queue: LogsNote[] = [];
+  const logsCount = { received: 0, queueFull: 0, refused: 0, late: 0 };
 
   const emit = (code: ChainEventCode): void => {
     const e: ChainEvent = Object.freeze({ code, provider });
@@ -227,9 +331,11 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     endSocket();
   };
 
+  const fits = (text: string): boolean => ENCODER.encode(text).byteLength < maxClient;
+
   /** On the current socket (only a handler of the current generation sends). */
   const send = (text: string): boolean => {
-    if (ENCODER.encode(text).byteLength >= maxClient) {
+    if (!fits(text)) {
       emit('chain-our-bug'); // never sent: the node would end the connection
       stopNow();
       return false;
@@ -241,6 +347,125 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     }
   };
 
+  const refused = (): void => {
+    logsCount.refused += 1;
+    emit('chain-ws-sub-refused');
+  };
+
+  /**
+   * While live and not shedding: ask for each address not asked for yet. A refused send ends the socket;
+   * whatever the loop does after that touches only the ended generation's maps (connect() replaces them)
+   * and a socket that is gone (NO_SOCKET sends nothing).
+   */
+  const subscribeLogs = (g: number): void => {
+    for (const [index, a] of addresses.entries()) {
+      if (asked.has(index) || tooBig.has(index)) {
+        continue;
+      }
+      const text = logsSubscribe(nextId, a);
+      if (!fits(text)) {
+        tooBig.add(index); // only a logs request can reach the cap: that one is off, the stream stays (review AA, risk 4)
+        refused();
+        continue;
+      }
+      pending.set(nextId, { index });
+      asked.add(index);
+      nextId += 1n;
+      if (!send(text)) {
+        fail(g);
+      }
+    }
+  };
+
+  /** Drop one logs subscription of this generation: its late notifications are dropped silently. */
+  const unsubscribe = (g: number, sub: bigint): void => {
+    shedIds.add(sub);
+    pending.set(nextId, 'unsubscribe');
+    const text = logsUnsubscribe(nextId, sub);
+    nextId += 1n;
+    // never near the cap: a request id and a u64 are shorter than an address and the subscribe around it
+    if (!send(text)) {
+      fail(g);
+    }
+  };
+
+  /** Charge a message's bytes; over the share, shed the logs subscriptions; 5 minutes under, ask again. */
+  const charge = (g: number, bytes: number): void => {
+    const now = o.mono.nowMs();
+    if (o.budget.chargeStream(bytes)) {
+      overShare += 1;
+      if (addresses.length === 0) {
+        return; // nothing to shed: counted only, as before 7h
+      }
+      overAtMs = now;
+      if (!shedding) {
+        shedding = true;
+        emit('chain-ws-logs-shed');
+        for (const [sub, index] of logsSubs) {
+          // after a refused send, as in subscribeLogs: only the ended generation's maps change
+          logsSubs.delete(sub);
+          asked.delete(index);
+          unsubscribe(g, sub);
+        }
+      }
+    } else if (shedding && now - overAtMs >= R.logsResumeAfterMs) {
+      shedding = false;
+      emit('chain-ws-logs-resumed');
+      if (state === 'live') {
+        subscribeLogs(g);
+      }
+    }
+  };
+
+  /** An answer to one of this generation's logs requests, while live. */
+  const onLogsAnswer = (g: number, id: bigint, msg: Obj): void => {
+    const what = pending.get(id);
+    pending.delete(id);
+    const result = exact(msg, ['jsonrpc', 'id', 'result'])?.['result'];
+    if (what === 'unsubscribe' || what === undefined) {
+      if (result !== true) {
+        dropped.malformed += 1; // counted; the id stays shed, so its notifications stay dropped
+      }
+      return;
+    }
+    const fresh = typeof result === 'bigint' && result >= 0n && result <= U64_MAX && !subscriptions.has(result) && !logsSubs.has(result) && !shedIds.has(result);
+    if (!fresh) {
+      refused(); // an error, or not a subscription id we can tell apart: only this one is off, until the next connection
+      return;
+    }
+    if (shedding) {
+      asked.delete(what.index);
+      unsubscribe(g, result); // shedding began while it waited
+      return;
+    }
+    logsSubs.set(result, what.index);
+  };
+
+  const onLogsNote = (g: number, msg: Obj): void => {
+    const n = readLogsEnvelope(msg);
+    const v = n === null ? null : decodeLogsValue(n.value);
+    if (n === null || v === null || !v.ok) {
+      dropped.malformed += 1;
+      return;
+    }
+    if (shedIds.has(n.subscription)) {
+      logsCount.late += 1; // shed: silently
+      return;
+    }
+    const index = logsSubs.get(n.subscription);
+    if (index === undefined) {
+      dropped.unknownSub += 1;
+      emit('chain-ws-unknown-sub');
+      return;
+    }
+    if (queue.length >= R.logsQueueMax) {
+      logsCount.queueFull += 1;
+      return;
+    }
+    logsCount.received += 1;
+    queue.push(Object.freeze({ sub: index, generation: g, slot: asSlot(n.slot), signature: v.value.signature, err: v.value.err, logs: v.value.logs }));
+  };
+
   const goLive = (g: number): void => {
     clearTimers();
     state = 'live';
@@ -248,6 +473,12 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     liveSinceMs = now;
     beatAtMs = now; // the watchdog's grace starts with the ack
     emit('chain-ws-up');
+    if (!shedding) {
+      subscribeLogs(g);
+    }
+    if (g !== generation) {
+      return; // a refused logs request ended the socket
+    }
     // its timer is cancelled whenever this generation ends, so it only ever runs while live
     const watch = (): void => {
       if (o.mono.nowMs() - beatAtMs >= R.stallMs) {
@@ -261,9 +492,9 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   };
 
   const onText = (g: number, text: string): void => {
-    const bytes = text.length > R.maxMessageChars ? text.length * 3 : ENCODER.encode(text).byteLength;
-    if (o.budget.chargeStream(bytes)) {
-      overShare += 1;
+    charge(g, text.length > R.maxMessageChars ? text.length * 3 : ENCODER.encode(text).byteLength);
+    if (g !== generation) {
+      return; // a refused logs request ended the socket
     }
     if (text.length > R.maxMessageChars) {
       dropped.oversize += 1;
@@ -282,6 +513,10 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       dropped.malformed += 1;
       return;
     }
+    if (msg['method'] === 'logsNotification') {
+      onLogsNote(g, msg);
+      return;
+    }
     if (Object.hasOwn(msg, 'method')) {
       const n = readNotification(msg);
       if (n === null) {
@@ -297,8 +532,14 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       }
       return;
     }
-    // an answer: only the one to our slotSubscribe, while we wait for it
-    if (state !== 'subscribing' || msg['id'] !== SUBSCRIBE_ID) {
+    // an answer: to one of this generation's logs requests (sent only while live), or to our slotSubscribe
+    // while we wait for it
+    const id = msg['id'];
+    if (typeof id === 'bigint' && pending.has(id)) {
+      onLogsAnswer(g, id, msg);
+      return;
+    }
+    if (state !== 'subscribing' || id !== SUBSCRIBE_ID) {
       dropped.malformed += 1;
       return;
     }
@@ -333,8 +574,8 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
         onText(g, data);
         return;
       }
-      if (data instanceof ArrayBuffer && o.budget.chargeStream(data.byteLength)) {
-        overShare += 1;
+      if (data instanceof ArrayBuffer) {
+        charge(g, data.byteLength);
       }
       dropped.binary += 1; // the node sends text only: binary ends the socket
       fail(g);
@@ -348,6 +589,11 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     generation += 1;
     const g = generation;
     subscriptions = new Set();
+    logsSubs = new Map();
+    pending = new Map();
+    shedIds = new Set();
+    asked = new Set();
+    nextId = FIRST_LOGS_ID;
     state = 'connecting';
     if (again) {
       reconnects += 1;
@@ -392,7 +638,14 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
         lastSlotAtMs,
         overShare,
         dropped: Object.freeze({ ...dropped }),
+        logs: Object.freeze({ subscribed: logsSubs.size, shedding, queued: queue.length, ...logsCount }),
       }),
+    drainLogs: (max) => {
+      if (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > R.logsQueueMax) {
+        throw new TypeError(`drain 1 to ${R.logsQueueMax} logs notifications at a time`);
+      }
+      return Object.freeze(queue.splice(0, max));
+    },
   };
   return Object.freeze(client);
 }

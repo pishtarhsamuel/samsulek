@@ -948,6 +948,47 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: `mut/run65.py` 24 (23 caught on the first run; `mut/run65b.py` 1, 1 caught),
      `mut/run66.py` 4, 4 caught.
 
+   Done in step 7h-4 (the logs subscriptions in the live block feed; CHAIN_DESIGN.md s.35; UNREVIEWED):
+   - Subscribing (ws-logs.test.ts): one logsSubscribe per address, only after the slot ack, ids 2 and 3; none
+     without addresses; more than 2, a non-address, a repeated one or a non-list refused when the client is
+     made, the caller's list copied. A refusal (an error answer; `true`, a negative, past u64, a float, the slot
+     subscription's id, an extra key, an id already given) turns only that one off, the slot stream and the
+     other live; a late ack of a refused request is malformed. A request at the (tightened) cap is never sent,
+     one byte under it is; it stays off across a reconnect, one event, no `chain-our-bug`. A socket that
+     refuses a logs request ends, and no watchdog of it is left.
+   - Notifications: the exact decode (address index, generation, slot, signature, the three error forms; the
+     lines untrusted text: frozen, `{}` in JSON, not a string by type); 22 malformed forms dropped and counted
+     (the context with apiVersion among them); an unmapped id is unknown; a slot notification on a logs id and
+     a logs one on the slot id are unknown; the queue holds 5,000, the 5,001st dropped and counted, drained
+     oldest first, room again after a drain; drainLogs refuses 0, -1, 1.5, 5,001, NaN and a string. A stream
+     of only logs notifications stalls 5 s after the last slotNotification; logs never move lastSlotAtMs.
+   - Shedding (review AA, risk 5): over the share, one logsUnsubscribe per held id and one event; late
+     notifications dropped silently (counted, no unknown-subscription event); the unsubscribe answers are
+     ours; back exactly 300 s after the last over-share answer (299 s not), with new ids; a shed id given again
+     refused; an ack that comes while shedding unsubscribed at once and asked again on the return; a request
+     still waiting on the return not asked twice; a refused one off until the next connection; shedding
+     outlives a reconnect (the old socket's ids and answers are not the new one's); over before the slot ack:
+     no request; back while not live: the requests at the next ack; a refused unsubscribe or resubscribe send
+     ends the socket, the message that caused it unread; an unsubscribe answer that is not `true` counted; no
+     addresses: only counted; binary data over the share sheds too.
+   - Reconnecting: fresh ids on the new socket; the old ids unknown; the queue keeps the old notes with their
+     generation; an old socket's acks and notes change nothing; stop is final and the queue still drains; the
+     logs stats are frozen. ws.test.ts: the three new rules.
+   - Property (ws-logs.property.test.ts): 1,000 random sequences of up to 120 event groups (opens, slot and
+     logs acks, refusals, unsubscribe answers, slot and logs notifications, junk, errors, closes, over-share on
+     and off, clock steps, recycles, and a "ready" group that opens and acknowledges everything): a queued
+     note comes only from the current, live socket, on an id its ack gave to a logsSubscribe sent on it, for
+     the address that request named, never unsubscribed, with the current generation; logs requests only on a
+     socket that went live, after slotSubscribe; none while shed; at most 2 held; a logs event never reports a
+     slot nor moves lastSlotAtMs; nothing is sent on an ended socket. A random valid notification (any slot,
+     signature, error form, up to 8 lines) is queued exactly; 2,000 random structural mutations (a key
+     removed, added, renamed or retyped, an integer respelled, a line retyped) are never queued.
+   - decodeLogsValue directly (decode-7h2.test.ts): the value frozen, its lines untrusted; an extra key, no
+     logs, a 32-byte signature, a bad error, null logs, a line that is not text and a list refused.
+   - Planted bugs: `mut/run67.py` 94 (89 caught on the first run; three survivors were guards that repeated
+     what the generations already ensure, removed; one equivalent; one led to the direct decodeLogsValue
+     test), `mut/run67b.py` 5, 5 caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

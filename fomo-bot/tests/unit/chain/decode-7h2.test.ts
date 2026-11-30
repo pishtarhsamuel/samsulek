@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseLossless, type Json } from '../../../src/core/json.ts';
 import { base58Of, base64Of } from '../../../src/core/encode.ts';
-import { decodeSimulation, decodeTransaction, MAX_INNER_TEXT, untrustedText, type Decoded, type TxLookup, type UntrustedText } from '../../../src/chain/decode.ts';
+import { decodeLogsValue, decodeSimulation, decodeTransaction, MAX_INNER_TEXT, untrustedText, type Decoded, type TxLookup, type UntrustedText } from '../../../src/chain/decode.ts';
 import { signature, type Signature } from '../../../src/core/solana.ts';
 
 const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -413,5 +413,30 @@ describe('decodeSimulation: the 14 value keys, nothing we did not ask for, and w
     refusedAs(decodeSimulation(sim(simValue(), '{"slot":385000000}')), 'shape', 'a context without apiVersion');
     refusedAs(decodeSimulation(parseLossless(simValue())), 'shape', 'a bare value');
     refusedAs(decodeSimulation(sim('null')), 'shape', 'value null');
+  });
+});
+
+// step 7h-4 (CHAIN_DESIGN.md s.35): a logsNotification's value, read by chain/ws.ts
+describe('decodeLogsValue', () => {
+  const logsValue = (sig = `"${SIG}"`, err = 'null', logs = '["Program log: one"]'): Json => parseLossless(`{"signature":${sig},"err":${err},"logs":${logs}}`);
+
+  it('decodes {signature, err, logs} exactly, frozen, the lines untrusted text', () => {
+    const v = valueOf(decodeLogsValue(logsValue()));
+    assert.equal(v.signature, SIG);
+    assert.equal(v.err, null);
+    assert.deepEqual(v.logs.map(untrustedText), ['Program log: one']);
+    assert.ok(Object.isFrozen(v) && Object.isFrozen(v.logs));
+    assert.deepEqual(valueOf(decodeLogsValue(logsValue(undefined, '{"InstructionError":[0,"InvalidArgument"]}', '[]'))).err, { kind: 'instruction', index: 0, custom: null, name: 'InvalidArgument' });
+    for (const [what, bad] of [
+      ['an extra key', parseLossless(`{"signature":"${SIG}","err":null,"logs":[],"x":1}`)],
+      ['no logs', parseLossless(`{"signature":"${SIG}","err":null}`)],
+      ['a 32-byte signature', logsValue(`"${key(1)}"`)],
+      ['a bad error', logsValue(undefined, '"lower"')],
+      ['logs null', logsValue(undefined, undefined, 'null')],
+      ['a line that is not text', logsValue(undefined, undefined, '[1]')],
+      ['a list', parseLossless('[]')],
+    ] as const) {
+      refusedAs(decodeLogsValue(bad), 'shape', what);
+    }
   });
 });

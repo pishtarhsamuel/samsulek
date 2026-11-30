@@ -1719,3 +1719,52 @@ Tests: TEST_PLAN.md s.3, "Done in step 7h-3". Planted bugs (scratchpad `mut/run6
 client.ts 24, 23 caught on the first run (a test added: the client decodes with the query it sent;
 `mut/run65b.py` 1, 1 caught); decode.ts 4, 4 caught. Coverage: every line and branch of client.ts and
 decode.ts.
+
+## 35. As built in step 7h-4 (the logs subscriptions), and what changed
+
+Status: UNREVIEWED, on the unreviewed branch; reviewed with 7h-3 in one round (review AE).
+
+Built, tests first: chain/ws.ts, the `logs` option of `createStreamClient`, `StreamClient.drainLogs`,
+`LogsNote`, `LogsStats` (`StreamStats.logs`) and three rules (`maxLogsSubscriptions` 2, `logsQueueMax` 5,000,
+`logsResumeAfterMs` 300,000); chain/decode.ts `LogsValue` and `decodeLogsValue` (the value `{signature, err,
+logs}` exactly; the lines `UntrustedText`, so s.33's 7h-4 condition, security 5, is met); chain/events.ts
+`chain-ws-sub-refused`, `chain-ws-logs-shed`, `chain-ws-logs-resumed`. Review AA risk 4 and risk 5 are closed.
+
+Differences from s.30:
+- `LogsNote.sub` is the address's index in the `logs` option (0 or 1), not the node's subscription id, which is
+  node-wide and means nothing to a consumer. The addresses are checked and copied when the client is made: a
+  list of 0 to 2 distinct addresses, else a TypeError.
+- Request ids belong to a generation: from 2 (slotSubscribe is 1), one per logs request, subscribe or
+  unsubscribe. An answer to an id this generation is not waiting for is malformed.
+- A logs ack must be a fresh u64 subscription id: not the slot subscription's, not one already mapped or shed on
+  this socket. Anything else (an error, `true`, a negative, past u64, a float, an extra key) is a refusal
+  (`chain-ws-sub-refused`). A refused one stays off until the next connection: it is not asked for again when
+  the logs come back after shedding. A request too big to send stays off for the client's life, with one
+  event, and is never `chain-our-bug` (the app reads that as "stream stopped", review AA risk 4 for Phase 3).
+  Only the test-only `tighten` reaches it: the longest logs request is about 150 bytes.
+- Shedding belongs to the client, not the socket: it outlives a reconnect (no logs request on the new socket
+  until it ends). It ends at the first message charged under the share 5 minutes or more after the last
+  over-share answer; the requests go out then if live, else after the next slot ack. An ack that arrives while
+  shedding is unsubscribed at once, and its address is asked for again on the return. A request still waiting
+  for its ack on the return is not asked for twice. With no logs addresses, over-share answers are only
+  counted, as in 7f.
+- logsUnsubscribe goes through the strict send (our bug stops the stream): it cannot reach the cap when its
+  subscribe did not, since a request id and a u64 are shorter than an address and the subscribe text around
+  it. Its answer must be `true`; anything else is counted as malformed and the id stays shed.
+- The notification's context is exactly `{slot}` (VERIFIED_FACTS s.9: no apiVersion). A node that added
+  `apiVersion` would have every logs notification dropped as malformed: it fails closed, counted, and crowd flow
+  sees no data (Phase 3 treats a gap as incomplete data).
+- A socket that refuses a logs request or an unsubscribe ends as for any failed send: the message being read
+  is dropped unread, and no watchdog of the ended socket is left behind.
+- No ack timeout for logs requests: a missing ack leaves that address unsubscribed on this socket, visible in
+  `stats().logs.subscribed`; the slot watchdog still guards the socket.
+- The queue outlives reconnects and stop(); each note carries its generation, so a gap shows.
+
+Tests: TEST_PLAN.md s.3, "Done in step 7h-4". Planted bugs (scratchpad `mut/run67.py`): 94, 89 caught on
+the first run. Of the 5 left, three were guards that repeated what the generations already ensure, now
+removed: the subscribe loop's and the shed loop's stop after a refused send (what the rest of the loop does
+touches only the ended generation's maps, which connect() replaces, and a socket that sends nothing), and the
+answer path's "while live" (logs requests wait for an answer only while live). One is equivalent: a note's
+generation read from its handler or from the client, equal while the handler runs. One led to a test:
+decodeLogsValue's value frozen, now tested directly (decode-7h2.test.ts). `mut/run67b.py`: 5 (that one and
+the lines the removals touched), 5 caught. Coverage: every line and branch of ws.ts and decode.ts.

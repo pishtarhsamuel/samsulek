@@ -20,6 +20,7 @@
 // never null, other keys ignored, R7; token amounts exact digits, uiAmount checked but never returned) and
 // simulateTransaction (its 14 value keys required, `accounts` and `innerInstructions` null since we ask
 // for neither, and `executed` false when the run proves nothing: no fee, or no units and no logs).
+// Step 7h-4 (s.30.5): a logsNotification's value, exactly `{signature, err, logs}`, its lines untrusted text.
 // What a refusal means for the caller (a 'chain-shape' event, nothing used) is the client's (7e). Pure.
 import type { Json } from '../core/json.ts';
 import { base58Exact, base58Upto, base64Strict } from '../core/encode.ts';
@@ -843,6 +844,28 @@ export function decodeTransaction(r: Json, asked: Signature): Decoded<TxLookup> 
       meta,
     }),
   );
+}
+
+/** A logsNotification's value (s.30.5): the transaction's signature and error, and its log lines as untrusted text. */
+export interface LogsValue {
+  readonly signature: Signature;
+  readonly err: TxError | null;
+  readonly logs: readonly UntrustedText[];
+}
+
+/** A logsNotification's `value`, exactly `{signature, err, logs}` (VERIFIED_FACTS s.9); chain/ws.ts reads the rest. */
+export function decodeLogsValue(v: Json): Decoded<LogsValue> {
+  const o = exact(v, ['signature', 'err', 'logs']);
+  if (o === null) {
+    return SHAPE;
+  }
+  const sig = o['signature'];
+  const err = readErr(o['err'] as Json);
+  const logs = listOf(o['logs'], Number.MAX_SAFE_INTEGER, readLogLine); // bounded by the stream's message cap
+  if (typeof sig !== 'string' || base58Exact(sig, 64) === null || err === undefined || logs === null) {
+    return SHAPE;
+  }
+  return ok(Object.freeze({ signature: signature(sig), err, logs }));
 }
 
 const SIM_KEYS = ['err', 'logs', 'accounts', 'unitsConsumed', 'loadedAccountsDataSize', 'returnData', 'innerInstructions', 'replacementBlockhash', 'fee', 'preBalances', 'postBalances', 'preTokenBalances', 'postTokenBalances', 'loadedAddresses'] as const;
