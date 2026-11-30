@@ -1849,3 +1849,15 @@ Conditions, each due by the step named:
   subscriptions running, unseen and uncharged; and late notes on an id whose end was confirmed, or on an id
   we refused (the re-check's risk 5: one contrived order leaves the node holding a subscription we refused),
   have no limit: end the socket after a few of them.
+- Phase 3 (the re-check's security A): every log line is an empty object, so two different lines are
+  deep-equal and print alike; compare or dedupe log text only through `untrustedText` (and notes by
+  signature).
+- Phase 7's soak (the re-check's security B): a message of 65,535 characters and about 21,000 lines is
+  parsed whole (about 18 ms) before it is refused; paced under the share, a hostile node could keep a core
+  about a third busy. The soak measures the stream's CPU; consider ending the socket after a number of
+  malformed logs notes in a window.
+
+Re-check of the fix: both reviewers CONFIRMED (REVIEWS.md AE re-check), nothing blocks; their new notes are
+the conditions above. The property test's log-line check now compares the text (security A), a test-only
+change made after the re-check. Review AA's risk 4 and 5 close as MET, so 7h-1 to 7h-4 are reviewed and
+Phase 2's chain client is complete (s.30.1).

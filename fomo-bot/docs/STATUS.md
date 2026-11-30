@@ -2,7 +2,28 @@
 
 Updated: 2026-11-30
 
-## Handoff for the next session (written 2026-11-30, read this first)
+## READ FIRST (2026-11-30): this branch, `ccr-73df8b54-ur4la5`, is a duplicate. Do not merge it.
+
+The working line `claude/exciting-hamilton-2d7lto` is at 142561e: Phase 2 is complete there (7h-3 and 7h-4
+with their own review AE, merged as 95d6010 by another session on the evening of 2026-11-29; D19 recorded),
+and that line's STATUS is the real handoff. This session started from a8762ae, read the older handoff below,
+and built 7h-4 and a review AE again (both reviewers approved, then confirmed the fix, commits 19382c2 to
+the head of this branch). Things this branch has that the working line lacks, to carry over onto 95d6010's
+line only with the owner's OK (tests first, both reviewers):
+1. The watchdog keeps one spent timer cancel per second until the socket ends (`cancels.push`, from 7f;
+   3,601 after an hour): here a cancel leaves when its timer fires. Due before Phase 7's soak.
+2. `UntrustedText` keeps its text in a module-private WeakMap and refuses a forged wrapper; the working
+   line's non-enumerable symbol still shows under util.inspect with showHidden and getOwnPropertySymbols,
+   and can be forged.
+3. `MAX_LOG_LINES` (2,048) on getTransaction's and simulateTransaction's logs too, not only the queue.
+4. Agave shares a subscription id by params, so an id we ended can come back for the same address
+   (VERIFIED_FACTS s.10 rows here, from agave v4.4.0 source); the working line refuses it (`quiet`), which
+   leaves that address off until the next socket. Due before Phase 3 passes any address to the logs.
+5. VERIFIED_FACTS: agave's default log limit is 10,000 bytes, simulations included, which corrects s.10's
+   "simulation logs are not truncated" (still on the working line).
+The owner was asked on 2026-11-30 how to proceed; record the answer here and on the working line.
+
+## The older handoff this session worked from (written 2026-11-30)
 
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything

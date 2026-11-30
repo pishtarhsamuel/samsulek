@@ -1017,7 +1017,9 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      other mint's accounts, the sent bytes the first ones).
    - Timers: after an hour live, stopping cancels at most 2 timers (not one per watchdog look).
    - The stream property test: a logs answer now and then carries a slot id; a queued note's id must have
-     been given to that address since its last unsubscribe, and no unsubscribe names a slot id.
+     been given to that address since its last unsubscribe, and no unsubscribe names a slot id. The decoder
+     property compares each queued note's log text through untrustedText, not only the number of lines
+     (after the re-check, security A: every wrapper is an empty object, so only the text tells lines apart).
    - Planted bugs: `mut/run69.py` (ws.ts) 30, 28 caught on the first run, `mut/run69b.py` 2, 1 caught after
      a test was added (an id ended through a late ack taken again by its own address); `mut/run70.py`
      (decode.ts) 9, 9 caught; `mut/run71.py` (client.ts) 6, 6 caught. The 1 left cannot change any result

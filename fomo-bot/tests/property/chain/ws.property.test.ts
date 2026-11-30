@@ -21,6 +21,7 @@ import { base58Of } from '../../../src/core/encode.ts';
 import { parseLossless, stringifyLossless, type Json } from '../../../src/core/json.ts';
 import { address, signature } from '../../../src/core/solana.ts';
 import { PUBLIC_MAINNET } from '../../../src/chain/providers.ts';
+import { untrustedText } from '../../../src/chain/decode.ts';
 import { createStreamClient, STREAM_RULES, type SocketHandlers } from '../../../src/chain/ws.ts';
 
 const SUBSCRIBE = '{"jsonrpc":"2.0","id":1,"method":"slotSubscribe"}';
@@ -387,7 +388,7 @@ describe('the logs notification decoder under random notes', () => {
         assert.ok(got !== undefined);
         assert.equal(got.slot, n.slot);
         assert.equal(got.signature, base58Of(n.sig));
-        assert.equal(got.logs.length, n.logs.length);
+        assert.deepEqual(got.logs.map((l) => untrustedText(l)), n.logs, "the text itself: every wrapper is an empty object, so only untrustedText tells lines apart");
         assert.equal(got.err === null, n.err === null);
         const top = noteObject(n);
         const o = objectAt(top, path);
