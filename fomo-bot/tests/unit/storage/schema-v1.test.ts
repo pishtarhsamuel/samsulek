@@ -15,7 +15,7 @@ import { STRATEGY_IDS } from '../../../src/core/ids.ts';
 import { emptyEquityState } from '../../../src/risk/daystate.ts';
 import { PLAN_KINDS, PLAN_MODES, PLAN_URGENCIES } from '../../../src/risk/plan.ts';
 import { boolCell, dayCell, intCell, lamportsCell, lamportsCellOrNull, msCellOrNull, signed, u64, u64AtMost, u64OrNull } from '../../../src/storage/codec.ts';
-import { MIGRATIONS, migrate } from '../../../src/storage/migrations.ts';
+import { MIGRATIONS, migrateWith } from '../../../src/storage/migrations.ts';
 import { SCHEMA_V1, SCHEMA_V1_COPIES, inList } from '../../../src/storage/schema-v1.ts';
 import type { Db, SqlParam, Tx } from '../../../src/storage/sqlite.ts';
 import { count, fileDb, memDb, rawDb, removeDir, storageError, tempDir } from './helpers.ts';
@@ -27,9 +27,10 @@ const YEAR = 365n * 86_400_000n;
 const HEX = (n: number): string => n.toString(16).padStart(64, '0');
 const VALUES = encodeTunables(DEFAULT_TUNABLES);
 
+/** A database at migration 1 only: the later migrations' tripwires are tested in their own files. */
 function fresh(): Db {
   const db = memDb();
-  migrate(db, { now: () => NOW, backupDir: null, nodeVersion: 'v26.13.0', allowFresh: true });
+  migrateWith(db, [SCHEMA_V1], { now: () => NOW, backupDir: null, nodeVersion: 'v26.13.0', allowFresh: true });
   return db;
 }
 
@@ -207,8 +208,8 @@ function notInProblems(sql: string): string[] {
 }
 
 describe('migration 1: what it creates', () => {
-  it('is the bot\'s only migration, applies to a fresh database after the version table, and is recorded', () => {
-    assert.deepEqual(MIGRATIONS, [SCHEMA_V1]);
+  it('is the bot\'s first migration, applies to a fresh database after the version table, and is recorded', () => {
+    assert.equal(MIGRATIONS[0], SCHEMA_V1);
     assert.equal(SCHEMA_V1.version, 1);
     assert.equal(SCHEMA_V1.name, 'schema-v1');
     withFresh((db) => {
@@ -234,7 +235,7 @@ describe('migration 1: what it creates', () => {
     try {
       const file = path.join(dir, 'bot.sqlite');
       const db = fileDb(file);
-      migrate(db, { now: () => NOW, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: true });
+      migrateWith(db, [SCHEMA_V1], { now: () => NOW, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: true });
       db.close();
       const raw = rawDb(file, { readOnly: true });
       try {

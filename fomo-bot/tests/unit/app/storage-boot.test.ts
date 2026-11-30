@@ -16,6 +16,7 @@ import { lamports } from '../../../src/core/units.ts';
 import { insertOpening, readPosition } from '../../../src/storage/repo-book.ts';
 import { buyOrderOf } from '../../../src/storage/repo-orders.ts';
 import { readFlags, setHalt, setKill } from '../../../src/storage/repo-flags.ts';
+import { MIGRATIONS } from '../../../src/storage/migrations.ts';
 import { appendEngineAudit, verifyAuditChain } from '../../../src/storage/repo-audit.ts';
 import { setUpConfig } from '../../../src/storage/repo-server.ts';
 import type { Db } from '../../../src/storage/sqlite.ts';
@@ -136,7 +137,7 @@ describe('the boot: a healthy start', { skip: !POSIX }, () => {
         const chain = verifyAuditChain(db);
         assert.deepEqual(
           { ...report, halts: [...report.halts], abandoned: [...report.abandoned], openingsWithOrders: [...report.openingsWithOrders], warnings: [...report.warnings] },
-          { schemaVersion: 1, auditNewestId: chain.newestId, auditNewestHash: chain.newestHash, killOn: false, halts: [], abandoned: [], openingsWithOrders: [], warnings: ['no-audit-anchor'] },
+          { schemaVersion: MIGRATIONS.length, auditNewestId: chain.newestId, auditNewestHash: chain.newestHash, killOn: false, halts: [], abandoned: [], openingsWithOrders: [], warnings: ['no-audit-anchor'] },
         );
         assert.deepEqual(w.anchors.written, [{ id: chain.newestId, hash: chain.newestHash, at: chain.newestAt }]);
         assert.deepEqual(latch.blocked(), []);

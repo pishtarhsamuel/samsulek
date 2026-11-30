@@ -187,6 +187,9 @@ describe('openDb: the file is ours and set up the safe way', () => {
         ['timeout above a minute', [file, { busyTimeoutMs: 60_001, create: true }]],
         ['create not boolean', [file, { busyTimeoutMs: 100, create: 'yes' }]],
         ['readOnly not boolean', [file, { busyTimeoutMs: 100, create: false, readOnly: 1 }]],
+        ['copy not boolean', [file, { busyTimeoutMs: 100, create: false, readOnly: true, copy: 'yes' }]],
+        ['copy without readOnly', [file, { busyTimeoutMs: 100, create: false, copy: true }]],
+        ['copy and create', [file, { busyTimeoutMs: 100, create: true, readOnly: true, copy: true }]],
         ['read-only and create', [file, { busyTimeoutMs: 100, create: true, readOnly: true }]],
         ['read-only memory', [':memory:', { busyTimeoutMs: 100, create: false, readOnly: true }]],
         ['memory without create', [':memory:', { busyTimeoutMs: 100, create: false }]],
@@ -225,6 +228,36 @@ describe('openDb: the file is ours and set up the safe way', () => {
       raw.exec('CREATE TABLE x (y TEXT) STRICT');
       raw.close();
       storageError(() => openDb(oldMode, { busyTimeoutMs: 100, create: false, readOnly: true }), 'pragma');
+    });
+  });
+
+  it('a VACUUM INTO copy (rollback journal) opens only as a copy: read-only, checks run, writes refused; the WAL file never opens as a copy (C16)', () => {
+    inDir((dir) => {
+      const file = path.join(dir, 'bot.sqlite');
+      const db = withTable(fileDb(file));
+      db.transaction((tx) => tx.run("INSERT INTO t (id) VALUES ('a')"));
+      const copyFile = path.join(dir, 'copy.sqlite');
+      db.vacuumInto(copyFile);
+      db.close();
+      const copy = openDb(copyFile, { busyTimeoutMs: 100, create: false, readOnly: true, copy: true });
+      try {
+        assert.equal(copy.readOnly, true);
+        assert.equal(count(copy, 't'), 1n);
+        assert.deepEqual([...copy.quickCheck(), ...copy.foreignKeyCheck()], []);
+        storageError(() => copy.transaction((tx) => tx.run("INSERT INTO t (id) VALUES ('b')")), 'readonly');
+      } finally {
+        copy.close();
+      }
+      // the same copy without `copy` is refused, as any rollback-journal file is (the test above)
+      storageError(() => openDb(copyFile, { busyTimeoutMs: 100, create: false, readOnly: true }), 'pragma');
+      // the bot's own file (WAL) is never taken for a copy
+      storageError(() => openDb(file, { busyTimeoutMs: 100, create: false, readOnly: true, copy: true }), 'pragma');
+      // a copy of another program's file is still refused
+      const foreign = path.join(dir, 'foreign.sqlite');
+      const raw = rawDb(foreign);
+      raw.exec('PRAGMA application_id = 7');
+      raw.close();
+      storageError(() => openDb(foreign, { busyTimeoutMs: 100, create: false, readOnly: true, copy: true }), 'foreign-file');
     });
   });
 

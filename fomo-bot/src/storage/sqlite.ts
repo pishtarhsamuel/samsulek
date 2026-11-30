@@ -385,6 +385,11 @@ export interface OpenOptions {
   readonly busyTimeoutMs: number; // 5_000 in the bot; 100-200 in tests
   readonly create: boolean; // false: a missing file is an error, never silently a new database
   readonly readOnly?: boolean; // CLI status
+  /**
+   * The pre-migration copy made by VACUUM INTO (C16): read-only, and in the rollback journal mode
+   * ('delete') SQLite gives such a copy; a file in WAL mode, the bot's own, is never opened as one.
+   */
+  readonly copy?: boolean;
 }
 
 /** The calls the wrapper makes on a statement: node:sqlite's, or a test's stand-in. */
@@ -762,21 +767,30 @@ interface Opening {
   readonly busyTimeoutMs: number;
   readonly create: boolean;
   readonly readOnly: boolean;
+  readonly copy: boolean;
 }
 
 function checkOpen(file: unknown, options: unknown, memory: boolean): Opening {
   if (typeof options !== 'object' || options === null) {
     throw badOption('openDb needs { busyTimeoutMs, create }');
   }
-  const { busyTimeoutMs, create, readOnly = false } = options as { busyTimeoutMs?: unknown; create?: unknown; readOnly?: unknown };
+  const {
+    busyTimeoutMs,
+    create,
+    readOnly = false,
+    copy = false,
+  } = options as { busyTimeoutMs?: unknown; create?: unknown; readOnly?: unknown; copy?: unknown };
   if (typeof busyTimeoutMs !== 'number' || !Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > MAX_BUSY_MS) {
     throw badOption(`busyTimeoutMs must be a whole number of milliseconds from 0 to ${MAX_BUSY_MS}`);
   }
-  if (typeof create !== 'boolean' || typeof readOnly !== 'boolean') {
-    throw badOption('create and readOnly are true or false');
+  if (typeof create !== 'boolean' || typeof readOnly !== 'boolean' || typeof copy !== 'boolean') {
+    throw badOption('create, readOnly and copy are true or false');
   }
   if (readOnly && create) {
     throw badOption('a read-only handle never creates a file');
+  }
+  if (copy && !readOnly) {
+    throw badOption('a pre-migration copy is only ever opened read-only');
   }
   if (memory && (readOnly || !create)) {
     throw badOption("':memory:' is always a new, writable database");
@@ -784,7 +798,7 @@ function checkOpen(file: unknown, options: unknown, memory: boolean): Opening {
   if (!memory) {
     absolutePath(file, 'the database file');
   }
-  return { busyTimeoutMs, create, readOnly };
+  return { busyTimeoutMs, create, readOnly, copy };
 }
 
 /** The settings every handle must have; read back after they are set, so a silent refusal is caught. */
@@ -814,7 +828,7 @@ function setUp(conn: DatabaseSync, file: string, o: Opening, memory: boolean): v
   conn.exec('PRAGMA trusted_schema = OFF');
   conn.exec('PRAGMA recursive_triggers = ON');
   const want: Readonly<Record<(typeof SETTINGS)[number], SqlCell>> = {
-    journal_mode: memory ? 'memory' : 'wal',
+    journal_mode: memory ? 'memory' : o.copy ? 'delete' : 'wal',
     synchronous: 2n,
     foreign_keys: 1n,
     trusted_schema: 0n,

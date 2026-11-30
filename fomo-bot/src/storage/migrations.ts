@@ -3,7 +3,9 @@
 // - an applied migration whose name or sha256 changed, or a database newer than this code, stops
 //   the bot (the owner restores or upgrades by hand);
 // - before pending migrations run on a database with data: quick_check and foreign_key_check, then
-//   a consistent copy (VACUUM INTO, owner-only, named without colons so it works on Windows);
+//   a consistent copy (VACUUM INTO, owner-only, named without colons so it works on Windows), and the
+//   copy is opened read-only and checked the same way, at the version it was made from (C16): no
+//   migration runs on the original unless the copy it could be restored from is sound;
 // - each migration runs in its own transaction with its schema_migrations row; inside it the
 //   version is read again, so a second runner at the same moment stops instead of applying twice;
 // - the checks run again at the end.
@@ -15,7 +17,8 @@ import path from 'node:path';
 import { isTimestamp } from '../core/time.ts';
 import { code, codeCell, codeParam, hex64, hex64Cell, hex64Param, intCell, intParam, isCodeText, ms, msParam } from './codec.ts';
 import { SCHEMA_V1 } from './schema-v1.ts';
-import { StorageError, type Db } from './sqlite.ts';
+import { SCHEMA_V2 } from './schema-v2.ts';
+import { StorageError, openDb, type Db } from './sqlite.ts';
 
 export interface Migration {
   readonly version: number;
@@ -42,7 +45,7 @@ export interface MigrateResult {
 }
 
 /** The bot's migrations, 1..N in order, frozen; each one's SQL is pinned by sha256 in a test. */
-export const MIGRATIONS: readonly Migration[] = Object.freeze([SCHEMA_V1]);
+export const MIGRATIONS: readonly Migration[] = Object.freeze([SCHEMA_V1, SCHEMA_V2]);
 
 export const VERSION_TABLE_SQL: string = [
   'CREATE TABLE schema_migrations (',
@@ -136,6 +139,28 @@ function checkHealth(db: Db): void {
   }
 }
 
+/**
+ * C16 (review O, risk 6): the pre-migration copy, opened read-only, passes quick_check and
+ * foreign_key_check and is at the version it was made from; anything else, a file that does not open
+ * included, stops the upgrade before any migration runs.
+ */
+function checkCopy(file: string, from: number): void {
+  let copy: Db | null = null;
+  let sound = false;
+  try {
+    copy = openDb(file, { busyTimeoutMs: 1_000, create: false, readOnly: true, copy: true });
+    const problems = [...copy.quickCheck(), ...copy.foreignKeyCheck()];
+    sound = problems.length === 0 && copy.get('SELECT max(version) AS v FROM schema_migrations')?.['v'] === BigInt(from);
+  } catch {
+    sound = false;
+  } finally {
+    copy?.close();
+  }
+  if (!sound) {
+    throw new StorageError('corrupt', 'the pre-migration copy is not sound: no migration ran, and the database stays as it was');
+  }
+}
+
 /** "20261113T123045Z": UTC, whole seconds, no colons (Windows file names). */
 function stamp(at: number): string {
   return new Date(at).toISOString().replace(/\.\d{3}Z$/, 'Z').replaceAll('-', '').replaceAll(':', '');
@@ -206,6 +231,7 @@ export function migrateWith(db: Db, migrations: readonly Migration[], options: M
     if (options.backupDir !== null) {
       backup = path.join(options.backupDir, `pre-migration-v${from}-v${to}-${stamp(at)}.sqlite`);
       db.vacuumInto(backup);
+      checkCopy(backup, from);
     }
   }
   for (const m of list.slice(from)) {

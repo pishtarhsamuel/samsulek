@@ -73,12 +73,17 @@ export function setKill(tx: Tx, at: number, source: KillSource): boolean {
   return true;
 }
 
-/** The pause: the first one keeps its time; false when already paused. Clearing it is the owner's. */
+/**
+ * The pause, with its own audit row written first (migration 2's tripwire sets the flag only right after
+ * that row): the first one keeps its time; false, and nothing written, when already paused. Clearing it
+ * is the owner's.
+ */
 export function setPaused(tx: Tx, at: number): boolean {
   const atParam = msParam(at);
   if (readFlags(tx).pausedAt !== null) {
     return false;
   }
+  appendEngineAudit(tx, at, 'engine:pause-set');
   expectChanges(tx.run(SET_PAUSED, atParam, atParam), 1, 'setting the pause');
   return true;
 }

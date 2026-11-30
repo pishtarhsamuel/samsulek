@@ -177,6 +177,18 @@ Migration 2 (8a), new tables and triggers only, no ALTER (s.13.1 security 3 stay
 - The two tripwires of s.13.1 (review Q, risk 5), mirroring `flags_kill_clear`: lifting the pause needs the newest audit
   row to be `owner:unpause`, and raising a mode (off to paper, paper to live) `owner:paper` or `owner:golive`, newer than
   the flag's state. Due "in migration 2"; built now though no Telegram command lifts either yet.
+- Changes made while building 8a, for the reviewers (2026-11-30):
+  1. The tripwires read "newer than the flag's state" without an ALTER as "the newest audit row of all", as
+     `flags_kill_clear` does; they also guard setting the pause (after `engine:pause-set` or `owner:pause`) and every
+     mode change (lowering ones too, and `engine:demote` from live to paper only). So `setPaused`
+     (storage/repo-flags.ts) now writes an `engine:pause-set` audit row before its UPDATE, and
+     `ENGINE_AUDIT_ACTIONS` gains it; a pause already set writes nothing.
+  2. C16, the pre-migration copy checked before any migration runs: SQLite writes a VACUUM INTO copy in rollback
+     journal mode ('delete'), which `openDb` refused (it wants WAL). `OpenOptions` gains `copy` (read-only only; the
+     journal mode must then be 'delete', so the bot's own WAL file is never opened as a copy), and `checkCopy` in
+     storage/migrations.ts opens the copy with it. Nothing else about opening changed.
+  3. The migration 1 tests now build a database at migration 1 only (`migrateWith(db, [SCHEMA_V1], ...)`), so
+     migration 2's tripwires never change their results; "the only migration" became "the first migration".
 Migration 3 (8g): `telegram_auth` (one row: owner id or null, code hash, expiry, tries left, paired at),
 `telegram_offset` (one row), `confirmations(nonce PK, command_json, created_at, expires_at, used_at)`,
 `outbox(id PK, created_at, code, text, state queued|sent|dropped, tries, next_at, sent_at)`.

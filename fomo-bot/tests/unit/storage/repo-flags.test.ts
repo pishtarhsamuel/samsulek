@@ -125,7 +125,10 @@ describe('flags: read typed, required, and changed one checked write at a time',
   it('pause and the low-equity stop: set and cleared by the engine, each write reports whether it changed anything', () => {
     withDb((db) => {
       assert.equal(db.transaction((tx) => setPaused(tx, T)), true);
+      // the pause writes its own audit row first (migration 2's tripwire needs it right before the flag)
+      assert.deepEqual(audits(db), [{ id: 1n, actor: 'engine', action: 'engine:pause-set', detail_json: '{}' }]);
       assert.equal(db.transaction((tx) => setPaused(tx, T + 5)), false); // the first pause keeps its time
+      assert.equal(count(db, 'audit_log'), 1n, 'a pause already set writes nothing');
       assert.equal(readFlags(db).pausedAt, T);
       assert.equal(db.transaction((tx) => setEntriesStopped(tx, true, T)), true);
       assert.equal(db.transaction((tx) => setEntriesStopped(tx, true, T)), false);
@@ -134,7 +137,7 @@ describe('flags: read typed, required, and changed one checked write at a time',
       assert.equal(readFlags(db).entriesStopped, false);
       assert.equal(readFlags(db).updatedAt, T + 1);
       storageError(() => db.transaction((tx) => setEntriesStopped(tx, 1 as unknown as boolean, T)), 'bad-param');
-      assert.equal(count(db, 'audit_log'), 0n);
+      assert.equal(count(db, 'audit_log'), 1n, 'the low-equity stop writes no audit row');
     });
   });
 });

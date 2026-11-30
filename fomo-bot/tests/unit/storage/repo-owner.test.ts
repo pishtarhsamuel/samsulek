@@ -136,7 +136,7 @@ describe('the owner\'s writer: owner actions only, by the owner from Telegram or
       db.transaction((tx) => setPaused(tx, T));
       assert.equal(db.transaction((tx) => unpause(tx, T + 1, 'owner-telegram')), true);
       assert.equal(readFlags(db).pausedAt, null);
-      assert.deepEqual(audits(db), ['owner-telegram owner:unpause']);
+      assert.deepEqual(audits(db), ['engine engine:pause-set', 'owner-telegram owner:unpause']);
     });
   });
 
