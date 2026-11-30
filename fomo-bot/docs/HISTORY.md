@@ -502,3 +502,6 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Nov 30 night: 8a finished. Its planted-bug run caught 45 of 46 bugs; the one that slipped through got a
   test. It also showed that a few bad values were refused only halfway through saving a trade's record;
   now every check runs before anything is saved. Next: 8b, the decision log.
+- Nov 30 night: 8b, part 1: the safety filter that every log line and Telegram message will pass now also
+  refuses very long texts unread, finds a recovery phrase written in capitals, numbered or with commas
+  (using the official list of 2,048 words), and can spot text that looks like a wallet address.

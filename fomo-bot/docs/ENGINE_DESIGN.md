@@ -578,3 +578,30 @@ refuses four attempts whose fees match (re-run: caught). The run also showed ite
 the schema refuses, such as a 17th cost line or a negative amount, was refused only at its write, after the order's
 status had moved); fixed, with 22 refusals added to the before-the-first-write test and 12 planted bugs on the new
 checks, all caught. Tests: TEST_PLAN.md s.3, "Done in step 8a".
+
+## 15. As built in step 8b, part 1 (the secret filter's input cap and BIP39 check, the address scan)
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy`; reviewed with the rest of 8b and with 8a (s.14) in one round.
+
+Built, tests first (tests/unit/core/redact-input.test.ts): core/redact.ts gains `MAX_SCAN_CHARS` (65,536) and the
+kind `too-long`: longer text is refused with that kind alone, before any pattern runs (C30's cap, counted in UTF-16
+code units, so the work is bounded whatever the bytes); the BIP39 word check under the kind `seed-phrase` (twelve
+words of the official English list in a row, whatever their case and whatever stands between them; a word is a run
+of letters, also split at a capital, so camel case and capitals run together are found); `addressLike(text)`, true
+for a run of 32 or more base58 characters. core/bip39-english.ts holds the list (VERIFIED_FACTS s.8, its sha256
+pinned by the test).
+
+Differences from s.1.1 and s.6, for the reviewers:
+1. The cap is per text (`secretKinds`, so also every stored text, id and code through the storage codec); none of
+   those comes near it (stored JSON is at most 8,192 characters). PHASE3_DESIGN's "1 MiB per call" belongs to a
+   walk over many strings (Phase 3's `assertNoAddress`), not built here.
+2. `addressLike` counts any run of 32 or more (a 45 to 63 character run too: fail closed), not only 32 to 44.
+3. Limits, written down: list words run together in one case with no separator ("abandonability") are not split;
+   a phrase in another language's list is caught only by the old pattern (twelve lower-case words in a row).
+4. For 8b part 2: the bot's own ids hold lower-case hex runs (an order id is `or` and 32 hex characters, an intent
+   id `en_` or `ex_` and 40), and about one in eight has no `0` in it, so `addressLike` is true for it. A decision
+   line's refs are therefore checked by their own-id shape (a short lower-case prefix, then lower-case hex), and only
+   a ref of another shape goes through the address scan; Telegram texts that show an id (8h) need the same rule.
+
+Planted bugs: 19 over redact.ts, 18 caught; the survivor (the kind named twice when both the old pattern and the
+word check find a phrase) led to a test (re-run: caught).

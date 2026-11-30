@@ -1063,6 +1063,22 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: docs/drafts/8a-mutants.py 46, 45 caught; the survivor led to the four-attempt test (re-run, 1
      caught); the before-the-first-write checks, 12, 12 caught.
 
+   Done in step 8b, part 1 (the secret filter's input cap and BIP39 check, the address scan; ENGINE_DESIGN.md s.15;
+   UNREVIEWED):
+   - The BIP39 list: 2,048 words, frozen, distinct, `abandon` to `zoo`; rebuilt as the official file, its sha256
+     pinned.
+   - The cap: 65,536 characters scanned (a seed phrase at the cap still found), 65,537 refused as `too-long` alone
+     even when they hold a secret, URL or credential word; the refusal names the caller's label, never the text;
+     counted in code units (65,536 two-byte characters pass, 32,769 four-byte ones do not).
+   - The word check: 19 forms of twelve list words found (capitals, title case, commas, numbered with and without
+     spaces, digits, newlines, tabs and CRLF, dashes, underscores, colons, camel case, capitals and title case run
+     together, capitals with dots, a JSON array, inside text, 24 words, mixed), never named twice; eleven words, a
+     run broken by a word not in the list, and a list word with a letter added pass; the bot's codes and a message
+     template pass; linear on long hostile text.
+   - `addressLike`: 31 characters no, 32, 44, 45 and 63 yes; a run inside text found; `0`, `O`, `I`, `l`, a space
+     and other separators end a run; text only (null, numbers, objects, a String object refused); linear.
+   - Planted bugs: 19, 18 caught; the survivor led to the named-once test (re-run, 1 caught).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

@@ -6,9 +6,16 @@
 // Limits, written down (review P, security 5): a 32-byte seed written as 44 characters of base58 or
 // base64 looks exactly like an address, and an API key shaped like a UUID looks like a random id, so
 // no pattern can tell them apart (the exact-value list of the bot's own secrets in step 6d covers
-// those); a seed phrase in capitals, numbered or comma-separated waits for the BIP39 word check of
-// Phase 3; split or escaped secrets are not reassembled. Pure, apart from that list (registered at
-// each start, only ever growing: registering can only make the filter stricter).
+// those); split or escaped secrets are not reassembled, and list words run together with no capital
+// between them ("abandonability") are not split. Pure, apart from that list (registered at each start,
+// only ever growing: registering can only make the filter stricter).
+// Step 8b (ENGINE_DESIGN.md s.6; C30), before the filter guards a decision line or a Telegram message:
+// - the input cap: text of more than 65,536 characters (UTF-16 code units) is refused as 'too-long'
+//   without being read, so every check is bounded work;
+// - the BIP39 word check: twelve words of the official English list in a row, in any case and with any
+//   separator (a word is a run of letters, also split at a capital: camel case), is a 'seed-phrase';
+// - addressLike, the address scan (D13): a run of 32 or more base58 characters.
+import { BIP39_ENGLISH } from './bip39-english.ts';
 import { base58Of, base64Of, base64UrlOf, hexOf } from './encode.ts';
 
 export type SecretKind =
@@ -20,7 +27,11 @@ export type SecretKind =
   | 'anthropic-key'
   | 'url'
   | 'seed-phrase'
-  | 'own-secret';
+  | 'own-secret'
+  | 'too-long';
+
+/** Longer text is refused as 'too-long', unread (C30). */
+export const MAX_SCAN_CHARS = 65_536;
 
 /** In this order; each pattern is linear or close to it on any input (tested on long hostile text). */
 const PATTERNS: readonly (readonly [SecretKind, RegExp])[] = Object.freeze([
@@ -44,6 +55,23 @@ const PATTERNS: readonly (readonly [SecretKind, RegExp])[] = Object.freeze([
   // twelve or more short lower-case words in a row: a recovery phrase (stored text is codes, not prose)
   ['seed-phrase', /\b(?:[a-z]{3,8}\s+){11,}[a-z]{3,8}\b/],
 ] as const);
+
+const BIP39 = new Set(BIP39_ENGLISH);
+const SEED_WORDS = 12;
+/** A word: lower-case letters after at most one capital, or capitals not followed by a lower-case letter. */
+const WORD = /[A-Z]?[a-z]+|[A-Z]+(?![a-z])/g;
+
+/** Twelve words of the BIP39 English list in a row, whatever their case and whatever stands between them. */
+function bip39Run(text: string): boolean {
+  let run = 0;
+  for (const m of text.matchAll(WORD)) {
+    run = BIP39.has(m[0].toLowerCase()) ? run + 1 : 0;
+    if (run >= SEED_WORDS) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * The exact-value list (STORAGE_DESIGN.md s.16.7.2; review P, security 5): the forms of the bot's own
@@ -88,12 +116,22 @@ export function registerOwnSecret(value: Uint8Array | string): void {
   OWN_FORMS.push(...fresh);
 }
 
-/** The kinds of secret the text seems to hold, each once, in a fixed order ('own-secret' last); [] when clean. */
+/**
+ * The kinds of secret the text seems to hold, each once, in a fixed order ('own-secret' last); [] when
+ * clean; only 'too-long' when the text is longer than MAX_SCAN_CHARS (then nothing else is looked at).
+ */
 export function secretKinds(text: string): readonly SecretKind[] {
   if (typeof text !== 'string') {
     throw new TypeError('the secret filter reads text only');
   }
+  if (text.length > MAX_SCAN_CHARS) {
+    return Object.freeze(['too-long'] as const);
+  }
   const kinds: SecretKind[] = PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
+  // 'seed-phrase' is the last pattern, so the word check keeps the order
+  if (!kinds.includes('seed-phrase') && bip39Run(text)) {
+    kinds.push('seed-phrase');
+  }
   if (OWN_FORMS.length > 0) {
     const lower = text.toLowerCase();
     if (OWN_FORMS.some((form) => lower.includes(form))) {
@@ -119,4 +157,18 @@ export function assertNoSecrets(text: string, what: string): void {
   if (kinds.length > 0) {
     throw new SecretError(what, kinds);
   }
+}
+
+const BASE58_RUN = /[1-9A-HJ-NP-Za-km-z]{32}/;
+
+/**
+ * The address scan (D13; ENGINE_DESIGN.md s.6): true when the text holds a run of 32 or more base58
+ * characters, which is what a Solana address (32 to 44 of them) looks like; longer runs count too (fail
+ * closed). The caller decides what may pass: a record's own mint or pool in its typed field, never text.
+ */
+export function addressLike(text: string): boolean {
+  if (typeof text !== 'string') {
+    throw new TypeError('the address scan reads text only');
+  }
+  return BASE58_RUN.test(text);
 }

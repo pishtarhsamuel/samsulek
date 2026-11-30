@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 41%; Phase 2 left: step 8). The plain-English
+percentage with every report (now: the whole build about 42%; Phase 2 left: step 8, 8a and half of 8b done). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -56,14 +56,34 @@ Step 8, where it stands (2026-11-30, night):
   TEST_PLAN s.3 "Done in step 8a". Planted bugs: 46, 45 caught, the survivor got a test; 12 more on the new
   checks, all caught. Checks at that commit: typecheck, lockfile, 1,733 of 1,733 tests, the coverage gate; root
   pytest, ruff, mypy.
+- 8b, part 1 is built and committed, UNREVIEWED (the commit after fda3de0, "step 8b, part 1"):
+  core/redact.ts `MAX_SCAN_CHARS` (65,536, kind `too-long`, unread), the BIP39 word check (any
+  case, any separator, camel case; kind `seed-phrase`), `addressLike`; core/bip39-english.ts (the official
+  list, its sha256 pinned; VERIFIED_FACTS s.8). ENGINE_DESIGN s.15 (four items for the reviewers), TEST_PLAN
+  s.3 "Done in step 8b, part 1". Planted bugs 19, 18 caught, the survivor got a test. Checks: typecheck,
+  lockfile, 1,763 of 1,763 tests, the coverage gate; root pytest, ruff, mypy.
 - Next, in order:
-  1. 8b (ENGINE_DESIGN s.10 row 8b, s.6): `assertNoSecrets` input cap (64 KiB) and the BIP39 word check,
-     `addressLike` in core/redact.ts; ops/decision-log.ts; app/decisions.ts. Tests first. The BIP39 English
-     list: copy only from the official bitcoin/bips repository
-     (raw.githubusercontent.com/bitcoin/bips/master/bip-0039/english.txt, reachable from the cloud
-     environment on 2026-11-30: 2,048 words, sha256
-     2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda); record it in VERIFIED_FACTS with
-     its source and date before 8b's code uses it.
+  1. 8b, part 2: ops/decision-log.ts and app/decisions.ts (ENGINE_DESIGN s.2 types, s.6 rules, s.10 row 8b
+     tests). Tests first, then planted bugs, then ENGINE_DESIGN s.15 extended and TEST_PLAN. Worked out in
+     the 2026-11-30 session, not yet built (each to be written into s.15 as a difference):
+     - `seq` and `v` are set by the log, not the caller (a caller's seq cannot show a gap): `write` takes the
+       line without them.
+     - ops/ cannot import app/ (ALLOWED: core, storage), so the log has no alert sink: `write` returns
+       'ok' | 'stub' | 'failed' and never throws; app/decisions.ts alerts on 'stub', and on 'failed' latches
+       entries (`decision-log`) and alerts once per cause.
+     - Refs: isIdText, the secret filter, and the own-id shape `^[a-z]{2}[0-9a-f]{32}$` or
+       `^e[nx]_[0-9a-f]{40}$` (s.15 item 4), else the address scan; a stub carries only refs that passed.
+       `mint` and `pool`: canonical 32-byte addresses (`address()` in core/solana.ts), set by app/decisions.ts
+       from the plan or position only; every code through the address scan and the filter.
+     - Keys sorted (stringifyLossless keeps insertion order: build the object in sorted order), ASCII only,
+       numbers safe integers or bigints, booleans; a float, NaN or Infinity refused (a stub).
+     - The file's day is the line's UTC day, never going back (a line stamped before the open file's day,
+       a clock step back, goes into the open file). One fd per day, opened append, create, write-only and
+       O_NOFOLLOW where it exists (not on Windows: there lstat first and refuse a link or nlink > 1); size
+       from fstat at open; at 32 MiB the day stops ('failed' for the rest of that day); rotation on the
+       first line of a new day deletes only regular files named exactly `decisions-YYYY-MM-DD.jsonl` dated
+       more than 14 days before it; folder 0700, files 0600 on POSIX; fsync after fill, settle, flag and owner
+       lines. A scratch test of fsync and append on Windows stays UNVERIFIED (s.11) until the owner's PC runs.
   2. Review (both reviewers, fresh, in the background) of the ENGINE_DESIGN design with 8a and 8b together,
      given the diff from 8b5a0f7 and the open conditions; verdicts in REVIEWS.md.
   3. Then 8c to 8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
