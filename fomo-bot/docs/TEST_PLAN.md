@@ -998,6 +998,31 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      four tests were added; `mut/run68.py` (decode.ts) 9, 8 caught, `mut/run68b.py` 1, 1 caught. The 4 left
      cannot change any result (CHAIN_DESIGN.md s.35 gives each reason).
 
+   Done for the review AE fix (CHAIN_DESIGN.md s.36; UNREVIEWED until both re-check it):
+   - Log lines: 2,048 pass and 2,049 are refused in a logs note, a transaction's meta and a simulation. The
+     queue's cost budget: notes of one 60,000-character line and of 2,048 empty lines fill it to the computed
+     count, the rest dropped and counted, one `chain-ws-logs-full`, a drain giving room back, `cost` in the
+     stats; notes of exactly 64 KiB of cost fill it exactly (1,024 kept, the 1,025th dropped).
+   - A log line: util.inspect (of the line and of the note, hidden fields shown), spreading, Object.assign,
+     `format('%o')`, JSON and String() show none of its text; it has no own keys and is frozen; `{}`, a
+     frozen `{}`, null and a string are refused by untrustedText.
+   - Ids: an ack giving the slot id is refused, and a shed then unsubscribes only the logs id; a late ack we
+     no longer want naming a live id of ours or the slot id sends nothing, and the logs and slots go on; two
+     late acks with one id send one unsubscribe, and an id whose end was confirmed, given again to an old
+     request, is ended again; after the return each address takes its own ended id again (their notes
+     queued again), but not the other's, and not one whose unsubscribe has no answer yet.
+   - The client: a signatures query whose limit and `before` change in flight is judged as sent (limit 1,
+     two entries: 'count'); a getter on its limit is read once; a program-accounts query whose memcmp buffer
+     changes in flight, and one whose memcmp getter turns, are sent and judged as first read ('shape' for the
+     other mint's accounts, the sent bytes the first ones).
+   - Timers: after an hour live, stopping cancels at most 2 timers (not one per watchdog look).
+   - The stream property test: a logs answer now and then carries a slot id; a queued note's id must have
+     been given to that address since its last unsubscribe, and no unsubscribe names a slot id.
+   - Planted bugs: `mut/run69.py` (ws.ts) 30, 28 caught on the first run, `mut/run69b.py` 2, 1 caught after
+     a test was added (an id ended through a late ack taken again by its own address); `mut/run70.py`
+     (decode.ts) 9, 9 caught; `mut/run71.py` (client.ts) 6, 6 caught. The 1 left cannot change any result
+     (CHAIN_DESIGN.md s.36).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

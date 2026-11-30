@@ -8,8 +8,8 @@
 // milliseconds, for any jitter (review AA, security 1); every client message is under 4,000 bytes; a logs
 // request goes only to a socket that went live, names one configured address, and a logsSubscribe is never
 // sent within 5 minutes of an over-share reading; while shedding no logs subscription is mapped; a queued
-// logs note came from the current live socket, on an id that socket's node gave to a logsSubscribe of it
-// and that was not unsubscribed since, with that request's address index and the socket's generation; logs
+// logs note came from the current live socket, on an id that socket's node gave to a logsSubscribe for that
+// address since the id's last unsubscribe there, with the socket's generation; no unsubscribe names a slot id; logs
 // never feed the watchdog (live means a slot or the ack less than 6 s ago); at most 2 logs subscriptions,
 // at most 5,000 notes queued. A recycle (review AA, risk 1) at any moment ends the current socket and backs
 // off, or does nothing when no socket is active.
@@ -53,7 +53,7 @@ const evArb: fc.Arbitrary<Ev> = fc.oneof(
   fc.record({ kind: fc.constantFrom('open' as const, 'error' as const, 'closed' as const, 'junk' as const), which }),
   fc.record({ kind: fc.constant('ack' as const), which, sub: fc.nat({ max: 4 }) }),
   { weight: 3, arbitrary: fc.record({ kind: fc.constant('note' as const), which, sub: fc.nat({ max: 4 }), slot: fc.integer({ min: 1_000, max: 1_100 }) }) },
-  { weight: 2, arbitrary: fc.record({ kind: fc.constant('answer' as const), which, pick: fc.nat({ max: 7 }), as: fc.constantFrom('id' as const, 'id' as const, 'true' as const, 'error' as const), sub: logsSub }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('answer' as const), which, pick: fc.nat({ max: 7 }), as: fc.constantFrom('id' as const, 'id' as const, 'true' as const, 'error' as const), sub: fc.oneof({ weight: 4, arbitrary: logsSub }, { weight: 1, arbitrary: fc.nat({ max: 4 }) }) }) }, // now and then a slot id
   { weight: 3, arbitrary: fc.record({ kind: fc.constant('logs' as const), which, sub: logsSub, slot: fc.integer({ min: 1_000, max: 1_100 }) }) },
   fc.record({ kind: fc.constant('over' as const), on: fc.boolean() }),
   { weight: 2, arbitrary: fc.record({ kind: fc.constant('advance' as const), ms: fc.oneof(fc.nat({ max: 2_000 }), fc.constantFrom(5_000, 10_000, 61_000, 150_000, 300_000)) }) },
@@ -75,10 +75,12 @@ interface Sock {
   sentAfterTerminate: boolean;
   /** The subscription ids the stream accepted from this socket's slot acks. */
   readonly mapped: Set<number>;
-  /** Logs subscription ids this socket's node gave, with the index of the address asked for (the first answer wins). */
-  readonly given: Map<bigint, bigint>;
-  /** Logs subscription ids unsubscribed on this socket. */
-  readonly unsubscribed: Set<bigint>;
+  /**
+   * For each logs subscription id: the address indexes whose logsSubscribe this socket's node answered with it
+   * since its last logsUnsubscribe on this socket (the node shares one id per address and may give an ended
+   * id again).
+   */
+  readonly grants: Map<bigint, Set<bigint>>;
   /** Logs requests sent on this socket and not answered yet. */
   readonly unanswered: Set<bigint>;
   wentLive: boolean;
@@ -128,7 +130,7 @@ function run(events: readonly Ev[], jitter: number): void {
   const stream = createStreamClient({
     endpoint: PUBLIC_MAINNET,
     socket: (_url, h) => {
-      const s: Sock = { h, sent: [], requests: [], terminated: false, sentAfterTerminate: false, mapped: new Set(), given: new Map(), unsubscribed: new Set(), unanswered: new Set(), wentLive: false, generation: 0 };
+      const s: Sock = { h, sent: [], requests: [], terminated: false, sentAfterTerminate: false, mapped: new Set(), grants: new Map(), unanswered: new Set(), wentLive: false, generation: 0 };
       sockets.push(s);
       return {
         send: (text) => {
@@ -141,7 +143,8 @@ function run(events: readonly Ev[], jitter: number): void {
             if (r.method === 'logsSubscribe') {
               assert.ok(lastOverAt === null || now - lastOverAt >= STREAM_RULES.logsShedMs, 'never within 5 minutes of an over-share reading');
             } else {
-              s.unsubscribed.add(r.arg);
+              assert.ok(!s.mapped.has(Number(r.arg)), 'never the slot subscription');
+              s.grants.delete(r.arg);
             }
             s.requests.push(r);
             s.unanswered.add(r.id);
@@ -251,8 +254,9 @@ function run(events: readonly Ev[], jitter: number): void {
           }
           const result = ev.as === 'true' ? 'true' : String(ev.sub);
           const first = s.unanswered.delete(r.id); // a second answer to one request is no answer
-          if (first && r.method === 'logsSubscribe' && ev.as === 'id' && !s.given.has(BigInt(ev.sub))) {
-            s.given.set(BigInt(ev.sub), r.arg);
+          if (first && r.method === 'logsSubscribe' && ev.as === 'id') {
+            const id = BigInt(ev.sub);
+            s.grants.set(id, new Set([...(s.grants.get(id) ?? []), r.arg])); // before the message: an unsubscribe it causes ends the grant
           }
           s.h.message(ev.as === 'error' ? `{"jsonrpc":"2.0","error":{"code":-32602,"message":"Invalid Request"},"id":${r.id}}` : `{"jsonrpc":"2.0","result":${result},"id":${r.id}}`);
           break;
@@ -264,8 +268,7 @@ function run(events: readonly Ev[], jitter: number): void {
           for (const n of notes) {
             const sub: bigint = BigInt(ev.sub);
             assert.ok(isNewest && !s.terminated && stream.state() === 'live', 'a note only from the current, live socket');
-            assert.ok(s.given.has(sub) && !s.unsubscribed.has(sub), 'on an id its node gave to a logsSubscribe of it, not unsubscribed since');
-            assert.equal(BigInt(n.sub), s.given.get(sub), "that request's address");
+            assert.ok(s.grants.get(sub)?.has(BigInt(n.sub)) === true, "on an id its node gave to that address's logsSubscribe since the id's last unsubscribe");
             assert.equal(n.generation, s.generation);
             assert.equal(n.slot, BigInt(ev.slot));
           }

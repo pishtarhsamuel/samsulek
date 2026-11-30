@@ -1783,3 +1783,64 @@ what the next connect resets); the watchdog look going on after an unsubscribe's
 
 Review AA's risk 4 (only a logs subscription can pass the 4,000-byte cap, and only it is dropped) and risk 5
 (shed over the share) are built here; they close when review AE confirms them (s.30.1).
+
+## 36. Review AE (7h-3, 7h-4 and the d07bf42 re-check): the fixes, and the conditions for later steps
+
+Review AE (REVIEWS.md AE), of 7h-3 and 7h-4 at 19382c2 (the diff from c8eb845) with a re-check of d07bf42, by
+fresh reviewers given the diff and the open conditions: risk-guardian APPROVED WITH NOTES; security-auditor
+APPROVED WITH NOTES, the merge to wait for its two "now" fixes and its re-check. Both CONFIRMED d07bf42, both
+found every planted-bug survivor's reason in s.35 sound, and both found the open conditions met: review AA
+risk 4 and 5, review AD risk 5 and security 5 and 6, D13, s.30.3, s.30.5 and the WebSocket rules of s.7 and
+s.24 (security: AD security 5 at run time only with its finding 2, the rules of s.7 with its finding 3).
+
+Fixed now (on the session branch, tests first; to be re-checked by both):
+- Security 1 (HIGH) and risk 5: the logs queue was bounded by count, not memory: a 65,535-character message
+  of 21,766 empty lines cost about 1.4 MB of heap, so 5,000 notes could hold about 7 GB, under the shed
+  threshold. Now a transaction, a simulation and a logs note may carry at most 2,048 log lines
+  (`MAX_LOG_LINES`, decode.ts; a node with agave's default limit writes at most about 770, VERIFIED_FACTS
+  s.10; more is `shape`, that read only), and the queue holds at most 64 MiB by cost (`logsQueueCost`: 256 a
+  note, 96 a log line, 2 a character of its message); beyond it a note is dropped and counted as for a full
+  queue. Measured (scratchpad `review-ae/probe-memory.ts`): a full queue holds 58 MiB of heap for notes of
+  2,048 empty lines (0.91 of its cost), 32 MiB for one long line, 40 MiB for typical notes (about 2,900 of
+  them). `stats().logs.cost` shows it.
+- Security 2 (MEDIUM): `UntrustedText` kept its text on a symbol, which util.inspect, spreading,
+  Object.assign and getOwnPropertySymbols showed, and a wrapper could be forged. Now the wrapper is an empty
+  frozen object and its text lives in a module-private WeakMap; `untrustedText` refuses one decode.ts did not
+  make (TypeError).
+- Security 3 and risk 2b (LOW): a logs ack giving the slot subscription's id was mapped, so a shed would have
+  unsubscribed the slots. Refused now.
+- Risk 2a and 3 (LOW; Phase 3, fixed now): agave shares one id per address between clients, and one
+  connection gets one id for the same address twice (VERIFIED_FACTS s.10, from source). So a late ack we no
+  longer want that names a live id of ours (or the slot id) is never unsubscribed, which would have ended our
+  live subscription silently; an id already being ended is not ended twice (the second would be refused and
+  end the socket); and an id we ended is taken again for the same address once the node confirmed the end,
+  never for the other address, never before the confirmation.
+- Risk 1 and security 4 (LOW): recentSignatures and programAccounts judged the answer against the caller's
+  object, read again after the await: a buffer changed in flight let another mint's holders pass. Each query
+  is now read once (a frozen copy; `checkProgramQuery`'s copy with its bytes copied), and that copy is both
+  sent and judged against, so s.34's "the decoder gets the query that was sent" holds.
+- Risk 4 (LOW, from 7f): every watchdog look kept its cancel until the socket ended (3,601 after an hour
+  live). A cancel now leaves when its timer fires.
+
+Planted bugs for the fix (scratchpad `mut/run69.py` to `mut/run71.py`): ws.ts 30, 28 caught on the first run
+(a test added: an id ended through a late ack is taken again by its own address; `mut/run69b.py` 2, 1
+caught); decode.ts 9, 9 caught; client.ts 6, 6 caught. The 1 left cannot change any result: keeping the
+retired entry of an id mapped again (a mapped id's entry is never read: notes and acks look at the map
+first, and unsubscribing it again replaces the entry). Coverage: every line and branch of ws.ts, decode.ts
+and client.ts; 1,702 tests.
+
+Accepted, no change: security 6 (NOTE), timed-out logsSubscribe entries stay until their socket ends: at most
+2 per shed cycle of 5 minutes or more on one socket, each scanned once a second, and kept so a very late ack
+is still unsubscribed.
+
+Conditions, each due by the step named:
+- Phase 3 (crowd flow, risk 6): a logs note is a hint only (anyone can mention an address for one fee, and
+  log text is written by programs): a crowd buy counts only after `transaction()` confirms it; dedupe by
+  signature (one transaction mentioning both addresses gives two notes); the node can drop notes without any
+  counter of ours moving, so cross-check with `recentSignatures`, and s.35's completeness rule counts the
+  cost drops too (`queueFull`); a missing signature, a short list or `found: false` from a lagging node is
+  never "no activity" or "did not land".
+- Phase 8 (risk 6d): consider sending max(mark, feed - 150) as minContextSlot for the reads without context.
+- Before Phase 7's soak (security 5, with review AA security 2): an old socket left open could keep its logs
+  subscriptions running, unseen and uncharged; and late notes on an id whose end was confirmed have no limit:
+  end the socket after a few of them.

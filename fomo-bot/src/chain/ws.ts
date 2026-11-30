@@ -19,8 +19,11 @@
 //   (at most 2, one address each, commitment confirmed). An error or any other answer than a new id, no
 //   answer in 5 s, or a request too large turns that one off for this generation (`chain-ws-sub-refused`);
 //   the slot stream stays. Notifications read exactly, their log lines untrusted text (review AD, security
-//   5), into a queue of 5,000 (beyond it: dropped and counted, `chain-ws-logs-full` once until a drain);
-//   they never feed the watchdog or the slot feed (a transaction's slot is not the tip). The first
+//   5; at most 2,048 lines), into a queue of 5,000 notes and 64 MiB by cost (beyond either: dropped and
+//   counted, `chain-ws-logs-full` once until a drain; review AE, security 1); they never feed the watchdog
+//   or the slot feed (a transaction's slot is not the tip). The node shares one id per address, so an id we
+//   ended can be taken again for the same address once its end is confirmed, a late ack naming a live id of
+//   ours or the slot id is never unsubscribed, and an ack giving the slot id is refused. The first
 //   over-share reading of the budget sheds them (review AA, risk 5): every logs id unsubscribed, a late
 //   answer to a logsSubscribe unsubscribed at once, notes of those ids dropped silently, and no logs asked
 //   for, on any socket, until 5 minutes without an over-share reading (`chain-ws-logs-shed`, then
@@ -61,6 +64,14 @@ export const STREAM_RULES = Object.freeze({
   maxLogsAddresses: 2,
   /** Logs notes waiting for their reader; beyond it each new one is dropped and counted (s.30.5). */
   logsQueueMax: 5_000,
+  /**
+   * The queue's memory, at most, in cost units of about a byte (review AE, security 1): a note costs
+   * logsNoteCost, plus logsLineCost a log line, plus 2 a character of its message (UTF-16 at worst). About
+   * 3,000 typical notes (7 KB, 85 lines); beyond it each new note is dropped and counted as for a full queue.
+   */
+  logsQueueCost: 64 * 1024 * 1024,
+  logsNoteCost: 256,
+  logsLineCost: 96,
   /** The logs come back this long after the last over-share reading (review AA, risk 5). */
   logsShedMs: 300_000,
 });
@@ -103,9 +114,11 @@ export interface LogsStats {
   readonly active: number;
   /** Notes waiting in the queue. */
   readonly queued: number;
+  /** Their cost (STREAM_RULES.logsQueueCost). */
+  readonly cost: number;
   /** Notes put in the queue, in all. */
   readonly received: number;
-  /** Notes dropped because the queue was full. */
+  /** Notes dropped because the queue was full, by count or by cost. */
   readonly queueFull: number;
   /** Notes of a subscription we unsubscribed, dropped silently. */
   readonly late: number;
@@ -166,7 +179,13 @@ const FIRST_LOGS_ID = 2n;
 type Obj = Readonly<Record<string, Json>>;
 
 /** A logs request this generation sent and has no answer to yet. */
-type LogsRequest = { readonly op: 'sub'; readonly index: number; readonly sentAtMs: number; wanted: boolean } | { readonly op: 'unsub'; readonly sentAtMs: number };
+type LogsRequest = { readonly op: 'sub'; readonly index: number; readonly sentAtMs: number; wanted: boolean } | { readonly op: 'unsub'; readonly ending: Retired; readonly sentAtMs: number };
+
+/** A logs id this generation unsubscribed: the address it had, and whether the node confirmed the end. */
+type Retired = { readonly index: number; ended: boolean };
+
+/** A queued note and its cost. */
+type Queued = { readonly note: LogsNote; readonly cost: number };
 
 type Sent = 'sent' | 'too-big' | 'failed';
 
@@ -265,10 +284,11 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   let subscriptions = new Set<bigint>();
   let requests = new Map<bigint, LogsRequest>();
   let logsSubs = new Map<bigint, number>();
-  let retired = new Set<bigint>();
+  let retired = new Map<bigint, Retired>();
   let offHere = new Set<number>();
   let nextId = FIRST_LOGS_ID;
-  let cancels: (() => void)[] = [];
+  /** The live timers' cancels: each leaves when its timer fires, so an hour live holds a few, not thousands (review AE, risk 4). */
+  const cancels = new Set<() => void>();
   let attempt = 0;
   let liveSinceMs = 0;
   let lastSlotAtMs: number | null = null;
@@ -280,7 +300,8 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   let overShare = 0;
   const dropped = { oversize: 0, binary: 0, malformed: 0, unknownSub: 0 };
   // the logs, across generations
-  let queue: LogsNote[] = [];
+  let queue: Queued[] = [];
+  let queueCost = 0;
   let queueFull = false;
   let shedding = false;
   let lastOverAtMs = 0;
@@ -296,14 +317,18 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   };
 
   const later = (ms: number, fn: () => void): void => {
-    cancels.push(o.timers.after(ms, fn));
+    const cancel = o.timers.after(ms, () => {
+      cancels.delete(cancel);
+      fn();
+    });
+    cancels.add(cancel);
   };
 
   const clearTimers = (): void => {
     for (const c of cancels) {
       c();
     }
-    cancels = [];
+    cancels.clear();
   };
 
   const endSocket = (): void => {
@@ -322,7 +347,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     subscriptions = new Set();
     requests = new Map();
     logsSubs = new Map();
-    retired = new Set();
+    retired = new Map();
     offHere = new Set();
     nextId = FIRST_LOGS_ID;
   };
@@ -405,16 +430,17 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     }
   };
 
-  /** Unsubscribes one logs id (its late notes dropped silently); false when that ended the socket. */
-  const unsubscribe = (g: number, sub: bigint): boolean => {
-    retired.add(sub);
+  /** Unsubscribes one logs id of this address (its late notes dropped silently); false when that ended the socket. */
+  const unsubscribe = (g: number, sub: bigint, index: number): boolean => {
+    const ending: Retired = { index, ended: false };
+    retired.set(sub, ending);
     const id = nextId;
     nextId += 1n;
     if (trySend(logsUnsubscribeText(id, sub)) !== 'sent') {
       fail(g); // a new socket is the only sure end of a subscription we cannot unsubscribe
       return false;
     }
-    requests.set(id, { op: 'unsub', sentAtMs: o.mono.nowMs() });
+    requests.set(id, { op: 'unsub', ending, sentAtMs: o.mono.nowMs() });
     return true;
   };
 
@@ -428,10 +454,10 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
         r.wanted = false; // its ack, when it comes, is unsubscribed at once
       }
     }
-    const mapped = [...logsSubs.keys()];
+    const mapped = [...logsSubs];
     logsSubs = new Map();
-    for (const sub of mapped) {
-      if (!unsubscribe(g, sub)) {
+    for (const [sub, index] of mapped) {
+      if (!unsubscribe(g, sub, index)) {
         return;
       }
     }
@@ -506,30 +532,46 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     }
   };
 
-  /** The answer to one of this generation's logs requests. */
+  /**
+   * The answer to one of this generation's logs requests. The node shares one id per address (its params)
+   * between all its clients, and on one connection the same params keep the same id (VERIFIED_FACTS s.10):
+   * an id we ended can come back for the same address, and two requests for one address get one id.
+   */
   const onAnswer = (g: number, r: LogsRequest, msg: Obj): void => {
     const answer = exact(msg, ['jsonrpc', 'id', 'result']);
     const result = answer === null ? undefined : answer['result'];
     if (r.op === 'unsub') {
       if (result !== true) {
         fail(g); // not confirmed: the subscription may still be running
+        return;
+      }
+      r.ending.ended = true;
+      return;
+    }
+    if (!isU64(result)) {
+      if (r.wanted) {
+        refuse(r.index); // refused, or no subscription id
       }
       return;
     }
+    const old = retired.get(result);
     if (!r.wanted) {
-      if (isU64(result)) {
-        unsubscribe(g, result); // made after we stopped wanting it
+      // made after we stopped wanting it: ended, unless it is a live id of ours (shared), the slot id, or being ended
+      if (!logsSubs.has(result) && !subscriptions.has(result) && (old === undefined || old.ended)) {
+        unsubscribe(g, result, r.index);
       }
       return;
     }
-    if (!isU64(result) || logsSubs.has(result) || retired.has(result)) {
-      refuse(r.index); // refused, or no new subscription id
+    if (subscriptions.has(result) || logsSubs.has(result) || (old !== undefined && !(old.ended && old.index === r.index))) {
+      refuse(r.index); // the slot id, another address's id, or one whose end is not confirmed yet
       return;
     }
+    retired.delete(result);
     logsSubs.set(result, r.index);
   };
 
-  const onLogs = (g: number, msg: Obj): void => {
+  /** A logs notification, read from a message of `chars` characters. */
+  const onLogs = (g: number, msg: Obj, chars: number): void => {
     const n = readLogsNotification(msg);
     if (n === null) {
       dropped.malformed += 1;
@@ -545,7 +587,8 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       }
       return;
     }
-    if (queue.length >= R.logsQueueMax) {
+    const cost = R.logsNoteCost + R.logsLineCost * n.value.logs.length + 2 * chars;
+    if (queue.length >= R.logsQueueMax || queueCost + cost > R.logsQueueCost) {
       logs.queueFull += 1;
       if (!queueFull) {
         queueFull = true;
@@ -554,7 +597,8 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       return;
     }
     logs.received += 1;
-    queue.push(Object.freeze({ sub: index, generation: g, slot: slot(n.slot), signature: n.value.signature, err: n.value.err, logs: n.value.logs }));
+    queueCost += cost;
+    queue.push({ note: Object.freeze({ sub: index, generation: g, slot: slot(n.slot), signature: n.value.signature, err: n.value.err, logs: n.value.logs }), cost });
   };
 
   const onSlot = (msg: Obj): void => {
@@ -596,7 +640,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     }
     if (Object.hasOwn(msg, 'method')) {
       if (msg['method'] === 'logsNotification') {
-        onLogs(g, msg);
+        onLogs(g, msg, text.length);
       } else {
         onSlot(msg);
       }
@@ -709,7 +753,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
         lastSlotAtMs,
         overShare,
         dropped: Object.freeze({ ...dropped }),
-        logs: Object.freeze({ active: logsSubs.size, queued: queue.length, ...logs, shedding }),
+        logs: Object.freeze({ active: logsSubs.size, queued: queue.length, cost: queueCost, ...logs, shedding }),
       }),
     drainLogs: (max) => {
       if (!Number.isInteger(max) || max < 1 || max > R.logsQueueMax) {
@@ -717,8 +761,11 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       }
       const out = queue.slice(0, max);
       queue = queue.slice(max);
+      for (const q of out) {
+        queueCost -= q.cost;
+      }
       queueFull = false; // there is room again (an empty queue was never full)
-      return Object.freeze(out);
+      return Object.freeze(out.map((q) => q.note));
     },
   };
   return Object.freeze(client);

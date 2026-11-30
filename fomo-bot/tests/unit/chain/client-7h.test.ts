@@ -202,6 +202,46 @@ describe('recentSignatures and transaction: sent as built, decoded, never report
     assert.deepEqual(failed(await w.client.recentSignatures(key(7), { limit: 5, before: sig(1) }, P3)), { kind: 'bad-response', code: 'shape' });
   });
 
+  it("the answer is judged against the query that was sent, not the caller's object changed in flight (review AE, risk 1, security 4)", async () => {
+    const w = await verified();
+    const q: { limit: number; before?: Signature } = { limit: 1 };
+    w.answer = (s, x) => {
+      q.limit = 2; // the caller's object, changed while the read is in flight
+      q.before = sig(3);
+      return fixtures(s, x);
+    };
+    assert.deepEqual(failed(await w.client.recentSignatures(key(7), q, P3)), { kind: 'bad-response', code: 'count' }, 'two entries for the limit of 1 that was sent');
+    assert.deepEqual(w.sent[0]?.params[1], { commitment: 'confirmed', limit: 1n, minContextSlot: 0n });
+    let reads = 0; // a getter read once: what is sent is what is judged
+    const shifty = { get limit(): number {
+      reads += 1;
+      return reads === 1 ? 2 : 1;
+    } };
+    w.answer = null;
+    assert.equal(value(await w.client.recentSignatures(key(7), shifty, P3)).length, 2);
+    assert.equal(reads, 1);
+    const mint2 = { ...holders(), memcmp: [{ offset: 0, bytes: keyBytes(2) }] } as const;
+    w.answer = (s, x) => {
+      mint2.memcmp[0].bytes.set(keyBytes(1)); // the caller's buffer now names the mint the node answers for
+      return fixtures(s, x);
+    };
+    assert.deepEqual(failed(await w.client.programAccounts(mint2, P1)), { kind: 'bad-response', code: 'shape' }, 'the accounts of another mint than the one asked for');
+    const sentBytes = (): string => ((w.sent.at(-1)?.params[1] as { readonly filters: readonly Json[] }).filters[1] as { readonly memcmp: { readonly bytes: string } }).memcmp.bytes;
+    assert.equal(sentBytes(), base64Of(keyBytes(2)));
+    let looks = 0; // a query whose memcmp changes from one read to the next is read once: sent as judged
+    const turning = {
+      ...holders(),
+      get memcmp(): readonly [{ readonly offset: number; readonly bytes: Uint8Array }] {
+        looks += 1;
+        return [{ offset: 0, bytes: keyBytes(looks === 1 ? 2 : 1) }];
+      },
+    };
+    w.answer = null;
+    assert.deepEqual(failed(await w.client.programAccounts(turning, P1)), { kind: 'bad-response', code: 'shape' });
+    assert.equal(sentBytes(), base64Of(keyBytes(2)), 'what was read the first time is what was sent');
+    assert.equal(looks, 1);
+  });
+
   it('transaction: the builder\'s request, the lookup for the signature asked, no report and no mark; null is "not found"', async () => {
     const w = await verified();
     const v = value(await w.client.transaction(sig(4), P3));

@@ -9,11 +9,12 @@
 // drive it, as in ws.test.ts. Written before the logs code in src/chain/ws.ts.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { format, inspect } from 'node:util';
 import type { Timers } from '../../../src/core/clock.ts';
 import { base58Of } from '../../../src/core/encode.ts';
 import { parseLossless } from '../../../src/core/json.ts';
 import { address, signature, type Address, type Signature } from '../../../src/core/solana.ts';
-import { decodeLogsValue, untrustedText, type TxError } from '../../../src/chain/decode.ts';
+import { decodeLogsValue, MAX_LOG_LINES, untrustedText, type TxError, type UntrustedText } from '../../../src/chain/decode.ts';
 import type { ChainEvent } from '../../../src/chain/events.ts';
 import { PUBLIC_MAINNET } from '../../../src/chain/providers.ts';
 import { createStreamClient, STREAM_RULES, type LogsNote, type SocketHandle, type SocketHandlers, type StreamClient } from '../../../src/chain/ws.ts';
@@ -60,6 +61,8 @@ interface World {
   reports: [string, unknown][];
   now: number;
   overShare: boolean;
+  /** Cancel functions called. */
+  cancelled: number;
   advance(ms: number): void;
   last(): FakeSocket;
   codes(): string[];
@@ -74,7 +77,7 @@ interface Opts {
 }
 
 function world(o: Opts = {}): World {
-  const w = { sockets: [], events: [], reports: [], now: 1_000_000, overShare: false } as unknown as World;
+  const w = { sockets: [], events: [], reports: [], now: 1_000_000, overShare: false, cancelled: 0 } as unknown as World;
   let timers: { at: number; fn: () => void; live: boolean }[] = [];
   const t: Timers = {
     timeoutSignal: () => new AbortController().signal,
@@ -85,6 +88,7 @@ function world(o: Opts = {}): World {
       const entry = { at: w.now + ms, fn, live: true };
       timers.push(entry);
       return () => {
+        w.cancelled += 1;
         entry.live = false;
       };
     },
@@ -355,6 +359,71 @@ describe('the logs notifications', () => {
     assert.deepEqual(w.reports, [], 'never the slot feed');
   });
 
+  it('a note of more than 2,048 log lines is malformed; 2,048 pass (review AE, security 1)', () => {
+    assert.equal(MAX_LOG_LINES, 2_048);
+    const w = logsLive();
+    const lines = (n: number): string => JSON.stringify(new Array<string>(n).fill(''));
+    w.last().h.message(logsNote(101, SLOT, { logs: lines(2_048) }));
+    w.last().h.message(logsNote(101, SLOT, { logs: lines(2_049) }));
+    assert.equal(w.client.stats().dropped.malformed, 1);
+    assert.deepEqual(w.client.drainLogs(5).map((n) => n.logs.length), [2_048]);
+  });
+
+  it('the queue holds at most 64 MiB by cost too (256 a note, 96 a log line, 2 a character of its message): beyond it notes are dropped as full (review AE, security 1)', () => {
+    assert.deepEqual([STREAM_RULES.logsQueueCost, STREAM_RULES.logsNoteCost, STREAM_RULES.logsLineCost], [64 * 1024 * 1024, 256, 96]);
+    const w = logsLive();
+    const big = logsNote(101, SLOT, { logs: JSON.stringify(['x'.repeat(60_000)]) });
+    const cost = 256 + 96 + 2 * big.length;
+    const fit = Math.floor(STREAM_RULES.logsQueueCost / cost);
+    for (let i = 0; i < fit + 3; i += 1) {
+      w.last().h.message(big);
+    }
+    const st = w.client.stats().logs;
+    assert.deepEqual([st.queued, st.queueFull, st.cost], [fit, 3, fit * cost]);
+    assert.equal(w.count('chain-ws-logs-full'), 1);
+    w.client.drainLogs(1);
+    assert.equal(w.client.stats().logs.cost, (fit - 1) * cost);
+    w.last().h.message(big);
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.queueFull], [fit, 3], 'room for one again');
+    w.client.drainLogs(5_000);
+    assert.equal(w.client.stats().logs.cost, 0);
+    const empty = logsNote(101, SLOT, { logs: JSON.stringify(new Array<string>(2_048).fill('')) }); // many lines, few characters
+    const emptyCost = 256 + 96 * 2_048 + 2 * empty.length;
+    for (let i = 0; i < 400; i += 1) {
+      w.last().h.message(empty);
+    }
+    assert.equal(w.client.stats().logs.queued, Math.floor(STREAM_RULES.logsQueueCost / emptyCost));
+    w.client.drainLogs(5_000);
+    // at the edge: notes of exactly 64 KiB each fill the 64 MiB exactly, 1,024 of them; the next is dropped
+    const shell = logsNote(101, SLOT, { logs: '[""]' }).length;
+    const exact64k = logsNote(101, SLOT, { logs: JSON.stringify(['x'.repeat((65_536 - 256 - 96) / 2 - shell)]) });
+    assert.equal(256 + 96 + 2 * exact64k.length, 65_536);
+    const full = w.client.stats().logs.queueFull;
+    for (let i = 0; i < 1_025; i += 1) {
+      w.last().h.message(exact64k);
+    }
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.cost, w.client.stats().logs.queueFull - full], [1_024, STREAM_RULES.logsQueueCost, 1]);
+  });
+
+  it('a log line shows nothing to inspect, spreading, Object.assign or its own keys, and one not made by the decoder is refused (review AE, security 2)', () => {
+    const w = logsLive();
+    w.last().h.message(logsNote(101, SLOT, { logs: `["Program log: ${A}"]` }));
+    const [n] = w.client.drainLogs(1);
+    assert.ok(n !== undefined);
+    const line = n.logs[0];
+    assert.ok(line !== undefined);
+    const shown = [inspect(line), inspect(n, { depth: 9, showHidden: true }), inspect({ ...line }), inspect(Object.assign({}, line)), format('%o', line), JSON.stringify(n.logs), String(line), `${String(line)}`];
+    for (const s of shown) {
+      assert.ok(!s.includes(A), s);
+    }
+    assert.deepEqual(Reflect.ownKeys(line), []);
+    assert.ok(Object.isFrozen(line));
+    assert.equal(untrustedText(line), `Program log: ${A}`);
+    for (const forged of [{}, Object.freeze({}), null, 'Program log: x']) {
+      assert.throws(() => untrustedText(forged as unknown as UntrustedText), TypeError);
+    }
+  });
+
   it("the value decoder on its own: exactly {signature, err, logs}, frozen, no context", () => {
     const r = decodeLogsValue(parseLossless(`{"signature":"${sig(1)}","err":null,"logs":["a"]}`));
     assert.ok(r.ok);
@@ -565,7 +634,7 @@ describe('shedding the logs when the stream is over its share (review AA, risk 5
     assert.deepEqual(w.sentAfter(n), [logsSub(4, A), logsSub(5, B)], 'both asked for again');
   });
 
-  it('after the return, an ack that gives an id we unsubscribed in this generation is a refusal', () => {
+  it('after the return, an id we ended is taken again for the same address (the node shares one id per address), never for the other', () => {
     const w = logsLive();
     w.overShare = true;
     w.last().h.message(note(SLOT));
@@ -574,13 +643,109 @@ describe('shedding the logs when the stream is over its share (review AA, risk 5
     w.last().h.message('{"jsonrpc":"2.0","result":true,"id":5}');
     beat(w, 300);
     assert.equal(w.last().sent.at(-1), logsSub(7, B));
-    w.last().h.message(ack(101, 6)); // A's old id, ended by us
-    w.last().h.message(ack(302, 7));
+    w.last().h.message(ack(101, 6)); // A's old id, ended by us and confirmed: A again
+    w.last().h.message(ack(102, 7)); // and B's
+    assert.equal(w.count('chain-ws-sub-refused'), 0);
+    assert.equal(w.client.stats().logs.active, 2);
+    w.last().h.message(logsNote(101));
+    w.last().h.message(logsNote(102));
+    assert.deepEqual(w.client.drainLogs(5).map((n) => n.sub), [0, 1], 'their notes again');
+    assert.equal(w.client.stats().logs.late, 0);
+    const v = logsLive();
+    v.overShare = true;
+    v.last().h.message(note(SLOT));
+    v.overShare = false;
+    v.last().h.message('{"jsonrpc":"2.0","result":true,"id":4}');
+    v.last().h.message('{"jsonrpc":"2.0","result":true,"id":5}');
+    beat(v, 300);
+    v.last().h.message(ack(102, 6)); // B's old id for A: not A's
+    v.last().h.message(ack(101, 7)); // A's old id for B: not B's
+    assert.equal(v.count('chain-ws-sub-refused'), 2);
+    assert.equal(v.client.stats().logs.active, 0);
+  });
+
+  it('an id ended through a late ack is taken again by its own address after the return', () => {
+    const w = slotLive(); // requests 2 (A) and 3 (B) in flight
+    w.overShare = true;
+    w.last().h.message(note(SLOT));
+    w.overShare = false;
+    beat(w, 299);
+    w.advance(500);
+    w.last().h.message(ack(202, 3)); // B's, very late: ended at once (4), and confirmed
+    w.last().h.message('{"jsonrpc":"2.0","result":true,"id":4}');
+    w.advance(500); // back: 5 (A) and 6 (B)
+    w.last().h.message(note(SLOT + 300n));
+    w.last().h.message(ack(202, 6));
+    w.last().h.message(ack(201, 5));
+    assert.equal(w.count('chain-ws-sub-refused'), 0);
+    w.last().h.message(logsNote(202));
+    assert.deepEqual(w.client.drainLogs(5).map((n) => n.sub), [1], "B's id is B's again");
+  });
+
+  it('an id whose unsubscribe is not yet confirmed is not taken again', () => {
+    const w = slotLive(); // requests 2 (A) and 3 (B) in flight
+    w.overShare = true;
+    w.last().h.message(note(SLOT));
+    w.overShare = false;
+    beat(w, 299);
+    w.advance(500);
+    w.last().h.message(ack(101, 2)); // very late: unsubscribed at once (id 4), not answered yet
+    assert.equal(w.last().sent.at(-1), logsUnsub(4, 101));
+    w.advance(500); // the 5 minutes: both asked again (5 and 6)
+    w.last().h.message(note(SLOT + 300n));
+    assert.deepEqual(w.last().sent.slice(-2), [logsSub(5, A), logsSub(6, B)]);
+    w.last().h.message(ack(101, 5)); // before the unsubscribe's answer: the node would end it next
+    assert.equal(w.count('chain-ws-sub-refused'), 1);
+    w.last().h.message('{"jsonrpc":"2.0","result":true,"id":4}');
+    assert.equal(w.client.stats().logs.active, 0);
+  });
+
+  it('a late ack we no longer want that names an id mapped now, or the slot id, is never unsubscribed; one already being ended is not ended twice', () => {
+    const w = slotLive(); // requests 2 (A) and 3 (B) in flight
+    w.overShare = true;
+    w.last().h.message(note(SLOT));
+    w.overShare = false;
+    beat(w, 300); // back: 4 (A) and 5 (B)
+    w.last().h.message(ack(201, 4));
+    w.last().h.message(ack(202, 5));
+    const n = w.last().sent.length;
+    w.last().h.message(ack(202, 3)); // B's old request, answered with B's live id
+    w.last().h.message(ack(7, 2)); // A's old request, answered with the slot id
+    assert.deepEqual(w.sentAfter(n), [], 'nothing unsubscribed');
+    assert.equal(w.client.stats().logs.active, 2);
+    w.last().h.message(logsNote(202));
+    w.last().h.message(note(SLOT + 400n));
+    assert.deepEqual(w.client.drainLogs(5).map((x) => x.sub), [1], "B's logs still come");
+    assert.equal(w.reports.at(-1)?.[1], SLOT + 400n, 'and the slots');
+    const v = slotLive();
+    v.overShare = true;
+    v.last().h.message(note(SLOT));
+    v.overShare = false;
+    beat(v, 300); // back: 4 (A) and 5 (B), then shed again before their acks
+    v.overShare = true;
+    v.last().h.message(note(SLOT + 300n));
+    v.overShare = false;
+    const m = v.last().sent.length;
+    v.last().h.message(ack(101, 2)); // A's first request
+    v.last().h.message(ack(101, 4)); // A's second, the same id: its unsubscribe is in flight
+    assert.deepEqual(v.sentAfter(m), [logsUnsub(6, 101)], 'one unsubscribe, not two (a second would be refused and end the socket)');
+    v.last().h.message('{"jsonrpc":"2.0","result":true,"id":6}');
+    v.last().h.message(ack(101, 3)); // and an ended id given again to an old request: a new subscription, ended too
+    assert.deepEqual(v.sentAfter(m), [logsUnsub(6, 101), logsUnsub(7, 101)]);
+  });
+
+  it("an ack that gives the slot subscription's id is refused, so a shed never unsubscribes the slots (review AE, security 3)", () => {
+    const w = slotLive();
+    w.last().h.message(ack(7, 2));
+    w.last().h.message(ack(102, 3));
     assert.equal(w.count('chain-ws-sub-refused'), 1);
     assert.equal(w.client.stats().logs.active, 1);
-    w.last().h.message(logsNote(101));
-    assert.deepEqual(w.client.drainLogs(5), [], 'its notes stay silent');
-    assert.equal(w.client.stats().logs.late, 1);
+    w.last().h.message(logsNote(7));
+    assert.equal(w.client.stats().dropped.unknownSub, 1);
+    const n = w.last().sent.length;
+    w.overShare = true;
+    w.last().h.message(note(SLOT));
+    assert.deepEqual(w.sentAfter(n), [logsUnsub(4, 102)]);
   });
 
   it('a subscription in flight when the shedding starts is unsubscribed when its ack comes', () => {
@@ -772,6 +937,14 @@ describe('the logs and the events', () => {
     const w = logsLive();
     const st = w.client.stats();
     assert.ok(Object.isFrozen(st) && Object.isFrozen(st.logs));
-    assert.deepEqual(st.logs, { active: 2, queued: 0, received: 0, queueFull: 0, late: 0, refused: 0, sheds: 0, shedding: false });
+    assert.deepEqual(st.logs, { active: 2, queued: 0, cost: 0, received: 0, queueFull: 0, late: 0, refused: 0, sheds: 0, shedding: false });
+  });
+
+  it('an hour live leaves no pile of spent timers: stopping cancels only the live ones (review AE, risk 4)', () => {
+    const w = slotLive({});
+    beat(w, 3_600);
+    w.cancelled = 0;
+    w.client.stop();
+    assert.ok(w.cancelled <= 2, `${w.cancelled} cancels`);
   });
 });

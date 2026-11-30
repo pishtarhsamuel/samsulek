@@ -576,6 +576,9 @@ describe('backoff, flapping and stop', () => {
       flappingWindowMs: 600_000,
       maxLogsAddresses: 2,
       logsQueueMax: 5_000,
+      logsQueueCost: 67_108_864,
+      logsNoteCost: 256,
+      logsLineCost: 96,
       logsShedMs: 300_000,
     });
     assert.ok(Object.isFrozen(STREAM_RULES));

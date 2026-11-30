@@ -15,7 +15,7 @@ Start of session:
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `ccr-73df8b54-ur4la5` passes every check (fomo-bot: typecheck,
-  lockfile, 1,693 of 1,693 tests, the coverage gate; root: pytest, ruff, mypy).
+  lockfile, 1,702 of 1,702 tests, the coverage gate; root: pytest, ruff, mypy).
 
 Branches:
 - Reviewed and merged into the working line: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the
@@ -38,9 +38,12 @@ Branches:
 Next, in order:
 1. Done 2026-11-30: step 7h-4 (CHAIN_DESIGN s.35; TEST_PLAN s.3 "Done in step 7h-4"), tests first, planted
    bugs (scratchpad `mut/mutate.py`, `run67.py` to `run68b.py`).
-2. Review AE: fresh risk-guardian and security-auditor, in the background, for 7h-3 and 7h-4 together, also
-   re-checking d07bf42; the diff from c8eb845. Record their verdicts in REVIEWS.md (the next entry is AE),
-   fix what is due, get both to confirm, then merge `--no-ff` onto c8eb845.
+2. Review AE (REVIEWS.md AE, CHAIN_DESIGN s.36): both APPROVED WITH NOTES on 2026-11-30, both CONFIRMED
+   d07bf42; the fixes due now are in (the logs queue bounded by memory and at most 2,048 log lines, log
+   lines truly opaque, the slot id never taken for logs, ended ids taken again for their own address, each
+   query read once, no pile of spent timers). Left: both reviewers' re-check of the fix (the same agents
+   while this session lasts, else fresh ones given the fix commit's diff and s.36), then the merge `--no-ff`
+   onto c8eb845.
 3. Then Phase 2 is done (CHAIN_DESIGN s.30.1: 7h-1 to 7h-4 reviewed and joined, review AA's risk 4 and 5
    closed, TEST_PLAN and this file updated). Per the Definition of Done, stop at the end of the phase with a
    short Greek summary and wait for the owner's OK before Phase 3.
@@ -541,8 +544,13 @@ can trade, and no key or account exists anywhere.
   it keeps at most 5,000 messages waiting and counts what it had to drop; if the data budget runs over its
   share, it stops following those addresses for 5 minutes, so the bot's own safety reads always keep their
   reserve; and a subscription the server refuses switches off only that one. 100 deliberate bugs were
-  planted: 96 caught, the 4 others cannot change anything (each reason written down). Next: the reviewers'
-  round for 7h-3 and 7h-4 together; then Phase 2 is done.
+  planted: 96 caught, the 4 others cannot change anything (each reason written down). Both reviewers
+  approved 7h-3 and 7h-4 with notes (Nov 30, REVIEWS.md AE). The most important: a hostile data server
+  could have filled the bot's memory through that waiting list (it counted messages, not their size); it
+  is now capped by size too, measured at under 64 MB. Also fixed: text written by the chain's programs can
+  no longer show up even in a debugging printout, and a few rare mix-ups of subscription numbers. 45 more
+  deliberate bugs: 44 caught, 1 cannot change anything. Next: the reviewers confirm the fixes; then Phase 2
+  is done.
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;

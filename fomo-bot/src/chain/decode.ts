@@ -90,6 +90,12 @@ const MAX_INNER_DATA = 4_096;
  * security 3).
  */
 export const MAX_INNER_TEXT = 22_400;
+/**
+ * Log lines in one transaction, simulation or logs notification, at most (review AE, security 1): a node
+ * with agave's default log limit writes at most about 770 (10,000 bytes, every line 13 or more; VERIFIED_FACTS
+ * s.10), and a node may raise that limit. More is not an answer: each line costs memory, whatever its length.
+ */
+export const MAX_LOG_LINES = 2_048;
 /** A token amount: canonical digits of a u64 (no leading zero, at most 20 digits). */
 const AMOUNT = /^(0|[1-9][0-9]{0,19})$/;
 
@@ -135,21 +141,36 @@ export interface KeyedAccount {
   readonly account: Account;
 }
 
-const UNTRUSTED: unique symbol = Symbol('untrusted text');
+/** A type-only brand: no value of it exists at run time. */
+declare const UNTRUSTED: unique symbol;
 /**
  * Text a node wrote (a log line): it may carry another person's address or anything else, so it is no
- * string. No event, log or alert writer takes it by type, and JSON prints it as `{}` (review AD, security
- * 5). Only parsing code reads it, with untrustedText.
+ * string. No event, log or alert writer takes it by type (review AD, security 5), and the object holds
+ * nothing: its text lives in a module-private WeakMap, so JSON, String(), util.inspect, spreading and its
+ * own keys all show nothing (review AE, security 2). Only parsing code reads it, with untrustedText.
  */
 export interface UntrustedText {
-  readonly [UNTRUSTED]: string;
+  readonly [UNTRUSTED]: true;
 }
 
-const untrusted = (text: string): UntrustedText => Object.freeze({ [UNTRUSTED]: text });
+const TEXTS = new WeakMap<UntrustedText, string>();
 
-/** The text itself, for parsing only: never for an event, a log, an alert, the AI review or the database. */
+const untrusted = (text: string): UntrustedText => {
+  const u = Object.freeze({}) as UntrustedText;
+  TEXTS.set(u, text);
+  return u;
+};
+
+/**
+ * The text itself, for parsing only: never for an event, a log, an alert, the AI review or the database. A
+ * value this module did not make is a TypeError (a forged wrapper cannot pass as a line the node wrote).
+ */
 export function untrustedText(u: UntrustedText): string {
-  return u[UNTRUSTED];
+  const text = TEXTS.get(u);
+  if (text === undefined) {
+    throw new TypeError('not a log line read by chain/decode.ts');
+  }
+  return text;
 }
 
 export interface TokenBalance {
@@ -758,7 +779,7 @@ function readMeta(v: Json | undefined): TxMeta | null {
   const budget: TextBudget = { left: MAX_INNER_TEXT };
   const inner = innerRaw === null ? null : listOf(innerRaw, MAX_TX_ACCOUNTS, (set) => readInnerSet(set, budget));
   const logsRaw = m['logMessages'];
-  const logs = logsRaw === null ? null : listOf(logsRaw, Number.MAX_SAFE_INTEGER, readLogLine);
+  const logs = logsRaw === null ? null : listOf(logsRaw, MAX_LOG_LINES, readLogLine);
   const rewards = m['rewards'];
   const loaded = readLoaded(m['loadedAddresses']);
   const computeUnits = optionalU64(m, 'computeUnitsConsumed');
@@ -869,7 +890,7 @@ export function decodeSimulation(r: Json): Decoded<SimResult> {
     return SHAPE;
   }
   const err = readErr(value['err'] as Json);
-  const logs = listOf(value['logs'], Number.MAX_SAFE_INTEGER, readLogLine);
+  const logs = listOf(value['logs'], MAX_LOG_LINES, readLogLine);
   const units = value['unitsConsumed'];
   const fee = value['fee'];
   const pre = value['preBalances'];
@@ -898,8 +919,8 @@ export interface LogsValue {
 
 /**
  * A logsNotification's `value` (s.30.5, VERIFIED_FACTS s.9): exactly `{signature, err, logs}`, the signature
- * the base58 of 64 bytes, `err` null or a TransactionError, every log line a string (the message's own
- * 65,536-character cap bounds them). No context here: the stream reads `context` itself.
+ * the base58 of 64 bytes, `err` null or a TransactionError, at most MAX_LOG_LINES log lines, each a string
+ * (the message's own 65,536-character cap bounds their text). No context here: the stream reads `context`.
  */
 export function decodeLogsValue(v: Json): Decoded<LogsValue> {
   const o = exact(v, ['err', 'logs', 'signature']);
@@ -908,7 +929,7 @@ export function decodeLogsValue(v: Json): Decoded<LogsValue> {
   }
   const sig = o['signature'];
   const err = readErr(o['err'] as Json);
-  const logs = listOf(o['logs'], Number.MAX_SAFE_INTEGER, readLogLine);
+  const logs = listOf(o['logs'], MAX_LOG_LINES, readLogLine);
   if (typeof sig !== 'string' || base58Exact(sig, 64) === null || err === undefined || logs === null) {
     return SHAPE;
   }

@@ -60,7 +60,7 @@ import type { ChainEvent, ChainEventCode, ChainEvents } from './events.ts';
 import { MAX_REQUEST_BYTES, type HttpOutcome, type HttpTransport } from './http.ts';
 import { METHOD_TABLE, PRIORITIES, type Priority, type ProviderId, type ReadMethod } from './limits.ts';
 import { MAINNET_GENESIS_HASH, type ProviderEndpoint } from './providers.ts';
-import { calls, encodeRequest, readEnvelope, type ChainFailure, type ChainResult, type DataSlice, type Envelope, type ProgramQuery, type RpcCall, type SignaturesQuery } from './rpc.ts';
+import { calls, checkProgramQuery, encodeRequest, readEnvelope, type ChainFailure, type ChainResult, type DataSlice, type Envelope, type ProgramQuery, type RpcCall, type SignaturesQuery } from './rpc.ts';
 import { toChainTime, type ChainTimeReading } from './time.ts';
 
 /** A context this many slots behind the feed is stale (ARCHITECTURE s.12; plans keep their own 25). */
@@ -545,8 +545,13 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       if (closed !== null) {
         return closed;
       }
-      const c = built('getSignaturesForAddress', () => calls.signatures(of, q, markNow()));
-      return isCall(c) ? run(c, opts, (x) => bare(decodeSignatures(x, q)), null) : c;
+      // read once: the answer is judged against the query that was sent, whatever the caller's object does later (review AE)
+      let asked: SignaturesQuery = q;
+      const c = built('getSignaturesForAddress', () => {
+        asked = Object.freeze({ ...q });
+        return calls.signatures(of, asked, markNow());
+      });
+      return isCall(c) ? run(c, opts, (x) => bare(decodeSignatures(x, asked)), null) : c;
     },
     transaction: async (of, opts) => {
       const closed = gate<TxLookup>(opts);
@@ -580,8 +585,12 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
         return closed;
       }
       const sent = markNow();
-      const c = built('getProgramAccounts', () => calls.programAccounts(q, sent));
-      return isCall(c) ? run(c, opts, (x) => withContext(decodeProgramAccounts(x, q)), sent) : c;
+      let asked: ProgramQuery = q; // checked once, a frozen copy with its bytes copied: sent and judged against
+      const c = built('getProgramAccounts', () => {
+        asked = checkProgramQuery(q);
+        return calls.programAccounts(asked, sent);
+      });
+      return isCall(c) ? run(c, opts, (x) => withContext(decodeProgramAccounts(x, asked)), sent) : c;
     },
   };
   return Object.freeze(client);
