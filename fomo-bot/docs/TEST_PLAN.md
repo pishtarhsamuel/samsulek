@@ -948,6 +948,56 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: `mut/run65.py` 24 (23 caught on the first run; `mut/run65b.py` 1, 1 caught),
      `mut/run66.py` 4, 4 caught.
 
+   Done in step 7h-4 (the logs subscriptions of the stream; CHAIN_DESIGN.md s.35; UNREVIEWED;
+   tests/unit/chain/ws-logs.test.ts, tests/property/chain/ws.property.test.ts):
+   - Sent after the slot ack: only slotSubscribe before it; then one logsSubscribe per address, in order,
+     ids 2 and 3, exactly `[{"mentions":[addr]},{"commitment":"confirmed"}]`; the acks map them to the
+     address's index. No addresses (or none given): no logs request, and an over-share reading sheds
+     nothing. The option: at most 2, distinct, each an address (3, a repeat, a non-address, a padded one, a
+     string, null, a number refused, the refusal never naming the address); copied, and a list whose length
+     grows after its first read refused. Every logs request is far under 4,000 bytes.
+   - A refusal turns only that one off: an error answer (the other mapped, slots reported; not asked again
+     on this socket, asked again on the next); answers that are no new id (true, -1, 2^64, a string, a
+     float, an extra key, the other one's id; the largest u64 is an id); no answer in 5 s (its late ack
+     unsubscribed at once, its notes dropped silently); a request of 4,000 bytes or more never sent, the
+     stream not stopped (at the cap refused, one under sent); a request the socket will not take ends the
+     socket.
+   - Notifications: queued exactly (index, generation, slot, signature, error forms, log lines as untrusted
+     text, frozen, printed as `{}`, not assignable to a string); the value decoder on its own (exact,
+     frozen, no context); 25 malformed shapes dropped and counted (missing or extra keys at every level, a
+     context with apiVersion, slot and signature types and ranges, an address as signature, bad errors,
+     logs not a list of strings, the method's case); an unmapped id, the slot id as a logs id and a logs id
+     as a slot id are unknown subscriptions with an event each; logs alone never feed the watchdog (the
+     stall at 5 s) or the slot feed; the queue at 5,000 (drops counted, one `chain-ws-logs-full` until a
+     drain makes room, a second after it, oldest first, drainLogs refusing 0, -1, 1.5, 5,001, NaN, a string,
+     null); every new generation asks again from id 2, old ids unknown there, notes carrying their
+     generation and kept across the reconnect, nothing mapped while backing off; an answer to a request
+     never made, or answered already, malformed.
+   - Shedding (review AA, risk 5): the first over-share reading unsubscribes every mapped id (ids 4 and 5),
+     one `chain-ws-logs-shed`, late notes counted silently, nothing more sent while it lasts; the logs come
+     back 300 s after the last over-share reading, not 299 s, a reading in between starting the 5 minutes
+     again; a subscription in flight is unsubscribed when its ack comes, and one never answered is no
+     refusal and is asked for again on the return; after the return an ack giving an id ended in this
+     generation is a refusal; an unsubscribe answered with an error, false or 1, or not answered in 5 s, ends
+     the socket and the shedding goes on across the reconnect; a reconnect while shedding asks for nothing
+     until the 5 minutes are over; a stream that comes live after them asks at the ack; readings while
+     connecting or before the slot ack shed too; binary data over the share sheds and ends the socket; an
+     unsubscribe or a returning logsSubscribe the socket will not take ends it, the message is not read, and
+     no old timer acts on the next socket; what a generation asked for is forgotten with it.
+   - No address or signature reaches an event (log lines carrying both addresses, through a refusal, the
+     queue full, a shed and a return): every event is a code and the provider. Stats frozen, the logs part
+     too.
+   - Property tests (1,000 runs each): the stream under random events with logs answers, logs notes and
+     over-share readings, as the file header lists (logs requests only on a socket that went live, one
+     configured address each, never within 5 minutes of an over-share reading, nothing mapped while
+     shedding, a queued note only from the current live socket on an id its node gave and not unsubscribed,
+     with that request's index and the socket's generation, live only with a slot or the ack under 6 s ago,
+     every client message under 4,000 bytes); random valid notes queued exactly, and a key removed, added or
+     of a wrong type at any level dropped as malformed.
+   - Planted bugs: `mut/run67.py` (ws.ts) 91, 83 caught on the first run; `mut/run67b.py` 8, 4 caught after
+     four tests were added; `mut/run68.py` (decode.ts) 9, 8 caught, `mut/run68b.py` 1, 1 caught. The 4 left
+     cannot change any result (CHAIN_DESIGN.md s.35 gives each reason).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

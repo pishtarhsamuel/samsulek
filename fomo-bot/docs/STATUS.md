@@ -1,44 +1,43 @@
 # Status
 
-Updated: 2026-11-29
+Updated: 2026-11-30
 
-## Handoff for the next session (written 2026-11-29 at the end of the session, read this first)
+## Handoff for the next session (written 2026-11-30, read this first)
 
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything
 that touches money). The owner writes in Greek: answer in Greek. The owner asked on 2026-11-29 to be told
-the overall progress percentage with every report (now: the whole build about 39%, Phase 2 about 93%).
+the overall progress percentage with every report (now: the whole build about 40%, Phase 2 about 96%).
 
 Start of session:
 - Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D18).
 - Cloud environment: the owner's personal environment "samsulek" (docs and data hosts, package managers and
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
-- Where things stand: the head of `claude/exciting-hamilton-2d7lto-6d2-unreviewed` passes every check
-  (fomo-bot: typecheck, lockfile, 1,659 of 1,659 tests, the coverage gate; root: pytest, ruff, mypy).
+- Where things stand: the head of `ccr-73df8b54-ur4la5` passes every check (fomo-bot: typecheck,
+  lockfile, 1,693 of 1,693 tests, the coverage gate; root: pytest, ruff, mypy).
 
 Branches:
 - Reviewed and merged into the working line: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the
   review AC fix (c7fd28f, first parent 4362e0a), 7h-1 and 7h-2 with the review AD fix (c8eb845, first
   parent c7fd28f).
-- On the unreviewed branch after c8eb845, NOT YET REVIEWED: d07bf42 (the review AD re-check's LOW: the
-  simulate backstop sends what it checked) and step 7h-3 (the read client's four 7h methods, CHAIN_DESIGN
-  s.34), plus docs-only commits.
+- After c8eb845, NOT YET REVIEWED: d07bf42 (the review AD re-check's LOW: the simulate backstop sends what
+  it checked), step 7h-3 (the read client's four 7h methods, CHAIN_DESIGN s.34), plus docs-only commits, up
+  to a8762ae, the head of `claude/exciting-hamilton-2d7lto-6d2-unreviewed`; then step 7h-4 (the logs
+  subscriptions, CHAIN_DESIGN s.35), on the 2026-11-30 session's own branch `ccr-73df8b54-ur4la5`, which
+  starts at a8762ae (that session could push only to its own branch).
 - `claude/exciting-hamilton-2d7lto` (the working line) was fast-forwarded by the owner to 4362e0a; the
   session may not push to it. It needs the owner's fast-forward to c8eb845 (the last reviewed merge); in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
   `git push origin c8eb845:refs/heads/claude/exciting-hamilton-2d7lto` (or, to take the unreviewed head as
   well, `origin/claude/exciting-hamilton-2d7lto-6d2-unreviewed` in place of `c8eb845`).
-- Keep working on the unreviewed branch; merge into the working line only after both reviews (`--no-ff`,
-  first parent the last reviewed merge), then fast-forward the unreviewed branch to the merge.
+- Keep working on the newest of these branches (a session's own branch if it has one); merge into the
+  working line only after both reviews (`--no-ff`, first parent the last reviewed merge), then fast-forward
+  the branch to the merge.
 
 Next, in order:
-1. Step 7h-4 (CHAIN_DESIGN s.30.5 and the 7h-4 row of s.30.6): logsSubscribe in chain/ws.ts (at most 2
-   addresses, sent after the slot ack, exact notification decoder, a queue of 5,000, a 4,000-byte request
-   dropped with the slot kept, shedding over the shared share for 5 minutes, logs never feeding the watchdog
-   or the slot feed, resubscribe on reconnect, the stream property test with logs), with `LogsNote.logs` as
-   `UntrustedText` (s.33, security 5). Tests first, planted bugs, docs (a CHAIN_DESIGN s.35 "as built",
-   TEST_PLAN s.3, this file).
+1. Done 2026-11-30: step 7h-4 (CHAIN_DESIGN s.35; TEST_PLAN s.3 "Done in step 7h-4"), tests first, planted
+   bugs (scratchpad `mut/mutate.py`, `run67.py` to `run68b.py`).
 2. Review AE: fresh risk-guardian and security-auditor, in the background, for 7h-3 and 7h-4 together, also
    re-checking d07bf42; the diff from c8eb845. Record their verdicts in REVIEWS.md (the next entry is AE),
    fix what is due, get both to confirm, then merge `--no-ff` onto c8eb845.
@@ -64,8 +63,8 @@ two bad readings more than 30 minutes apart never make a halt):
 
 How we work (D14):
 - Tests first; full checks; a planted-bug run per sub-step (a Python script that applies one mutation at a
-  time to a source file, runs that file's tests, restores it and checks its hash; this session's runner and
-  sets were in the scratchpad `mut/` (mutate.py, run54.py to run66.py), which will be gone: write a new one;
+  time to a source file, runs that file's tests, restores it and checks its hash; the last runner and sets
+  were in the scratchpad `mut/` (mutate.py, run67.py to run68b.py), which will be gone: write a new one;
   a survivor gets a test, or a written reason why it cannot change any result); then the docs (a
   CHAIN_DESIGN "as built" section, TEST_PLAN s.3, this file).
 - Review every two sub-steps with fresh risk-guardian and security-auditor agents, run in the background,
@@ -536,17 +535,25 @@ can trade, and no key or account exists anywhere.
   made by the bot's own code is caught and reported before anything is sent. Lines of text written by the
   chain's programs are kept in a form that can never be written into a message or a log by mistake. 28
   deliberate bugs were planted: all caught. Next: part 7h-4, then the reviewers' round.
+- Part 7h-4 is built (Nov 30, tests first), NOT YET REVIEWED: the bot's live connection can now also follow
+  the activity of up to two addresses (for FOMO's crowd signal in Phase 3), on the same connection as the
+  block feed. It never lets that activity keep the connection looking alive, or stand in for the block feed;
+  it keeps at most 5,000 messages waiting and counts what it had to drop; if the data budget runs over its
+  share, it stops following those addresses for 5 minutes, so the bot's own safety reads always keep their
+  reserve; and a subscription the server refuses switches off only that one. 100 deliberate bugs were
+  planted: 96 caught, the 4 others cannot change anything (each reason written down). Next: the reviewers'
+  round for 7h-3 and 7h-4 together; then Phase 2 is done.
 - Before Phase 3: four guard-hook fixes (REVIEWS.md A). No lint script yet: eslint is
   deferred until it is reviewed.
 - For you to do: make the GitHub repository private; send the Helius email when you like;
   before Phase 7, turn on GitHub 2FA.
-- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 93% (settings,
+- Progress, roughly, by building effort: Phases 0 and 1 done; Phase 2 about 96% (settings,
   accounting, risk engine, the storage files, the approval transactions, the start-up checks, the
   daily money check, the bot's settings step, your setting commands and the chain connection with the
-  clock check, D18, and parts 7h-1 and 7h-2 done, reviewed and in the main work; 7h-3 built, not yet
-  reviewed; 7h-4 left);
-  the whole build about 39%. At the pace so far
-  (Nov 4 to Nov 29), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
+  clock check, D18, and parts 7h-1 and 7h-2 done, reviewed and in the main work; 7h-3 and 7h-4 built, not
+  yet reviewed);
+  the whole build about 40%. At the pace so far
+  (Nov 4 to Nov 30), building takes roughly 6 more weeks (5 to 9), and proving an edge on paper at least
   1 to 3 weeks more: at least 50 closed paper trades over at least 7 days per strategy before any live
   decision.
 - Unproven: whether any strategy makes money. Nothing has run on paper yet.

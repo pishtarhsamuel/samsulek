@@ -20,6 +20,8 @@
 // never null, other keys ignored, R7; token amounts exact digits, uiAmount checked but never returned) and
 // simulateTransaction (its 14 value keys required, `accounts` and `innerInstructions` null since we ask
 // for neither, and `executed` false when the run proves nothing: no fee, or no units and no logs).
+// Step 7h-4 (s.30.5): a logsNotification's value, exactly `{signature, err, logs}`, its log lines untrusted
+// text like the transaction's and the simulation's (chain/ws.ts reads the rest of the message).
 // What a refusal means for the caller (a 'chain-shape' event, nothing used) is the client's (7e). Pure.
 import type { Json } from '../core/json.ts';
 import { base58Exact, base58Upto, base64Strict } from '../core/encode.ts';
@@ -883,4 +885,32 @@ export function decodeSimulation(r: Json): Decoded<SimResult> {
   }
   const executed = fee !== null && (units > 0n || logs.length > 0);
   return ok(Object.freeze({ err, executed, logs, unitsConsumed: units, fee: fee === null ? null : lamports(fee), balances, tokens, returnData }), context);
+}
+
+// ---- step 7h-4: the value of a logsNotification (chain/ws.ts reads the rest of the message)
+
+/** A logsNotification's value: the transaction's signature, its error, its log lines as untrusted text. */
+export interface LogsValue {
+  readonly signature: Signature;
+  readonly err: TxError | null;
+  readonly logs: readonly UntrustedText[];
+}
+
+/**
+ * A logsNotification's `value` (s.30.5, VERIFIED_FACTS s.9): exactly `{signature, err, logs}`, the signature
+ * the base58 of 64 bytes, `err` null or a TransactionError, every log line a string (the message's own
+ * 65,536-character cap bounds them). No context here: the stream reads `context` itself.
+ */
+export function decodeLogsValue(v: Json): Decoded<LogsValue> {
+  const o = exact(v, ['err', 'logs', 'signature']);
+  if (o === null) {
+    return SHAPE;
+  }
+  const sig = o['signature'];
+  const err = readErr(o['err'] as Json);
+  const logs = listOf(o['logs'], Number.MAX_SAFE_INTEGER, readLogLine);
+  if (typeof sig !== 'string' || base58Exact(sig, 64) === null || err === undefined || logs === null) {
+    return SHAPE;
+  }
+  return ok(Object.freeze({ signature: signature(sig), err, logs }));
 }

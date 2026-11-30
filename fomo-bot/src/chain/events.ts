@@ -30,6 +30,14 @@ export type ChainEventCode =
   | 'chain-ws-unknown-sub'
   /** The read client found the feed behind the chain and ended the stream's socket (review AA, risk 1). */
   | 'chain-ws-recycle'
+  /** A logs subscription was refused or never answered: that one is off until the next socket (s.30.5). */
+  | 'chain-ws-sub-refused'
+  /** The stream was over its share of the data budget: the logs are shed (review AA, risk 5). */
+  | 'chain-ws-logs-shed'
+  /** 5 minutes under the share: the logs are asked for again. */
+  | 'chain-ws-logs-back'
+  /** The logs queue was full: notes are being dropped until a drain makes room. */
+  | 'chain-ws-logs-full'
   | 'chain-time-none';
 
 export interface ChainEvent {

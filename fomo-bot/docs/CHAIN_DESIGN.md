@@ -1719,3 +1719,67 @@ Tests: TEST_PLAN.md s.3, "Done in step 7h-3". Planted bugs (scratchpad `mut/run6
 client.ts 24, 23 caught on the first run (a test added: the client decodes with the query it sent;
 `mut/run65b.py` 1, 1 caught); decode.ts 4, 4 caught. Coverage: every line and branch of client.ts and
 decode.ts.
+
+## 35. As built in step 7h-4 (the logs subscriptions of the stream), and what changed
+
+Status: UNREVIEWED, built on 7h-3; reviewed with 7h-3 in one round (review AE), which also re-checks the
+review AD re-check fix (d07bf42).
+
+Built, tests first: chain/ws.ts `logs` (the option), `drainLogs`, `LogsNote`, `LogsStats`, `StreamStats.logs`,
+and `STREAM_RULES.maxLogsAddresses` (2), `logsQueueMax` (5,000), `logsShedMs` (300,000); chain/decode.ts
+`LogsValue` and `decodeLogsValue` (decode.ts stays the one place that makes untrusted text); chain/events.ts
+`chain-ws-sub-refused`, `chain-ws-logs-shed`, `chain-ws-logs-back`, `chain-ws-logs-full`.
+
+Differences from s.30:
+- `LogsNote.sub` is the index of the address in the `logs` option (0 or 1), not a node's id; `generation` is
+  the socket generation. The option is copied once and checked: at most 2 distinct addresses, the refusals
+  naming none.
+- Request ids belong to one generation: slotSubscribe is 1, the logs requests count from 2.
+- A refusal is an error answer, any answer that is not a new u64 id (true, a negative, over u64, an id
+  already mapped or unsubscribed in this generation), no answer within 5 s (the slot ack's 5 s, checked at the
+  watchdog's looks), or a request of 4,000 bytes or more (never sent). Each turns that address off until the
+  next socket, with one `chain-ws-sub-refused`; the next socket asks again. A late ack of a request we no
+  longer want (timed out, or in flight when the shedding started) is unsubscribed at once.
+- Shedding starts at the first over-share reading, in any phase of the socket (also before the slot ack, and
+  on binary data), when any address is followed: every mapped id gets a logsUnsubscribe (a new id each),
+  every logsSubscribe in flight is no longer wanted, and notes of those ids are dropped silently (`late`). No
+  logs are asked for, on any socket, until 5 minutes without an over-share reading, checked at the slot ack
+  and at each watchdog look; then `chain-ws-logs-back`, and every address not refused on this socket is asked
+  for again, one that was in flight and never answered included.
+- An unsubscribe that is not confirmed with `true` (an error, another answer, none within 5 s), or that the
+  socket will not take, ends the socket: a new socket is the only sure end of a subscription the node may
+  still be running. The shedding goes on across the reconnect. A message that arrives on a socket the shed
+  just ended is not read.
+- The queue: `drainLogs(max)`, 1 to 5,000, gives the oldest notes first, frozen. Beyond 5,000 each new note
+  is dropped and counted (`queueFull`), with one `chain-ws-logs-full` until a drain makes room. Queued notes
+  stay across a reconnect (each carries its generation).
+- The notification is exact, its context exactly `{slot}` (VERIFIED_FACTS s.9: no apiVersion there); a
+  logsNotification on the slot id, or a slotNotification on a logs id, is an unknown subscription. Logs
+  notes never touch the watchdog or the slot feed.
+- `stats().logs`: active (this socket's mapped ids, 0 while backing off), queued, received, queueFull, late,
+  refused, sheds, shedding. Events stay codes only.
+
+Conditions, each due by the step named:
+- Phase 3 (crowd flow): a window of logs is complete only when, across it, the generation of its notes,
+  `sheds`, `queueFull`, `refused` and the stream's `dropped.oversize` and `dropped.malformed` did not move;
+  else it is incomplete data (s.30.5). The app treats `chain-ws-logs-shed`, `chain-ws-logs-full` and
+  `chain-ws-sub-refused` as information under the alert rate limit (as review AA security 4).
+- Before Phase 7's soak: review AA security 2 (sockets terminated but still open) stays due; the commitment
+  move to `finalized` (U16, s.30.4a) covers the logs request's commitment too.
+
+Tests: TEST_PLAN.md s.3, "Done in step 7h-4". Planted bugs (scratchpad `mut/run67.py`, `mut/run68.py`): ws.ts
+91, 83 caught on the first run; before the run three tests were added from reading the code (no old timer
+acts on the next socket; what a generation asked for is forgotten with it; a message on a socket the shed
+ended is not read), and after it four (a list whose length grows after its first read; a subscribe in
+flight at the shed and never answered is no refusal and is asked for again; an ack reusing an id we ended;
+the value decoder on its own, frozen): `mut/run67b.py` 8, 4 caught; decode.ts 9, 8 caught, `mut/run68b.py` 1,
+1 caught. The 4 left cannot change any result: the not-a-list check (anything else fails the spread or the
+address check with a TypeError, and an iterable of at most 2 distinct addresses would serve as well);
+characters for bytes in the size check (every message the stream builds is ASCII: fixed JSON, base58 and
+digits); the shed going on after a failed unsubscribe (the rest go to no socket and are refused at once, on
+what the next connect resets); the watchdog look going on after an unsubscribe's deadline ended the socket
+(its logs requests go to no socket and fail at once, nothing is sent or scheduled; only the moment
+`chain-ws-logs-back` fires could move). Coverage: every line and branch of ws.ts and decode.ts.
+
+Review AA's risk 4 (only a logs subscription can pass the 4,000-byte cap, and only it is dropped) and risk 5
+(shed over the share) are built here; they close when review AE confirms them (s.30.1).
