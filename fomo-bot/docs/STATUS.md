@@ -45,36 +45,26 @@ What comes next, and why (D20):
   (VERIFIED_FACTS s.11, docs/research/phase3-data-safety.md). Before 3a the design must be brought up to
   s.11: the ten points are at the top of PHASE3_DESIGN.md ("Pending").
 
-Step 8a, where it stopped (2026-11-30):
-- In `fomo-bot/docs/drafts/8a-wip.patch` (made against 1eb952e; `git apply fomo-bot/docs/drafts/8a-wip.patch`
-  from the repository root, then delete the patch file in the same commit that lands the code), written and
-  tested: `src/storage/schema-v2.ts` (migration 2: `fills`, one per order, naming its own order in that
-  order's final status, swap amounts zero unless landed, never changed; `attempts` and `cost_lines`,
-  numbered from 1 under their fill, append-only; `shadow_fills`, 2x only; the tripwires: the pause set only
-  right after `engine:pause-set` or `owner:pause`, lifted only right after `owner:unpause`, and every
-  strategy mode change only right after the matching row for that strategy, `owner:off`, `owner:paper`,
-  `owner:golive`, or `engine:demote` from live to paper, read with json_extract on the row's detail); its
-  sha256 is pinned in the test. `src/storage/migrations.ts`: MIGRATIONS gains SCHEMA_V2, and `checkCopy`
-  (C16) opens the pre-migration copy read-only after `vacuumInto` and requires quick_check,
-  foreign_key_check and the old version, else `corrupt` and no migration runs.
-  `tests/unit/storage/schema-v2.test.ts`: 16 tests, 15 pass.
-- The C16 upgrade test fails because `checkCopy` refuses even a sound copy: opening the copy read-only with
-  openDb throws, or one of its checks fails. Debug first (open a copy read-only in a scratchpad script and
-  print the error), then fix it so a sound copy passes and a broken one (the test's Proxy writes a
-  non-database) is refused.
+Step 8a, where it stopped (2026-11-30, late):
+- Part 1 is committed (421b557, UNREVIEWED; ENGINE_DESIGN s.2 lists its three changes for the reviewers):
+  `src/storage/schema-v2.ts` (migration 2: `fills`, one per order, naming its own order in that order's
+  final status, swap amounts zero unless landed, never changed; `attempts` and `cost_lines`, numbered from 1
+  under their fill, append-only; `shadow_fills`, 2x only; the tripwires on the pause and on every strategy
+  mode change, "right after" meaning the newest audit row of all), its sha256 pinned in
+  tests/unit/storage/schema-v2.test.ts; MIGRATIONS gains it; C16: `checkCopy` opens the pre-migration copy
+  with the new `openDb` option `copy` (read-only, rollback journal: SQLite writes VACUUM INTO copies that
+  way) and requires quick_check, foreign_key_check and the old version, else `corrupt` and no migration
+  runs; `setPaused` writes `engine:pause-set` first. Checks at 421b557: typecheck, lockfile, 1,716 of 1,716
+  tests, the coverage gate.
 - Still to do in 8a, in order:
-  1. `setPaused` (storage/repo-flags.ts) appends an `engine:pause-set` audit row before its UPDATE, and
-     `ENGINE_AUDIT_ACTIONS` (storage/repo-audit.ts) gains it; else migration 2's tripwire refuses every pause.
-     Note it in ENGINE_DESIGN s.2 as a change for the reviewers.
-  2. The migration 1 tests (tests/unit/storage/schema-v1.test.ts): their `fresh()` must use
-     `migrateWith(db, [SCHEMA_V1], ...)`, and "is the bot's only migration" becomes "is the first migration".
-  3. Run the full suite: any test that changes a mode or the pause with raw SQL and no audit row now fails;
-     move it to the repository functions or write the audit row first. Never loosen a trigger for a test.
-  4. Then the rest of 8a (ENGINE_DESIGN s.10): storage/repo-settle.ts (restricted to app/settle-tx.ts),
+  1. The rest of 8a (ENGINE_DESIGN s.10): storage/repo-settle.ts (restricted to app/settle-tx.ts),
      storage/repo-explain.ts (reads only), `readBook` rebuilding `settledOrders` from fills, the write rules
-     and canaries in tests/architecture/import-graph.test.ts (s.1.2's list), tests first; planted bugs; docs
-     (an ENGINE_DESIGN "as built" section, TEST_PLAN s.3, this file).
-  5. Then 8b; review (both reviewers, fresh) of the ENGINE_DESIGN design with 8a and 8b together; then 8c to
+     and canaries in tests/architecture/import-graph.test.ts (s.1.2's list), tests first. Read ENGINE_DESIGN
+     s.1 to s.3 and s.9, STORAGE_DESIGN s.12 and s.15, and storage/repo-book.ts first.
+  2. Planted bugs for all of 8a (s.10's targets: the status literal, the sol WHERE, the fill PK, a tripwire's
+     action name, the max_spend clear; also the `copy` journal-mode choice and the pause's audit row).
+  3. Docs: an ENGINE_DESIGN "as built" section for 8a, TEST_PLAN s.3, this file.
+  4. Then 8b; review (both reviewers, fresh) of the ENGINE_DESIGN design with 8a and 8b together; then 8c to
      8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g. At the end
      of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the owner's OK
      before Phase 3.
@@ -87,13 +77,14 @@ Branches:
   up to 871d580 (the merge 8ec34eb, the port and review AF, the last reviewed merge; then the Phase 3 design
   and research), joined with `claude/fomo-bot-status-continuation-756g3d` (its own 7h-4, 595f292, kept as
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
-  `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). Nothing unreviewed is in code; the docs added
-  since 8ec34eb are designs and records.
+  `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). The only unreviewed code is 8a part 1
+  (421b557); the docs added since 8ec34eb are designs and records. The joined line itself, before 8a,
+  is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
-  `git push origin <hash>:refs/heads/claude/exciting-hamilton-2d7lto`. The joined line's head is a
-  fast-forward of 871d580, so it can be given now.
+  `git push origin <hash>:refs/heads/claude/exciting-hamilton-2d7lto`. Only reviewed work goes there: the
+  joined line before 8a, 8b5a0f7, is a fast-forward of 871d580 with docs only, and can be given now.
 - New work goes on the branch the session may push to, marked UNREVIEWED until both reviews; merge `--no-ff`,
   first parent this line.
 
