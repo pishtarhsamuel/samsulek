@@ -39,16 +39,18 @@ Start of session:
   come next, before Phase 3.
 - Where things stand: step 7 (the chain) is complete. Its last part, 7h, is reviewed and merged: 595f292 (`--no-ff`,
   first parent c8eb845) joins d07bf42, 7h-3, 7h-4 and the review AE fix, all CONFIRMED by both reviewers
-  (REVIEWS.md AE and "AE re-check"). The head of `claude/fomo-bot-status-continuation-0jto41` passes every
-  check (fomo-bot: typecheck, lockfile, 1,715 of 1,715 tests, the coverage gate; root: pytest, ruff, mypy).
-  Nothing is unreviewed and nothing is uncommitted.
+  (REVIEWS.md AE and "AE re-check"). The head of `claude/fomo-bot-status-continuation-756g3d` (2026-11-30:
+  the 0jto41 tree plus docs and ops/mutate.py) passes every check (fomo-bot: typecheck, lockfile, 1,715 of
+  1,715 tests, the coverage gate; root: pytest, ruff, mypy). Nothing is unreviewed, nothing is uncommitted,
+  and nothing runs in the background (the 2026-11-30 session stopped its two duplicate reviewers).
 - Tools: Node 26.13.0 comes from the setup script (see above and "Tools" below); the planted-bug runner is
   committed as `fomo-bot/ops/mutate.py` (2026-11-30); only the mutant sets go in the scratchpad.
 
 Branches:
-- This session could push only to `claude/fomo-bot-status-continuation-0jto41`; it holds the merge 595f292
-  and this handoff, and nothing unreviewed. A new session works on whichever branch it may push to,
-  starting from this branch's head.
+- The newest handoff is on `claude/fomo-bot-status-continuation-756g3d` (2026-11-30, the last session's
+  branch); it holds the merge 595f292 (through `claude/fomo-bot-status-continuation-0jto41`, 2026-11-29) and
+  this handoff, and nothing unreviewed. A new session works on whichever branch it may push to, starting from
+  this branch's head.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 4362e0a; no session may push to it. The owner
   fast-forwards it to the reviewed merge, in their copy (C:\Users\Samuel\samsulek, PowerShell):
   `git fetch origin`, then `git push origin 595f292:refs/heads/claude/exciting-hamilton-2d7lto`.
