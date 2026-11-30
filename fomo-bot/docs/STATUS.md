@@ -28,9 +28,11 @@ Start of session:
 - Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md, fomo-bot/docs/DECISIONS.md (D1 to D20)
   and fomo-bot/docs/ENGINE_DESIGN.md (the step 8 design; s.2, s.9 and s.10 above all).
 - Cloud environment: the owner's personal environment "samsulek". On 2026-11-30 (night) its stored setup
-  script ran only `uv sync --locked`: Node 26.13.0 was missing, and was installed by hand (Tools, below). If
-  /opt/node26/bin/node is missing, do the same; if `uv run --offline pytest -q` fails for missing packages,
-  run `uv sync --locked`.
+  script ran only `uv sync --locked`, so Node 26.13.0 was installed by hand; the owner then approved a new
+  setup script (`uv sync --locked`; Node 26.13.0 from nodejs.org checked against its pinned sha256 into
+  /opt/node26; `npm ci --ignore-scripts` in fomo-bot/), run in full in that session, not yet proven by a
+  fresh one. Check `/opt/node26/bin/node --version` (v26.13.0) and fomo-bot/node_modules at the start; if
+  either is missing, install by hand (Tools, below) and tell the owner in one line.
 
 What comes next, and why (D20):
 - Phase 2 as planned (units, ledger, risk engine, config, storage 6a to 6e, chain 7a to 7h, the port of
