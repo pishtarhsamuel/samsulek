@@ -2,16 +2,60 @@
 
 Updated: 2026-11-30
 
-## Handoff for the next session (2026-11-30; read this first)
+## Handoff for the next session (written 2026-11-30 at the end of the session; read this first)
 
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything
 that touches money). The owner writes in Greek: answer in Greek. The owner asked on 2026-11-29 to be told
-the overall progress percentage with every report (now: the whole build about 41%, Phase 2 done).
+the overall progress percentage with every report (now: the whole build about 41%, Phase 2 done, Phase 3
+started: designed and researched, no code yet).
 
 **Phase 2 is complete (2026-11-29). The owner gave the OK on 2026-11-30 ("ξεκινα", to the question
-"carry over the four improvements a parallel 7h-4 found, then Phase 3", the recommended option): first the
-port (CHAIN_DESIGN s.37, review AF), then Phase 3.**
+"carry over the four improvements a parallel 7h-4 found, then Phase 3", the recommended option): the port
+is done and merged (review AF); Phase 3 is under way.**
+
+Where Phase 3 stands (2026-11-30, end of session):
+- Committed on `ccr-73df8b54-ur4la5`, after the reviewed merge 8ec34eb: the architect's design
+  `docs/PHASE3_DESIGN.md` (fd7630c, design only, UNREVIEWED: it is reviewed with the first sub-steps, as
+  CHAIN_DESIGN s.30 was with 7h-1 and 7h-2), and the researcher's facts, VERIFIED_FACTS s.11 with new
+  "Superseded assumptions" rows and `docs/research/phase3-data-safety.md` (9225343).
+- NOT done: the design was written before the research landed. The architect was asked to update
+  PHASE3_DESIGN.md to s.11 and stopped on the account's usage limit before changing anything. So the first
+  job is that update (a fresh architect agent, given PHASE3_DESIGN.md, VERIFIED_FACTS s.11 and the research
+  note; edit only PHASE3_DESIGN.md). What it must take in, from the researcher's summary:
+  1. a v1 transaction is 0x81, the message, then n x 64-byte signatures at the end, no length prefix (U18
+     settled; changes the decode audit, the v1 handling and maybe 3a's `v1` code);
+  2. key events and instructions on (program id, discriminator): pump.fun and PumpSwap share buy and sell,
+     DFlow and CPMM share the SwapEvent discriminator;
+  3. pump account sizes vary (Global 1,104 B, BondingCurve 206 B; 150 B and 166 B curves still live):
+     decode the known prefix with zero defaults, fail closed only above the newest known layout;
+  4. fee recipients rotate: the probe uses sell_v3 (17 accounts, no recipient), cashback coins need v2;
+  5. not 1.25% for every coin (custom-pair creator fees; PumpSwap stable tiers);
+  6. holders from two queries covering every Token-2022 account, plus the supply-sum check;
+  7. a Custom error code means nothing without the program named in the first `Program X failed` line;
+     truncated logs are inconclusive;
+  8. no phase 0 FOMO rates as health baselines (the marker ran at about 1.7/s, about half of Nov 4's);
+  9. CPMM's SwapEvent names no trader; CPMM prices are vault balances minus the pool's fee counters;
+  10. pump's fee-recipient accounts are program-owned and cannot pay a simulated fee;
+  and the facts: the marker logsSubscribe is accepted (no signer fallback), SPL Token is p-token with no
+  upgrade authority, pump.fun's redeploy of 2026-11-27 (block 0 tax, TradeEvent's two new fields,
+  max_curve_depth 5), CPMM's 26 fee configs, U15 (a simulation's success shape) seen live, the fixture
+  method (record, sanitize, verify, save) and its residual risk (math fixtures keep exact amounts).
+- Then step 3a, tests first (PHASE3_DESIGN s.11): the chain, core and rule fixes (a `judged` flag on
+  answers, the `lines` and `v1` codes, a per-token failure class that never trips RPC_ERRORS, a clock
+  reading above the live feed as no reading, the address scan, the secret-filter size cap, the `CLUSTER`
+  breaker name, architecture rules A1 to A8); then 3b (the stream: recycle when still over the share 60 s
+  after a shed); both reviewers after 3a and 3b, with the design. Then 3c to 3h.
+- The design's points for the reviewers: P1 (the probe cannot know launch-slot buyers of a token whose
+  launch it did not watch, so it always skips the top 10 holders and the creator; the strict alternative,
+  no probe, would reject almost every crowd-flow entry); C15 (a second provider to confirm a skewed clock
+  reading) cannot be built under D3 and is carried forward; C36 (the guard-hook fixes) is due before
+  Phase 4's first local paper run. One permission prompt comes in 3d (new safety limits in
+  `config/caps.ts`, adding limits, loosening none). A question for the owner later, before Phase 4's rug
+  exits: should a creator ban survive a restart as a keyed fingerprint that cannot be turned back into the
+  address (recommended: yes; until then bans last one run).
+- The run loop and the Telegram commands are not in PHASE3_DESIGN; they need their own design before
+  Phase 4's paper run.
 
 2026-11-30, what happened: that day's session was started on a branch made from a8762ae, so it read the older
 handoff and built 7h-4 and a review AE again (both reviewers approved and confirmed). Its branch
@@ -26,7 +70,10 @@ Start of session:
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `ccr-73df8b54-ur4la5` passes every check (fomo-bot: typecheck, lockfile,
-  1,699 of 1,699 tests, the coverage gate; root: pytest, ruff, mypy). Everything on it is reviewed.
+  1,699 of 1,699 tests, the coverage gate; root: pytest, ruff, mypy). Its code is all reviewed; after the
+  merge 8ec34eb only docs were added (the Phase 3 design and research).
+- If the session's checkout is another branch, first compare it with `origin/ccr-73df8b54-ur4la5` and
+  `origin/claude/exciting-hamilton-2d7lto` (see "what happened" above) and work from the newest.
 
 Branches:
 - Reviewed and merged: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the review AC fix
@@ -48,9 +95,11 @@ Branches:
 Next, in order:
 1. Done 2026-11-30: review AF of the port (REVIEWS.md AF): both APPROVED WITH NOTES, the fix (a log line is
    no plain data) CONFIRMED by both; merged.
-2. Phase 3 (the owner's OK of 2026-11-30). Phase 3 (data and safety) is designed in ARCHITECTURE.md; start
-   it with the architect and the researcher, as the earlier phases did.
-3. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37 for Phase 3, 7 and 8 stay open; each names
+2. Phase 3 (the owner's OK of 2026-11-30): designed (PHASE3_DESIGN.md) and researched (VERIFIED_FACTS
+   s.11). Next: the design brought up to the research, then 3a and 3b, tests first, then review AG (both
+   reviewers, the design with them), as set out under "Where Phase 3 stands" above.
+3. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37 for Phase 3, 7 and 8 stay open
+   (PHASE3_DESIGN s.6 assigns each Phase 3 one to a sub-step); each names
    its step. Among them for Phase 3: U18 (the v1 transaction layout) before other people's transactions are
    read; the decode audit skips v1 instead of counting it; the sell probe's rules (s.33); the address scan
    for persisted probe outcomes; before any address is passed to the logs subscriptions, recycle the socket
@@ -71,7 +120,7 @@ For the owner (no question open; D19 answered the 30 minutes):
 How we work (D14):
 - Tests first; full checks; a planted-bug run per sub-step (a Python script that applies one mutation at a
   time to a source file, runs that file's tests, restores it and checks its hash; the last runner and sets
-  were in the scratchpad `mut/` (mutate.py, run67.py, run68.py), which will be gone: write a new one;
+  were in the scratchpad `mut/` (mutate.py, run72.py to run74b.py), which will be gone: write a new one;
   a survivor gets a test, or a written reason why it cannot change any result); then the docs (a
   CHAIN_DESIGN "as built" section, TEST_PLAN s.3, this file).
 - Review every two sub-steps with fresh risk-guardian and security-auditor agents, run in the background,
