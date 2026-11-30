@@ -1,59 +1,83 @@
 # Status
 
-Updated: 2026-11-29
+Updated: 2026-11-30
 
-## Handoff for the next session (written 2026-11-29 at the end of the session, read this first)
+## Handoff for the next session (written 2026-11-30, read this first)
 
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything
 that touches money). The owner writes in Greek: answer in Greek. The owner asked on 2026-11-29 to be told
-the overall progress percentage with every report (now: the whole build about 41%, Phase 2 done).
+the overall progress percentage with every report (now: the whole build about 41%).
 
-**Phase 2 as planned in CHAIN_DESIGN s.30.1 and TEST_PLAN s.3 is complete (2026-11-29), but not the
-brief's whole Phase 2.** BUILD_PROMPT s.15 also lists in Phase 2 "execution in simulate-only mode, paper
-engine, basic Telegram, logging"; none of the four is built (the designs put the Telegram owner check in
-Phase 3, STORAGE_DESIGN s.16; the paper engine's settlement, T3, has its storage design only), and no owner
-decision moved them. Claude told the owner "Phase 2 is done" and then corrected it the same day; the owner
-said "yes" to Phase 3 before the correction, so one question went out (below) before any Phase 3 work.
+Where things stand, in short:
+- Phase 2 as planned (units, ledger, risk engine, config, storage 6a to 6e, chain 7a to 7h) is built,
+  reviewed and merged. The brief's Phase 2 also lists four parts not yet built: the paper engine,
+  simulate-only execution, decision logging and basic Telegram. D20 (2026-11-29): build those four first
+  (step 8, docs/ENGINE_DESIGN.md, sub-steps 8a to 8i), then Phase 3 after the owner's OK.
+- The working line `claude/exciting-hamilton-2d7lto` is at 142561e (the owner fast-forwarded it on
+  2026-11-30; verified). Everything up to there is reviewed.
+- Step 8a is IN PROGRESS and NOT COMMITTED as code: the work so far is saved as a patch,
+  `fomo-bot/docs/drafts/8a-wip.patch` (made against 1eb952e; `git apply fomo-bot/docs/drafts/8a-wip.patch` from
+  the repository root, then delete the patch file in the same commit that lands the code).
 
 Start of session:
-- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D19).
+- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md, fomo-bot/docs/DECISIONS.md (D1 to D20) and
+  fomo-bot/docs/ENGINE_DESIGN.md (the step 8 design; s.2, s.9 and s.10 above all).
 - Cloud environment: the owner's personal environment "samsulek" (docs and data hosts, package managers and
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
-  missing packages, run `uv sync --locked` by hand.
-- Where things stand: the head of `ccr-6542f2ab-1hty2d` passes every check (fomo-bot: typecheck, lockfile,
-  1,693 of 1,693 tests, the coverage gate; root: pytest, ruff, mypy). Everything on it is reviewed.
+  missing packages, run `uv sync --locked` by hand. Node 26.13.0 is not installed: see Tools below.
+- The head of `ccr-6542f2ab-1hty2d` (without the patch applied) passes every check (fomo-bot: typecheck,
+  lockfile, 1,693 of 1,693 tests, the coverage gate; root: pytest, ruff, mypy).
+
+Step 8a, where it stopped (2026-11-30):
+- In the patch, written and tested: `src/storage/schema-v2.ts` (migration 2: `fills`, one per order, naming
+  its own order in that order's final status, swap amounts zero unless landed, never changed; `attempts` and
+  `cost_lines`, numbered from 1 under their fill, append-only; `shadow_fills`, 2x only; the tripwires: the pause
+  set only right after `engine:pause-set` or `owner:pause`, lifted only right after `owner:unpause`, and every
+  strategy mode change only right after the matching row for that strategy, `owner:off`, `owner:paper`,
+  `owner:golive`, or `engine:demote` from live to paper, read with json_extract on the row's detail); its sha256
+  9d07c7094edd71f84b69454c10ff95fea0fb6ee4da24e36abeeadb57a63c3c23 is pinned in the test.
+  `src/storage/migrations.ts`: MIGRATIONS gains SCHEMA_V2, and `checkCopy` (C16) opens the pre-migration copy
+  read-only after `vacuumInto` and requires quick_check, foreign_key_check and the old version, else
+  `corrupt` and no migration runs. `tests/unit/storage/schema-v2.test.ts`: 16 tests.
+- State: 15 of the 16 pass. The C16 upgrade test fails because `checkCopy` refuses even a sound copy: opening
+  the copy read-only with openDb throws, or one of its checks fails. Debug first (open a copy read-only in a
+  scratchpad script and print the error; openDb's setUp may need write access or refuse the file's mode),
+  then fix it so a sound copy passes and a broken one (the test's Proxy writes a non-database) is refused.
+- Still to do in 8a, in order:
+  1. `setPaused` (storage/repo-flags.ts) appends an `engine:pause-set` audit row before its UPDATE, and
+     `ENGINE_AUDIT_ACTIONS` (storage/repo-audit.ts) gains it; else migration 2's tripwire refuses every pause.
+     (`demote` already writes `engine:demote` first; `setStrategyMode` and `unpause` write their owner rows
+     first.) Note it in ENGINE_DESIGN s.2 as a change for the reviewers (the tripwire design: "newer than the
+     flag's state" without ALTER, by "the newest audit row of all").
+  2. The migration 1 tests (tests/unit/storage/schema-v1.test.ts): their `fresh()` must use
+     `migrateWith(db, [SCHEMA_V1], ...)`, and "is the bot's only migration" becomes "is the first migration";
+     else the v2 tripwires change their results.
+  3. Run the full suite: any test that changes a mode or the pause with raw SQL and no audit row now fails;
+     move it to the repository functions or write the audit row first. Never loosen a trigger for a test.
+  4. Then the rest of 8a (ENGINE_DESIGN s.10): storage/repo-settle.ts (restricted to app/settle-tx.ts),
+     storage/repo-explain.ts (reads only), `readBook` rebuilding `settledOrders` from fills, the write rules and
+     canaries in tests/architecture/import-graph.test.ts (s.1.2's list), tests first; planted bugs; docs (an
+     ENGINE_DESIGN "as built" section, TEST_PLAN s.3, this file).
+  5. Then 8b; review (both reviewers, fresh) of the ENGINE_DESIGN design with 8a and 8b together.
 
 Branches:
 - Reviewed and merged: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the review AC fix
   (c7fd28f, first parent 4362e0a), 7h-1 and 7h-2 with the review AD fix (c8eb845, first parent c7fd28f),
-  7h-3 and 7h-4 with the review AE fix and D19 (95d6010, first parent c8eb845). Nothing unreviewed is left.
-- The session of 2026-11-29 (second) could push only to `ccr-6542f2ab-1hty2d`; the merge 95d6010 is there
-  (the docs-only handoff commit after it too). `claude/exciting-hamilton-2d7lto-6d2-unreviewed` stays at
-  a8762ae, an ancestor of 95d6010.
-- `claude/exciting-hamilton-2d7lto` (the working line) was fast-forwarded by the owner to 4362e0a; sessions
-  may not push to it. It needs the owner's fast-forward to the last reviewed head; in their copy
-  (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
-  `git push origin 142561e:refs/heads/claude/exciting-hamilton-2d7lto` (a fast-forward: 142561e, the
-  handoff on top of the merge 95d6010, descends from 4362e0a). Always a commit hash, never the session
-  branch's name: that branch moves on with unreviewed work. The owner said on 2026-11-29 they would run it
-  later (away from the laptop); if the working line is still at 4362e0a, remind them once.
+  7h-3 and 7h-4 with the review AE fix and D19 (95d6010, first parent c8eb845).
+- The sessions of 2026-11-29 and 30 could push only to `ccr-6542f2ab-1hty2d`. After 142561e it holds only
+  docs commits (the STATUS corrections, D20, ENGINE_DESIGN, this handoff). `claude/exciting-hamilton-2d7lto-6d2-unreviewed`
+  stays at a8762ae, an ancestor of 95d6010.
+- The working line needs the owner's fast-forward after each reviewed merge, always to a commit hash, never
+  to the session branch's name (that branch moves on with unreviewed work); in their copy
+  (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then `git push origin <hash>:refs/heads/claude/exciting-hamilton-2d7lto`.
 - New work goes on the branch the session is told to use, marked UNREVIEWED until both reviews; merge
   `--no-ff`, first parent the last reviewed merge (95d6010).
 
 Next, in order:
-1. D20 (2026-11-29): the four missing Phase 2 parts first, then Phase 3. The architect's design is
-   docs/ENGINE_DESIGN.md (0aec3e3, design only, to be reviewed with 8a and 8b as reviews X and AD did): steps
-   8a to 8i (s.10). Next: 8a, migration 2 (fills, attempts, cost_lines, shadow_fills, the two tripwires; no
-   ALTER; C16: quick_check the pre-migration copy, in storage/migrations.ts after `vacuumInto`),
-   storage/repo-settle.ts (restricted to app/settle-tx.ts), storage/repo-explain.ts, the write rules and
-   canaries in tests/architecture/import-graph.test.ts, `readBook` rebuilding `settledOrders` from fills.
-   Found while starting 8a (not in ENGINE_DESIGN yet; decide in 8a, the reviewers check it): the pause and
-   mode tripwires need "newer than the flag's state", but `setPaused` (repo-flags.ts) and the auto-demote
-   write no audit row and flags has no pause audit id (no ALTER allowed). Proposed: setting the pause and the
-   demote append an engine audit row (`engine:pause-set`, `engine:demote`), and triggers require the newest
-   audit row to match on every pause or mode change, so a stale `owner:unpause` or `owner:golive` can never
-   be the newest row when the engine changes a flag.
+1. Step 8a, as above; then 8b to 8i (ENGINE_DESIGN s.10), each tests first with D14's full review, reviewed in
+   pairs; the researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g. At the end of step 8
+   the brief's Phase 2 is complete: stop with a short Greek summary and wait for the owner's OK before Phase 3.
 2. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33 and s.36 for Phase 3, 7 and 8 stay open; each names
    its step. Among them for Phase 3: U18 (the v1 transaction layout) before other people's transactions are
    read; the decode audit skips v1 instead of counting it; the sell probe's rules (s.33); the address scan
@@ -69,8 +93,9 @@ For the owner (no question open; D19 answered the 30 minutes):
   Phase 7.
 - Before Phase 7: a PC that sleeps wakes into a clock halt (CHAIN_DESIGN s.26); decide then how paper on
   the PC should handle it.
-- On 2026-11-29 the owner cloned a second copy inside the first (C:\Users\Samuel\samsulek\samsulek) and
-  was told how to delete it; if it is still there, remind them once.
+- On 2026-11-29 the owner cloned a second copy inside the first (C:\Users\Samuel\samsulek\samsulek); on
+  2026-11-30 they were given the commands to check for it and delete it with the fast-forward, and ran
+  "the commands"; whether that one was needed is not known. Do not remind them again unless they ask.
 
 How we work (D14):
 - Tests first; full checks; a planted-bug run per sub-step (a Python script that applies one mutation at a
