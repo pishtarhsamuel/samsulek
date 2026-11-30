@@ -7,6 +7,33 @@ s.10, and the research notes they cite (`phase0-fomo-signal.md`, `phase0-token-s
 marked UNVERIFIED here (s.12) with the check that settles it, and no sub-step that depends on it is final
 before the fact is recorded. Nothing here is filled in from memory.
 
+**Pending (2026-11-30): this design predates VERIFIED_FACTS s.11 and must be brought up to it before 3a**
+(a fresh architect, given this file, s.11 and `phase3-data-safety.md`; it edits only this file). Phase 3
+itself waits for step 8 (D20, ENGINE_DESIGN.md) and the owner's OK at the end of Phase 2. What the update
+must take in, from the researcher's summary:
+1. a v1 transaction is 0x81, the message, then n x 64-byte signatures at the end, no length prefix (U18
+   settled; changes the decode audit, the v1 handling and maybe 3a's `v1` code);
+2. key events and instructions on (program id, discriminator): pump.fun and PumpSwap share buy and sell,
+   DFlow and CPMM share the SwapEvent discriminator;
+3. pump account sizes vary (Global 1,104 B, BondingCurve 206 B; 150 B and 166 B curves still live): decode
+   the known prefix with zero defaults, fail closed only above the newest known layout;
+4. fee recipients rotate: the probe uses sell_v3 (17 accounts, no recipient), cashback coins need v2;
+5. not 1.25% for every coin (custom-pair creator fees; PumpSwap stable tiers);
+6. holders from two queries covering every Token-2022 account, plus the supply-sum check;
+7. a Custom error code means nothing without the program named in the first `Program X failed` line;
+   truncated logs are inconclusive;
+8. no phase 0 FOMO rates as health baselines (the marker ran at about 1.7/s, about half of Nov 4's);
+9. CPMM's SwapEvent names no trader; CPMM prices are vault balances minus the pool's fee counters;
+10. pump's fee-recipient accounts are program-owned and cannot pay a simulated fee;
+and the facts: the marker logsSubscribe is accepted (no signer fallback), SPL Token is p-token with no
+upgrade authority, pump.fun's redeploy of 2026-11-27 (block 0 tax, TradeEvent's two new fields,
+max_curve_depth 5), CPMM's 26 fee configs, U15 (a simulation's success shape) seen live, the fixture method
+(record, sanitize, verify, save) and its residual risk (math fixtures keep exact amounts).
+Points for the reviewers, from the design: P1 (the probe always skips the top 10 holders and the creator),
+C15 (a second clock provider cannot be built under D3; carried forward), C36 (the guard-hook fixes, due
+before Phase 4's first local paper run), one permission prompt in 3d (new safety limits in `config/caps.ts`,
+adding limits, loosening none). The run loop and the Telegram commands are not here: step 8 builds them.
+
 ## 0. In plain English
 
 Phase 3 teaches the bot to see and to judge, still without trading:

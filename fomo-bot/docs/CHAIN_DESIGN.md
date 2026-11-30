@@ -1297,6 +1297,9 @@ a consumer's need changes in Phase 3, with its own review; the types return what
 Phase 2 is done when 7h-1 to 7h-4 (s.30.6) are built tests first, approved by both reviewers with planted bugs and
 joined, with review AA's risk 4 and 5 closed and TEST_PLAN s.3 and STATUS updated; the rest of Phase 2 is already
 reviewed and joined. Conditions set for Phase 3 or later (s.17 to s.30) carry over and block nothing here.
+Correction, 2026-11-29: this ends step 7, not Phase 2. The brief's Phase 2 (BUILD_PROMPT s.15) also holds
+execution in simulate-only mode, the paper engine, basic Telegram and logging; D20 puts them first, as step 8
+(ENGINE_DESIGN.md), before Phase 3 (PHASE3_DESIGN.md).
 
 ### 30.2 Types (every field readonly, every object frozen)
 

@@ -1,7 +1,9 @@
 # CLAUDE.md - fomo-bot (FOMO-edge Solana memecoin bot)
 
 Start every session by reading this file, `fomo-bot/docs/STATUS.md` and
-`fomo-bot/docs/DECISIONS.md` (owner decisions; they override the brief); read
+`fomo-bot/docs/DECISIONS.md` (owner decisions; they override the brief). First make sure your branch
+holds the newest handoff: if the owner names a branch, start from it; else compare the newest `claude/*`
+branches on origin (STATUS.md, its "FIRST" section, gives the command). Read
 `fomo-bot/BUILD_PROMPT.md` (the owner's full brief) before any design or build work.
 The root `CLAUDE.md` applies too: see "Relationship to the root project" below.
 All paths here are relative to the repository root.
