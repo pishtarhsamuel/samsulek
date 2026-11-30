@@ -505,3 +505,6 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Nov 30 night: 8b, part 1: the safety filter that every log line and Telegram message will pass now also
   refuses very long texts unread, finds a recovery phrase written in capitals, numbered or with commas
   (using the official list of 2,048 words), and can spot text that looks like a wallet address.
+- Nov 30 night: 8b finished. Every decision now has its own line in a daily log file (numbers and short
+  codes only, never someone else's address); a line that breaks a rule is replaced by a short marker, and if
+  the log cannot be written, new buys stop until a restart. Next: both reviewers check 8a and 8b.

@@ -258,7 +258,8 @@ export function isSecretRefusal(e: unknown): boolean {
   }
 }
 
-export const LATCH_REASONS = Object.freeze(['storage', 'storage-busy', 'refusal-write-failed', 'kill-write-failed', 'halt-write-failed', 'bug'] as const);
+// 'decision-log': a decision line could not be written (step 8b, ENGINE_DESIGN s.6)
+export const LATCH_REASONS = Object.freeze(['storage', 'storage-busy', 'refusal-write-failed', 'kill-write-failed', 'halt-write-failed', 'bug', 'decision-log'] as const);
 export type LatchReason = (typeof LATCH_REASONS)[number];
 
 export interface EntryLatch {

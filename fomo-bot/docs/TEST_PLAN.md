@@ -1079,6 +1079,35 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      and other separators end a run; text only (null, numbers, objects, a String object refused); linear.
    - Planted bugs: 19, 18 caught; the survivor led to the named-once test (re-run, 1 caught).
 
+   Done in step 8b, part 2 (the decision log and the decision lines; ENGINE_DESIGN.md s.16; UNREVIEWED):
+   - The log's file: exactly its exports; LOG_RULES and the twelve kinds pinned and frozen; one line per call into
+     the file of its UTC day (the exact text: keys sorted, bigints as digits, ASCII, LF), `seq` from 1; folder 0700,
+     file 0600 (POSIX); a restart appends; the file name ASCII with no character Windows refuses; the longest line
+     the filters allow is under 4,096 bytes; a line of exactly a (tighter) cap is written and one byte over becomes a
+     `line-too-long` stub; a looser cap is refused when the log is made.
+   - What a line may hold: 27 kinds of break each become a `line-refused` stub with the kind and the refs (a float,
+     NaN, Infinity, an unsafe integer, bigints past +-(2^64 - 1), a string value, 33 numbers, bad or address-like
+     number keys, 17 codes, a capital, a space, 65 characters, an empty code, an address-like code, a credential
+     word, a URL, a seed phrase as codes, a mint or pool that is not a 32-byte address, an unknown strategy, a mode
+     other than paper, an unknown top-level key, codes or numbers of the wrong type); refs: an address-like or
+     non-id ref, an own-shaped id one hex too long, an unknown ref key (the stub keeps the refs that passed); own
+     ids with no `0` pass; no valid time or kind, null, or a hostile proxy: 'failed', nothing written.
+   - Days and files: a new UTC day opens a new file, a line stamped earlier goes into the open one; rotation deletes
+     only regular files of the exact name 14 or more days back (not a .bak, a non-day, another case, a folder, a
+     link or its target), again in a new process; at 32 MiB the day stops, even for small lines, and the next day
+     writes; fsync after fill, settle, flag and owner lines only; a failing write, short write, fsync, open, folder
+     or fstat gives 'failed' and the log stays stopped; a day file that is a link or has a second name, and a folder
+     that is a link: 'failed', the target untouched.
+   - The builders: exactly their exports; the order line exactly; an approved entry's three lines exactly (inputs
+     kept and counted); mint and pool only from the plan (a request with another mint names neither; a refusal names
+     its plan's mint, no pool; never the creator); a refused entry's codes; the duplicate, latched and error lines;
+     16 codes and `more-codes`, `bad-code`; 28 inputs, the reserved and bad keys and out-of-range bigints left out
+     and counted; exits approved, refused, not run and error, at most 32 numbers; every built line written whole by
+     the real log. The writer: a stub alerts once, a failure latches `decision-log` and alerts once; a log that
+     throws is a failure, a sink that throws latches a bug; every line written in order after a failure.
+   - Planted bugs: 49, 42 caught; five survivors got tests and two showed a repeated check (now one link check
+     before the open and one second-name check after it); re-run, 7 of 7 caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

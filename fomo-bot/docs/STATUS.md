@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 42%; Phase 2 left: step 8, 8a and half of 8b done). The plain-English
+percentage with every report (now: the whole build about 43%; Phase 2 left: step 8, 8a and 8b built, both unreviewed). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -62,31 +62,17 @@ Step 8, where it stands (2026-11-30, night):
   list, its sha256 pinned; VERIFIED_FACTS s.8). ENGINE_DESIGN s.15 (four items for the reviewers), TEST_PLAN
   s.3 "Done in step 8b, part 1". Planted bugs 19, 18 caught, the survivor got a test. Checks: typecheck,
   lockfile, 1,763 of 1,763 tests, the coverage gate; root pytest, ruff, mypy.
+- 8b, part 2 is built and committed, UNREVIEWED ("step 8b, part 2"): ops/decision-log.ts (the decision log),
+  app/decisions.ts (T1's lines, the order line, the writer: alerts and the `decision-log` latch). ENGINE_DESIGN
+  s.16 (nine differences for the reviewers, among them: `seq` is the log's own; the log returns outcomes, app/
+  alerts and latches; own-id refs skip the address scan; app/decisions.ts's tests came right after its first
+  draft, not before). TEST_PLAN s.3 "Done in step 8b, part 2". Planted bugs 49, 42 caught; five survivors got
+  tests, two showed a repeated check (removed); re-run 7 of 7. Checks: typecheck, lockfile, 1,817 of 1,817 tests, the
+  coverage gate; root pytest, ruff, mypy. T3's lines (attempts, fill, settlement) come with 8e.
 - Next, in order:
-  1. 8b, part 2: ops/decision-log.ts and app/decisions.ts (ENGINE_DESIGN s.2 types, s.6 rules, s.10 row 8b
-     tests). Tests first, then planted bugs, then ENGINE_DESIGN s.15 extended and TEST_PLAN. Worked out in
-     the 2026-11-30 session, not yet built (each to be written into s.15 as a difference):
-     - `seq` and `v` are set by the log, not the caller (a caller's seq cannot show a gap): `write` takes the
-       line without them.
-     - ops/ cannot import app/ (ALLOWED: core, storage), so the log has no alert sink: `write` returns
-       'ok' | 'stub' | 'failed' and never throws; app/decisions.ts alerts on 'stub', and on 'failed' latches
-       entries (`decision-log`) and alerts once per cause.
-     - Refs: isIdText, the secret filter, and the own-id shape `^[a-z]{2}[0-9a-f]{32}$` or
-       `^e[nx]_[0-9a-f]{40}$` (s.15 item 4), else the address scan; a stub carries only refs that passed.
-       `mint` and `pool`: canonical 32-byte addresses (`address()` in core/solana.ts), set by app/decisions.ts
-       from the plan or position only; every code through the address scan and the filter.
-     - Keys sorted (stringifyLossless keeps insertion order: build the object in sorted order), ASCII only,
-       numbers safe integers or bigints, booleans; a float, NaN or Infinity refused (a stub).
-     - The file's day is the line's UTC day, never going back (a line stamped before the open file's day,
-       a clock step back, goes into the open file). One fd per day, opened append, create, write-only and
-       O_NOFOLLOW where it exists (not on Windows: there lstat first and refuse a link or nlink > 1); size
-       from fstat at open; at 32 MiB the day stops ('failed' for the rest of that day); rotation on the
-       first line of a new day deletes only regular files named exactly `decisions-YYYY-MM-DD.jsonl` dated
-       more than 14 days before it; folder 0700, files 0600 on POSIX; fsync after fill, settle, flag and owner
-       lines. A scratch test of fsync and append on Windows stays UNVERIFIED (s.11) until the owner's PC runs.
-  2. Review (both reviewers, fresh, in the background) of the ENGINE_DESIGN design with 8a and 8b together,
+  1. Review (both reviewers, fresh, in the background) of the ENGINE_DESIGN design with 8a and 8b together,
      given the diff from 8b5a0f7 and the open conditions; verdicts in REVIEWS.md.
-  3. Then 8c to 8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
+  2. Then 8c to 8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
 - Open conditions for Phase 3, 7 and 8 stay in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37

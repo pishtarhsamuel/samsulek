@@ -145,6 +145,9 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // T3's writers (step 8a, ENGINE_DESIGN s.1.1): the order status moves, the settlement record, the position's
   // moves and the paper SOL, only from T3's own transaction file (STORAGE_DESIGN s.15.15, review S risk 5)
   'storage/repo-settle.ts': { allows: (rel) => rel === 'app/settle-tx.ts', who: 'app/settle-tx.ts (T3, step 8e)' },
+  // the decision log (step 8b, ENGINE_DESIGN s.1.1): app/ alone writes lines, after its own commits, and
+  // turns the log's outcomes into alerts and the entry latch (ops/ cannot reach app/'s alert sink)
+  'ops/decision-log.ts': { allows: (rel) => rel.startsWith('app/'), who: 'app/ (the decision lines, step 8b)' },
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
   'core/clock.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry hands the clocks in)' },
@@ -2514,6 +2517,10 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/paper-step.ts', "import { markSubmitted } from '../storage/repo-settle.ts'; export function f(): boolean { return markSubmitted(); }", `${only} app/settle-tx.ts`],
       ['execution/x.ts', "import { readFill } from '../storage/repo-settle.ts'; export function f(): void { readFill(); }", `${only} app/settle-tx.ts`],
       ['app/settle-tx.ts', "export { settleOrder } from '../storage/repo-settle.ts';", only],
+      // the decision log only from app/ (step 8b)
+      ['cli/x.ts', "import { createDecisionLog } from '../ops/decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/`],
+      ['ops/x.ts', "import { createDecisionLog } from './decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/`],
+      ['app/decisions.ts', "export { createDecisionLog } from '../ops/decision-log.ts';", only],
       ['app/engine.ts', "import { createSqliteTokenStore } from './token-store.ts'; export function f(): void { createSqliteTokenStore(); }", `${only} app/authority.ts`],
       ['cli/x.ts', "import { createSqliteTokenStore } from '../app/token-store.ts'; export function f(): void { createSqliteTokenStore(); }", `${only} app/authority.ts`],
       // 6d-1: randomness only in app/ and cli/; one authority, one boot and one engine per process
@@ -2563,6 +2570,8 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-orders.ts', "import { readPosition } from './repo-book.ts'; export function f(): void { readPosition(); }"],
       ['storage/repo-redeem.ts', "import { readPosition } from './repo-book.ts'; export function f(): void { readPosition(); }"],
       ['storage/repo-settle.ts', "import { readPosition } from './repo-book.ts'; export function f(): void { readPosition(); }"],
+      ['app/decisions.ts', "import { createDecisionLog } from '../ops/decision-log.ts'; export function f(): void { createDecisionLog(); }"],
+      ['cli/x.ts', "import type { DecisionLog } from '../ops/decision-log.ts'; export const x = (l: DecisionLog): DecisionLog => l;"],
       ['app/settle-tx.ts', "import { settleOrder } from '../storage/repo-settle.ts'; export function f(): void { settleOrder(); }"],
       ['app/engine.ts', "import type { Settlement } from '../storage/repo-settle.ts'; export const x = (s: Settlement): Settlement => s;"],
       ['execution/x.ts', "import type { StoredOrder } from '../storage/repo-orders.ts'; export const x = (o: StoredOrder): StoredOrder => o;"],

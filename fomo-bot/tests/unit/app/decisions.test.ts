@@ -1,0 +1,314 @@
+// Step 8b, part 2 (docs/ENGINE_DESIGN.md s.6): the decision lines of T1's outcomes and of an order, and the
+// writer that turns the log's outcomes into alerts and the entry latch. D13: mint and pool only from a plan
+// (checked when approved); inputs only as whole numbers or booleans, the rest counted; every line the
+// builders make is written whole by the real log. Every address and id below is fake.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { base58Of } from '../../../src/core/encode.ts';
+import { bps, lamports, microLamportsPerCu } from '../../../src/core/units.ts';
+import { createDecisionLog, type DecisionInput, type DecisionLog } from '../../../src/ops/decision-log.ts';
+import { planHash, type OrderPlan } from '../../../src/risk/plan.ts';
+import type { CheckedPlan } from '../../../src/risk/recheck.ts';
+import type { EntryOutcome, EntryRequest, ExitOutcome, ExitRequest } from '../../../src/app/approve-tx.ts';
+import * as decisionsFile from '../../../src/app/decisions.ts';
+import { createDecisionWriter, entryLines, exitLines, orderLine } from '../../../src/app/decisions.ts';
+import { createEntryLatch, type Alert } from '../../../src/app/faults.ts';
+import { removeDir, tempDir } from '../storage/helpers.ts';
+
+const AT = Date.UTC(2026, 10, 30, 12, 0, 0);
+const MINT = base58Of(new Uint8Array(32).fill(7));
+const POOL = base58Of(new Uint8Array(32).fill(9));
+const OTHER_MINT = base58Of(new Uint8Array(32).fill(8));
+const INTENT = `en_${'a'.repeat(40)}`;
+const POSITION = `ps${'1'.repeat(32)}`;
+const ORDER = `or${'2'.repeat(32)}`;
+
+const PLAN: OrderPlan = {
+  orderId: ORDER,
+  intentId: INTENT,
+  positionId: POSITION,
+  mode: 'paper',
+  kind: 'buy',
+  urgency: 'normal',
+  venue: 'pumpswap',
+  route: 'direct',
+  mint: MINT,
+  pool: POOL,
+  tokenAccount: base58Of(new Uint8Array(32).fill(3)),
+  wallet: base58Of(new Uint8Array(32).fill(4)),
+  inAmount: 55_000_000n,
+  expectedOut: 1_000_000_000n,
+  minOut: 980_000_000n,
+  slippageBps: bps(200),
+  feeBps: bps(125),
+  feeConfigSlot: 990n,
+  cuLimit: 300_000,
+  cuPrice: microLamportsPerCu(200_000n),
+  tip: { path: 'none', lamports: lamports(0n) },
+  rentLamports: lamports(2_039_280n),
+  attempts: 3,
+  closeAccountAfter: false,
+  quoteSlot: 1_000n,
+  lastValidBlockHeight: null,
+};
+const CHECKED = PLAN as CheckedPlan; // the builders only read it
+
+const entry = (o: Partial<EntryRequest> = {}): EntryRequest =>
+  ({
+    strategy: 'crowdflow',
+    mode: 'paper',
+    mint: MINT,
+    creator: base58Of(new Uint8Array(32).fill(5)), // never logged
+    sizeHint: 'normal',
+    windowStartMs: AT - 60_000,
+    positionId: POSITION,
+    confidenceBps: 7_000,
+    inputsAsOf: AT - 2_000,
+    reasons: ['flow:buyers-up', 'flow:new-wallets'],
+    inputs: { buyers: 12, volume: 3_000_000_000n, fresh: true, ratio: 1.5, note: 'text', gone: null },
+    plan: PLAN,
+    market: {},
+    ...o,
+  }) as unknown as EntryRequest;
+
+const exit = (o: Partial<ExitRequest> = {}): ExitRequest =>
+  ({
+    positionId: POSITION,
+    fractionBps: 5_000,
+    urgency: 'protective',
+    reasons: ['exit:stop-loss'],
+    inputs: { drawdownBps: 2_500 },
+    inputsAsOf: AT - 1_000,
+    origin: { kind: 'automatic', sellSimPassed: true },
+    plan: { ...PLAN, kind: 'sell' },
+    market: {},
+    ...o,
+  }) as unknown as ExitRequest;
+
+const approved: EntryOutcome = { kind: 'approved', intentId: INTENT, positionId: POSITION, token: {} as never, plan: CHECKED };
+
+describe('the decision builders (step 8b)', () => {
+  it('exports the builders and the writer, and nothing else', () => {
+    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine']);
+  });
+
+  it('an order line: the plan\'s amounts, fees and limits, its hash prefix, its own mint and pool', () => {
+    assert.deepEqual(orderLine(CHECKED, AT), {
+      at: AT,
+      kind: 'order',
+      mode: 'paper',
+      ref: { intentId: INTENT, positionId: POSITION, orderId: ORDER },
+      codes: ['order:buy', 'venue:pumpswap', 'urgency:normal', 'tip:none', `plan:${planHash(PLAN).slice(0, 16)}`],
+      nums: {
+        inAmount: 55_000_000n,
+        expectedOut: 1_000_000_000n,
+        minOut: 980_000_000n,
+        slippageBps: 200,
+        feeBps: 125,
+        cuLimit: 300_000,
+        cuPrice: 200_000n,
+        tip: 0n,
+        rent: 2_039_280n,
+        attempts: 3,
+        quoteSlot: 1_000n,
+        closeAfter: false,
+      },
+      mint: MINT,
+      pool: POOL,
+    });
+  });
+
+  it('an approved entry: the intent (its codes and whole-number inputs, the rest counted), the decision and the order', () => {
+    const [intent, decision, order] = entryLines(entry(), approved, AT);
+    assert.deepEqual(intent, {
+      at: AT,
+      kind: 'intent',
+      mode: 'paper',
+      ref: { intentId: INTENT, positionId: POSITION },
+      codes: ['flow:buyers-up', 'flow:new-wallets'],
+      nums: { buyers: 12, volume: 3_000_000_000n, fresh: true, inputsLeftOut: 3, inputsAsOf: AT - 2_000 },
+      strategy: 'crowdflow',
+      mint: MINT,
+      pool: POOL,
+    });
+    assert.deepEqual(decision, { at: AT, kind: 'decision', mode: 'paper', ref: { intentId: INTENT, positionId: POSITION }, codes: ['entry:approved'], nums: {}, strategy: 'crowdflow', mint: MINT, pool: POOL });
+    assert.deepEqual(order, orderLine(CHECKED, AT));
+    assert.equal(entryLines(entry(), approved, AT).length, 3);
+  });
+
+  it('mint and pool only from the plan: a request whose mint is not its plan\'s names neither', () => {
+    const [intent, decision] = entryLines(entry({ mint: OTHER_MINT }), approved, AT);
+    for (const l of [intent, decision]) {
+      assert.ok(l !== undefined && !('mint' in l) && !('pool' in l));
+    }
+    const refused: EntryOutcome = { kind: 'refused', intentId: INTENT, stage: 'sizing', reasons: ['sizing:below-min'] };
+    const [ri, rd] = entryLines(entry(), refused, AT);
+    assert.equal(ri?.mint, MINT); // the request's mint is its plan's
+    assert.ok(ri !== undefined && !('pool' in ri) && rd !== undefined && !('pool' in rd)); // no checked plan: no pool
+    const [oi, od] = entryLines(entry({ plan: { ...PLAN, mint: OTHER_MINT } }), refused, AT);
+    assert.ok(oi !== undefined && !('mint' in oi) && od !== undefined && !('mint' in od));
+    // nothing names the creator
+    for (const l of [...entryLines(entry(), approved, AT), ...entryLines(entry(), refused, AT)]) {
+      assert.ok(!JSON.stringify(l, (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v)).includes(base58Of(new Uint8Array(32).fill(5))));
+    }
+  });
+
+  it('a refused entry: the intent and the decision with the stage and the reasons', () => {
+    const refused: EntryOutcome = { kind: 'refused', intentId: INTENT, stage: 'plan', reasons: ['plan:fee-config-stale', 'plan:min-out'] };
+    const lines = entryLines(entry(), refused, AT);
+    assert.equal(lines.length, 2);
+    assert.deepEqual(lines[1]?.codes, ['entry:refused', 'stage:plan', 'plan:fee-config-stale', 'plan:min-out']);
+    assert.equal(lines[0]?.kind, 'intent');
+  });
+
+  it('a duplicate, a latched entry and an error: one refusal line each', () => {
+    assert.deepEqual(entryLines(entry(), { kind: 'duplicate', intentId: INTENT }, AT), [
+      { at: AT, kind: 'refusal', mode: 'paper', ref: { intentId: INTENT }, codes: ['entry:duplicate'], nums: {}, strategy: 'crowdflow' },
+    ]);
+    assert.deepEqual(entryLines(entry(), { kind: 'not-run', latched: ['storage', 'decision-log'] }, AT)[0]?.codes, ['entry:not-run', 'latch:storage', 'latch:decision-log']);
+    assert.deepEqual(entryLines(entry(), { kind: 'error', code: 'storage-busy', scope: 'intent', recorded: false }, AT)[0], {
+      at: AT,
+      kind: 'refusal',
+      mode: 'paper',
+      ref: {},
+      codes: ['entry:error', 'storage-busy', 'scope:intent'],
+      nums: { recorded: false },
+      strategy: 'crowdflow',
+    });
+  });
+
+  it('at most 16 codes: the first 15 and more-codes; a code that is not one is bad-code', () => {
+    const reasons = Array.from({ length: 20 }, (_v, i) => `r${i}`);
+    const [intent] = entryLines(entry({ reasons }), approved, AT);
+    assert.deepEqual(intent?.codes, [...reasons.slice(0, 15), 'more-codes']);
+    const [bad] = entryLines(entry({ reasons: ['Free Text', 'ok:code'] }), approved, AT);
+    assert.deepEqual(bad?.codes, ['bad-code', 'ok:code']);
+    assert.deepEqual(entryLines(entry({ reasons: Array.from({ length: 16 }, (_v, i) => `r${i}`) }), approved, AT)[0]?.codes.length, 16);
+  });
+
+  it('inputs: at most 28 kept, under number keys not used by the builders; the rest counted', () => {
+    const many = Object.fromEntries(Array.from({ length: 40 }, (_v, i) => [`n${i}`, i]));
+    const odd = { Bad_key: 1, inputsAsOf: 5, exitSeq: 1, fractionBps: 1, big: 1n << 64n, small: -(1n << 64n), edge: (1n << 64n) - 1n };
+    const [intent] = entryLines(entry({ inputs: { ...odd, ...many } }), approved, AT);
+    const nums = intent?.nums ?? {};
+    assert.equal(Object.keys(nums).length, 30); // 28 inputs, inputsLeftOut, inputsAsOf
+    assert.equal(nums['edge'], (1n << 64n) - 1n);
+    assert.ok(!('big' in nums) && !('small' in nums) && !('Bad_key' in nums) && nums['exitSeq'] === undefined && nums['fractionBps'] === undefined);
+    assert.equal(nums['inputsLeftOut'], 6 + 13); // the six odd ones, and 13 of the 40 past the 28 kept
+    assert.equal(nums['inputsAsOf'], AT - 2_000);
+    const [none] = entryLines(entry({ inputs: {}, inputsAsOf: null }), approved, AT);
+    assert.deepEqual(none?.nums, { inputsLeftOut: 0 });
+  });
+
+  it('exits: approved (the decision with the exit number, then the order), refused, not run, error', () => {
+    const sellPlan = { ...PLAN, kind: 'sell' } as CheckedPlan;
+    const ok: ExitOutcome = { kind: 'approved', intentId: `ex_${'b'.repeat(40)}`, exitSeq: 4, token: {} as never, plan: sellPlan };
+    const [d, o] = exitLines(exit(), ok, AT);
+    assert.deepEqual(d, {
+      at: AT,
+      kind: 'decision',
+      mode: 'paper',
+      ref: { intentId: `ex_${'b'.repeat(40)}`, positionId: POSITION },
+      codes: ['exit:approved', 'urgency:protective', 'exit:stop-loss'],
+      nums: { fractionBps: 5_000, drawdownBps: 2_500, inputsLeftOut: 0, inputsAsOf: AT - 1_000, exitSeq: 4 },
+      mint: MINT,
+      pool: POOL,
+    });
+    assert.deepEqual(o, orderLine(sellPlan, AT));
+    const refused = exitLines(exit(), { kind: 'refused', intentId: `ex_${'b'.repeat(40)}`, exitSeq: 4, problems: ['not-an-exit'] }, AT);
+    assert.equal(refused.length, 1);
+    assert.deepEqual(refused[0]?.codes, ['exit:refused', 'not-an-exit', 'urgency:protective', 'exit:stop-loss']);
+    assert.ok(refused[0] !== undefined && !('mint' in refused[0]));
+    assert.deepEqual(exitLines(exit(), { kind: 'not-run', code: 'auto-exits-stopped' }, AT)[0]?.codes, ['exit:not-run', 'auto-exits-stopped']);
+    assert.deepEqual(exitLines(exit(), { kind: 'error', code: 'storage', scope: 'latch', recorded: true }, AT)[0]?.nums, { recorded: true });
+    // 40 inputs still make at most 32 numbers
+    const many = Object.fromEntries(Array.from({ length: 40 }, (_v, i) => [`n${i}`, i]));
+    assert.ok(Object.keys(exitLines(exit({ inputs: many }), ok, AT)[0]?.nums ?? {}).length <= 32);
+  });
+
+  it('every line the builders make is written whole by the real log: no stub', () => {
+    const dir = tempDir('fomo-dec-');
+    try {
+      const log = createDecisionLog({ dir });
+      const many = Object.fromEntries(Array.from({ length: 40 }, (_v, i) => [`n${i}`, BigInt(i) * 10n ** 18n]));
+      const sellPlan = { ...PLAN, kind: 'sell' } as CheckedPlan;
+      const lines: DecisionInput[] = [
+        ...entryLines(entry({ inputs: many, reasons: Array.from({ length: 30 }, (_v, i) => `r${i}`) }), approved, AT),
+        ...entryLines(entry(), { kind: 'refused', intentId: INTENT, stage: 'blocked', reasons: ['blocked:paused'] }, AT),
+        ...entryLines(entry(), { kind: 'duplicate', intentId: INTENT }, AT),
+        ...entryLines(entry(), { kind: 'not-run', latched: ['bug'] }, AT),
+        ...exitLines(exit({ inputs: many }), { kind: 'approved', intentId: `ex_${'b'.repeat(40)}`, exitSeq: 4, token: {} as never, plan: sellPlan }, AT),
+        ...exitLines(exit(), { kind: 'refused', intentId: `ex_${'b'.repeat(40)}`, exitSeq: 4, problems: ['not-an-exit'] }, AT),
+      ];
+      for (const l of lines) {
+        assert.equal(log.write(l), 'ok', JSON.stringify(l.codes));
+      }
+      log.close();
+      const text = readFileSync(path.join(dir, 'decisions-2026-11-30.jsonl'), 'utf8');
+      assert.equal(text.split('\n').filter((x) => x !== '').length, lines.length);
+      assert.ok(!text.includes(base58Of(new Uint8Array(32).fill(5))), 'never the creator');
+    } finally {
+      removeDir(dir);
+    }
+  });
+});
+
+describe('the decision writer: the log\'s outcomes become alerts and the entry latch', () => {
+  const fakeLog = (outcomes: readonly ('ok' | 'stub' | 'failed' | 'throw')[]): DecisionLog => {
+    let i = 0;
+    return {
+      write: () => {
+        const o = outcomes[i] ?? 'ok';
+        i += 1;
+        if (o === 'throw') {
+          throw new Error('the log broke its promise');
+        }
+        return o;
+      },
+      close: () => undefined,
+    };
+  };
+  const one = orderLine(CHECKED, AT);
+
+  it('ok: no alert, no latch; a stub: one bug alert per process; a failure: the decision-log latch and one alert', () => {
+    const alerts: Alert[] = [];
+    const latch = createEntryLatch();
+    const w = createDecisionWriter({ log: fakeLog(['ok', 'stub', 'stub', 'failed', 'failed', 'ok']), latch, alerts: { alert: (a) => alerts.push(a) } });
+    w.write([one, one]);
+    assert.deepEqual(alerts.map((a) => a.code), ['decision-line-refused']);
+    assert.deepEqual(latch.blocked(), []);
+    w.write([one, one, one, one]);
+    assert.deepEqual(alerts, [
+      { code: 'decision-line-refused', severity: 'bug' },
+      { code: 'decision-log-failed', severity: 'warn' },
+    ]);
+    assert.deepEqual(latch.blocked(), ['decision-log']);
+  });
+
+  it('never throws: a log that throws is a failure; an alert sink that throws latches a bug', () => {
+    const latch = createEntryLatch();
+    const w = createDecisionWriter({
+      log: fakeLog(['throw', 'stub']),
+      latch,
+      alerts: {
+        alert: () => {
+          throw new Error('sink');
+        },
+      },
+    });
+    assert.doesNotThrow(() => w.write([one, one]));
+    assert.deepEqual([...latch.blocked()].sort(), ['bug', 'decision-log']);
+  });
+
+  it('writes every line, in order, even after a failure (exits never wait for the log)', () => {
+    const seen: string[] = [];
+    const log: DecisionLog = {
+      write: (l) => (seen.push(l.kind), seen.length === 1 ? 'failed' : 'ok'),
+      close: () => undefined,
+    };
+    createDecisionWriter({ log, latch: createEntryLatch(), alerts: { alert: () => undefined } }).write(entryLines(entry(), approved, AT));
+    assert.deepEqual(seen, ['intent', 'decision', 'order']);
+  });
+});

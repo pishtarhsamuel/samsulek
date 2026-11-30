@@ -605,3 +605,51 @@ Differences from s.1.1 and s.6, for the reviewers:
 
 Planted bugs: 19 over redact.ts, 18 caught; the survivor (the kind named twice when both the old pattern and the
 word check find a phrase) led to a test (re-run: caught).
+
+## 16. As built in step 8b, part 2 (the decision log and the decision lines), and what changed
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy`; reviewed with 8a (s.14) and 8b part 1 (s.15) in one round.
+
+Built: ops/decision-log.ts (`createDecisionLog`, `DECISION_KINDS`, `LOG_RULES`, `nodeLogFs`), tests first
+(tests/unit/ops/decision-log.test.ts); app/decisions.ts (`entryLines`, `exitLines`, `orderLine`,
+`createDecisionWriter`), its tests (tests/unit/app/decisions.test.ts) written right after its first draft, not
+before it: the one place in 8b where the tests did not come first; they found a real gap (below, item 7). The latch
+gains the reason `decision-log` (app/faults.ts). The architecture test: ops/decision-log.ts may be imported at
+runtime by app/ only (RESTRICTED_FILES, with canaries).
+
+Differences from s.1.1, s.2 and s.6, for the reviewers:
+1. `seq` and `v` are the log's own: `write` takes the line without them (`DecisionInput`), and `seq` rises by one per
+   call in the process, so a refused or failed line leaves a gap that shows.
+2. ops/ cannot reach app/'s sinks (ALLOWED: core, storage), so the log has no alert sink: `write` returns 'ok',
+   'stub' or 'failed' and never throws. app/decisions.ts's writer alerts `decision-line-refused` (bug) on a stub, and
+   on a failure latches entries (`decision-log`) and alerts `decision-log-failed` (warn), each alert once per process
+   (the latch is sticky until the restart). It writes every line in order, even after a failure.
+3. A line with no valid time or kind is not written at all ('failed'): a stub needs both.
+4. Refs: the bot's own id shapes (two lower-case letters and 32 hex, or `en_`/`ex_` and 40 hex) skip the address
+   scan (s.15 item 4); any other ref must pass it; a stub keeps only the refs that passed.
+5. The bounds keep every valid line under 4,096 bytes (a test writes the longest one the filters allow: refs over
+   63 characters are key-like runs to the secret filter), so `line-too-long` is a backstop; tests reach it with a
+   tighter cap (`tighter`, test only, refused when looser than LOG_RULES).
+6. The day of the open file never goes back (a line stamped before it goes into it); the first line of a day, and of
+   a process, deletes regular files named exactly `decisions-YYYY-MM-DD.jsonl` dated 14 or more days before it (so
+   at most 14 files are kept); a file that cannot be deleted is left (the disk check still applies). Any failure to
+   open, write or sync stops the log for the process: a half-written line is never followed by more. On Windows
+   (no O_NOFOLLOW) the lstat before the open is the link check; fsync and append there stay UNVERIFIED (s.11).
+7. Inputs: only whole numbers (bigints within +-(2^64 - 1)) and booleans under number keys, at most 28 (room for
+   the builders' own four), the rest counted in `inputsLeftOut`, never written. As first drafted, a bigint input over
+   2^64 - 1 reached the log and turned the whole intent line into a stub; the test that writes every built line
+   through the real log found it.
+8. Mint and pool: from an approved outcome's checked plan, only when its mint is the request's; a refused entry names
+   its request's mint only when it equals its plan's, and no pool; refusals and exits without a checked plan name
+   neither. The order line names its own plan's mint and pool. The creator is never in a line.
+9. Codes: at most 16 a line, else the first 15 and `more-codes`; a reason that is not a code becomes `bad-code`. The
+   plan hash's first 16 hex characters go in as the code `plan:<hex>`. T3's lines (attempts, fill, settlement) come
+   with 8e, where T3 is built.
+
+Planted bugs: 49 over decision-log.ts and decisions.ts, 42 caught on the first run. Five survivors were weak tests
+(a 65-character code that the address scan refused anyway; an own-id shape of any letters; a non-day name never old
+enough; the folder and file modes, which a fresh folder and file already had): each got a test (a code of 65 with
+separators; `or` and 32 `g`; `decisions-2025-13-01` and `-2025-02-30`; a folder and a day file made 0755 and 0644
+first). Two (a second name refused before and after the open) showed one check repeating the other: the lstat before
+the open now refuses only a link (on Windows the only link check, tested with an open that follows links), and the
+second name is refused after the open, on the file actually opened. Re-run: 7 of 7 caught.
