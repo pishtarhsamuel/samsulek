@@ -1009,6 +1009,24 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      on the first run; `mut/run69b.py` 4, `mut/run70b.py` 1, `mut/run71b.py` 3, all caught after the tests
      and the simplification. Both reviewers CONFIRMED the fix (review AE re-check).
 
+   Done in the port of 2026-11-30 (CHAIN_DESIGN.md s.37; UNREVIEWED until review AF):
+   - Log lines: 2,048 pass and 2,049 are refused in a transaction's meta, a simulation and a logs note; a
+     21,000-line note is refused before any line is wrapped; the queue's line charge is tested at the cap.
+   - A log line: util.inspect with hidden fields shown (of the line and of the note), Reflect.ownKeys and the
+     earlier checks show nothing; `{}`, a frozen `{}`, null, a string and a structured clone are refused by
+     untrustedText.
+   - Shared ids: after the return each address takes its own confirmed-ended id again (its notes queued
+     again), never the other's (even before its own asks), never one whose unsubscribe was answered `false`;
+     an id ended through a late ack is taken again by its own address; an unwanted late ack giving its own
+     address's confirmed-ended id is ended again, one whose end is unconfirmed is not ended twice.
+   - Timers: after an hour live, stopping cancels at most 2 timers.
+   - Planted bugs: `mut/run72.py` (ws.ts) 13, 9 caught; `mut/run72b.py` 4, 3 caught after three tests were
+     added; `mut/run73.py` (decode.ts) 10, 10 caught. The 1 left cannot change any result (s.37).
+   - The review AF fix: the storage codec's jsonParam (of a line, and of an object holding one) and
+     stringifyLossless refuse a decoded line; JSON prints `[{}]` and String() `[object Object]`; inspect with
+     hidden fields shows nothing; its prototype is frozen. Planted bugs: `mut/run74.py` 5, 4 caught;
+     `mut/run74b.py` 1, 1 caught after a test was added.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |
