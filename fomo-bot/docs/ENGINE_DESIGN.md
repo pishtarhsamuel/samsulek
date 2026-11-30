@@ -519,3 +519,62 @@ None. Nothing here loosens a rule. Trade-offs to know, not to decide:
 6. core/rng.ts has no seed or nonce id kinds (s.1.1).
 7. ARCHITECTURE s.2 lists telegram/ as importing "app services"; ALLOWED gives it core/ only, which this design keeps
    (app/ wires it). ARCHITECTURE's line should say so.
+
+## 14. As built in step 8a (migration 2, C16, T3's writers), and what changed
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy` (421b557 part 1, 3a0ef27 part 2, then the commit of the planted-bug
+run and item 4 below); reviewed with 8b in one round (both reviewers, fresh), which also reviews this design (s.0 to
+s.13).
+
+Built, tests first:
+- storage/schema-v2.ts: migration 2 as s.2 lists it, its sha256 pinned in tests/unit/storage/schema-v2.test.ts; new
+  tables and triggers only (no ALTER, DROP, PRAGMA or comment). `fills`: one per order (primary key), naming its own
+  order of the same position and kind in that order's final status (a trigger), so T3 moves the order first; a fill
+  slot exactly when landed; swap amounts (in, out, venue fee, tip, rent paid and refunded) zero unless landed;
+  `cost_multiplier` 1; latency 0 to a day; never changed or deleted. `attempts` (1 to 3) and `cost_lines` (1 to 16,
+  of the kinds listed) numbered in order from 1 under their fill (triggers), never changed or deleted.
+  `shadow_fills`: 2x only, one per order, never changed or deleted. The tripwires as s.2 change 1 says.
+- storage/migrations.ts (MIGRATIONS gains migration 2; C16's `checkCopy`), storage/sqlite.ts (`OpenOptions.copy`),
+  storage/repo-flags.ts (`setPaused` writes `engine:pause-set` first), storage/repo-audit.ts (the action listed).
+- storage/repo-settle.ts, restricted to app/settle-tx.ts: `markSubmitted` (approved to submitted, paper only, once;
+  false and nothing written when not approved), `settleOrder` (s.3 step 5), and the readers `readFill`, `fillsOf`,
+  `attemptsOf`, `costLinesOf`.
+- storage/repo-book.ts: `readBook` returns `settledOrders`, the orders of its mode with a fill; app/snapshot.ts
+  `ledgerOf` copies them into the ledger (a new set). The two callers that only value equity (`readBuySnapshot`,
+  `observeDayTx`) pass `VALUATION_ONLY`, an empty frozen set: a valuation never settles.
+- The architecture test: write rules for `orders` (only repo-settle.ts moves a status, by the literal pairs
+  approved>submitted and submitted>landed, failed or expired), `positions` (repo-settle.ts by s.3's pinned pairs
+  only, `max_spend` only cleared and only from opening, `closed_at` set exactly when it closes, the identity, p95
+  exit cost and exit number never touched), `ledger_accounts` (repo-settle.ts sets the paper SOL only as
+  `sol = ?, updated_at = ? WHERE mode = 'paper' AND sol = ?`), `fills`, `attempts`, `cost_lines` (insert only, from
+  repo-settle.ts) and `shadow_fills` (insert only, from repo-shadow.ts, step 8i), each with canaries;
+  RESTRICTED_FILES gains repo-settle.ts (from app/settle-tx.ts only) and repo-book.ts may be imported by it.
+
+Differences from s.1 to s.3, for the reviewers:
+1. A failed close-account order is the pair exiting>exiting (s.3 step 5 listed only exiting>closed). Per kind:
+   a landed buy opening>open, a failed or expired one opening>closed (abandoned in the same settlement); a landed
+   sell open>open, open>exiting or open>closed, a failed one open>open; a landed close exiting>closed, a failed one
+   exiting>exiting. Any other pair is refused, `stuck` and back to opening included.
+2. `venue-rent` is a seventh cost kind: s.13 item 2's interim booking of a venue-kept account's rent inside
+   `networkFee`. The fill's network fee is the sum of its base, priority and venue-rent lines.
+3. The paper SOL: besides the compare-and-set in its WHERE, the SOL is read inside the transaction and compared
+   with the value T3 read before any write (`row-count` when it changed), so a stale value writes nothing.
+4. Every check runs before the first write, each parameter converted (and so refused) before it too, with the
+   rules the schema would refuse at a write repeated in code (a fill slot exactly when landed, nothing moved
+   unless landed, latency 0 to a day, at most 16 cost lines of the listed kinds, an attempt's outcome, roll and
+   p): a refusal leaves nothing written even inside a caller's transaction that catches it.
+5. The order status pairs: the schema also allows approved to failed or expired; repo-settle.ts writes neither.
+   8f decides how an order left approved at a restart is failed (C67): through `markSubmitted` then a settlement,
+   or a new reviewed pair.
+6. Deferred: `repo-explain.ts` to 8h (its consumers, /why and /trades); `failedExitFeesOn` and
+   `unresolvedExitSince` to 8f (the exit fee budget and the reconciler need them, nothing in 8a does).
+7. Not in s.1.1: `attemptsOf` and `costLinesOf` (T3's re-read check in 8e compares them).
+
+Planted bugs (runner `ops/mutate.py`; sets in the scratchpad, the first one kept in docs/drafts until its run):
+46 over repo-settle.ts, repo-book.ts, app/snapshot.ts, sqlite.ts, migrations.ts, repo-flags.ts, repo-audit.ts
+and schema-v2.ts, 45 caught on the first run. The survivor (five attempts allowed instead of three) passed because
+the four-attempt test also had fees that did not match its cost lines, so another check refused it; the test now
+refuses four attempts whose fees match (re-run: caught). The run also showed item 4 above was not yet true (a value
+the schema refuses, such as a 17th cost line or a negative amount, was refused only at its write, after the order's
+status had moved); fixed, with 22 refusals added to the before-the-first-write test and 12 planted bugs on the new
+checks, all caught. Tests: TEST_PLAN.md s.3, "Done in step 8a".

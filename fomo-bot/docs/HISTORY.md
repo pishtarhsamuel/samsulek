@@ -499,3 +499,6 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Nov 30 late: the three branches were joined into one. The newest reviewed code (the main work, 8ec34eb)
   was kept whole; the duplicate feed work stays in history only. D20 stands, so step 8 comes next, and the
   Phase 3 design waits for after it (it also needs an update to its own research first).
+- Nov 30 night: 8a finished. Its planted-bug run caught 45 of 46 bugs; the one that slipped through got a
+  test. It also showed that a few bad values were refused only halfway through saving a trade's record;
+  now every check runs before anything is saved. Next: 8b, the decision log.

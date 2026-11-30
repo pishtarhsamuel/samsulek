@@ -27,10 +27,10 @@ story so far is in docs/HISTORY.md: do not read it at the start of a session.
 Start of session:
 - Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md, fomo-bot/docs/DECISIONS.md (D1 to D20)
   and fomo-bot/docs/ENGINE_DESIGN.md (the step 8 design; s.2, s.9 and s.10 above all).
-- Cloud environment: the owner's personal environment "samsulek". Its setup script runs `uv sync --locked`,
-  installs Node 26.13.0 at /opt/node26/bin and runs `npm ci --ignore-scripts` in fomo-bot/ (seen working
-  2026-11-30: `/opt/node26/bin/node --version` is v26.13.0). If `uv run --offline pytest -q` fails for
-  missing packages, run `uv sync --locked`.
+- Cloud environment: the owner's personal environment "samsulek". On 2026-11-30 (night) its stored setup
+  script ran only `uv sync --locked`: Node 26.13.0 was missing, and was installed by hand (Tools, below). If
+  /opt/node26/bin/node is missing, do the same; if `uv run --offline pytest -q` fails for missing packages,
+  run `uv sync --locked`.
 
 What comes next, and why (D20):
 - Phase 2 as planned (units, ledger, risk engine, config, storage 6a to 6e, chain 7a to 7h, the port of
@@ -45,42 +45,28 @@ What comes next, and why (D20):
   (VERIFIED_FACTS s.11, docs/research/phase3-data-safety.md). Before 3a the design must be brought up to
   s.11: the ten points are at the top of PHASE3_DESIGN.md ("Pending").
 
-Step 8a, where it stopped (2026-11-30, late):
-- Part 1 is committed (421b557, UNREVIEWED; ENGINE_DESIGN s.2 lists its three changes for the reviewers):
-  `src/storage/schema-v2.ts` (migration 2: `fills`, one per order, naming its own order in that order's
-  final status, swap amounts zero unless landed, never changed; `attempts` and `cost_lines`, numbered from 1
-  under their fill, append-only; `shadow_fills`, 2x only; the tripwires on the pause and on every strategy
-  mode change, "right after" meaning the newest audit row of all), its sha256 pinned in
-  tests/unit/storage/schema-v2.test.ts; MIGRATIONS gains it; C16: `checkCopy` opens the pre-migration copy
-  with the new `openDb` option `copy` (read-only, rollback journal: SQLite writes VACUUM INTO copies that
-  way) and requires quick_check, foreign_key_check and the old version, else `corrupt` and no migration
-  runs; `setPaused` writes `engine:pause-set` first. Checks at 421b557: typecheck, lockfile, 1,716 of 1,716
-  tests, the coverage gate.
-- Part 2 is committed (UNREVIEWED; the commit after 421b557, "step 8a, part 2"): storage/repo-settle.ts
-  (T3's writers, restricted to app/settle-tx.ts: `markSubmitted`, `settleOrder`, `readFill`, `fillsOf`,
-  `attemptsOf`, `costLinesOf`; the order's final status, then the fill, attempts and cost lines, the
-  position by a pinned pair `WHERE id = ? AND status = '<from>'` (opening>open, opening>closed, open>open,
-  open>exiting, open>closed, exiting>exiting, exiting>closed; exiting>exiting, a failed close, is new
-  against ENGINE_DESIGN s.3), max_spend cleared when the buy settles, the paper SOL by compare-and-set;
-  every check before the first write; cost lines must add up to the fill and the attempts to the lines);
-  `readBook` now returns `settledOrders` from the fills, and `ledgerOf` copies them (`VALUATION_ONLY` for
-  the two valuation-only callers); the architecture test's write rules for orders, positions,
-  ledger_accounts, fills, attempts, cost_lines and shadow_fills, with canaries; RESTRICTED_FILES has
-  repo-settle.ts. Deferred, to note for the reviewers: `repo-explain.ts` to 8h (its consumers, /why and
-  /trades), `failedExitFeesOn` and `unresolvedExitSince` to 8f. Tests: tests/unit/storage/repo-settle.test.ts
-  (17), two new C16 tests in schema-v2.test.ts (a copy at another version, a copy with a broken link).
-  Checks at that commit: typecheck, lockfile, 1,733 of 1,733 tests, the coverage gate (repo-settle.ts 100%
-  lines and branches); root pytest, ruff, mypy.
-- Still to do in 8a, in order:
-  1. Planted bugs: the set is written, NOT RUN: `python3 ops/mutate.py docs/drafts/8a-mutants.py` from
-     fomo-bot/ (47 mutants, about 10 minutes; run it in the background). Each survivor gets a test or a
-     written reason; then delete the set file in the commit that records the run.
-  2. Docs: an ENGINE_DESIGN "as built" section for 8a (s.2's three changes, the part 2 notes above),
-     TEST_PLAN s.3, this file.
-  3. Then 8b; review (both reviewers, fresh) of the ENGINE_DESIGN design with 8a and 8b together; then 8c to
-     8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g. At the end
-     of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the owner's OK
-     before Phase 3.
+Step 8, where it stands (2026-11-30, night):
+- 8a is built and committed, UNREVIEWED: 421b557 (part 1: migration 2, C16, the pause's audit row), 3a0ef27
+  (part 2: storage/repo-settle.ts, T3's writers; settled orders from the fills; the write rules), and the
+  commit after it (the planted-bug run, and every check of `settleOrder` moved before its first write: each
+  value converted first, the schema's own rules repeated in code). What was built and what differs from the
+  design, for the reviewers: ENGINE_DESIGN s.14 (seven items; s.2 has part 1's three changes). Tests:
+  TEST_PLAN s.3 "Done in step 8a". Planted bugs: 46, 45 caught, the survivor got a test; 12 more on the new
+  checks, all caught. Checks at that commit: typecheck, lockfile, 1,733 of 1,733 tests, the coverage gate; root
+  pytest, ruff, mypy.
+- Next, in order:
+  1. 8b (ENGINE_DESIGN s.10 row 8b, s.6): `assertNoSecrets` input cap (64 KiB) and the BIP39 word check,
+     `addressLike` in core/redact.ts; ops/decision-log.ts; app/decisions.ts. Tests first. The BIP39 English
+     list: copy only from the official bitcoin/bips repository
+     (raw.githubusercontent.com/bitcoin/bips/master/bip-0039/english.txt, reachable from the cloud
+     environment on 2026-11-30: 2,048 words, sha256
+     2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda); record it in VERIFIED_FACTS with
+     its source and date before 8b's code uses it.
+  2. Review (both reviewers, fresh, in the background) of the ENGINE_DESIGN design with 8a and 8b together,
+     given the diff from 8b5a0f7 and the open conditions; verdicts in REVIEWS.md.
+  3. Then 8c to 8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
+     At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
+     owner's OK before Phase 3.
 - Open conditions for Phase 3, 7 and 8 stay in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37
   (PHASE3_DESIGN s.6 assigns the Phase 3 ones); before the bot first writes fomo-bot/data: the guard-hook
   fixes of REVIEWS.md A (changes to `.claude/` need the owner's explicit OK in chat).

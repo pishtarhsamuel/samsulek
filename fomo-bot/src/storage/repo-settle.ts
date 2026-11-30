@@ -8,8 +8,10 @@
 //   is abandoned in the same settlement (review S, risk 2), and its held-back spend is cleared either way.
 //   The landed move and the booking are one transaction (review S, risk 3a).
 // - The readers of the settlement record.
-// Every check runs before the first write, so a refusal writes nothing even when a caller catches it. The
-// ledger's math is not repeated here: T3 re-reads the book and runs checkConservation after these writes.
+// Every check runs before the first write, so a refusal writes nothing even when a caller catches it: each
+// value is converted to its parameter first, and the rules the schema would refuse at a write are checked in
+// code too. The ledger's math is not repeated here: T3 re-reads the book and runs checkConservation after
+// these writes.
 import type { Lamports } from '../core/units.ts';
 import type { Position } from '../portfolio/ledger.ts';
 import {
@@ -30,7 +32,7 @@ import {
 import { readAccount, readPosition, type StoredPosition } from './repo-book.ts';
 import { cellOneOf, expectChanges, oneOf, required } from './repo-util.ts';
 import { SCHEMA_V2_COPIES } from './schema-v2.ts';
-import { StorageError, type Reader, type Row, type Tx } from './sqlite.ts';
+import { StorageError, type Reader, type Row, type SqlParam, type Tx } from './sqlite.ts';
 
 export type FillKind = 'buy' | 'sell' | 'close-account';
 export type FillStatus = (typeof SCHEMA_V2_COPIES.fillStatuses)[number];
@@ -98,6 +100,7 @@ export interface Settlement {
 
 const KINDS = Object.freeze(['buy', 'sell', 'close-account'] as const);
 const MAX_ATTEMPTS = SCHEMA_V2_COPIES.maxAttempts;
+const MAX_COST_LINES = SCHEMA_V2_COPIES.maxCostLines;
 const MAX_LATENCY_MS = SCHEMA_V2_COPIES.maxLatencyMs;
 
 /** A position's move in a settlement, from>to. */
@@ -228,6 +231,34 @@ function checkLines(fill: FillRecord, attempts: readonly AttemptRecord[], lines:
   }
 }
 
+const within = (v: number, lo: number, hi: number): boolean => Number.isSafeInteger(v) && v >= lo && v <= hi;
+
+/** The rules migration 2 would refuse at a write, checked before the first one. */
+function checkRecord(fill: FillRecord, attempts: readonly AttemptRecord[], lines: readonly CostLine[]): void {
+  const lands = fill.status === 'landed';
+  if (lands !== (fill.fillSlot !== null)) {
+    throw bad('a fill has a fill slot exactly when it landed');
+  }
+  if (!lands && [fill.inAmount, fill.outAmount, fill.venueFee, fill.tip, fill.rentPaid, fill.rentRefunded].some((v) => v !== 0n)) {
+    throw bad('a fill that did not land moved nothing: only its network fee is charged');
+  }
+  if (!within(fill.latencyMs, 0, MAX_LATENCY_MS)) {
+    throw bad('a paper latency is a whole number of milliseconds from 0 to a day');
+  }
+  for (const a of attempts) {
+    oneOf(a.outcome, SCHEMA_V2_COPIES.attemptOutcomes, 'an attempt outcome');
+    if (!(a.rollBps === null || within(a.rollBps, 0, 9_999)) || !within(a.pFailBps, 0, 10_000)) {
+      throw bad("an attempt's roll is from 0 to 9,999 (or none) and its p from 0 to 10,000");
+    }
+  }
+  if (lines.length > MAX_COST_LINES) {
+    throw bad(`at most ${MAX_COST_LINES} cost lines an order`);
+  }
+  for (const l of lines) {
+    oneOf(l.kind, SCHEMA_V2_COPIES.costKinds, 'a cost kind');
+  }
+}
+
 /** The position is the stored one, moved by a pair its order kind makes, at a time it can be booked. */
 function checkMove(s: Settlement, stored: StoredPosition): Move {
   const { fill, position: next, at } = s;
@@ -249,10 +280,7 @@ function checkMove(s: Settlement, stored: StoredPosition): Move {
   return move;
 }
 
-function movePosition(tx: Tx, move: Move, s: Settlement, stored: StoredPosition): number {
-  const at = msParam(s.at);
-  const id = idParam(stored.id);
-  const set = moneyParams(s.position);
+function movePosition(tx: Tx, move: Move, set: readonly string[], at: bigint, id: string): number {
   switch (move) {
     case 'opening>open':
       return tx.run(OPENING_TO_OPEN, ...set, at, id);
@@ -313,63 +341,55 @@ export function settleOrder(tx: Tx, s: Settlement): void {
   const stored = readPosition(tx, positionId);
   const move = checkMove(s, stored);
   checkLines(fill, attempts, costLines);
+  checkRecord(fill, attempts, costLines);
   if (readAccount(tx, 'paper').sol !== s.solBefore) {
     throw new StorageError('row-count', 'the paper SOL changed since T3 read it');
   }
+  // every parameter converted (and so refused) before the first write
   const at = msParam(s.at);
   const solAfter = amountParam(s.solAfter);
   const solBefore = amountParam(s.solBefore);
-  const latency = intParam(fill.latencyMs);
-  if (fill.latencyMs > MAX_LATENCY_MS) {
-    throw bad('a paper latency is at most a day');
-  }
+  const fillRow: readonly SqlParam[] = [
+    orderId,
+    positionId,
+    fill.kind,
+    fill.status,
+    amountParam(fill.inAmount),
+    amountParam(fill.outAmount),
+    amountParam(fill.venueFee),
+    amountParam(fill.networkFee),
+    amountParam(fill.tip),
+    amountParam(fill.rentPaid),
+    amountParam(fill.rentRefunded),
+    fill.fillSlot === null ? null : slotParam(fill.fillSlot),
+    intParam(fill.latencyMs),
+    idParam(fill.seed),
+    msParam(fill.at),
+  ];
+  const attemptRows: readonly (readonly SqlParam[])[] = attempts.map((a) => [
+    orderId,
+    intParam(a.n),
+    msParam(a.at),
+    a.readSlot === null ? null : slotParam(a.readSlot),
+    codeParam(a.outcome),
+    amountParam(a.baseFee),
+    amountParam(a.priorityFee),
+    amountParam(a.quotedOut),
+    a.rollBps === null ? null : intParam(a.rollBps),
+    intParam(a.pFailBps),
+  ]);
+  const lineRows: readonly (readonly SqlParam[])[] = costLines.map((l, i) => [orderId, intParam(i + 1), codeParam(l.kind), amountParam(l.lamports)]);
+  const money = moneyParams(position);
   // the order's final status first: the fill names its order in that status (migration 2)
   expectChanges(finalStatus(tx, fill.status, at, orderId), 1, "the order's final status");
-  expectChanges(
-    tx.run(
-      INSERT_FILL,
-      orderId,
-      positionId,
-      fill.kind,
-      fill.status,
-      amountParam(fill.inAmount),
-      amountParam(fill.outAmount),
-      amountParam(fill.venueFee),
-      amountParam(fill.networkFee),
-      amountParam(fill.tip),
-      amountParam(fill.rentPaid),
-      amountParam(fill.rentRefunded),
-      fill.fillSlot === null ? null : slotParam(fill.fillSlot),
-      latency,
-      idParam(fill.seed),
-      msParam(fill.at),
-    ),
-    1,
-    'the fill',
-  );
-  for (const a of attempts) {
-    expectChanges(
-      tx.run(
-        INSERT_ATTEMPT,
-        orderId,
-        intParam(a.n),
-        msParam(a.at),
-        a.readSlot === null ? null : slotParam(a.readSlot),
-        codeParam(a.outcome),
-        amountParam(a.baseFee),
-        amountParam(a.priorityFee),
-        amountParam(a.quotedOut),
-        a.rollBps === null ? null : intParam(a.rollBps),
-        intParam(a.pFailBps),
-      ),
-      1,
-      'an attempt',
-    );
+  expectChanges(tx.run(INSERT_FILL, ...fillRow), 1, 'the fill');
+  for (const row of attemptRows) {
+    expectChanges(tx.run(INSERT_ATTEMPT, ...row), 1, 'an attempt');
   }
-  costLines.forEach((l, i) => {
-    expectChanges(tx.run(INSERT_COST_LINE, orderId, intParam(i + 1), codeParam(l.kind), amountParam(l.lamports)), 1, 'a cost line');
-  });
-  expectChanges(movePosition(tx, move, s, stored), 1, 'the position (from the status and the amounts read)');
+  for (const row of lineRows) {
+    expectChanges(tx.run(INSERT_COST_LINE, ...row), 1, 'a cost line');
+  }
+  expectChanges(movePosition(tx, move, money, at, idParam(stored.id)), 1, 'the position (from the status and the amounts read)');
   expectChanges(tx.run(SET_SOL, solAfter, at, solBefore), 1, 'the paper SOL (from the value read)');
 }
 

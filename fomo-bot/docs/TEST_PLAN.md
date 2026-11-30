@@ -1027,6 +1027,42 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      hidden fields shows nothing; its prototype is frozen. Planted bugs: `mut/run74.py` 5, 4 caught;
      `mut/run74b.py` 1, 1 caught after a test was added.
 
+   Done in step 8a (migration 2, C16, T3's writers; ENGINE_DESIGN.md s.14; UNREVIEWED until the 8a and 8b review):
+   - Migration 2: follows migration 1 and adds only its four tables; its SQL pinned by sha256, tables and triggers
+     only (no ALTER, DROP, PRAGMA, VACUUM, ATTACH or comment; every RAISE a quoted message); its copied lists tied
+     to their sources. A version 1 file with data upgrades after its copy checks out; C16 refuses (`corrupt`, no
+     migration run, still at version 1) a copy that is not a database, a sound copy at another version, and a copy
+     with a broken foreign key; the same file upgrades once its copy is sound. Opening a copy: read-only and
+     rollback journal only, never the bot's WAL file.
+   - Fills: one per order, naming its own order (position, kind) in that order's final status; refused for an
+     order not yet final, another position, kind or status, an unknown order; never changed or deleted; a fill
+     slot exactly when landed, swap amounts zero unless landed, the real fill at 1x. Attempts (1 to 3) and cost
+     lines (1 to 16, listed kinds) in order from 1, only under a fill, never changed or deleted. Shadow fills: 2x
+     only, one per order, never changed or deleted.
+   - The tripwires: the pause set only right after `engine:pause-set` or the owner's `owner:pause`, lifted only
+     right after `owner:unpause` (a stale row never stands in for a later change); a mode changes only right after
+     the matching row for that strategy (`owner:off`, `owner:paper`, `owner:golive`, or `engine:demote` from live).
+     `setPaused` writes its row first; a pause already set writes nothing. The migration 1 tests build a database
+     at migration 1 only.
+   - repo-settle.ts (16 tests): exactly its six exports; `markSubmitted` once, paper only; a landed buy (order,
+     fill, attempts, cost lines, the position open with its spend cleared, the SOL moved); a failed or expired buy
+     abandoned in the same settlement; sells (a part keeps it open, the rest makes it exiting, the close returns the
+     rent; a failed exit only adds its fee); a full sell with the close; one settlement per order; refused: an order
+     not submitted, of another kind or position, or live; a move its kind does not make (back to opening, from
+     closed, to stuck); a failed sell making exiting or closed; a stale SOL, a time before the opening, a closing
+     time not the settlement's, another mint, strategy or opening time; cost lines that do not add up (each kind)
+     and attempts that do not match them or the fill, four attempts refused for their count alone; the schema's
+     rules in code (a fill slot exactly when landed, each swap column moved unlanded, a negative latency, 17 cost
+     lines, an unknown cost kind or outcome, a roll or p out of range or fractional) and the edges that settle (16
+     lines, a roll of 9,999, a p of 10,000, a latency of 0). Every refusal (28 of them, a value refused only at its
+     conversion among them) caught inside the caller's own transaction leaves nothing written; a second settlement
+     in the same transaction is refused. A venue's rent is a network cost line. `readBook` rebuilds the settled
+     orders of its own mode only.
+   - The architecture test: the write rules of s.14 for orders, positions, the paper SOL, fills, attempts, cost
+     lines and shadow fills, each with canaries.
+   - Planted bugs: docs/drafts/8a-mutants.py 46, 45 caught; the survivor led to the four-attempt test (re-run, 1
+     caught); the before-the-first-write checks, 12, 12 caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

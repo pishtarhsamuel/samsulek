@@ -532,8 +532,36 @@ describe('repo-settle: the order moves and T3 settles it once (step 8a)', () => 
       const f = failedBuy(1);
       refusedSettle(db, { ...f, attempts: [attempt(1, 'rolled-fail'), attempt(2, 'read-failed'), attempt(3, 'landed')] }, 'bad-param', /attempts/);
       refusedSettle(db, { ...f, attempts: [attempt(1, 'rolled-fail'), attempt(3, 'rolled-fail'), attempt(2, 'rolled-fail')] }, 'bad-param', /attempts/);
+      // four attempts whose fees match their lines and the fill: refused for their count alone (planted bug 13)
       const four = [1, 2, 3, 4].map((n) => attempt(n, 'rolled-fail'));
-      refusedSettle(db, { ...f, attempts: four }, 'bad-param', /attempts/);
+      const fourLines = four.flatMap(() => [line('base-fee', 5_000n), line('priority-fee', 60_000n)]);
+      refusedSettle(db, { ...f, attempts: four, costLines: fourLines, fill: { ...f.fill, networkFee: L(260_000n) } }, 'bad-param', /from 1 to 3/);
+      // the schema's own rules, checked in code too (each refusal before the first write: the next test)
+      refusedSettle(db, { ...s, fill: { ...s.fill, fillSlot: null } }, 'bad-param', /fill slot/);
+      refusedSettle(db, { ...f, fill: { ...f.fill, fillSlot: 1_005n } }, 'bad-param', /fill slot/);
+      // each with its matching cost line, so only the rule refuses it
+      const moves = [['inAmount'], ['outAmount'], ['venueFee', 'venue-fee'], ['tip', 'tip'], ['rentPaid', 'rent-paid'], ['rentRefunded', 'rent-refunded']] as const;
+      for (const [moved, kind] of moves) {
+        const extra = kind === undefined ? [] : [line(kind, 1n)];
+        refusedSettle(db, { ...f, fill: { ...f.fill, [moved]: 1n }, costLines: [...f.costLines, ...extra] }, 'bad-param', /moved nothing/);
+      }
+      refusedSettle(db, { ...s, fill: { ...s.fill, latencyMs: -1 } }, 'bad-param', /latency/);
+      refusedSettle(db, lines(...s.costLines, ...Array.from({ length: 13 }, () => line('tip', 0n))), 'bad-param', /16 cost lines/);
+      refusedSettle(db, lines(...s.costLines, line('bogus' as CostLine['kind'], 0n)), 'bad-param', /cost kind/);
+      const lost = f.attempts.map((a, j) => (j === 2 ? { ...a, outcome: 'lost' as AttemptRecord['outcome'] } : a));
+      refusedSettle(db, { ...f, attempts: lost }, 'bad-param', /outcome/);
+      for (const o of [{ rollBps: 10_000 }, { rollBps: -1 }, { rollBps: 0.5 }, { pFailBps: 10_001 }, { pFailBps: -1 }]) {
+        refusedSettle(db, { ...f, attempts: f.attempts.map((a, j) => (j === 0 ? { ...a, ...o } : a)) }, 'bad-param', /roll/);
+      }
+      // at the edges: 16 lines, a roll of 9,999, a p of 10,000 and a latency of 0 settle
+      const edge = landedBuy(1);
+      settle(db, {
+        ...edge,
+        fill: { ...edge.fill, latencyMs: 0 },
+        attempts: edge.attempts.map((a) => ({ ...a, rollBps: 9_999, pFailBps: 10_000 })),
+        costLines: [...edge.costLines, ...Array.from({ length: 12 }, () => line('tip', 0n))],
+      });
+      assert.equal(costLinesOf(db, 'o1').length, 16);
     });
   });
 
@@ -543,7 +571,10 @@ describe('repo-settle: the order moves and T3 settles it once (step 8a)', () => 
       buyOrder(db, 1);
       submit(db, 'o1');
       const s = landedBuy(1);
+      const f = failedBuy(1);
       const before = dump(db);
+      const fa = (i: number, o: Partial<AttemptRecord>): Settlement => ({ ...f, attempts: f.attempts.map((a, j) => (j === i ? { ...a, ...o } : a)) });
+      const negative = -1n as Lamports;
       const refusals: readonly Settlement[] = [
         { ...s, solBefore: L(SOL0 - 1n) },
         { ...s, at: T - 1 },
@@ -551,6 +582,29 @@ describe('repo-settle: the order moves and T3 settles it once (step 8a)', () => 
         { ...s, costLines: s.costLines.slice(1) },
         { ...s, attempts: [attempt(1, 'rolled-fail')] },
         { ...s, fill: { ...s.fill, latencyMs: 86_400_001 } },
+        // what the schema refuses at a write is refused before the first one, each value converted first
+        { ...s, fill: { ...s.fill, fillSlot: null } },
+        { ...f, fill: { ...f.fill, fillSlot: 1_005n } },
+        { ...f, fill: { ...f.fill, inAmount: 1n } },
+        { ...f, fill: { ...f.fill, tip: L(1n) }, costLines: [...f.costLines, line('tip', 1n)] },
+        { ...s, fill: { ...s.fill, latencyMs: -1 } },
+        { ...s, fill: { ...s.fill, latencyMs: 2.5 } },
+        { ...s, fill: { ...s.fill, seed: 'not an id!' } },
+        { ...s, fill: { ...s.fill, at: 1.5 } },
+        { ...s, fill: { ...s.fill, outAmount: -1n } },
+        fa(2, { outcome: 'lost' as AttemptRecord['outcome'] }),
+        fa(0, { rollBps: 10_000 }),
+        fa(0, { rollBps: 1.5 }),
+        fa(0, { pFailBps: 10_001 }),
+        fa(1, { readSlot: -1n }),
+        fa(0, { quotedOut: -1n }),
+        fa(2, { at: Number.NaN }),
+        { ...s, costLines: [...s.costLines, line('bogus' as CostLine['kind'], 0n)] },
+        { ...s, costLines: [...s.costLines, ...Array.from({ length: 13 }, () => line('tip', 0n))] },
+        { ...s, costLines: [...s.costLines, { kind: 'tip', lamports: negative }, line('tip', 1n)] },
+        { ...s, position: { ...s.position, tokenUnits: -1n as Position['tokenUnits'] } },
+        { ...s, position: { ...s.position, realized: (1n << 64n) as Position['realized'] } },
+        { ...s, solAfter: negative },
       ];
       for (const r of refusals) {
         db.transaction((tx) => {
