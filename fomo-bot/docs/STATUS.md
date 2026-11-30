@@ -70,8 +70,10 @@ Step 8, where it stands (2026-11-30, night):
   tests, two showed a repeated check (removed); re-run 7 of 7. Checks: typecheck, lockfile, 1,817 of 1,817 tests, the
   coverage gate; root pytest, ruff, mypy. T3's lines (attempts, fill, settlement) come with 8e.
 - Next, in order:
-  1. Review (both reviewers, fresh, in the background) of the ENGINE_DESIGN design with 8a and 8b together,
-     given the diff from 8b5a0f7 and the open conditions; verdicts in REVIEWS.md.
+  1. Review AG (both reviewers, fresh, in the background) of the ENGINE_DESIGN design with 8a and 8b together,
+     given the diff 8b5a0f7..cc5f977 and the open conditions (s.9); verdicts in REVIEWS.md. Started on
+     2026-11-30 (night) in that session; if no AG rows are in REVIEWS.md, its verdicts never arrived: start
+     both again, fresh, with the same scope.
   2. Then 8c to 8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
