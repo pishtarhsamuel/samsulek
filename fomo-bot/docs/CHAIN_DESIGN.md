@@ -1841,6 +1841,11 @@ Conditions, each due by the step named:
   cost drops too (`queueFull`); a missing signature, a short list or `found: false` from a lagging node is
   never "no activity" or "did not land".
 - Phase 8 (risk 6d): consider sending max(mark, feed - 150) as minContextSlot for the reads without context.
+- Phase 8 (the re-check's risk 6): `MAX_LOG_LINES` makes a whole getTransaction answer `shape`; on a node
+  with a higher log limit, our own transaction with more than 2,048 log lines could never be read. Landing
+  and reconciliation must not depend on that meta alone (the signature's status and the balances too), or
+  such logs read as "too many" with the rest of the answer kept.
 - Before Phase 7's soak (security 5, with review AA security 2): an old socket left open could keep its logs
-  subscriptions running, unseen and uncharged; and late notes on an id whose end was confirmed have no limit:
-  end the socket after a few of them.
+  subscriptions running, unseen and uncharged; and late notes on an id whose end was confirmed, or on an id
+  we refused (the re-check's risk 5: one contrived order leaves the node holding a subscription we refused),
+  have no limit: end the socket after a few of them.
