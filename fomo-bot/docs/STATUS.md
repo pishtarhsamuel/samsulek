@@ -56,15 +56,28 @@ Step 8a, where it stopped (2026-11-30, late):
   way) and requires quick_check, foreign_key_check and the old version, else `corrupt` and no migration
   runs; `setPaused` writes `engine:pause-set` first. Checks at 421b557: typecheck, lockfile, 1,716 of 1,716
   tests, the coverage gate.
+- Part 2 is committed (UNREVIEWED; the commit after 421b557, "step 8a, part 2"): storage/repo-settle.ts
+  (T3's writers, restricted to app/settle-tx.ts: `markSubmitted`, `settleOrder`, `readFill`, `fillsOf`,
+  `attemptsOf`, `costLinesOf`; the order's final status, then the fill, attempts and cost lines, the
+  position by a pinned pair `WHERE id = ? AND status = '<from>'` (opening>open, opening>closed, open>open,
+  open>exiting, open>closed, exiting>exiting, exiting>closed; exiting>exiting, a failed close, is new
+  against ENGINE_DESIGN s.3), max_spend cleared when the buy settles, the paper SOL by compare-and-set;
+  every check before the first write; cost lines must add up to the fill and the attempts to the lines);
+  `readBook` now returns `settledOrders` from the fills, and `ledgerOf` copies them (`VALUATION_ONLY` for
+  the two valuation-only callers); the architecture test's write rules for orders, positions,
+  ledger_accounts, fills, attempts, cost_lines and shadow_fills, with canaries; RESTRICTED_FILES has
+  repo-settle.ts. Deferred, to note for the reviewers: `repo-explain.ts` to 8h (its consumers, /why and
+  /trades), `failedExitFeesOn` and `unresolvedExitSince` to 8f. Tests: tests/unit/storage/repo-settle.test.ts
+  (17), two new C16 tests in schema-v2.test.ts (a copy at another version, a copy with a broken link).
+  Checks at that commit: typecheck, lockfile, 1,733 of 1,733 tests, the coverage gate (repo-settle.ts 100%
+  lines and branches); root pytest, ruff, mypy.
 - Still to do in 8a, in order:
-  1. The rest of 8a (ENGINE_DESIGN s.10): storage/repo-settle.ts (restricted to app/settle-tx.ts),
-     storage/repo-explain.ts (reads only), `readBook` rebuilding `settledOrders` from fills, the write rules
-     and canaries in tests/architecture/import-graph.test.ts (s.1.2's list), tests first. Read ENGINE_DESIGN
-     s.1 to s.3 and s.9, STORAGE_DESIGN s.12 and s.15, and storage/repo-book.ts first.
-  2. Planted bugs for all of 8a (s.10's targets: the status literal, the sol WHERE, the fill PK, a tripwire's
-     action name, the max_spend clear; also the `copy` journal-mode choice and the pause's audit row).
-  3. Docs: an ENGINE_DESIGN "as built" section for 8a, TEST_PLAN s.3, this file.
-  4. Then 8b; review (both reviewers, fresh) of the ENGINE_DESIGN design with 8a and 8b together; then 8c to
+  1. Planted bugs: the set is written, NOT RUN: `python3 ops/mutate.py docs/drafts/8a-mutants.py` from
+     fomo-bot/ (47 mutants, about 10 minutes; run it in the background). Each survivor gets a test or a
+     written reason; then delete the set file in the commit that records the run.
+  2. Docs: an ENGINE_DESIGN "as built" section for 8a (s.2's three changes, the part 2 notes above),
+     TEST_PLAN s.3, this file.
+  3. Then 8b; review (both reviewers, fresh) of the ENGINE_DESIGN design with 8a and 8b together; then 8c to
      8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g. At the end
      of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the owner's OK
      before Phase 3.
@@ -77,8 +90,8 @@ Branches:
   up to 871d580 (the merge 8ec34eb, the port and review AF, the last reviewed merge; then the Phase 3 design
   and research), joined with `claude/fomo-bot-status-continuation-756g3d` (its own 7h-4, 595f292, kept as
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
-  `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). The only unreviewed code is 8a part 1
-  (421b557); the docs added since 8ec34eb are designs and records. The joined line itself, before 8a,
+  `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). The only unreviewed code is 8a parts 1
+  and 2 (421b557 and the commit after it); the docs added since 8ec34eb are designs and records. The joined line itself, before 8a,
   is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in

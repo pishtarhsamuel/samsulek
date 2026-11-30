@@ -24,7 +24,7 @@ import { setEntriesStopped, setHalt } from '../storage/repo-flags.ts';
 import { alertSafely, anchorAfter, persistHaltTx, type EngineDeps, type StoreDeps } from './approve-tx.ts';
 import { MARK_POLICY, dayPolicyOf, lowEquityStopOf } from './caps.ts';
 import { AppError, classify, type AlertSink, type EntryLatch, type FaultScope } from './faults.ts';
-import { ledgerOf, readActiveConfig } from './snapshot.ts';
+import { VALUATION_ONLY, ledgerOf, readActiveConfig } from './snapshot.ts';
 import type { TimeVerdict, VerdictGuard } from './time-guard.ts';
 
 /** In memory, one per engine: rate-limited alerts about the observations. Never throws. */
@@ -111,7 +111,7 @@ export function observeDayTx(deps: DayDeps): ObserveOutcome {
       }
       const { tunables } = readActiveConfig(tx);
       const policy = dayPolicyOf('paper', tunables, paper); // C49: the bankroll is the stored deposit
-      const { equity, stopEquity } = valueEquity(ledgerOf({ account: paper, positions: active }), marks, at, MARK_POLICY);
+      const { equity, stopEquity } = valueEquity(ledgerOf({ account: paper, positions: active, settledOrders: VALUATION_ONLY }), marks, at, MARK_POLICY);
       const target = at - HOUR_MS;
       const near = snapshotNear(tx, 'paper', target, at); // C42: rows at or before now only
       const base: JumpBase = near === null ? MISSING : Object.freeze({ state: Math.abs(near.at - target) > JUMP_BASE_TOLERANCE_MS ? 'far' : 'ok', at: near.at });

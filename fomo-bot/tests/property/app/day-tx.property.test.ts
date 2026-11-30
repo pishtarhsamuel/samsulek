@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { MARK_POLICY, lowEquityStopOf } from '../../../src/app/caps.ts';
 import { DAY_HALT_TRIPS, JUMP_BASE_TOLERANCE_MS, observeDayTx } from '../../../src/app/day-tx.ts';
-import { ledgerOf, readActiveConfig } from '../../../src/app/snapshot.ts';
+import { VALUATION_ONLY, ledgerOf, readActiveConfig } from '../../../src/app/snapshot.ts';
 import { lamports, tokenUnits } from '../../../src/core/units.ts';
 import { valueEquity, type Mark } from '../../../src/portfolio/equity.ts';
 import { RiskError } from '../../../src/risk/reserve.ts';
@@ -122,7 +122,7 @@ const seenKinds = new Set<string>();
 function modelObserve(w: DayWorld, m: Model, policy: EquityPolicy): void {
   const now = w.clock.now();
   const paper = readAccount(w.db, 'paper');
-  const { equity, stopEquity } = valueEquity(ledgerOf({ account: paper, positions: readActivePositions(w.db) }), w.marks, now, MARK_POLICY);
+  const { equity, stopEquity } = valueEquity(ledgerOf({ account: paper, positions: readActivePositions(w.db), settledOrders: VALUATION_ONLY }), w.marks, now, MARK_POLICY);
   const target = now - HOUR;
   const base = baseOf(m.snaps, target, now);
   const r = observeEquity(m.state, { now, equity, stopEquity, equityAnHourAgo: base === null ? null : lamports(base.equity as bigint) }, policy);

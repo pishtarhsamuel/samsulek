@@ -7,7 +7,7 @@
 // number (advanceExitSeq, through repo-orders.ts); an opening position whose buy can no longer land
 // is abandoned exactly as ledger.ts abandonOpening does. The accounts are written once by the
 // owner's setup at the server (repo-server.ts); nothing here moves SOL or the totals: T3's
-// settlement and the transfers of Phase 8 come later, each with its own reviewed writer.
+// settlement (repo-settle.ts, step 8a) and the transfers of Phase 8 have their own reviewed writers.
 import { STRATEGY_IDS } from '../core/ids.ts';
 import type { Lamports } from '../core/units.ts';
 import type { Position } from '../portfolio/ledger.ts';
@@ -62,6 +62,8 @@ export interface StoredBook {
   readonly account: StoredAccount;
   /** Every position of the mode, closed ones included, by id. */
   readonly positions: readonly StoredPosition[];
+  /** Every order of the mode with a settlement record (T3's fills; STORAGE_DESIGN s.15.15). */
+  readonly settledOrders: ReadonlySet<string>;
 }
 
 const ACCOUNT = 'SELECT mode, sol, total_deposits, total_withdrawals, updated_at FROM ledger_accounts WHERE mode = ?';
@@ -73,6 +75,7 @@ const ACTIVE_POSITIONS =
 const BOOK_POSITIONS =
   'SELECT id, mint, strategy, mode, status, opened_at, closed_at, max_spend, p95_exit_cost, exit_seq, token_units, cost_basis, rent_locked, realized, bought, sold, venue_fees, network_fees, failed_fees, tips, rent_paid, rent_refunded, tokens_bought, tokens_sold, exit_fees, basis_released, updated_at FROM positions WHERE mode = ? ORDER BY id';
 const POSITION_COUNT = 'SELECT count(*) AS n FROM positions WHERE id = ?';
+const SETTLED_ORDERS = 'SELECT f.order_id FROM fills AS f JOIN orders AS o ON o.id = f.order_id WHERE o.mode = ? ORDER BY f.order_id';
 const INSERT_OPENING =
   "INSERT INTO positions (id, mint, strategy, mode, status, opened_at, max_spend, p95_exit_cost, updated_at) VALUES (?, ?, ?, ?, 'opening', ?, ?, ?, ?)";
 const ADVANCE_EXIT_SEQ = "UPDATE positions SET exit_seq = exit_seq + 1, updated_at = ? WHERE id = ? AND exit_seq = ? AND status IN ('open', 'exiting')";
@@ -152,10 +155,17 @@ export function readActivePositions(r: Reader): readonly StoredPosition[] {
   return Object.freeze(r.all(ACTIVE_POSITIONS).map(positionOf));
 }
 
-/** A mode's account and every position of the mode, closed ones included, by id (portfolio/ledger.ts checks it). */
+/**
+ * A mode's account, every position of the mode, closed ones included, by id, and the orders already
+ * settled, rebuilt from the fills (portfolio/ledger.ts checks it, and refuses to settle one twice).
+ */
 export function readBook(r: Reader, m: LedgerMode): StoredBook {
   const account = readAccount(r, m);
-  return Object.freeze({ account, positions: Object.freeze(r.all(BOOK_POSITIONS, account.mode).map(positionOf)) });
+  return Object.freeze({
+    account,
+    positions: Object.freeze(r.all(BOOK_POSITIONS, account.mode).map(positionOf)),
+    settledOrders: Object.freeze(new Set(r.all(SETTLED_ORDERS, account.mode).map((row) => idCell(row, 'order_id')))),
+  });
 }
 
 function spendParam(v: Lamports): string {

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { buyCapsOf } from '../../../src/app/caps.ts';
 import { AppError } from '../../../src/app/faults.ts';
-import { DAY_STATE_MAX_AGE_MS, ledgerOf, readActiveConfig, readBuySnapshot, type BuySnapshot, type BuySnapshotInput } from '../../../src/app/snapshot.ts';
+import { DAY_STATE_MAX_AGE_MS, VALUATION_ONLY, ledgerOf, readActiveConfig, readBuySnapshot, type BuySnapshot, type BuySnapshotInput } from '../../../src/app/snapshot.ts';
 import { firstVersion, nextVersion } from '../../../src/config/changes.ts';
 import { DEFAULT_TUNABLES, withValue } from '../../../src/config/tunables.ts';
 import { athensDay } from '../../../src/core/day.ts';
@@ -364,7 +364,7 @@ describe('app/snapshot.ts: readActiveConfig and ledgerOf', () => {
     });
   });
 
-  it("a book's ledger: its account, its positions by id, no settled orders yet (T3)", () => {
+  it("a book's ledger: its account, its positions by id, and its settled orders, copied", () => {
     withDb((db) => {
       db.transaction((tx) => insertOpening(tx, opening('p1', 'MintA'), lamports(2_000_000n)));
       const book = readBook(db, 'paper');
@@ -378,8 +378,16 @@ describe('app/snapshot.ts: readActiveConfig and ledgerOf', () => {
       assert.equal(ledger.positions.get('p1'), book.positions[0]);
       assert.equal(ledger.settledOrders.size, 0);
       assert.ok(Object.isFrozen(ledger));
+      // the settled orders come from the book (readBook rebuilds them from the fills), as a copy
+      const settled = new Set(['o1', 'o2']);
+      const withSettled = ledgerOf({ ...book, settledOrders: settled });
+      assert.deepEqual([...withSettled.settledOrders], ['o1', 'o2']);
+      settled.add('o3');
+      assert.equal(withSettled.settledOrders.size, 2);
+      assert.equal(VALUATION_ONLY.size, 0);
+      assert.ok(Object.isFrozen(VALUATION_ONLY));
       assert.throws(
-        () => ledgerOf({ account: readBook(db, 'live').account, positions: book.positions }),
+        () => ledgerOf({ account: readBook(db, 'live').account, positions: book.positions, settledOrders: VALUATION_ONLY }),
         (e: unknown) => e instanceof AppError && e.code === 'bad-request',
       );
     });

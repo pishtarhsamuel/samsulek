@@ -139,9 +139,12 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   'storage/repo-jump.ts': { allows: (rel) => rel === 'app/jump-tx.ts', who: 'app/jump-tx.ts (the jump confirmation)' },
   'storage/repo-observe.ts': { allows: (rel) => rel === 'app/day-tx.ts', who: 'app/day-tx.ts (the equity observation)' },
   'storage/repo-book.ts': {
-    allows: (rel) => rel.startsWith('app/') || rel === 'storage/repo-orders.ts' || rel === 'storage/repo-redeem.ts',
-    who: 'app/, storage/repo-orders.ts and storage/repo-redeem.ts',
+    allows: (rel) => rel.startsWith('app/') || rel === 'storage/repo-orders.ts' || rel === 'storage/repo-redeem.ts' || rel === 'storage/repo-settle.ts',
+    who: 'app/, storage/repo-orders.ts, storage/repo-redeem.ts and storage/repo-settle.ts',
   },
+  // T3's writers (step 8a, ENGINE_DESIGN s.1.1): the order status moves, the settlement record, the position's
+  // moves and the paper SOL, only from T3's own transaction file (STORAGE_DESIGN s.15.15, review S risk 5)
+  'storage/repo-settle.ts': { allows: (rel) => rel === 'app/settle-tx.ts', who: 'app/settle-tx.ts (T3, step 8e)' },
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
   'core/clock.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry hands the clocks in)' },
@@ -936,6 +939,69 @@ const CLEAR_HOLD_SETS: readonly (readonly [string, string])[] = [
 ];
 /** The start of the one WHERE that may close a position in this step (the abandon's). */
 const OPENING_WHERE = sqlTokens("id = ? AND status = 'opening'");
+/** T3's writer (step 8a; ENGINE_DESIGN s.3 step 5) and the 2x-cost shadow's (step 8i). */
+const SETTLE_FILE = 'storage/repo-settle.ts';
+const SHADOW_FILE = 'storage/repo-shadow.ts';
+const POSITION_STATUSES: readonly string[] = ['opening', 'open', 'exiting', 'closed', 'stuck'];
+/** The position moves T3 makes, from>to: a buy settles or is abandoned, a sell or a close lands or adds its fee. */
+const SETTLE_MOVES: readonly string[] = ['opening>open', 'opening>closed', 'open>open', 'open>exiting', 'open>closed', 'exiting>exiting', 'exiting>closed'];
+/** The order status moves: the run starts, then it ends (the schema also allows approved to failed or expired: 8f decides). */
+const ORDER_MOVES: readonly string[] = ['approved>submitted', 'submitted>landed', 'submitted>failed', 'submitted>expired'];
+const ORDER_STATUS_LIST: readonly string[] = ['approved', 'submitted', 'landed', 'failed', 'expired'];
+
+/**
+ * The WHERE starts with `start` as a whole clause: it ends there or goes on with AND (which binds more
+ * loosely than any comparison, so later clauses only narrow it), and has no OR (review S, security S8).
+ */
+function pinnedStart(where: readonly SqlToken[], start: readonly SqlToken[]): boolean {
+  return (
+    sameTokens(where.slice(0, start.length), start) &&
+    (where.length === start.length || isWordToken(where[start.length], 'and')) &&
+    !where.some((t) => isWordToken(t, 'or'))
+  );
+}
+
+/** The one string literal of `list` a value is, or null. */
+const literalOf = (value: readonly SqlToken[], list: readonly string[]): string | null => list.find((s) => sameTokens(value, sqlTokens(`'${s}'`))) ?? null;
+
+/** The `<from>` of a WHERE that starts `id = ? AND status = '<from>'` (pinned), or null. */
+const statusFrom = (where: readonly SqlToken[], list: readonly string[]): string | null =>
+  list.find((s) => pinnedStart(where, sqlTokens(`id = ? AND status = '${s}'`))) ?? null;
+
+/**
+ * T3's moves of a position (step 8a): one of SETTLE_MOVES, status set as a literal from a pinned WHERE; the
+ * held-back spend only cleared, and only from opening; closed_at set exactly when it closes; the identity,
+ * the p95 exit cost and the exit number never touched.
+ */
+function settleMoveProblems(rel: string, w: SqlWrite): string[] {
+  const out: string[] = [];
+  const items = (column: string): readonly SetItem[] => w.sets.filter((s) => s.column === column);
+  const has = (...columns: readonly string[]): boolean => columns.some((c) => items(c).length > 0);
+  const named = w.sets.flatMap((s) => (s.column === null ? [] : [s.column]));
+  if (w.kind !== 'update') {
+    return [`${rel}: repo-settle.ts only moves positions (no INSERT or DELETE)`];
+  }
+  if (w.sets.some((s) => s.column === null) || new Set(named).size !== named.length) {
+    out.push(`${rel}: set each column of positions on its own, once`);
+  }
+  const status = items('status');
+  const to = status.length === 1 && status[0] !== undefined ? literalOf(status[0].value, POSITION_STATUSES) : null;
+  const from = statusFrom(w.where, POSITION_STATUSES);
+  if (to === null || from === null || !SETTLE_MOVES.includes(`${from}>${to}`)) {
+    out.push(`${rel}: a position moves here only by T3's pinned pairs (status = '<to>' WHERE id = ? AND status = '<from>' ..., no OR): ${SETTLE_MOVES.join(', ')}`);
+  }
+  if (items('max_spend').some((s) => !isWordToken(s.value[0], 'null') || s.value.length !== 1) || (has('max_spend') && from !== 'opening')) {
+    out.push(`${rel}: the held-back spend is only cleared (max_spend = NULL), when the buy settles (from opening)`);
+  }
+  const closes = items('closed_at');
+  if (closes.some((s) => !sameTokens(s.value, sqlTokens('?'))) || (closes.length > 0) !== (to === 'closed')) {
+    out.push(`${rel}: closed_at is set (= ?) exactly when the position closes`);
+  }
+  if (has('id', 'mint', 'strategy', 'mode', 'opened_at', 'p95_exit_cost', 'exit_seq')) {
+    out.push(`${rel}: a position keeps its id, mint, strategy, mode, opening time, p95 exit cost and exit number`);
+  }
+  return out;
+}
 /** A position's amounts: in this step only the abandon moves them (review S, risk 5). */
 const POSITION_MONEY: readonly string[] = [
   'token_units',
@@ -1005,13 +1071,36 @@ function writeProblems(rel: string, sql: string): string[] {
         out.push(`${rel}: only repo-observe.ts adds and prunes equity snapshots; none is changed`);
       }
     } else if (w.table === 'ledger_accounts') {
-      // the setup writes both accounts once; T3's settlement and Phase 8's transfers get their own reviewed rules (6c-2b-2)
-      if (w.kind !== 'insert' || rel !== 'storage/repo-server.ts') {
-        out.push(`${rel}: only repo-server.ts writes the ledger accounts, once, at the setup (no UPDATE or DELETE until T3 and the transfers of Phase 8)`);
+      // the setup writes both accounts once (6c-2b-2); T3 moves the paper SOL from the value it read (step 8a);
+      // Phase 8's transfers get their own reviewed rule
+      const setsSol =
+        rel === SETTLE_FILE &&
+        w.kind === 'update' &&
+        w.sets.length === 2 &&
+        items('sol').length === 1 &&
+        items('updated_at').length === 1 &&
+        w.sets.every((s) => sameTokens(s.value, sqlTokens('?'))) &&
+        sameTokens(w.where, sqlTokens("mode = 'paper' AND sol = ?"));
+      if (!setsSol && (w.kind !== 'insert' || rel !== 'storage/repo-server.ts')) {
+        out.push(
+          `${rel}: only repo-server.ts writes the ledger accounts, once, at the setup, and only repo-settle.ts moves the paper SOL (sol = ?, updated_at = ? WHERE mode = 'paper' AND sol = ?); transfers come with Phase 8`,
+        );
+      }
+    } else if (w.table === 'fills' || w.table === 'attempts' || w.table === 'cost_lines') {
+      if (w.kind !== 'insert' || rel !== SETTLE_FILE) {
+        out.push(`${rel}: only repo-settle.ts adds fills, attempts and cost lines (T3); none is changed or deleted`);
+      }
+    } else if (w.table === 'shadow_fills') {
+      if (w.kind !== 'insert' || rel !== SHADOW_FILE) {
+        out.push(`${rel}: only repo-shadow.ts adds shadow fills (step 8i); none is changed or deleted`);
       }
     } else if (w.table === 'positions') {
+      if (rel === SETTLE_FILE) {
+        out.push(...settleMoveProblems(rel, w));
+        continue;
+      }
       if (rel !== 'storage/repo-book.ts' || w.kind === 'delete') {
-        out.push(`${rel}: only repo-book.ts writes positions, and none is deleted`);
+        out.push(`${rel}: only repo-book.ts writes positions (and repo-settle.ts, T3's moves), and none is deleted`);
         continue;
       }
       if (w.kind === 'update') {
@@ -1062,8 +1151,23 @@ function writeProblems(rel: string, sql: string): string[] {
         out.push(`${rel}: only repo-orders.ts adds approvals, and only repo-redeem.ts uses one (consumed_at = ?, consumed_slot = ? WHERE token_id = ? AND consumed_at IS NULL)`);
       }
     } else if (w.table === 'orders') {
-      if (w.kind !== 'insert' || rel !== 'storage/repo-redeem.ts') {
-        out.push(`${rel}: only repo-redeem.ts adds orders; no status moves in this step, and none is deleted`);
+      // T3's status moves (step 8a): status = '<to>', updated_at = ? WHERE id = ? AND status = '<from>', a pinned pair
+      const status = items('status');
+      const to = status.length === 1 && status[0] !== undefined ? literalOf(status[0].value, ORDER_STATUS_LIST) : null;
+      const from = ORDER_STATUS_LIST.find((s) => sameTokens(w.where, sqlTokens(`id = ? AND status = '${s}'`))) ?? null;
+      const moves =
+        rel === SETTLE_FILE &&
+        w.kind === 'update' &&
+        w.sets.length === 2 &&
+        items('updated_at').length === 1 &&
+        sameTokens(items('updated_at')[0]?.value ?? [], sqlTokens('?')) &&
+        to !== null &&
+        from !== null &&
+        ORDER_MOVES.includes(`${from}>${to}`);
+      if (!moves && (w.kind !== 'insert' || rel !== 'storage/repo-redeem.ts')) {
+        out.push(
+          `${rel}: only repo-redeem.ts adds orders, only repo-settle.ts moves their status (status = '<to>', updated_at = ? WHERE id = ? AND status = '<from>': ${ORDER_MOVES.join(', ')}), and none is deleted`,
+        );
       }
     } else if (w.table === 'flags' || w.table === 'strategy_modes' || w.table === 'day_state') {
       if (w.kind !== 'update') {
@@ -2405,6 +2509,11 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-book.ts', "import { insertDecision } from './repo-orders.ts'; export function f(): void { insertDecision(); }", `${only} app/`],
       ['execution/x.ts', "import { abandonOpening } from '../storage/repo-book.ts'; export function f(): void { abandonOpening(); }", only],
       ['storage/repo-day.ts', "import { readPosition } from './repo-book.ts'; export function f(): void { readPosition(); }", only],
+      // T3's writers only from T3's transaction file (step 8a)
+      ['app/approve-tx.ts', "import { settleOrder } from '../storage/repo-settle.ts'; export function f(): void { settleOrder(); }", `${only} app/settle-tx.ts`],
+      ['app/paper-step.ts', "import { markSubmitted } from '../storage/repo-settle.ts'; export function f(): boolean { return markSubmitted(); }", `${only} app/settle-tx.ts`],
+      ['execution/x.ts', "import { readFill } from '../storage/repo-settle.ts'; export function f(): void { readFill(); }", `${only} app/settle-tx.ts`],
+      ['app/settle-tx.ts', "export { settleOrder } from '../storage/repo-settle.ts';", only],
       ['app/engine.ts', "import { createSqliteTokenStore } from './token-store.ts'; export function f(): void { createSqliteTokenStore(); }", `${only} app/authority.ts`],
       ['cli/x.ts', "import { createSqliteTokenStore } from '../app/token-store.ts'; export function f(): void { createSqliteTokenStore(); }", `${only} app/authority.ts`],
       // 6d-1: randomness only in app/ and cli/; one authority, one boot and one engine per process
@@ -2453,6 +2562,9 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/approve-tx.ts', "import { insertApproval } from '../storage/repo-orders.ts'; import { insertOpening } from '../storage/repo-book.ts'; export function f(): void { insertOpening(); insertApproval(); }"],
       ['storage/repo-orders.ts', "import { readPosition } from './repo-book.ts'; export function f(): void { readPosition(); }"],
       ['storage/repo-redeem.ts', "import { readPosition } from './repo-book.ts'; export function f(): void { readPosition(); }"],
+      ['storage/repo-settle.ts', "import { readPosition } from './repo-book.ts'; export function f(): void { readPosition(); }"],
+      ['app/settle-tx.ts', "import { settleOrder } from '../storage/repo-settle.ts'; export function f(): void { settleOrder(); }"],
+      ['app/engine.ts', "import type { Settlement } from '../storage/repo-settle.ts'; export const x = (s: Settlement): Settlement => s;"],
       ['execution/x.ts', "import type { StoredOrder } from '../storage/repo-orders.ts'; export const x = (o: StoredOrder): StoredOrder => o;"],
       ['app/engine.ts', "import { createEngineAuthority } from './authority.ts'; import { bootStorage } from './storage-boot.ts'; export function f(): void { bootStorage(); createEngineAuthority(); }"],
       ['cli/start.ts', "import { startPaperEngine } from '../app/engine.ts'; import { systemRng } from '../core/rng.ts'; export function f(): void { startPaperEngine(systemRng); }"],
@@ -2591,7 +2703,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-book.ts', 'UPDATE ledger_accounts SET total_deposits = ? WHERE mode = ?', 'only repo-server.ts writes the ledger accounts'],
       ['storage/repo-server.ts', 'UPDATE ledger_accounts SET sol = ? WHERE mode = ?', 'only repo-server.ts writes the ledger accounts, once'],
       ['storage/repo-orders.ts', 'INSERT INTO positions (id) VALUES (?)', 'only repo-book.ts writes positions'],
-      ['storage/repo-book.ts', 'DELETE FROM positions WHERE id = ?', 'only repo-book.ts writes positions, and none is deleted'],
+      ['storage/repo-book.ts', 'DELETE FROM positions WHERE id = ?', 'and none is deleted'],
       ['storage/repo-book.ts', "UPDATE positions SET status = 'stuck' WHERE id = ?", "a position's status is written only as 'closed'"],
       ['storage/repo-book.ts', 'UPDATE positions SET status = ? WHERE id = ?', "a position's status is written only as 'closed'"],
       ['storage/repo-book.ts', "UPDATE positions SET status = 'opening' WHERE id = ?", "a position's status is written only as 'closed'"],
@@ -2610,9 +2722,9 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-redeem.ts', 'UPDATE approvals SET consumed_at = ?, consumed_slot = ?, max_spend = ? WHERE token_id = ? AND consumed_at IS NULL', 'only repo-redeem.ts uses one'],
       ['storage/repo-orders.ts', 'UPDATE approvals SET consumed_at = ?, consumed_slot = ? WHERE token_id = ? AND consumed_at IS NULL', 'only repo-redeem.ts uses one'],
       ['storage/repo-orders.ts', 'INSERT INTO orders (id) VALUES (?)', 'only repo-redeem.ts adds orders'],
-      ['storage/repo-redeem.ts', 'UPDATE orders SET status = ? WHERE id = ?', 'only repo-redeem.ts adds orders; no status moves'],
-      ['storage/repo-x.ts', "UPDATE orders SET status = 'landed' WHERE id = ?", 'only repo-redeem.ts adds orders; no status moves'],
-      ['storage/repo-redeem.ts', 'DELETE FROM orders WHERE id = ?', 'only repo-redeem.ts adds orders; no status moves in this step, and none is deleted'],
+      ['storage/repo-redeem.ts', 'UPDATE orders SET status = ? WHERE id = ?', 'only repo-settle.ts moves their status'],
+      ['storage/repo-x.ts', "UPDATE orders SET status = 'landed' WHERE id = ?", 'only repo-settle.ts moves their status'],
+      ['storage/repo-redeem.ts', 'DELETE FROM orders WHERE id = ?', 'only repo-redeem.ts adds orders, only repo-settle.ts moves their status'],
       // review S: a close only from opening, the amounts only with it; upserts and deletes on the money path
       ['storage/repo-book.ts', "UPDATE positions SET status = 'closed', closed_at = ? WHERE id = ?", 'a position is closed here only from opening'],
       ['storage/repo-book.ts', "UPDATE positions SET status = 'closed', closed_at = ? WHERE id = ? AND status = 'opening' OR 1 = 1", 'a position is closed here only from opening'],
@@ -2626,7 +2738,49 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-book.ts', 'UPDATE positions SET cost_basis = ? WHERE id = ?', "a position's amounts move here only with its abandon"],
       ['storage/repo-book.ts', "UPDATE positions SET token_units = '0', updated_at = ? WHERE id = ? AND status = 'opening'", "a position's amounts move here only with its abandon"],
       ['storage/repo-orders.ts', 'INSERT INTO approvals (token_id) VALUES (?) ON CONFLICT (token_id) DO UPDATE SET consumed_at = ?', 'only repo-redeem.ts uses one'],
-      ['storage/repo-redeem.ts', "INSERT INTO orders (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET status = 'landed'", 'no status moves in this step'],
+      ['storage/repo-redeem.ts', "INSERT INTO orders (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET status = 'landed'", 'only repo-settle.ts moves their status'],
+      // T3's writers (step 8a): the order status moves, the settlement record, the position's moves, the paper SOL
+      ['storage/repo-settle.ts', 'UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND status = ?', 'only repo-settle.ts moves their status'],
+      ['storage/repo-settle.ts', "UPDATE orders SET status = 'landed', updated_at = ? WHERE id = ? AND status = 'approved'", 'only repo-settle.ts moves their status'],
+      ['storage/repo-settle.ts', "UPDATE orders SET status = 'submitted', updated_at = ? WHERE id = ? AND status = 'landed'", 'only repo-settle.ts moves their status'],
+      ['storage/repo-settle.ts', "UPDATE orders SET status = 'landed', updated_at = ? WHERE id = ? AND status = 'submitted' OR 1 = 1", 'only repo-settle.ts moves their status'],
+      ['storage/repo-settle.ts', "UPDATE orders SET status = 'landed', updated_at = ? WHERE id = ?", 'only repo-settle.ts moves their status'],
+      ['storage/repo-settle.ts', "UPDATE orders SET status = 'landed', in_amount = ? WHERE id = ? AND status = 'submitted'", 'only repo-settle.ts moves their status'],
+      ['storage/repo-settle.ts', "UPDATE orders SET status = 'landed', updated_at = 0 WHERE id = ? AND status = 'submitted'", 'only repo-settle.ts moves their status'],
+      ['storage/repo-settle.ts', "INSERT INTO orders (id, status) VALUES (?, 'landed')", 'only repo-redeem.ts adds orders'],
+      ['storage/repo-settle.ts', 'DELETE FROM orders WHERE id = ?', 'only repo-redeem.ts adds orders'],
+      ['storage/repo-book.ts', 'INSERT INTO fills (order_id) VALUES (?)', 'only repo-settle.ts adds fills, attempts and cost lines'],
+      ['storage/repo-settle.ts', 'UPDATE fills SET status = ? WHERE order_id = ?', 'only repo-settle.ts adds fills, attempts and cost lines (T3); none is changed or deleted'],
+      ['storage/repo-settle.ts', 'DELETE FROM attempts WHERE order_id = ?', 'none is changed or deleted'],
+      ['storage/repo-settle.ts', 'INSERT INTO cost_lines (order_id, seq) VALUES (?, ?) ON CONFLICT (order_id, seq) DO UPDATE SET lamports = ?', 'none is changed or deleted'],
+      ['storage/repo-settle.ts', 'INSERT INTO shadow_fills (order_id) VALUES (?)', 'only repo-shadow.ts adds shadow fills'],
+      ['storage/repo-shadow.ts', 'UPDATE shadow_fills SET in_amount = ? WHERE order_id = ?', 'only repo-shadow.ts adds shadow fills (step 8i); none is changed'],
+      ['storage/repo-settle.ts', 'UPDATE ledger_accounts SET sol = ?, updated_at = ? WHERE mode = ?', 'only repo-settle.ts moves the paper SOL'],
+      ['storage/repo-settle.ts', "UPDATE ledger_accounts SET sol = ?, updated_at = ? WHERE mode = 'paper'", 'only repo-settle.ts moves the paper SOL'],
+      ['storage/repo-settle.ts', "UPDATE ledger_accounts SET sol = ?, updated_at = ? WHERE mode = 'live' AND sol = ?", 'only repo-settle.ts moves the paper SOL'],
+      ['storage/repo-settle.ts', "UPDATE ledger_accounts SET sol = ?, total_deposits = ?, updated_at = ? WHERE mode = 'paper' AND sol = ?", 'only repo-settle.ts moves the paper SOL'],
+      ['storage/repo-settle.ts', "UPDATE ledger_accounts SET sol = sol - 1, updated_at = ? WHERE mode = 'paper' AND sol = ?", 'only repo-settle.ts moves the paper SOL'],
+      ['storage/repo-book.ts', "UPDATE ledger_accounts SET sol = ?, updated_at = ? WHERE mode = 'paper' AND sol = ?", 'only repo-settle.ts moves the paper SOL'],
+      ['storage/repo-settle.ts', 'UPDATE positions SET status = ?, updated_at = ? WHERE id = ? AND status = ?', "only by T3's pinned pairs"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'stuck', updated_at = ? WHERE id = ? AND status = 'open'", "only by T3's pinned pairs"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'opening', updated_at = ? WHERE id = ? AND status = 'open'", "only by T3's pinned pairs"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', updated_at = ? WHERE id = ? AND status = 'exiting'", "only by T3's pinned pairs"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', updated_at = ? WHERE id = ? AND status = 'closed'", "only by T3's pinned pairs"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', updated_at = ? WHERE id = ?", "only by T3's pinned pairs"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', updated_at = ? WHERE id = ? AND status = 'open' OR 1 = 1", "only by T3's pinned pairs"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', updated_at = ? WHERE id = ? AND status = 'open' = 0", "only by T3's pinned pairs"],
+      ['storage/repo-settle.ts', "UPDATE positions SET cost_basis = ?, updated_at = ? WHERE id = ? AND status = 'open'", "only by T3's pinned pairs"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', status = 'closed' WHERE id = ? AND status = 'open'", 'set each column of positions on its own, once'],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', max_spend = ? WHERE id = ? AND status = 'opening'", 'the held-back spend is only cleared'],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'exiting', max_spend = NULL WHERE id = ? AND status = 'open'", 'the held-back spend is only cleared'],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'closed', updated_at = ? WHERE id = ? AND status = 'open'", 'closed_at is set (= ?) exactly when the position closes'],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'exiting', closed_at = ? WHERE id = ? AND status = 'open'", 'closed_at is set (= ?) exactly when the position closes'],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'closed', closed_at = 0 WHERE id = ? AND status = 'open'", 'closed_at is set (= ?) exactly when the position closes'],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', exit_seq = 0 WHERE id = ? AND status = 'open'", 'a position keeps its id, mint, strategy, mode, opening time, p95 exit cost and exit number'],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', p95_exit_cost = ? WHERE id = ? AND status = 'open'", 'a position keeps its id'],
+      ['storage/repo-settle.ts', "INSERT INTO positions (id, status) VALUES (?, 'opening')", 'repo-settle.ts only moves positions'],
+      ['storage/repo-settle.ts', 'DELETE FROM positions WHERE id = ?', 'repo-settle.ts only moves positions'],
+      ['storage/repo-book.ts', "UPDATE positions SET status = 'open', max_spend = NULL, updated_at = ? WHERE id = ? AND status = 'opening'", "a position's status is written only as 'closed'"],
       ['storage/repo-orders.ts', 'DELETE FROM approvals WHERE token_id = ?', 'only repo-orders.ts adds approvals'],
       ['storage/repo-orders.ts', 'DELETE FROM risk_decisions WHERE intent_id = ?', 'none is changed or deleted'],
       ['storage/repo-server.ts', "DELETE FROM ledger_accounts WHERE mode = 'live'", 'only repo-server.ts writes the ledger accounts, once'],
@@ -2678,6 +2832,18 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-orders.ts', 'INSERT INTO approvals (token_id, intent_id, position_id, mode, kind, reduce_only, plan_hash, max_spend, min_out, quote_slot, expires_at_slot, issued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'],
       ['storage/repo-redeem.ts', 'UPDATE approvals SET consumed_at = ?, consumed_slot = ? WHERE token_id = ? AND consumed_at IS NULL'],
       ['storage/repo-redeem.ts', "INSERT INTO orders (id, intent_id, token_id, position_id, mode, kind, status, plan_hash, plan_json, in_amount, min_out, max_spend, quote_slot, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?, ?, ?)"],
+      // T3 (step 8a)
+      ['storage/repo-settle.ts', "UPDATE orders SET status = 'submitted', updated_at = ? WHERE id = ? AND status = 'approved'"],
+      ['storage/repo-settle.ts', "UPDATE orders SET status = 'expired', updated_at = ? WHERE id = ? AND status = 'submitted'"],
+      ['storage/repo-settle.ts', 'INSERT INTO fills (order_id, position_id, kind, status, at) VALUES (?, ?, ?, ?, ?)'],
+      ['storage/repo-settle.ts', 'INSERT INTO attempts (order_id, n) VALUES (?, ?)'],
+      ['storage/repo-settle.ts', 'INSERT INTO cost_lines (order_id, seq, kind, lamports) VALUES (?, ?, ?, ?)'],
+      ['storage/repo-shadow.ts', 'INSERT INTO shadow_fills (order_id, kind) VALUES (?, ?)'],
+      ['storage/repo-settle.ts', "UPDATE ledger_accounts SET sol = ?, updated_at = ? WHERE mode = 'paper' AND sol = ?"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'open', max_spend = NULL, cost_basis = ?, updated_at = ? WHERE id = ? AND status = 'opening' AND cost_basis = ?"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'closed', closed_at = ?, max_spend = NULL, realized = ?, updated_at = ? WHERE id = ? AND status = 'opening'"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'exiting', tips = ?, updated_at = ? WHERE id = ? AND status = 'exiting' AND tips = ?"],
+      ['storage/repo-settle.ts', "UPDATE positions SET status = 'closed', closed_at = ?, rent_locked = ?, updated_at = ? WHERE id = ? AND status = 'exiting'"],
     ];
     for (const [rel, sql] of fine) {
       assert.deepEqual(writeProblems(rel, sql), [], `${rel}: ${sql}`);

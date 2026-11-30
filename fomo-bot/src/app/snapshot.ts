@@ -64,9 +64,15 @@ export interface BuySnapshot {
   readonly killStored: boolean;
 }
 
-/** A mode's account and its positions as portfolio/ledger.ts's Ledger; no settled orders until T3. */
+/**
+ * For a ledger that is only valued (equity from the active positions), never settled against: which
+ * orders are settled plays no part in a valuation. Anything that settles reads the whole book (readBook).
+ */
+export const VALUATION_ONLY: ReadonlySet<string> = Object.freeze(new Set<string>());
+
+/** A mode's account, its positions and its settled orders (rebuilt from the fills) as portfolio/ledger.ts's Ledger. */
 export function ledgerOf(book: StoredBook): Ledger {
-  const { account, positions } = book; // each read once
+  const { account, positions, settledOrders } = book; // each read once
   if (positions.some((p) => p.mode !== account.mode)) {
     throw new AppError('bad-request', "a ledger holds its own mode's positions only");
   }
@@ -76,7 +82,7 @@ export function ledgerOf(book: StoredBook): Ledger {
     totalDeposits: account.totalDeposits,
     totalWithdrawals: account.totalWithdrawals,
     positions: new Map(positions.map((p) => [p.id, p])),
-    settledOrders: new Set<string>(),
+    settledOrders: new Set(settledOrders),
     updatedAt: account.updatedAt,
   });
 }
@@ -133,7 +139,7 @@ export function readBuySnapshot(tx: Tx, s: BuySnapshotInput): BuySnapshot {
     throw new AppError('day-state-stale', 'the last equity observation is missing, older than 30 s or unvalued');
   }
 
-  const equity = valueEquity(ledgerOf({ account: paper, positions: active }), marks, now, MARK_POLICY).equity;
+  const equity = valueEquity(ledgerOf({ account: paper, positions: active, settledOrders: VALUATION_ONLY }), marks, now, MARK_POLICY).equity;
   const positions = Object.freeze(active.map((p) => activeOf(p, marks, equity !== null)));
 
   const streakHalts = (['paper', 'live'] as const).filter((m) => days[m].streakHalt).map((m) => `daily-stop-twice:${m}`);

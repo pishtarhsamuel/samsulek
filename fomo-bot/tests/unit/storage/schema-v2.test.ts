@@ -13,7 +13,7 @@ import { SCHEMA_V1 } from '../../../src/storage/schema-v1.ts';
 import { SCHEMA_V2, SCHEMA_V2_COPIES } from '../../../src/storage/schema-v2.ts';
 import type { Db, SqlParam, Tx } from '../../../src/storage/sqlite.ts';
 import { HARD_CAPS } from '../../../src/config/caps.ts';
-import { count, fileDb, memDb, removeDir, storageError, tempDir } from './helpers.ts';
+import { count, fileDb, memDb, rawDb, removeDir, storageError, tempDir } from './helpers.ts';
 
 const NOW = Date.UTC(2026, 10, 29, 12);
 const T = BigInt(NOW);
@@ -260,6 +260,58 @@ describe('migration 2: what it creates', () => {
       assert.match(e.detail, /pre-migration copy/);
       assert.equal(db2.get('SELECT max(version) AS v FROM schema_migrations')?.['v'], 1n, 'still at version 1');
       db2.close();
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it('C16 also refuses a sound copy at another version and a copy with a broken link: no migration runs', () => {
+    const dir = tempDir();
+    const v1 = (name: string): Db => {
+      const db = fileDb(path.join(dir, name));
+      migrateWith(db, [SCHEMA_V1], { now: () => NOW, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: true });
+      buyOrder(db, 1, 'landed'); // data: the upgrade makes a copy first
+      return db;
+    };
+    // the wrapper's methods use private fields: every method but vacuumInto is called on the real handle
+    const copyingWith = (db: Db, vacuumInto: (to: string) => void): Db =>
+      new Proxy(db, {
+        get: (target, k) => {
+          if (k === 'vacuumInto') {
+            return vacuumInto;
+          }
+          const v = Reflect.get(target, k, target) as unknown;
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+        },
+      });
+    // the copy is named by the second it is made: each upgrade here takes its own second
+    const upgrade = (db: Db, s: number): unknown => migrate(db, { now: () => NOW + s * 1_000, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: false });
+    const version = (db: Db): unknown => db.get('SELECT max(version) AS v FROM schema_migrations')?.['v'];
+    try {
+      // a sound VACUUM INTO copy, but of a database already at version 2: not the one this file could be restored from
+      const newer = fileDb(path.join(dir, 'newer.sqlite'));
+      migrate(newer, { now: () => NOW, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: true });
+      const a = v1('a.sqlite');
+      assert.match(storageError(() => upgrade(copyingWith(a, (to) => newer.vacuumInto(to)), 1), 'corrupt').detail, /pre-migration copy/);
+      assert.equal(version(a), 1n);
+      newer.close();
+      a.close();
+      // a copy whose decision names an intent and a config version that do not exist (foreign_key_check)
+      const b = v1('b.sqlite');
+      const broken = (to: string): void => {
+        b.vacuumInto(to);
+        const raw = rawDb(to);
+        raw.exec('PRAGMA foreign_keys = OFF');
+        raw
+          .prepare("INSERT INTO risk_decisions (intent_id, at, approved, stage, reasons_json, size, limited_by, binding, slot, config_version) VALUES ('ghost', ?, 1, NULL, '[]', NULL, NULL, NULL, 1000, 99)")
+          .run(T);
+        raw.close();
+      };
+      assert.match(storageError(() => upgrade(copyingWith(b, broken), 2), 'corrupt').detail, /pre-migration copy/);
+      assert.equal(version(b), 1n);
+      // the same file upgrades once its copy is sound
+      assert.equal((upgrade(b, 3) as { to: number }).to, 2);
+      b.close();
     } finally {
       removeDir(dir);
     }
