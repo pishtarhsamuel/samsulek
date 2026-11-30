@@ -1907,3 +1907,6 @@ Conditions from review AF, each due by the step named:
   `--frozen-intrinsics --disallow-code-generation-from-strings`, with a test. Phase 7 (risk 3): the re-map
   relies on agave answering one connection's requests in order (VERIFIED_FACTS s.10); re-verify for any
   provider that is not agave.
+
+Re-check of the fix: both reviewers CONFIRMED, no new findings (REVIEWS.md AF re-check). So the port joins the
+working line.

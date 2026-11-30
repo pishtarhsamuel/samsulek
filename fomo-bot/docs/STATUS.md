@@ -26,33 +26,30 @@ Start of session:
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
 - Where things stand: the head of `ccr-73df8b54-ur4la5` passes every check (fomo-bot: typecheck, lockfile,
-  1,699 of 1,699 tests, the coverage gate; root: pytest, ruff, mypy). After 142561e (the working line, all
-  reviewed) it holds the join commit and the port (s.37), UNREVIEWED until review AF.
+  1,699 of 1,699 tests, the coverage gate; root: pytest, ruff, mypy). Everything on it is reviewed.
 
 Branches:
 - Reviewed and merged: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the review AC fix
   (c7fd28f, first parent 4362e0a), 7h-1 and 7h-2 with the review AD fix (c8eb845, first parent c7fd28f),
-  7h-3 and 7h-4 with the review AE fix and D19 (95d6010, first parent c8eb845). Nothing unreviewed is left.
+  7h-3 and 7h-4 with the review AE fix and D19 (95d6010, first parent c8eb845), the port of 2026-11-30 with
+  the review AF fix ("Merge the port of 2026-11-30", first parent 142561e, on `ccr-73df8b54-ur4la5`).
+  Nothing unreviewed is left.
+- The working line needs the owner's fast-forward to that merge (it descends from 142561e); in their copy
+  (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
+  `git push origin origin/ccr-73df8b54-ur4la5:refs/heads/claude/exciting-hamilton-2d7lto`.
 - The session of 2026-11-29 (second) could push only to `ccr-6542f2ab-1hty2d`; the merge 95d6010 is there
   (the docs-only handoff commit after it too). `claude/exciting-hamilton-2d7lto-6d2-unreviewed` stays at
   a8762ae, an ancestor of 95d6010.
-- `claude/exciting-hamilton-2d7lto` (the working line) was fast-forwarded by the owner to 4362e0a; sessions
-  may not push to it. It needs the owner's fast-forward to the last reviewed head; in their copy
-  (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
-  `git push origin origin/ccr-6542f2ab-1hty2d:refs/heads/claude/exciting-hamilton-2d7lto` (a fast-forward:
-  95d6010 descends from 4362e0a). To move the old unreviewed name up as well:
-  `git push origin origin/ccr-6542f2ab-1hty2d:refs/heads/claude/exciting-hamilton-2d7lto-6d2-unreviewed`.
+- `claude/exciting-hamilton-2d7lto` (the working line) was at 142561e on 2026-11-30 (the owner moved it);
+  sessions may not push to it.
 - New work goes on the branch the session is told to use, marked UNREVIEWED until both reviews; merge
-  `--no-ff`, first parent the last reviewed merge (95d6010).
+  `--no-ff`, first parent the last reviewed merge (the port's).
 
 Next, in order:
-1. Review AF of the port (CHAIN_DESIGN s.37, REVIEWS.md AF): both APPROVED WITH NOTES on 2026-11-30; the
-   one fix due now (a log line is no plain data, so the storage codec refuses it) is in. Left: both
-   reviewers' re-check of that fix (fresh ones if this session is gone: the fix commit's diff and s.37),
-   then merge `--no-ff` with first parent 142561e and fast-forward `ccr-73df8b54-ur4la5` to it; then the
-   owner's fast-forward of the working line to that merge (a fast-forward: it descends from 142561e).
-2. Then Phase 3 (the owner's OK of 2026-11-30). Phase 3 (data and safety) is designed in ARCHITECTURE.md;
-   start it with the architect and the researcher, as the earlier phases did.
+1. Done 2026-11-30: review AF of the port (REVIEWS.md AF): both APPROVED WITH NOTES, the fix (a log line is
+   no plain data) CONFIRMED by both; merged.
+2. Phase 3 (the owner's OK of 2026-11-30). Phase 3 (data and safety) is designed in ARCHITECTURE.md; start
+   it with the architect and the researcher, as the earlier phases did.
 3. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37 for Phase 3, 7 and 8 stay open; each names
    its step. Among them for Phase 3: U18 (the v1 transaction layout) before other people's transactions are
    read; the decode audit skips v1 instead of counting it; the sell probe's rules (s.33); the address scan
