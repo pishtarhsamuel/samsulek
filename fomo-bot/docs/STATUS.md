@@ -1,24 +1,33 @@
 # Status
 
-Updated: 2026-11-29
+Updated: 2026-11-30
 
-## Handoff for the next session (written 2026-11-29 at the end of the session, read this first)
+## Handoff for the next session (2026-11-30; read this first)
 
 The owner starts fresh sessions to save tokens (D17: no progress messages; a short summary only when
 asked; ask only when a decision is needed, one question with a recommendation, and always before anything
 that touches money). The owner writes in Greek: answer in Greek. The owner asked on 2026-11-29 to be told
 the overall progress percentage with every report (now: the whole build about 41%, Phase 2 done).
 
-**Phase 2 is complete (2026-11-29). Stop here: per the Definition of Done, wait for the owner's OK before
-Phase 3.** The owner was given the short Greek summary at the end of the session.
+**Phase 2 is complete (2026-11-29). The owner gave the OK on 2026-11-30 ("ξεκινα", to the question
+"carry over the four improvements a parallel 7h-4 found, then Phase 3", the recommended option): first the
+port (CHAIN_DESIGN s.37, review AF), then Phase 3.**
+
+2026-11-30, what happened: that day's session was started on a branch made from a8762ae, so it read the older
+handoff and built 7h-4 and a review AE again (both reviewers approved and confirmed). Its branch
+`ccr-73df8b54-ur4la5` then joined the working line (290e0e3: exactly 142561e's tree, the duplicate kept as
+history only), and the five things it found that the working line lacked are carried over on top (s.37).
+Lesson for every session: check `git log origin/claude/exciting-hamilton-2d7lto` (and the newest `ccr-*`
+branches) before trusting the handoff in the checkout; the newest reviewed head wins.
 
 Start of session:
 - Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md and fomo-bot/docs/DECISIONS.md (D1 to D19).
 - Cloud environment: the owner's personal environment "samsulek" (docs and data hosts, package managers and
   MCP servers allowed; a setup script runs `uv sync --locked`). If `uv run --offline pytest -q` fails for
   missing packages, run `uv sync --locked` by hand.
-- Where things stand: the head of `ccr-6542f2ab-1hty2d` passes every check (fomo-bot: typecheck, lockfile,
-  1,693 of 1,693 tests, the coverage gate; root: pytest, ruff, mypy). Everything on it is reviewed.
+- Where things stand: the head of `ccr-73df8b54-ur4la5` passes every check (fomo-bot: typecheck, lockfile,
+  1,698 of 1,698 tests, the coverage gate; root: pytest, ruff, mypy). After 142561e (the working line, all
+  reviewed) it holds the join commit and the port (s.37), UNREVIEWED until review AF.
 
 Branches:
 - Reviewed and merged: 7f (7b4f28f, review AA), 7g (07ceebe, review AB), D18 with the review AC fix
@@ -37,9 +46,14 @@ Branches:
   `--no-ff`, first parent the last reviewed merge (95d6010).
 
 Next, in order:
-1. Wait for the owner's OK before Phase 3 (Definition of Done). Phase 3 (data and safety) is designed in
-   ARCHITECTURE.md; start it with the architect and the researcher, as the earlier phases did.
-2. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33 and s.36 for Phase 3, 7 and 8 stay open; each names
+1. Review AF of the port (CHAIN_DESIGN s.37): fresh risk-guardian and security-auditor in the background,
+   given the diff from 142561e to the port commit and s.37; record in REVIEWS.md (the next entry is AF), fix
+   what is due, get both to confirm, then merge `--no-ff` with first parent 142561e and fast-forward
+   `ccr-73df8b54-ur4la5` to it; then the owner's fast-forward of the working line to that merge (a
+   fast-forward: it descends from 142561e).
+2. Then Phase 3 (the owner's OK of 2026-11-30). Phase 3 (data and safety) is designed in ARCHITECTURE.md;
+   start it with the architect and the researcher, as the earlier phases did.
+3. The conditions in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37 for Phase 3, 7 and 8 stay open; each names
    its step. Among them for Phase 3: U18 (the v1 transaction layout) before other people's transactions are
    read; the decode audit skips v1 instead of counting it; the sell probe's rules (s.33); the address scan
    for persisted probe outcomes; before any address is passed to the logs subscriptions, recycle the socket

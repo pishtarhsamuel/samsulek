@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseLossless, type Json } from '../../../src/core/json.ts';
 import { base58Of, base64Of } from '../../../src/core/encode.ts';
-import { decodeSimulation, decodeTransaction, MAX_INNER_TEXT, untrustedText, type Decoded, type TxLookup, type UntrustedText } from '../../../src/chain/decode.ts';
+import { decodeSimulation, decodeTransaction, MAX_INNER_TEXT, MAX_LOG_LINES, untrustedText, type Decoded, type TxLookup, type UntrustedText } from '../../../src/chain/decode.ts';
 import { signature, type Signature } from '../../../src/core/solana.ts';
 
 const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -319,6 +319,11 @@ describe('decodeTransaction: the meta (s.30.3)', () => {
       refusedAs(tx(txText({}, { innerInstructions: innerText })), 'shape', innerText);
     }
     assert.equal(found(txText({}, { logMessages: 'null' })).meta.logs, null);
+    const lines = (n: number): string => JSON.stringify(new Array<string>(n).fill(''));
+    assert.equal(found(txText({}, { logMessages: lines(MAX_LOG_LINES) })).meta.logs?.length, 2_048);
+    refusedAs(tx(txText({}, { logMessages: lines(MAX_LOG_LINES + 1) })), 'shape', 'more log lines than any default node writes (VERIFIED_FACTS s.10)');
+    assert.equal(valueOf(decodeSimulation(sim(simValue({ logs: lines(MAX_LOG_LINES) })))).logs.length, 2_048);
+    refusedAs(decodeSimulation(sim(simValue({ logs: lines(MAX_LOG_LINES + 1) }))), 'shape', 'the same cap on a simulation');
     for (const over of [{ logMessages: '[1]' }, { logMessages: '"x"' }, { rewards: '{}' }, { loadedAddresses: '{"writable":[]}' }, { loadedAddresses: '{"writable":["x"],"readonly":[]}' }] as Fields[]) {
       refusedAs(tx(txText({}, over)), 'shape', JSON.stringify(over));
     }

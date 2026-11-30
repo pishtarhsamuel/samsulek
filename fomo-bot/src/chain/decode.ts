@@ -90,6 +90,12 @@ const MAX_INNER_DATA = 4_096;
  * security 3).
  */
 export const MAX_INNER_TEXT = 22_400;
+/**
+ * Log lines in one transaction, simulation or logs notification, at most: a node with agave's default log
+ * limit writes at most about 770 (10,000 bytes, every line 13 or more; VERIFIED_FACTS s.10), and a node may
+ * raise that limit. More is not an answer: each line costs memory and time, whatever its length.
+ */
+export const MAX_LOG_LINES = 2_048;
 /** A token amount: canonical digits of a u64 (no leading zero, at most 20 digits). */
 const AMOUNT = /^(0|[1-9][0-9]{0,19})$/;
 
@@ -135,22 +141,37 @@ export interface KeyedAccount {
   readonly account: Account;
 }
 
-const UNTRUSTED: unique symbol = Symbol('untrusted text');
+/** A type-only brand: no value of it exists at run time. */
+declare const UNTRUSTED: unique symbol;
 /**
  * Text a node wrote (a log line): it may carry another person's address or anything else, so it is no
  * string. No event, log or alert writer takes it by type, and JSON prints it as `{}` (review AD, security
- * 5). Only parsing code reads it, with untrustedText.
+ * 5). The object holds nothing: its text lives in a module-private WeakMap, so util.inspect (hidden fields
+ * shown too), a spread, an assign and its own keys show nothing either (review AE, security 2; the port of
+ * 2026-11-30). Only parsing code reads it, with untrustedText.
  */
 export interface UntrustedText {
-  readonly [UNTRUSTED]: string;
+  readonly [UNTRUSTED]: true;
 }
 
-/** Its one key is not enumerable, so inspect, a spread and an assign show nothing either (review AE, security 2). */
-const untrusted = (text: string): UntrustedText => Object.freeze(Object.defineProperty({}, UNTRUSTED, { value: text, enumerable: false }) as UntrustedText);
+const TEXTS = new WeakMap<UntrustedText, string>();
 
-/** The text itself, for parsing only: never for an event, a log, an alert, the AI review or the database. */
+const untrusted = (text: string): UntrustedText => {
+  const u = Object.freeze({}) as UntrustedText;
+  TEXTS.set(u, text);
+  return u;
+};
+
+/**
+ * The text itself, for parsing only: never for an event, a log, an alert, the AI review or the database. A
+ * value decode.ts did not make (a forged wrapper, a structured clone) is a TypeError.
+ */
 export function untrustedText(u: UntrustedText): string {
-  return u[UNTRUSTED];
+  const text = TEXTS.get(u);
+  if (text === undefined) {
+    throw new TypeError('not a log line read by chain/decode.ts');
+  }
+  return text;
 }
 
 export interface TokenBalance {
@@ -759,7 +780,7 @@ function readMeta(v: Json | undefined): TxMeta | null {
   const budget: TextBudget = { left: MAX_INNER_TEXT };
   const inner = innerRaw === null ? null : listOf(innerRaw, MAX_TX_ACCOUNTS, (set) => readInnerSet(set, budget));
   const logsRaw = m['logMessages'];
-  const logs = logsRaw === null ? null : listOf(logsRaw, Number.MAX_SAFE_INTEGER, readLogLine);
+  const logs = logsRaw === null ? null : listOf(logsRaw, MAX_LOG_LINES, readLogLine);
   const rewards = m['rewards'];
   const loaded = readLoaded(m['loadedAddresses']);
   const computeUnits = optionalU64(m, 'computeUnitsConsumed');
@@ -870,7 +891,7 @@ export function decodeSimulation(r: Json): Decoded<SimResult> {
     return SHAPE;
   }
   const err = readErr(value['err'] as Json);
-  const logs = listOf(value['logs'], Number.MAX_SAFE_INTEGER, readLogLine);
+  const logs = listOf(value['logs'], MAX_LOG_LINES, readLogLine);
   const units = value['unitsConsumed'];
   const fee = value['fee'];
   const pre = value['preBalances'];
@@ -900,8 +921,9 @@ export interface LogsResult {
 
 /**
  * A logsNotification's `params.result`: exactly `{context: {slot}, value: {signature, err, logs}}` (VERIFIED_FACTS
- * s.9: no apiVersion there), the slot at most 2^63 - 1, the signature 64 bytes, err null or a TxError, every log
- * line text (untrusted). No context is returned: a transaction's slot is no reading of the tip.
+ * s.9: no apiVersion there), the slot at most 2^63 - 1, the signature 64 bytes, err null or a TxError, at most
+ * MAX_LOG_LINES log lines, each text (untrusted). No context is returned: a transaction's slot is no reading of
+ * the tip.
  */
 export function decodeLogsResult(r: Json): Decoded<LogsResult> {
   const top = exact(r, ['context', 'value']);
@@ -913,7 +935,7 @@ export function decodeLogsResult(r: Json): Decoded<LogsResult> {
   const s = context['slot'];
   const sig = value['signature'];
   const err = readErr(value['err'] as Json);
-  const logs = listOf(value['logs'], Number.MAX_SAFE_INTEGER, readLogLine);
+  const logs = listOf(value['logs'], MAX_LOG_LINES, readLogLine);
   if (!isU63(s) || typeof sig !== 'string' || base58Exact(sig, 64) === null || err === undefined || logs === null) {
     return SHAPE;
   }

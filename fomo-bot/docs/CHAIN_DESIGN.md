@@ -1840,3 +1840,45 @@ if V8 ever keeps the whole message and the copied lines; and risk 3's recycle (s
 after a shed) applies with no logs subscribed as well, so a flood without logs is not only counted. So 7h-3
 and 7h-4 join the working line, and with them Phase 2 is complete (s.30.1): 7h-1 to 7h-4 reviewed and
 joined, review AA's risks 4 and 5 closed.
+
+## 37. The port of 2026-11-30: what a second, parallel 7h-4 found (design and as built)
+
+Status: UNREVIEWED until review AF. With the owner's OK (2026-11-30).
+
+A session of 2026-11-30 started from a8762ae, read the older handoff, and built 7h-4 and a review AE again on
+its own branch (`ccr-73df8b54-ur4la5`, history only: its join commit keeps exactly 142561e's tree). Its
+reviewers (REVIEWS.md there, "AE" of 2026-11-30) found five things the working line lacks; they are carried
+over here, tests first, on the working line's own design (rounds, seq, `quiet`):
+1. The watchdog kept one spent timer cancel per second until its socket ended (`cancels.push`, from 7f;
+   3,601 after an hour live). A cancel now leaves its set when its timer fires.
+2. `UntrustedText` was a frozen object with a non-enumerable symbol holding the text: util.inspect with
+   hidden fields shown printed it, getOwnPropertySymbols read it, and a wrapper could be forged. Now the
+   object is empty and frozen, its text in a module-private WeakMap; `untrustedText` refuses a value decode.ts
+   did not make (a forged one, a structured clone) with a TypeError.
+3. `MAX_LOG_LINES` = 2,048 for a transaction's, a simulation's and a logs note's lines (VERIFIED_FACTS s.10: a
+   default node writes at most about 770). More is `shape` for that read; for a note it is refused before
+   any line is wrapped, so the 21,000-line flood of s.36 now costs one parse and nothing kept.
+4. Agave shares one subscription id per params between clients, and one connection gets the same id for the
+   same params (VERIFIED_FACTS s.10, from source). `quiet` now records each ended id's address and whether
+   the node confirmed the end (`true`); a wanted ack giving an id whose end was confirmed, for the same
+   address, maps it again; for the other address, or before the confirmation, it is still refused. An
+   unwanted ack giving its own address's confirmed-ended id is ended again (the node made a new
+   subscription); one whose end is unconfirmed is not ended twice. Before this an address whose id another
+   client kept alive stayed off until the next socket.
+5. VERIFIED_FACTS s.10: agave's default log limit, 10,000 bytes, simulations included (corrects the row
+   that said simulation logs are not truncated); the shared ids.
+
+Conditions, each due by the step named:
+- Phase 3: every log line is an empty object, so two different lines are deep-equal and print alike;
+  compare or dedupe log text only through `untrustedText`.
+- Phase 8: `MAX_LOG_LINES` makes a whole getTransaction answer `shape`; on a node with a higher log limit,
+  our own transaction with more than 2,048 lines could never be read: landing and reconciliation do not
+  depend on that meta alone (the signature's status and the balances too).
+
+Planted bugs (scratchpad `mut/run72.py`, `mut/run73.py`): ws.ts 13, 9 caught on the first run; three tests
+added (another address's confirmed-ended id refused before its own asks; an unsubscribe answered `false`
+confirms nothing; an id ended through a late ack taken again by its own address): `mut/run72b.py` 4, 3
+caught; decode.ts 10, 10 caught. The 1 left cannot change any result: keeping the `quiet` entry of an id
+mapped again (a mapped id is always looked up in the map first, and unsubscribing it again replaces the
+entry). Coverage: every line and branch of ws.ts and decode.ts; 1,698 tests. The old flood test now sends
+notes at the line cap (2,048 empty lines) and checks that a 21,000-line note is refused.

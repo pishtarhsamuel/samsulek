@@ -186,7 +186,12 @@ interface SubRequest {
   /** False once a shed began while it waited: its ack is unsubscribed at once. */
   wanted: boolean;
 }
-type LogsRequest = SubRequest | { readonly kind: 'unsub' };
+/** A logs id this generation unsubscribed: its address, and whether the node confirmed the end. */
+interface Quiet {
+  readonly index: number;
+  ended: boolean;
+}
+type LogsRequest = SubRequest | { readonly kind: 'unsub'; readonly ending: Quiet };
 
 /** Where no socket is: takes nothing, ends nothing (one function for both). */
 const nothing = (): false => false;
@@ -270,10 +275,11 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   let subscriptions = new Set<bigint>();
   // this generation's logs: mapped ids (to the address index), shed ids, requests waiting for an answer
   let logSubs = new Map<bigint, number>();
-  let quiet = new Set<bigint>();
+  let quiet = new Map<bigint, Quiet>();
   let requests = new Map<bigint, LogsRequest>();
   let nextId = FIRST_LOGS_ID;
-  let cancels: (() => void)[] = [];
+  /** The live timers' cancels: each leaves when its timer fires, so an hour live holds one, not 3,600. */
+  const cancels = new Set<() => void>();
   let attempt = 0;
   let liveSinceMs = 0;
   let lastSlotAtMs: number | null = null;
@@ -309,14 +315,18 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   };
 
   const later = (ms: number, fn: () => void): void => {
-    cancels.push(o.timers.after(ms, fn));
+    const cancel = o.timers.after(ms, () => {
+      cancels.delete(cancel);
+      fn();
+    });
+    cancels.add(cancel);
   };
 
   const clearTimers = (): void => {
     for (const c of cancels) {
       c();
     }
-    cancels = [];
+    cancels.clear();
   };
 
   const endSocket = (): void => {
@@ -414,12 +424,13 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     }
   };
 
-  /** The node stops this logs subscription; its late notifications drop silently. False when the socket ended. */
-  const unsubscribe = (g: number, sub: bigint): boolean => {
-    quiet.add(sub);
+  /** The node stops this logs subscription of that address; its late notifications drop silently. False when the socket ended. */
+  const unsubscribe = (g: number, sub: bigint, index: number): boolean => {
+    const ending: Quiet = { index, ended: false };
+    quiet.set(sub, ending);
     const id = nextId;
     nextId += 1n;
-    requests.set(id, { kind: 'unsub' });
+    requests.set(id, { kind: 'unsub', ending });
     if (put(`{"jsonrpc":"2.0","id":${id},"method":"logsUnsubscribe","params":[${sub}]}`) !== 'sent') {
       fail(g); // the logs must stop: a new socket subscribes none while they are shed
       return false;
@@ -446,8 +457,8 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
             r.wanted = false;
           }
         }
-        for (const sub of logSubs.keys()) {
-          if (!unsubscribe(g, sub)) {
+        for (const [sub, index] of logSubs) {
+          if (!unsubscribe(g, sub, index)) {
             return;
           }
         }
@@ -546,17 +557,24 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     queuedBytes += bytes;
   };
 
-  /** An answer to one of this generation's logsSubscribe requests. */
+  /**
+   * An answer to one of this generation's logsSubscribe requests. The node shares one id per address between
+   * its clients (VERIFIED_FACTS s.10): an id we ended, the end confirmed, may come back for the same address,
+   * and is that address's again; given for another address, or before the confirmation, it is refused.
+   */
   const onLogsAck = (g: number, msg: Obj, req: SubRequest): void => {
     const sub = exact(msg, ['jsonrpc', 'id', 'result'])?.['result'];
-    if (typeof sub !== 'bigint' || sub < 0n || subscriptions.has(sub) || logSubs.has(sub) || quiet.has(sub)) {
+    const ended = typeof sub === 'bigint' ? quiet.get(sub) : undefined;
+    const again = ended !== undefined && ended.ended && ended.index === req.index;
+    if (typeof sub !== 'bigint' || sub < 0n || subscriptions.has(sub) || logSubs.has(sub) || (ended !== undefined && !again)) {
       refused(); // an error, or no new subscription id: only this one is off
       return;
     }
     if (req.wanted) {
+      quiet.delete(sub);
       logSubs.set(sub, req.index);
     } else {
-      unsubscribe(g, sub); // acknowledged after the shed began
+      unsubscribe(g, sub, req.index); // acknowledged after the shed began
     }
   };
 
@@ -611,7 +629,9 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     requests.delete(id as bigint);
     if (req.kind === 'sub') {
       onLogsAck(g, msg, req);
-    } // a logsUnsubscribe's answer: nothing to do
+    } else if (exact(msg, ['jsonrpc', 'id', 'result'])?.['result'] === true) {
+      req.ending.ended = true; // confirmed: the id may come back for its own address
+    } // any other answer to a logsUnsubscribe: its notes stay late
   };
 
   const handlers = (g: number): SocketHandlers => ({
@@ -651,7 +671,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     const g = generation;
     subscriptions = new Set();
     logSubs = new Map();
-    quiet = new Set();
+    quiet = new Map();
     requests = new Map();
     nextId = FIRST_LOGS_ID;
     state = 'connecting';

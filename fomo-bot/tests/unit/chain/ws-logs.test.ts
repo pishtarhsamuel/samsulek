@@ -13,7 +13,7 @@ import type { Timers } from '../../../src/core/clock.ts';
 import { base58Of } from '../../../src/core/encode.ts';
 import { address, type Address } from '../../../src/core/solana.ts';
 import type { ChainEvent } from '../../../src/chain/events.ts';
-import { decodeLogsResult, untrustedText, type UntrustedText } from '../../../src/chain/decode.ts';
+import { decodeLogsResult, MAX_LOG_LINES, untrustedText, type UntrustedText } from '../../../src/chain/decode.ts';
 import { PUBLIC_MAINNET } from '../../../src/chain/providers.ts';
 import { createStreamClient, STREAM_RULES, type LogsNote, type SocketHandle, type SocketHandlers, type StreamClient } from '../../../src/chain/ws.ts';
 import { parseLossless, type Json } from '../../../src/core/json.ts';
@@ -65,6 +65,8 @@ interface World {
   now: number;
   jitter: number;
   overShare: boolean;
+  /** Timer cancels called. */
+  cancelled: number;
   advance(ms: number): void;
   last(): FakeSocket;
   codes(): string[];
@@ -76,7 +78,7 @@ interface WorldOpts {
 }
 
 function world(o: WorldOpts = { logs: [A, B] }): World {
-  const w = { sockets: [], events: [], reports: [], charged: [], now: 1_000_000, jitter: 0, overShare: false } as unknown as World;
+  const w = { sockets: [], events: [], reports: [], charged: [], now: 1_000_000, jitter: 0, overShare: false, cancelled: 0 } as unknown as World;
   let timers: { at: number; fn: () => void; live: boolean }[] = [];
   const t: Timers = {
     timeoutSignal: () => new AbortController().signal,
@@ -87,6 +89,7 @@ function world(o: WorldOpts = { logs: [A, B] }): World {
       const entry = { at: w.now + ms, fn, live: true };
       timers.push(entry);
       return () => {
+        w.cancelled += 1;
         entry.live = false;
       };
     },
@@ -365,6 +368,12 @@ describe('logs notifications: exact, queued, never the feed or the watchdog', ()
     assert.ok(!inspect(first).includes('Program log') && !inspect(line, { depth: 5 }).includes('Program log'));
     assert.deepEqual([Object.keys({ ...line }).length, Object.getOwnPropertySymbols({ ...line }).length], [0, 0]);
     assert.equal(Object.getOwnPropertySymbols(Object.assign({}, line)).length, 0);
+    // nor with hidden fields shown, nor through its own keys, and one decode.ts did not make is refused
+    assert.ok(!inspect(line, { showHidden: true }).includes('Program log') && !inspect(first, { showHidden: true, depth: 9 }).includes('Program log'));
+    assert.deepEqual(Reflect.ownKeys(line), []);
+    for (const forged of [{}, Object.freeze({}), null, 'Program log: x', structuredClone(line)]) {
+      assert.throws(() => untrustedText(forged as unknown as UntrustedText), TypeError);
+    }
     // @ts-expect-error: untrusted text is not a string, so no event or log writer takes it by type
     const asText: string = first.logs[0] as UntrustedText;
     assert.equal(typeof asText, 'object');
@@ -556,12 +565,15 @@ describe('logs notifications: exact, queued, never the feed or the watchdog', ()
     assert.equal(w.client.stats().logs.dropped, 3);
   });
 
-  it('a note is charged by its lines too: a flood of empty lines fills the bound in about 60 notes, and the heap stays far under it (review AE, security 1) (P)', () => {
+  it('a note is charged by its lines too: a flood of empty lines fills the bound, and the heap stays under it (review AE, security 1) (P)', () => {
     const w = logsLive();
     const bare = logsNote(70, { logs: [] });
-    const lines = Math.floor((STREAM_RULES.maxMessageChars - bare.length) / 3); // ',""' per line
+    const most = Math.floor((STREAM_RULES.maxMessageChars - bare.length) / 3); // ',""' per line: the most a message holds
+    assert.ok(most > 21_000);
+    w.last().h.message(logsNote(70, { logs: new Array<string>(most).fill('') }));
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.malformed], [0, 1], 'over MAX_LOG_LINES: refused before any line is wrapped');
+    const lines = MAX_LOG_LINES; // the worst note that passes
     const flood = logsNote(70, { logs: new Array<string>(lines).fill('') });
-    assert.ok(flood.length <= STREAM_RULES.maxMessageChars && lines > 21_000);
     const each = 2 * flood.length + 96 * lines + 512;
     const fit = Math.floor(STREAM_RULES.logsQueueMaxBytes / each);
     const before = process.memoryUsage().heapUsed;
@@ -570,9 +582,8 @@ describe('logs notifications: exact, queued, never the feed or the watchdog', ()
     }
     const grew = process.memoryUsage().heapUsed - before;
     assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit, 20]);
-    assert.ok(fit < 70, `${fit} notes`);
-    // about 1.4 MB a note is kept (measured), so ~85 MB; without the line charge 1,024 of them were 1.4 GB
-    assert.ok(grew < 400 * 1024 * 1024, `the heap grew ${Math.round(grew / 1_048_576)} MiB`);
+    // about 93 bytes a kept empty line (measured), so ~120 MB; without the line charge 5,000 of them were ~950 MB
+    assert.ok(grew < STREAM_RULES.logsQueueMaxBytes, `the heap grew ${Math.round(grew / 1_048_576)} MiB`);
     assert.equal(w.client.drainLogs(fit).length, fit);
   });
 
@@ -763,5 +774,84 @@ describe('the logs and the events', () => {
     const w = logsLive();
     const st = w.client.stats();
     assert.ok(Object.isFrozen(st) && Object.isFrozen(st.logs));
+  });
+
+  it('an hour live leaves no pile of spent timers: stopping cancels only the live ones (from 7f)', () => {
+    const w = slotLive();
+    seconds(w, 3_600);
+    w.cancelled = 0;
+    w.client.stop();
+    assert.ok(w.cancelled <= 2, `${w.cancelled} cancels`);
+  });
+});
+
+describe('the node shares one subscription id per address (VERIFIED_FACTS s.10)', () => {
+  it('after the return, an id we ended, its end confirmed, is taken again by its own address; never by the other, never before the confirmation', () => {
+    const w = logsLive();
+    w.overShare = true;
+    w.last().h.message(note(SLOT)); // shed: 70 and 71 unsubscribed by requests 4 and 5
+    w.overShare = false;
+    w.last().h.message('{"jsonrpc":"2.0","result":true,"id":4}');
+    w.last().h.message('{"jsonrpc":"2.0","result":true,"id":5}');
+    seconds(w, 301); // back: requests 6 (A) and 7 (B)
+    assert.deepEqual(w.last().sent.slice(5), [logsSub(6, A), logsSub(7, B)]);
+    w.last().h.message(ack(70, 7)); // A's ended id for B: not B's
+    w.last().h.message(ack(70, 6)); // A's own id again: A's
+    assert.deepEqual([w.client.stats().logs.live, w.client.stats().logs.refused], [1, 1]);
+    w.last().h.message(logsNote(70));
+    assert.deepEqual(w.client.drainLogs(5).map((n) => n.sub), [0], "A's notes again");
+    const v = logsLive();
+    v.overShare = true;
+    v.last().h.message(note(SLOT));
+    v.overShare = false;
+    v.last().h.message('{"jsonrpc":"2.0","result":true,"id":5}'); // only 71's end confirmed
+    v.last().h.message('{"jsonrpc":"2.0","result":false,"id":4}'); // not `true`: no confirmation
+    seconds(v, 301);
+    v.last().h.message(ack(70, 6)); // 70's end was never confirmed: refused
+    v.last().h.message(ack(71, 7)); // B's own, confirmed: B's
+    assert.deepEqual([v.client.stats().logs.live, v.client.stats().logs.refused], [1, 1]);
+    v.last().h.message(logsNote(71));
+    assert.deepEqual(v.client.drainLogs(5).map((n) => n.sub), [1]);
+  });
+
+  it("a late ack we no longer want that gives its own address's ended id again is ended again (the node made a new subscription); one still ending is not ended twice", () => {
+    const w = logsLive(); // A 70, B 71
+    w.overShare = true;
+    w.last().h.message(note(SLOT)); // shed: 70 and 71 unsubscribed by requests 4 and 5
+    w.overShare = false;
+    w.last().h.message('{"jsonrpc":"2.0","result":true,"id":4}'); // 70's end confirmed, 71's not answered
+    seconds(w, 301); // back: requests 6 (A) and 7 (B)
+    w.overShare = true;
+    w.last().h.message(note(SLOT + 400n)); // shed again before their acks: both no longer wanted
+    w.overShare = false;
+    const n = w.last().sent.length;
+    w.last().h.message(ack(70, 6)); // A's id again, after its confirmed end: a live subscription to end
+    w.last().h.message(ack(71, 7)); // B's id, its end not yet confirmed: not ended a second time
+    assert.deepEqual(w.last().sent.slice(n), [logsUnsub(8, 70)]);
+    assert.equal(w.client.stats().logs.live, 0);
+  });
+
+  it('an id ended through a late ack is taken again by its own address after the return', () => {
+    const w = slotLive(); // requests 2 (A) and 3 (B) not answered
+    w.overShare = true;
+    w.last().h.message(note(SLOT)); // shed: neither wanted any more
+    w.overShare = false;
+    w.last().h.message(ack(71, 3)); // B's, late: unsubscribed at once (request 4)
+    w.last().h.message('{"jsonrpc":"2.0","result":true,"id":4}');
+    seconds(w, 301); // back: requests 5 (A) and 6 (B)
+    w.last().h.message(ack(71, 6));
+    w.last().h.message(ack(70, 5));
+    assert.deepEqual([w.client.stats().logs.live, w.client.stats().logs.refused], [2, 0]);
+    w.last().h.message(logsNote(71));
+    assert.deepEqual(w.client.drainLogs(5).map((n) => n.sub), [1], "B's id is B's again");
+  });
+
+  it('a note of more than 2,048 log lines is malformed; 2,048 pass', () => {
+    assert.equal(MAX_LOG_LINES, 2_048);
+    const w = logsLive();
+    w.last().h.message(logsNote(70, { logs: new Array<string>(2_048).fill('') }));
+    w.last().h.message(logsNote(70, { logs: new Array<string>(2_049).fill('') }));
+    assert.equal(w.client.stats().logs.malformed, 1);
+    assert.deepEqual(w.client.drainLogs(5).map((n) => n.logs.length), [2_048]);
   });
 });
