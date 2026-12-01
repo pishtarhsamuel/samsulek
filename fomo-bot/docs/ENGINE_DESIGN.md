@@ -768,3 +768,13 @@ After the re-check (both reviewers APPROVED WITH NOTES, REVIEWS.md "AG re-check"
   clock for the log is to be weighed in 8e).
 - Planted bugs: 7, 6 caught; the survivor was the "newest file before the line's day" filter, which the
   future-file rule made repeat it: removed.
+
+Second re-check, risk-guardian (APPROVED WITH NOTES; N1 and the exit fee bound confirmed). Residuals accepted,
+written down: restarts that each start far in the future, a later day each time, can still delete one in-window
+file each (only with a clock wrong at every start); a process started with a far-future line files every later
+line in that far-future file; a far-future file stops rotation silently, so the log can grow to the DISK_DB
+halt. Added conditions: 8d: `planBuy` and `planExit` set attempts to min(allowed, 3), a property test that every
+plan passes the attempt check, a planted bug at 4 (an exit asking 4 would now be refused on every try); 8e: venue
+rent booked only on the buy, or priced into the exit plan's rent, with a test (else every such exit is refused and
+paper halts); 8e or 8h: an alert once a process when rotation skips for a future-dated file, naming the fix (the
+owner removes the file); 8e: lines stamped by the guarded clock only, which keeps all three residuals away.
