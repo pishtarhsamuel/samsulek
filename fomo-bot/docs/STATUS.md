@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 44%; Phase 2 left: step 8 from 8d; 8c built, unreviewed). The plain-English
+percentage with every report (now: the whole build about 46%; Phase 2 left: step 8 from 8e; 8c and 8d built, in review AH). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -62,19 +62,29 @@ Step 8, where it stands (2026-12-01):
   storage) and under the 90% coverage gate. ENGINE_DESIGN s.19 (eight differences for the reviewers), TEST_PLAN
   s.3 "Done in step 8c". Planted bugs 73, 68 caught; four got tests, one repeated check removed; re-run 6 of 6.
   Checks: typecheck, lockfile, 1,875 of 1,875 tests, the coverage gate; root pytest, ruff, mypy.
+- 8d is built and committed, UNREVIEWED: 2b550c7 (part 1: execution/planner.ts; risk/approve.ts previewBuy, the
+  blocks and sizing of approveBuy moved unchanged into one function both use, so the preview sizes as T1) and
+  58e821a (part 2: app/entry-step.ts and app/exit-step.ts, a signal up to T1; paper-model's exactOut, the math the
+  fill uses; and a fix in reviewed risk/blocks.ts: breaker reasons were upper case, which storage refuses, so T1
+  recorded a breaker refusal as an error, a bug fault that could latch entries). ENGINE_DESIGN s.20 and s.21,
+  TEST_PLAN s.3 "Done in step 8d". Planted bugs 31 (25 caught) and 30 (25 caught); every survivor got a test or
+  was a repeated check (removed); re-runs 8 of 8 and 5 of 5. Checks at 58e821a: typecheck, lockfile, 1,924 of
+  1,924 tests, the coverage gate; root pytest, ruff, mypy.
 - Known flake, not from this work: tests/unit/chain/ws-logs.test.ts "a note is charged by its lines too" failed
   once in a full coverage run (the heap grew 151 MiB against its 128 MiB bound; coverage keeps more on the heap),
-  passed alone 3 of 3 and in the next full runs. If it fails again, make its heap check robust (not looser).
+  passed alone 3 of 3 and in every full run since. If it fails again, make its heap check robust (not looser).
 - Next, in order:
-  1. 8d: execution/planner.ts, app/entry-step.ts, app/exit-step.ts (ENGINE_DESIGN s.10 row 8d; s.13 item 4:
-     the size preview needs `readBuySnapshot` on a read-only reader or a read transaction; s.17's 8d conditions:
-     every valid plan passes `secretKinds` (R8), attempts = min(allowed, 3) with a property test and a planted
-     bug at 4; s.9: market facts from the engine's own venue read, plan and market made by separate code
-     (review U risk 2), rent read once per size and cached (review Z risk 7), the exit size tied to fractionBps
-     (C8)). Architect first if anything in s.3 does not fit the code as it is.
-  2. Review 8c and 8d together (with s.18 and the N3 confirmation): fresh risk-guardian and security-auditor
-     agents in the background, given only the diff from f21f85d and the open conditions (s.17).
-  3. Then 8e to 8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
+  1. Review AH (started 2026-12-01): fresh risk-guardian and security-auditor agents, in the background, on
+     `git diff f21f85d..58e821a -- fomo-bot` (s.18 to s.21, and the N3 confirmation). If this session ended
+     before their verdicts, start the review again with fresh agents (same scope); record both verdicts in
+     REVIEWS.md (newest first), the fixes and conditions in ENGINE_DESIGN (a new section after s.21), and fix
+     what they ask before 8e.
+  2. Then 8e (paper-exec.ts, app/settle-tx.ts T3, app/paper-step.ts; ENGINE_DESIGN s.10 row 8e and every 8e
+     condition in s.17, among them: the BuyGate uses the engine's one EntryLatch; a buy stopped by the gate
+     before attempt 1 is stored as attempt 1, gate-closed, fees 0; window-passed charges nothing; venue rent
+     booked only on the buy; the engine's check of its inputs asks for Rng.seedId; an OverlaySource from the
+     position's fills for app/exit-step.ts), then 8f; review both together; then 8g to 8i in pairs. The
+     researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
 - Open conditions for Phase 3, 7 and 8 stay in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37
@@ -88,7 +98,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar) and 6495292 (8c). The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all in review AH. The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
