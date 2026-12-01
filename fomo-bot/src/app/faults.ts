@@ -30,6 +30,9 @@ export const APP_ERROR_CODES = Object.freeze([
   'bad-request',
   'stale-opening-has-order',
   'day-state-stale',
+  // T3 (step 8e): a fill that is malformed or not its order's, and a stored book that differs from the next ledger
+  'bad-fill',
+  'settle-mismatch',
 ] as const);
 export type AppErrorCode = (typeof APP_ERROR_CODES)[number];
 
@@ -63,11 +66,28 @@ export interface Fault {
 /**
  * Where the fault happened (an alert names it). t2 is a buy token's use, t2-exit an exit token's; day
  * is the equity observation, jump its confirmation, config-due the engine's config step and owner the
- * owner's commands (6e).
+ * owner's commands (6e); settle is T3 and the submitted mark (8e), paper-run the paper executor's bug (8e),
+ * paper-exit a paper sell or close that did not reach its settlement (8e).
  */
-export type FaultSite = 't1-buy' | 't1-exit' | 't2' | 't2-exit' | 'abandon' | 'refusal' | 'kill' | 'halt' | 'boot' | 'day' | 'jump' | 'config-due' | 'owner';
+export type FaultSite =
+  | 't1-buy'
+  | 't1-exit'
+  | 't2'
+  | 't2-exit'
+  | 'abandon'
+  | 'refusal'
+  | 'kill'
+  | 'halt'
+  | 'boot'
+  | 'day'
+  | 'jump'
+  | 'config-due'
+  | 'owner'
+  | 'settle'
+  | 'paper-run'
+  | 'paper-exit';
 /** A fault here stopped a sale: it always alerts (review T, risk 4). */
-const EXIT_SITES: ReadonlySet<FaultSite> = new Set<FaultSite>(['t1-exit', 't2-exit']);
+const EXIT_SITES: ReadonlySet<FaultSite> = new Set<FaultSite>(['t1-exit', 't2-exit', 'paper-exit']);
 
 export type AlertSeverity = 'info' | 'warn' | 'bug' | 'fatal';
 
@@ -184,6 +204,8 @@ function appFault(code: AppErrorCode): Fault {
   const name = `error:${code}`;
   switch (code) {
     case 'entry-count-mismatch':
+    case 'bad-fill':
+    case 'settle-mismatch':
       return fault(name, 'latch', { bug: true });
     case 'live-not-built':
     case 'bad-request':

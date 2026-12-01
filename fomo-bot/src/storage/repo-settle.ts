@@ -7,11 +7,13 @@
 //   architecture test reads), and the paper SOL is set from the value read (compare-and-set). A buy that never landed
 //   is abandoned in the same settlement (review S, risk 2), and its held-back spend is cleared either way.
 //   The landed move and the booking are one transaction (review S, risk 3a).
-// - The readers of the settlement record.
+// - The readers of the settlement record, and (step 8e) of what T3 and the overlay need of an order: its
+//   stored plan's close flag and pool, and a position's fills each with its own order's pool.
 // Every check runs before the first write, so a refusal writes nothing even when a caller catches it: each
 // value is converted to its parameter first, and the rules the schema would refuse at a write are checked in
 // code too. The ledger's math is not repeated here: T3 re-reads the book and runs checkConservation after
 // these writes.
+import { isIdText } from '../core/ids.ts';
 import { parseLossless } from '../core/json.ts';
 import type { Lamports } from '../core/units.ts';
 import type { Position } from '../portfolio/ledger.ts';
@@ -473,6 +475,60 @@ function attemptOf(r: Row): AttemptRecord {
     rollBps: r['roll_bps'] === null ? null : intCell(r, 'roll_bps', 0, 9_999),
     pFailBps: intCell(r, 'p_fail_bps', 0, 10_000),
   });
+}
+
+/** What T3 and the overlay read of an order (step 8e): the row, and its stored plan's close flag and pool. */
+export interface SettleOrder {
+  readonly id: string;
+  readonly positionId: string;
+  readonly mode: 'paper' | 'live';
+  readonly kind: FillKind;
+  readonly status: 'approved' | 'submitted' | 'landed' | 'failed' | 'expired';
+  /** The plan's: a landed sell also closes the token account. */
+  readonly closeAccountAfter: boolean;
+  /** The plan's pool: our own trades count in the overlay of this pool only (review AH, risk 1). */
+  readonly pool: string;
+}
+
+/** A settlement record with its order's pool (the plan's), for the overlay. */
+export interface PoolFill extends StoredFill {
+  readonly pool: string;
+}
+
+const SETTLE_ORDER = 'SELECT id, position_id, mode, kind, status, plan_json FROM orders WHERE id = ?';
+// the fill columns of FILL_COLUMNS, each named by its table (orders has columns of the same names)
+const POOL_FILLS_OF =
+  'SELECT f.order_id, f.position_id, f.kind, f.status, f.in_amount, f.out_amount, f.venue_fee, f.network_fee, f.tip, f.rent_paid, f.rent_refunded, f.fill_slot, f.latency_ms, f.seed, f.cost_multiplier, f.at, o.plan_json FROM fills AS f JOIN orders AS o ON o.id = f.order_id WHERE f.position_id = ? ORDER BY f.at, f.order_id';
+
+/** The stored plan's close flag and pool; a plan text without a boolean flag or an id-shaped pool is a bad cell. */
+function planFieldsOf(row: Row): { readonly closeAccountAfter: boolean; readonly pool: string } {
+  const text = row['plan_json'];
+  const plan: unknown = typeof text === 'string' ? parseLossless(text) : null;
+  const fields = typeof plan === 'object' && plan !== null && !Array.isArray(plan) ? (plan as Readonly<Record<string, unknown>>) : null;
+  const close = fields === null ? undefined : fields['closeAccountAfter'];
+  const pool = fields === null ? undefined : fields['pool'];
+  if (typeof close !== 'boolean' || !isIdText(pool)) {
+    throw new StorageError('bad-cell', "the order's stored plan has no close flag or pool to read");
+  }
+  return { closeAccountAfter: close, pool };
+}
+
+/** The order T3 settles, with its plan's close flag and pool. A missing order is a missing row. */
+export function readSettleOrder(r: Reader, orderId: string): SettleOrder {
+  const row = required(r.get(SETTLE_ORDER, idParam(orderId)), 'the order');
+  return Object.freeze({
+    id: idCell(row, 'id'),
+    positionId: idCell(row, 'position_id'),
+    mode: cellOneOf(row, 'mode', ['paper', 'live'] as const),
+    kind: cellOneOf(row, 'kind', KINDS),
+    status: cellOneOf(row, 'status', ['approved', 'submitted', 'landed', 'failed', 'expired'] as const),
+    ...planFieldsOf(row),
+  });
+}
+
+/** A position's settlement records, oldest first, each with its own order's pool (the overlay's input, step 8e). */
+export function poolFillsOf(r: Reader, positionId: string): readonly PoolFill[] {
+  return Object.freeze(r.all(POOL_FILLS_OF, idParam(positionId)).map((row) => Object.freeze({ ...fillOf(row), pool: planFieldsOf(row).pool })));
 }
 
 /** An order's settlement record, or null when it is not settled. */

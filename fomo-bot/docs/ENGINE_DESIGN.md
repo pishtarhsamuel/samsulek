@@ -1117,3 +1117,63 @@ end, a forged fault code); re-run of all 30: 30 caught.
 Still to build in 8e: app/settle-tx.ts (T3, s.3 and every 8e condition of s.17, s.22.2 and s.22.4) and
 app/paper-step.ts (redeem, submitted, run, settle, the lines and alerts; the OverlaySource from the position's
 fills with each order's pool; the BuyGate on the engine's one EntryLatch).
+
+## 24. As built in step 8e, part 2a (T3), and a finding in reviewed 8c code
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy`; reviewed with the rest of 8e and 8f in one round.
+
+Built, tests first (tests/unit/app/settle-tx.test.ts, on orders made by the real T1 and T2): app/settle-tx.ts with
+`markSubmittedTx`, `settleTx` (T3) and `overlayFor`; storage/repo-settle.ts gains two readers, `readSettleOrder`
+(the order row, its stored plan's `closeAccountAfter` and pool; a plan text without a boolean flag or an id-shaped
+pool is a bad cell) and `poolFillsOf` (a position's fills, each with its own order's pool). T3 runs s.3 steps 1 to 7
+in one synchronous transaction with no catch inside (C32, the architecture rule): duplicate; readBook inside the
+transaction (a test reads the source: no VALUATION_ONLY, readBook twice); at = max(guarded now, openedAt) for the
+ledger and the settlement; applyBuy, applySell (the close flag from the stored plan, never the caller) or
+applyClose, a buy that never landed abandoned in the same transaction; settleOrder; then the book re-read,
+checkConservation, every Position field compared, the account's totals and time, the settled orders, the buy's max
+spend cleared, the stored fill field by field and the cost lines one by one. Cost lines: one per kind that is not
+zero. app/settle-tx.ts is importable only from app/paper-step.ts and app/reconcile-tx.ts (RESTRICTED_FILES, with
+canaries).
+
+Differences from s.2 and s.3, for the reviewers:
+1. The outcome: `settled` carries the fill status and the position status; `halted` carries the fault's code and
+   whether the halt was set; `error` carries `busy`. The busy retries (5 over 10 s) are the paper step's, with the
+   fill in memory; T3 itself runs once.
+2. What halts (`paper-ledger:paper`, a bug alert `paper-ledger` with the code, the latch 'bug'): every bug-class
+   fault, a LedgerError and an AmountError: a ledger rule, a malformed fill (new code `bad-fill`), a fill risk did
+   not approve, an order not submitted or of another position or kind, a re-read difference (new code
+   `settle-mismatch`), an untrusted handle (the halt is tried, fail closed). Not: busy, and the environment's
+   faults (a full disk, an I/O error, a closed database), which the fault sink handles (its disk-db halt, latches,
+   onFatal). Stricter than s.3's "a ledger rule or conservation": any refusal of a fill is a broken money path.
+   The order then stays submitted; 8f's reconciler fails it (s.17: never silence).
+3. The fill is read once into a checked copy before the transaction: own-id order, position and seed (a `cf_`
+   nonce as a seed halts), costMultiplier 1 only (review AH: the main ledger never takes a shadow fill), whole
+   amounts and counts, a UTC time, and no rent paid by a sell or a close (review AG second re-check, risk: venue
+   rent is booked only on the buy; tested). settleOrder repeats the order checks; the copy exists so a getter
+   cannot answer the check one thing and the write another.
+4. New fault sites `settle`, `paper-run`, `paper-exit` (the last one always alerts, as the exit sites do), the
+   latter two for the paper step.
+
+A finding in reviewed 8c code, fixed here (UNREVIEWED): the full coverage run failed the paper model's shadow
+property ("the 2x shadow is never better than 1x"), 2 of 40 runs of its file. Counterexample: a pump-curve read with
+0 real tokens and an overlay that removed 1 token: the 1x refused it ('bad-reserves'), the shadow priced it
+(out 0), because `curveAfter` halved the real tokens before checking their sign and BigInt division truncates
+-1 / 2 to 0. No money effect (the shadow is step 8i, not built, and its output was 0), but the rule "the shadow
+can never price what the 1x cannot" was broken. Fixed: the sign is checked before halving; a unit test of the
+counterexample (amounts 0 and 1,000, 1x and 2x) failed before the fix and passes; 48 of 48 runs of the property
+file pass. The constant-product `reserveAfter` was already safe (it refuses a halved 0).
+
+Planted bugs: 26 over settle-tx.ts and the two readers (the abandon, the duplicate check, the booking time, the
+close flag, the shadow and rent refusals, what halts, each compared field kind, conservation on the re-read, the
+seed grammar, zero cost lines, the latch, the halt's name and alert, the submit answers, the overlay's pool, the
+plan's flag and pool checks, the fills' order): 26 caught. Removed before the run: T3's own check of the order's
+status, kind and position (settleOrder repeats it) and the halt rule's busy exclusion (a busy fault is never a bug);
+the rule's fatal exclusion was dropped on purpose, so a fatal bug-class fault now tries the halt too (stricter).
+
+Still to build in 8e: app/paper-step.ts (lines before the redeem; the model and seed read before the redeem;
+redeem; markSubmittedTx; the executor made per order with the BuyGate on the engine's one latch, sentinel, the
+stored flags, halts and day state, and the breakers in scope; settleTx with the busy retries; the attempt, fill and
+settle lines (new builders in app/decisions.ts) and the alerts; the exit watch told of an exit that did not land;
+`createOverlaySource` for the exit step through `overlayFor`); the engine's input check asking for `Rng.seedId`; an
+end-to-end exit whose quote and fill include the buy's overlay; every built line written through the real log in
+a test; the boot line and the log's wiring file (s.17).

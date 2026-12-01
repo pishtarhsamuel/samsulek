@@ -402,6 +402,14 @@ describe('fillQuote: the exact venue math on the read pool plus our overlay, min
 
   it('a complete curve gives no fill; a missing or inconsistent curve, or a curve on a pool, is bad-reserves', () => {
     const buy = plan({ venue: 'pump-curve', feeBps: 95 as Bps });
+    // found by the shadow property in step 8e: our overlay one token past the curve's real tokens is no curve, and
+    // halving must not round that -1 up to 0 (BigInt division truncates toward zero): the shadow refuses it too
+    const past = read({ ...CURVE_READ, curve: { ...CURVE, realToken: tokenUnits(0n) } });
+    const ov: Overlay = { ...NO_OVERLAY, tokensRemoved: 1n };
+    for (const amount of [0n, 1_000n]) {
+      assert.equal(fillQuote({ ...buy, inAmount: amount }, past, ov, AT_FLOORS), 'bad-reserves');
+      assert.equal(fillQuote({ ...buy, inAmount: amount }, past, ov, SHADOW), 'bad-reserves');
+    }
     assert.equal(fillQuote(buy, read({ ...CURVE_READ, curve: { ...CURVE, complete: true } }), NO_OVERLAY, AT_FLOORS), 'curve-complete');
     assert.equal(fillQuote(buy, read({ ...CURVE_READ, curve: null }), NO_OVERLAY, AT_FLOORS), 'bad-reserves');
     assert.equal(fillQuote(buy, read({ ...CURVE_READ, curve: { ...CURVE, realToken: tokenUnits(CURVE.virtualToken + 1n) } }), NO_OVERLAY, AT_FLOORS), 'bad-reserves');

@@ -21,11 +21,12 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 49%; Phase 2 left: step 8 from 8e part 2, T3 and the paper step). The plain-English
+percentage with every report (now: the whole build about 50%; Phase 2 left: step 8 from 8e part 2b, the paper step). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
-- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md, fomo-bot/docs/DECISIONS.md (D1 to D20)
+- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md, fomo-bot/docs/DECISIONS.md (D1 to D21; D21 of 2026-12-01 accepts Helius's Discord reply as D3's written
+  confirmation, recorded only: nothing else changed with it)
   and fomo-bot/docs/ENGINE_DESIGN.md (the step 8 design; s.2, s.9 and s.10 above all).
 - Cloud environment: the owner's personal environment "samsulek". On 2026-11-30 (night) its stored setup
   script ran only `uv sync --locked`, so Node 26.13.0 was installed by hand; the owner then approved a new
@@ -88,8 +89,15 @@ Step 8, where it stands (2026-12-01):
      researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
      8e part 1 is built and committed, UNREVIEWED: the paper executor (execution/paper-exec.ts, ENGINE_DESIGN
      s.23: its six differences from s.2 to s.4 are for the reviewers; TEST_PLAN s.3 "Done in step 8e, part 1";
-     planted bugs 30, re-run 30 of 30). Next in 8e: app/settle-tx.ts (T3) and app/paper-step.ts, tests first,
-     with every 8e condition of s.17, s.22.2, s.22.4 and s.23 (the end of s.23 lists what is left).
+     planted bugs 30, re-run 30 of 30).
+     8e part 2a is built and committed, UNREVIEWED: T3 (app/settle-tx.ts: markSubmittedTx, settleTx, overlayFor;
+     two readers in storage/repo-settle.ts; app/settle-tx.ts restricted to paper-step and reconcile-tx), and a
+     finding in reviewed 8c code fixed (the 2x shadow could price a curve the 1x refused: BigInt halving of -1;
+     no money effect). ENGINE_DESIGN s.24 (four differences for the reviewers), TEST_PLAN s.3 "Done in step 8e,
+     part 2a"; planted bugs 26 of 26. Checks: typecheck, lockfile, 1,998 of 1,998 with the coverage gate; root
+     pytest, ruff, mypy.
+     Next in 8e, part 2b: app/paper-step.ts, tests first; the end of ENGINE_DESIGN s.24 lists exactly what is left
+     (with every 8e condition of s.17, s.22.2 and s.22.4). Then 8f, then review 8e and 8f together.
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
 - Open conditions for Phase 3, 7 and 8 stay in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37
@@ -103,7 +111,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); unreviewed since: the re-check notes (1e1158d) and 8e part 1 (the executor, the next commit), for the 8e and 8f round. The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); unreviewed since: the re-check notes (1e1158d), 8e part 1 (the executor, d075ba0) and 8e part 2a (T3 and the 8c finding, the commit after D21's 041fbcc), for the 8e and 8f round. The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then

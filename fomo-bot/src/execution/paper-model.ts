@@ -504,11 +504,14 @@ function curveAfter(c: unknown, ov: Overlay, k: CostMultiplier): CurveState | 'c
   }
   const virtualQuote = reserveAfter(s.virtualQuote, ov.quoteAdded, ov.quoteRemoved, k);
   const virtualToken = reserveAfter(s.virtualToken, ov.tokensAdded, ov.tokensRemoved, k);
-  // the same moves as the virtual tokens, from a real amount at or below them: it stays at or below them
-  const real = (s.realToken + ov.tokensAdded - ov.tokensRemoved) / BigInt(k);
-  if (virtualQuote === null || virtualToken === null || real < 0n) {
+  // the same moves as the virtual tokens, from a real amount at or below them: it stays at or below them. The sign
+  // is checked before halving: BigInt division truncates toward zero, so a -1 halved would read as 0 and the
+  // shadow would price a curve the 1x refuses (found in step 8e by the shadow property)
+  const moved = s.realToken + ov.tokensAdded - ov.tokensRemoved;
+  if (virtualQuote === null || virtualToken === null || moved < 0n) {
     return null;
   }
+  const real = moved / BigInt(k);
   return { virtualQuote: virtualQuote as Lamports, virtualToken: virtualToken as TokenUnits, realToken: real as TokenUnits, complete: false };
 }
 

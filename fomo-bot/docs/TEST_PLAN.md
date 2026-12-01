@@ -1226,6 +1226,25 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      a thrown PaperModelError (its code), a forged code or other throw (unexpected): no fill, nothing read.
    - attemptDelayMs: k x n x extra, the floor clamped, L(n) = k D + the delay; refusals.
    - Planted bugs: 30; five survivors got tests; re-run 30 of 30.
+   Done in step 8e, part 2a (T3; ENGINE_DESIGN.md s.24; UNREVIEWED), on orders made by the real T1 and T2:
+   - repo-settle.ts readers: readSettleOrder (the plan's close flag and pool; nine malformed plan texts refused),
+     poolFillsOf (each fill with its own order's pool, oldest first; a plan without a pool refused).
+   - settleTx: a landed buy to the lamport (order, fill, attempts, cost lines, position, SOL, max spend cleared);
+     duplicate (nothing written); a failed and an expired buy abandoned in the same transaction; gate-closed before
+     attempt 1 (no fees, no cost line); a clock behind the opening books at the opening (C29); a full sell with the
+     close (closed, rent refunded), without it (exiting, then the close-account closes it), and one that did not
+     land (open, fees in the basis). Halts (paper-ledger:paper, bug alert, latch, nothing of the fill written): a
+     ledger rule, under the minimum, an order still approved, a sell paying rent, a shadow fill, another position or
+     kind, four attempts, nine malformed fills; the re-read: eight stored values bent one at a time (venue fees,
+     opening time, strategy, max spend, account time, fill latency, fill seed, a cost line) and a deposit total
+     (conservation, error:ledger). Busy: an error to retry, nothing written, then one settlement. Every statement
+     times five fault classes: nothing of the settlement written; constraint and bad-param halt, the rest do not.
+     markSubmittedTx; overlayFor (the pool asked for only; a non-canonical pool refused); the source reads the
+     whole book (no VALUATION_ONLY). Architecture: app/settle-tx.ts only from app/paper-step.ts and
+     app/reconcile-tx.ts, with canaries.
+   - A finding in reviewed 8c code (the shadow property failed on 2 of 40 runs): a curve's real tokens were
+     halved before their sign was checked; fixed, with a unit test of the counterexample; 48 of 48 runs pass.
+   - Planted bugs: 26, 26 caught.
 
 ## 4. Property-based tests (fast-check)
 

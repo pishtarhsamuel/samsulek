@@ -14,7 +14,9 @@ import {
   costLinesOf,
   fillsOf,
   markSubmitted,
+  poolFillsOf,
   readFill,
+  readSettleOrder,
   settleOrder,
   type AttemptRecord,
   type CostLine,
@@ -67,22 +69,22 @@ function setUp(db: Db): void {
 }
 
 /** Position p<n>, opening, with its approved buy order o<n> (50,000,000 in, a spend cap of 53,000,000, `attempts` attempts). */
-function buyOrder(db: Db, n: number, mode: 'paper' | 'live' = 'paper', o: { readonly maxSpend?: string; readonly attempts?: number | null } = {}): void {
+function buyOrder(db: Db, n: number, mode: 'paper' | 'live' = 'paper', o: { readonly maxSpend?: string; readonly attempts?: number | null; readonly plan?: string } = {}): void {
   const maxSpend = o.maxSpend ?? '53000000';
   write(db, INSERT_POSITION, `p${n}`, `Mint${n}`, mode, BigInt(T), BigInt(T));
   write(db, INSERT_INTENT, `i${n}`, 'entry', mode, 'crowdflow', `Mint${n}`, `p${n}`, 'normal', 7_000n, null, null, null, BigInt(T), BigInt(T));
   write(db, INSERT_DECISION, `i${n}`, BigInt(T));
   write(db, INSERT_TOKEN, `t${n}`, `i${n}`, `p${n}`, mode, 'buy', 0n, HEX(1), maxSpend, '1000', BigInt(T), BigInt(T));
-  write(db, INSERT_ORDER, `o${n}`, `i${n}`, `t${n}`, `p${n}`, mode, 'buy', HEX(1), planText(o.attempts === undefined ? 3 : o.attempts), '50000000', '1000', maxSpend, BigInt(T), BigInt(T));
+  write(db, INSERT_ORDER, `o${n}`, `i${n}`, `t${n}`, `p${n}`, mode, 'buy', HEX(1), o.plan ?? planText(o.attempts === undefined ? 3 : o.attempts), '50000000', '1000', maxSpend, BigInt(T), BigInt(T));
 }
 
 /** An approved exit order (`kind`) x<n>-<k> of position p<n>, which must be open or exiting. */
-function exitOrder(db: Db, n: number, k: number, kind: 'sell' | 'close-account', tokens = '1000', maxSpend = '200000'): string {
+function exitOrder(db: Db, n: number, k: number, kind: 'sell' | 'close-account', tokens = '1000', maxSpend = '200000', plan = planText(3)): string {
   const id = `${n}-${k}`;
   write(db, INSERT_INTENT, `ix${id}`, 'exit', 'paper', null, `Mint${n}`, `p${n}`, null, null, BigInt(k), 10_000n, 'protective', BigInt(T), BigInt(T));
   write(db, INSERT_DECISION, `ix${id}`, BigInt(T));
   write(db, INSERT_TOKEN, `tx${id}`, `ix${id}`, `p${n}`, 'paper', kind, 1n, HEX(2), maxSpend, kind === 'sell' ? '1000' : '0', BigInt(T), BigInt(T));
-  write(db, INSERT_ORDER, `x${id}`, `ix${id}`, `tx${id}`, `p${n}`, 'paper', kind, HEX(2), planText(3), kind === 'sell' ? tokens : '0', kind === 'sell' ? '1000' : '0', maxSpend, BigInt(T), BigInt(T));
+  write(db, INSERT_ORDER, `x${id}`, `ix${id}`, `tx${id}`, `p${n}`, 'paper', kind, HEX(2), plan, kind === 'sell' ? tokens : '0', kind === 'sell' ? '1000' : '0', maxSpend, BigInt(T), BigInt(T));
   return `x${id}`;
 }
 
@@ -297,7 +299,7 @@ function refusedSettle(db: Db, s: Settlement, code: Parameters<typeof storageErr
 
 describe('repo-settle: the order moves and T3 settles it once (step 8a)', () => {
   it('exports exactly the writers and readers of 8a', () => {
-    assert.deepEqual(Object.keys(settleFile).sort(), ['attemptsOf', 'costLinesOf', 'fillsOf', 'markSubmitted', 'readFill', 'settleOrder']);
+    assert.deepEqual(Object.keys(settleFile).sort(), ['attemptsOf', 'costLinesOf', 'fillsOf', 'markSubmitted', 'poolFillsOf', 'readFill', 'readSettleOrder', 'settleOrder']);
   });
 
   it('markSubmitted moves an approved paper order to submitted once; a second call writes nothing', () => {
@@ -711,6 +713,80 @@ describe('repo-settle: the order moves and T3 settles it once (step 8a)', () => 
       assert.ok(Object.isFrozen(book.settledOrders));
       assert.deepEqual([...readBook(db, 'live').settledOrders], []);
       assert.equal(count(db, 'fills'), 2n);
+    });
+  });
+});
+
+// ---------------------------------------------------------------- step 8e: what T3 and the overlay read of an order
+
+describe("repo-settle.ts, step 8e: an order's close flag and pool, and a position's fills with their pools", () => {
+  /** A stored plan text with the fields read here (T2 stores the whole canonical plan; only these are read back). */
+  const plan = (o: { readonly attempts?: unknown; readonly closeAccountAfter?: unknown; readonly pool?: unknown }): string =>
+    JSON.stringify({ attempts: 3, closeAccountAfter: false, pool: 'PoolOfP1', ...o });
+
+  it("readSettleOrder: the order row and its plan's close flag and pool, frozen", () => {
+    withDb((db) => {
+      setUp(db);
+      buyOrder(db, 1, 'paper', { plan: plan({ pool: 'PoolOfP1' }) });
+      const o = readSettleOrder(db, 'o1');
+      assert.deepEqual(o, { id: 'o1', positionId: 'p1', mode: 'paper', kind: 'buy', status: 'approved', closeAccountAfter: false, pool: 'PoolOfP1' });
+      assert.ok(Object.isFrozen(o));
+      submit(db, 'o1');
+      assert.equal(readSettleOrder(db, 'o1').status, 'submitted');
+      const b = landedBuy(1);
+      settle(db, b);
+      const x = exitOrder(db, 1, 0, 'sell', '1000', '200000', plan({ closeAccountAfter: true, pool: 'PoolTwo' }));
+      assert.deepEqual(readSettleOrder(db, x), { id: x, positionId: 'p1', mode: 'paper', kind: 'sell', status: 'approved', closeAccountAfter: true, pool: 'PoolTwo' });
+    });
+  });
+
+  it('readSettleOrder refuses a missing order and a plan text without a boolean close flag or an id-shaped pool', () => {
+    withDb((db) => {
+      setUp(db);
+      storageError(() => readSettleOrder(db, 'o1'), 'row-missing');
+    });
+    const bad = ['{}', plan({ closeAccountAfter: 'true' }), plan({ closeAccountAfter: null }), plan({ pool: '' }), plan({ pool: 7 }), plan({ pool: 'a b' }), '[1]', 'null', '"text"'];
+    for (const text of bad) {
+      withDb((db) => {
+        setUp(db);
+        buyOrder(db, 1, 'paper', { plan: text });
+        assert.match(storageError(() => readSettleOrder(db, 'o1'), 'bad-cell').detail, /plan/, text);
+      });
+    }
+  });
+
+  it("poolFillsOf: a position's fills, oldest first, each with its own order's pool", () => {
+    withDb((db) => {
+      setUp(db);
+      assert.deepEqual(poolFillsOf(db, 'p1'), []);
+      buyOrder(db, 1, 'paper', { plan: plan({ pool: 'CurvePool' }) });
+      submit(db, 'o1');
+      const b = landedBuy(1);
+      settle(db, b);
+      const x = exitOrder(db, 1, 0, 'sell', '400', '200000', plan({ pool: 'SwapPool' }));
+      submit(db, x);
+      settle(db, failedExit(1, x, 'sell', b.position, b.solAfter));
+      const fills = poolFillsOf(db, 'p1');
+      assert.deepEqual(
+        fills.map((f) => [f.orderId, f.pool, f.kind, f.status]),
+        [
+          ['o1', 'CurvePool', 'buy', 'landed'],
+          [x, 'SwapPool', 'sell', 'expired'],
+        ],
+      );
+      assert.deepEqual({ ...fills[0], pool: undefined }, { ...readFill(db, 'o1'), pool: undefined });
+      assert.ok(Object.isFrozen(fills) && fills.every((f) => Object.isFrozen(f)));
+      assert.deepEqual(poolFillsOf(db, 'p2'), []);
+    });
+  });
+
+  it("poolFillsOf refuses a fill whose order's plan names no id-shaped pool", () => {
+    withDb((db) => {
+      setUp(db);
+      buyOrder(db, 1, 'paper', { plan: plan({ pool: 7 }) });
+      submit(db, 'o1');
+      settle(db, landedBuy(1));
+      assert.match(storageError(() => poolFillsOf(db, 'p1'), 'bad-cell').detail, /plan/);
     });
   });
 });

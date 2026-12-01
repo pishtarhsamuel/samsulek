@@ -148,6 +148,11 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // T3's writers (step 8a, ENGINE_DESIGN s.1.1): the order status moves, the settlement record, the position's
   // moves and the paper SOL, only from T3's own transaction file (STORAGE_DESIGN s.15.15, review S risk 5)
   'storage/repo-settle.ts': { allows: (rel) => rel === 'app/settle-tx.ts', who: 'app/settle-tx.ts (T3, step 8e)' },
+  // and T3 itself only from the paper step and the reconciler (ENGINE_DESIGN s.1.2): nothing else can book a fill
+  'app/settle-tx.ts': {
+    allows: (rel) => rel === 'app/paper-step.ts' || rel === 'app/reconcile-tx.ts',
+    who: 'app/paper-step.ts and app/reconcile-tx.ts (step 8e and 8f)',
+  },
   // the decision log (step 8b, ENGINE_DESIGN s.1.1): app/ alone writes lines, after its own commits, and
   // turns the log's outcomes into alerts and the entry latch (ops/ cannot reach app/'s alert sink)
   // only through the builders (review AG, security 3): 8e adds the one wiring file by name
@@ -2564,6 +2569,11 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/paper-step.ts', "import { markSubmitted } from '../storage/repo-settle.ts'; export function f(): boolean { return markSubmitted(); }", `${only} app/settle-tx.ts`],
       ['execution/x.ts', "import { readFill } from '../storage/repo-settle.ts'; export function f(): void { readFill(); }", `${only} app/settle-tx.ts`],
       ['app/settle-tx.ts', "export { settleOrder } from '../storage/repo-settle.ts';", only],
+      // T3 only from the paper step and the reconciler (step 8e)
+      ['app/approve-tx.ts', "import { settleTx } from './settle-tx.ts'; export function f(): void { settleTx(); }", `${only} app/paper-step.ts and app/reconcile-tx.ts`],
+      ['app/entry-step.ts', "import { markSubmittedTx } from './settle-tx.ts'; export function f(): void { markSubmittedTx(); }", `${only} app/paper-step.ts`],
+      ['cli/x.ts', "import { settleTx } from '../app/settle-tx.ts'; export function f(): void { settleTx(); }", `${only} app/paper-step.ts`],
+      ['app/paper-step.ts', "export { settleTx } from './settle-tx.ts';", only],
       // the network doors only from cli/ (review AH, security F2)
       ['execution/x.ts', "import { createHttpTransport } from '../chain/http.ts'; export function f(): void { createHttpTransport(); }", `${only} cli/`],
       ['execution/x.ts', "import { createWebSocketFactory } from '../chain/ws-socket.ts'; export function f(): void { createWebSocketFactory(); }", `${only} cli/`],
@@ -2630,6 +2640,8 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/decisions.ts', "import { createDecisionLog } from '../ops/decision-log.ts'; export function f(): void { createDecisionLog(); }"],
       ['cli/x.ts', "import type { DecisionLog } from '../ops/decision-log.ts'; export const x = (l: DecisionLog): DecisionLog => l;"],
       ['app/settle-tx.ts', "import { settleOrder } from '../storage/repo-settle.ts'; export function f(): void { settleOrder(); }"],
+      ['app/paper-step.ts', "import { settleTx } from './settle-tx.ts'; export function f(): void { settleTx(); }"],
+      ['app/reconcile-tx.ts', "import { markSubmittedTx, settleTx } from './settle-tx.ts'; export function f(): void { markSubmittedTx(); settleTx(); }"],
       ['app/engine.ts', "import type { Settlement } from '../storage/repo-settle.ts'; export const x = (s: Settlement): Settlement => s;"],
       ['execution/x.ts', "import type { StoredOrder } from '../storage/repo-orders.ts'; export const x = (o: StoredOrder): StoredOrder => o;"],
       ['app/engine.ts', "import { createEngineAuthority } from './authority.ts'; import { bootStorage } from './storage-boot.ts'; export function f(): void { bootStorage(); createEngineAuthority(); }"],

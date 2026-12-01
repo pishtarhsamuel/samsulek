@@ -529,3 +529,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   buying is still allowed, reads the pool again, prices the trade with the rules of 8c and charges every fee;
   if anything looks wrong it books nothing at all and the order is later failed at its worst-case cost. Next:
   the booking of each pretend trade (8e, part 2).
+- Dec 1: the owner accepted a written "go ahead" from a Helius team member on Helius's Discord as the answer
+  to the terms question (D21); nothing else changed with it. 8e, part 2a: the booking of each pretend trade
+  (T3). One database step books the result, then reads the books back and checks them to the lamport; any
+  difference undoes everything and stops new buys until the owner looks (selling goes on). A random test also
+  found a tiny rounding slip in the 2x-cost check of 8c (no money effect); fixed. Next: the paper step that
+  ties the pretend sender and the booking together (8e, part 2b).
