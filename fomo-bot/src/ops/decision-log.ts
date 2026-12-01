@@ -7,8 +7,8 @@
 // - the only address fields are `mint` and `pool`, each a canonical 32-byte address the caller takes from
 //   the plan or the position (app/decisions.ts); every code and number key passes the address scan; a ref
 //   has exactly its field's own-id grammar (orderId `or_` + 32 hex, positionId `ps_` + 32 hex, intentId
-//   `en_`/`ex_` + 40 hex: review AG, security 4), no code holds a paper seed or a confirmation nonce (review AH,
-//   security F3), and the whole line passes the secret filter.
+//   `en_`/`ex_` + 40 hex: review AG, security 4), no code or number key holds a run of 32 hex characters (a paper
+//   seed's or a nonce's body, bare or prefixed: review AH, security F3 and N2), and the line passes the secret filter.
 // A line that breaks a rule, or is longer than 4,096 bytes with its LF, becomes a stub (its kind, the refs
 // that passed, the code `line-refused` or `line-too-long`): write() says 'stub' and app/ alerts. A line with
 // no valid time or kind is not written ('failed'). The bounds keep every valid line under 4,096 bytes: the
@@ -157,8 +157,12 @@ const REF_KIND: Readonly<Record<(typeof REF_KEYS)[number], OwnIdKind>> = Object.
   orderId: 'order',
   positionId: 'position',
 });
-/** The length of a seed and of a nonce (`sd_`/`cf_` + 32 hex; core/ids.ts, a test pins it). */
-const OWN_ID_LENGTH = 35;
+/**
+ * 32 lower-case hex characters in a row: the body of a paper seed or a confirmation nonce (`sd_`/`cf_` + 32 hex),
+ * bare or under any prefix, and of every other own id. Refused in a code and in a number key (review AH, security
+ * F3 and its re-check N2): refs have their own fields, and nothing else needs such a run.
+ */
+const HEX_RUN = /[0-9a-f]{32}/;
 const FILE_NAME = /^decisions-(\d{4}-\d{2}-\d{2})\.jsonl$/;
 const U64_MAX = (1n << 64n) - 1n;
 const DAY_MS = 86_400_000;
@@ -193,23 +197,12 @@ function refsOf(ref: unknown): { readonly refs: Record<string, string>; readonly
   return { refs, bad };
 }
 
-/** A paper seed or a confirmation nonce anywhere in the text, by core/ids.ts's one grammar (review AH, security F3). */
-function holdsSeedOrNonce(text: string): boolean {
-  for (let i = 0; i + OWN_ID_LENGTH <= text.length; i += 1) {
-    const part = text.slice(i, i + OWN_ID_LENGTH);
-    if (isOwnId('seed', part) || isOwnId('nonce', part)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function codesOf(codes: unknown): string[] {
   if (!Array.isArray(codes) || codes.length > LOG_RULES.maxCodes) {
     throw new Refused();
   }
   return codes.map((c: unknown) => {
-    if (typeof c !== 'string' || !CODE.test(c) || addressLike(c) || holdsSeedOrNonce(c)) {
+    if (typeof c !== 'string' || !CODE.test(c) || addressLike(c) || HEX_RUN.test(c)) {
       throw new Refused();
     }
     return c;
@@ -230,6 +223,7 @@ function numsOf(nums: unknown): Record<string, Json> {
     const ok =
       NUM_KEY.test(k) &&
       !addressLike(k) &&
+      !HEX_RUN.test(k) &&
       (typeof v === 'boolean' || (typeof v === 'number' && Number.isSafeInteger(v)) || (typeof v === 'bigint' && v >= -U64_MAX && v <= U64_MAX));
     if (!ok) {
       throw new Refused();

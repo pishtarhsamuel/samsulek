@@ -181,6 +181,11 @@ describe('the decision log: what a line may hold (D13, the secret filter)', () =
     ['a confirmation nonce as a code', { codes: [`cf_${'fedcba9876543210'.repeat(2)}`] }],
     ['a paper seed inside a code', { codes: [`seed:sd_${'a'.repeat(32)}:x`] }],
     ['a nonce at the end of a code', { codes: [`tap:cf_${'0'.repeat(32)}`] }],
+    // and the body itself, bare or under another prefix, in a code or a number key (the re-check, security N2)
+    ['a bare seed body as a code', { codes: ['0123456789abcdef'.repeat(2)] }],
+    ['a re-prefixed seed body', { codes: [`sd-${'0123456789abcdef'.repeat(2)}`] }],
+    ['a nonce body after a colon', { codes: [`cf:${'f'.repeat(32)}`] }],
+    ['a body in a number key', { nums: { [`a${'bcdef0123456789a'.repeat(2)}`.slice(0, 32)]: 1 } }],
     ['a mint that is not an address', { mint: `${MINT}x` }],
     ['a pool of 31 bytes', { pool: base58Of(new Uint8Array(31).fill(9)) }],
     ['an unknown strategy', { strategy: 'copy' as 'crowdflow' }],
@@ -263,8 +268,8 @@ describe('the decision log: what a line may hold (D13, the secret filter)', () =
           assert.equal(log.write(line({ codes: ['ok', `a:${id}:b`] })), 'stub', id);
         }
       }
-      // one hex short, another separator, another prefix: none is a seed or a nonce
-      const fine = ['gate-closed', 'seed:missing', `sd_${'a'.repeat(31)}`, `cf-${'0'.repeat(32)}`, `sx_${'0'.repeat(32)}`];
+      // one hex short, or a run broken by a separator: none is a seed or a nonce
+      const fine = ['gate-closed', 'seed:missing', `sd_${'a'.repeat(31)}`, `cf-${'0'.repeat(16)}-${'0'.repeat(16)}`, `x:${'f'.repeat(31)}:y`];
       assert.equal(log.write(line({ codes: fine })), 'ok');
       log.close();
     });

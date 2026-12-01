@@ -533,6 +533,9 @@ describe('overlayOf: our own landed paper trades in this pool, which the chain n
     for (const bad of [
       { ...ok, pool: 7 },
       { ...ok, pool: undefined },
+      { ...ok, pool: '' },
+      { ...ok, pool: 'PoolA' }, // never a match: refused, not silently dropped
+      { ...ok, pool: `${POOL}1` },
       { ...ok, inAmount: -1n },
       { ...ok, outAmount: 1 },
       { ...ok, venueFee: 2n },
@@ -543,7 +546,7 @@ describe('overlayOf: our own landed paper trades in this pool, which the chain n
       modelError(() => overlayOf([bad as unknown as typeof ok], POOL), 'bad-overlay');
     }
     modelError(() => overlayOf('fills' as unknown as [], POOL), 'bad-overlay');
-    for (const pool of ['', 7, null, undefined]) {
+    for (const pool of ['', 7, null, undefined, 'PoolA', `${POOL}1`]) {
       modelError(() => overlayOf([ok], pool as string), 'bad-overlay');
     }
   });
@@ -631,5 +634,11 @@ describe('checkedRead: one checker right after every pool read (review AH, secur
     const f = checkedRead(read({ feeBps: fees as PoolRead['feeBps'] }), want);
     assert.ok(typeof f === 'object');
     assert.deepEqual([f.feeBps.sell, f.feeBps.sell, m], [30, 30, 1]);
+    // and the curve's fields (review AH re-check, security N1)
+    let c = 0;
+    const curve = Object.defineProperty({ ...CURVE }, 'complete', { get: () => ((c += 1) === 1 ? false : 1), enumerable: true });
+    const cr = checkedRead(read({ ...CURVE_READ, curve }), curveWant);
+    assert.ok(typeof cr === 'object' && cr.curve !== null);
+    assert.deepEqual([cr.curve.complete, c], [false, 1]);
   });
 });

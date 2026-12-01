@@ -16,7 +16,7 @@
 import { createHmac } from 'node:crypto';
 import { HARD_CAPS } from '../config/caps.ts';
 import { isOwnId } from '../core/ids.ts';
-import type { Slot } from '../core/solana.ts';
+import { address, type Slot } from '../core/solana.ts';
 import { isMillis, isTimestamp } from '../core/time.ts';
 import { U64_MAX, ceilDiv, type Bps, type Lamports, type MicroLamportsPerCu, type TokenUnits } from '../core/units.ts';
 import type { OrderPlan, Venue } from '../risk/plan.ts';
@@ -205,6 +205,16 @@ const MAX_CU_LIMIT = 4_294_967_295;
 const MAX_FEE_BPS = 9_999;
 /** risk/plan.ts's VENUES (a type-only import here: execution/ takes no runtime value from risk/; a test pins them equal). */
 const VENUES: readonly Venue[] = Object.freeze(['pump-curve', 'pumpswap', 'raydium-cpmm']);
+
+/** A canonical 32-byte base58 address (core/solana.ts). */
+function isAddress(v: unknown): v is string {
+  try {
+    address(v);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const isU64 = (v: unknown): v is bigint => typeof v === 'bigint' && v >= 0n && v <= U64_MAX;
 const isBps = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 10_000;
@@ -410,8 +420,8 @@ export function overlayOf(fills: readonly OverlayFill[], pool: string): Overlay 
   if (!Array.isArray(fills)) {
     throw new PaperModelError('bad-overlay', 'the fills must be a list');
   }
-  if (typeof pool !== 'string' || pool.length === 0) {
-    throw new PaperModelError('bad-overlay', 'the overlay is of one pool');
+  if (!isAddress(pool)) {
+    throw new PaperModelError('bad-overlay', 'the overlay is of one pool, a canonical address');
   }
   let quoteAdded = 0n;
   let quoteRemoved = 0n;
@@ -422,8 +432,9 @@ export function overlayOf(fills: readonly OverlayFill[], pool: string): Overlay 
       throw new PaperModelError('bad-overlay', 'a fill must be an object');
     }
     const { pool: fillPool, kind, status, inAmount, outAmount, venueFee } = fill as Record<string, unknown>;
-    if (typeof fillPool !== 'string') {
-      throw new PaperModelError('bad-overlay', 'a fill names its pool');
+    if (!isAddress(fillPool)) {
+      // a pool that could never match would drop the fill silently and make the quote better (review AH re-check, risk)
+      throw new PaperModelError('bad-overlay', 'a fill names its pool, a canonical address');
     }
     const input = overlayAmount('inAmount', inAmount);
     const output = overlayAmount('outAmount', outAmount);

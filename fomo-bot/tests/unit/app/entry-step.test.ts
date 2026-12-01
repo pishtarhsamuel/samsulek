@@ -222,6 +222,14 @@ describe('entryStep: the pool read, the market, the preview, the plan, T1', () =
     assert.equal(w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'], 0n);
   });
 
+  it('the intents cannot be read (the database closed): not run, a t1-buy fault, nothing read (the re-check, risk)', async () => {
+    const { w, deps, probe } = stepWorld();
+    w.db.close();
+    assert.deepEqual(await entryStep(deps, SIGNAL, VERDICT), { kind: 'not-run', code: 'preview-error' });
+    assert.deepEqual(probe.reads, []);
+    assert.ok(w.alerts.seen.some((a) => a.codes?.[0] === 't1-buy'), show(w.alerts.seen));
+  });
+
   it('the plan\'s output is the quote of exactly its own size (a pool with no fee: no rounding hides an error)', async () => {
     const { deps, probe } = stepWorld();
     probe.read = { ...READ, feeBps: { buy: bps(0), sell: bps(0) } };

@@ -124,7 +124,8 @@ describe('classify: each throw to its code, scope and alerts', () => {
     assert.deepEqual(classify(new PlannerError('planner input p75')), fault('error:planner', 'intent', { bug: true }));
     assert.equal(PAPER_MODEL_ERROR_CODES.length, 11);
     for (const code of PAPER_MODEL_ERROR_CODES) {
-      assert.deepEqual(classify(new PaperModelError(code, 'x')), fault(`error:paper-${code}`, 'intent', { bug: true }), code);
+      const scope = code === 'look-ahead' ? 'latch' : 'intent'; // look-ahead invalidates the paper results: a latch at once
+      assert.deepEqual(classify(new PaperModelError(code, 'x')), fault(`error:paper-${code}`, scope, { bug: true }), code);
     }
   });
 

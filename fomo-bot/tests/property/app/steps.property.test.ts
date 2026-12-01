@@ -30,6 +30,10 @@ const READ: PoolRead = Object.freeze({
   feeConfigSlot: slot(995n),
   curve: null,
 });
+const CURVE = Object.freeze({ virtualQuote: lamports(30_000_000_000n), virtualToken: tokenUnits(1_073_000_000_000_000n), realToken: tokenUnits(793_100_000_000_000n), complete: false });
+const CURVE_POOL = Object.freeze({ ...POOL, venue: 'pump-curve' as const });
+const CURVE_READ: PoolRead = Object.freeze({ ...READ, venue: 'pump-curve', curve: CURVE });
+
 const SIGNAL: EntrySignal = Object.freeze({
   strategy: 'momentum',
   mint: 'MintA',
@@ -82,8 +86,11 @@ function bent<T extends object>(good: T): fc.Arbitrary<unknown> {
   );
 }
 
+// pump-curve reads with a bent curve too (the re-check, security N1)
 const readArb: fc.Arbitrary<unknown> = fc.oneof(
   { weight: 3, arbitrary: bent(READ) },
+  { weight: 2, arbitrary: bent(CURVE_READ) },
+  { weight: 2, arbitrary: bent(CURVE).map((curve) => ({ ...CURVE_READ, curve })) },
   { weight: 1, arbitrary: bent(READ.feeBps).map((feeBps) => ({ ...READ, feeBps })) },
   { weight: 1, arbitrary: fc.constantFrom(null, 'reject') },
 );
@@ -94,7 +101,7 @@ const KINDS = new Set(['not-run', 'duplicate', 'sent']);
 describe('the entry and exit steps never throw (review AH, security F1 and risk 3)', () => {
   it('entryStep: any read, fee source, rent cache, id source, signal or verdict ends in an outcome', async () => {
     await fc.assert(
-      fc.asyncProperty(readArb, act, act, act, act, bent(SIGNAL), bent(VERDICT), async (read, p75, rent, posId, orderId, signal, verdict) => {
+      fc.asyncProperty(readArb, act, act, act, act, bent(SIGNAL), fc.oneof(bent(VERDICT), bent({ ...VERDICT, pool: CURVE_POOL })), async (read, p75, rent, posId, orderId, signal, verdict) => {
         const w = txWorld();
         let n = 0;
         const out = await entryStep(
@@ -118,7 +125,7 @@ describe('the entry and exit steps never throw (review AH, security F1 and risk 
 
   it('exitStep: any read, fee source, overlay source, id source, signal or pool ends in an outcome; a not-run after the position read is told to the exit watch', async () => {
     await fc.assert(
-      fc.asyncProperty(readArb, act, act, act, bent(EXIT), bent(POOL), async (read, p75, overlay, orderId, signal, approved) => {
+      fc.asyncProperty(readArb, act, act, act, bent(EXIT), fc.oneof(bent(POOL), bent(CURVE_POOL)), async (read, p75, overlay, orderId, signal, approved) => {
         const w = txWorld();
         openPosition(w.db, POSITION);
         const failed: string[] = [];

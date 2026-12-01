@@ -1037,3 +1037,34 @@ Each with tests first and a planted bug; the set is in s.22.3.
 id grammar, the overlay faults) and the architecture test's new rules (run with the architecture test alone):
 48 caught. The survivor: the checker's `read === null` test, which the destructuring repeated (null throws there
 and the catch makes it `bad-read`): removed, with a comment.
+
+### 22.4 The re-check (both reviewers APPROVED WITH NOTES; REVIEWS.md "AH re-check"), and what followed
+
+Both confirmed every item of s.22.1 (security: F1 to F4; risk: 1 to 3, the migration residual acceptable since
+pump migrates fixed reserves and our buy only moves the timing). Their notes, fixed at once (tests first, then
+planted bugs: 9, 9 caught), UNREVIEWED until the 8e round confirms them:
+- Security N1: venues/math.ts `curveState` read `complete` twice, so checkedRead's copy of a curve could differ
+  from what was checked (contained: the math threw, step-error). Now each of the four fields is read once; a
+  test with a getter on `complete`; the steps property builds pump-curve reads with a bent curve too.
+- Security N2: a code could still hold a seed's or a nonce's 32-hex body bare or under another prefix, and a
+  number key a body that starts a-f. The log now refuses any run of 32 lower-case hex characters in a code or a
+  number key (it covers the prefixed form, so the window check of s.22.1 e was replaced by it); tests of a bare
+  body, `sd-`, `cf:` and a number key.
+- Risk: a fill's pool (and the pool asked for) must be a canonical 32-byte address, else `bad-overlay`: a pool that
+  could never match would drop that fill silently and make the quote better than reality.
+- Risk: `error:paper-look-ahead` latches entries at once (scope latch, bug): look-ahead makes the paper results
+  themselves invalid. The other paper-model codes stay a bug of the intent.
+- Risk, pre-existing: the entry step's intent read failing (a closed database) now has a test: `preview-error`,
+  a t1-buy fault, nothing read.
+
+Conditions added (with s.22.2):
+- 8e: an end-to-end exit through the real store whose quote and fill include the buy's own overlay (not zero);
+  the executor's sell fill uses `overlayOf(fills, plan.pool)`, the pool of the step's quote; the OverlaySource
+  takes each fill's pool from its order row (the plan's pool); a curve read that passed the checker and still
+  throws in the math is a failed attempt with a bug alert, never an escape.
+- 8g: the button's data checked with `isOwnId('nonce')` before the constant-time compare; no nonce body in any
+  log code, number key or alert. 8h: the same for every Telegram text, the bare body included.
+- 8e or Phase 3 (security N3): when the process entry file exists, chain/http.ts and chain/ws-socket.ts are
+  importable only from that file by name, not from every cli/ file.
+- Phase 3 (risk): a position with landed fills but none in the pool asked for may be exited there only when that
+  pool is its recorded migration pool; otherwise `wrong-read` with an alert, never the exit loop's guess.

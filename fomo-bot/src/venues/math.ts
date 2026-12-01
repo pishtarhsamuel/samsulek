@@ -107,18 +107,22 @@ export interface CurveState {
   readonly complete: boolean;
 }
 
-/** Validates a decoded curve account (fail closed on anything inconsistent). */
+/**
+ * Validates a decoded curve account (fail closed on anything inconsistent). Each field is read once, so the frozen
+ * copy holds exactly what was checked (review AH re-check, security N1).
+ */
 export function curveState(state: CurveState): CurveState {
-  const virtualQuote = lamports(positive('virtualQuote', state.virtualQuote));
-  const virtualToken = tokenUnits(positive('virtualToken', state.virtualToken));
-  const realToken = tokenUnits(nonNegative('realToken', state.realToken));
+  const { virtualQuote: vq, virtualToken: vt, realToken: rt, complete } = state; // each read once
+  const virtualQuote = lamports(positive('virtualQuote', vq));
+  const virtualToken = tokenUnits(positive('virtualToken', vt));
+  const realToken = tokenUnits(nonNegative('realToken', rt));
   if (realToken > virtualToken) {
     throw new AmountError(`realToken (${realToken}) cannot exceed virtualToken (${virtualToken})`);
   }
-  if (typeof state.complete !== 'boolean') {
-    throw new AmountError(`complete must be a boolean, got ${typeof state.complete}`);
+  if (typeof complete !== 'boolean') {
+    throw new AmountError(`complete must be a boolean, got ${typeof complete}`);
   }
-  return Object.freeze({ virtualQuote, virtualToken, realToken, complete: state.complete });
+  return Object.freeze({ virtualQuote, virtualToken, realToken, complete });
 }
 
 /** Tokens bought with quoteIn lamports (fee taken from the input), at most the real tokens left. */

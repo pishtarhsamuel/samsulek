@@ -1206,6 +1206,10 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      and one for the folder rule (MAX_REQUEST_BYTES moved to chain/limits.ts so nothing imports the doors).
    - Planted bugs: 49, 48 caught (45 over the source with the unit tests, 4 over the architecture rules); the
      survivor was a repeated null check: removed.
+   - After the re-check (s.22.4): a getter on a curve's `complete` read once through checkedRead; pump-curve reads
+     with a bent curve in the steps property; bare and re-prefixed seed and nonce bodies refused in codes and a
+     number key; non-canonical fill and asked pools are bad-overlay; error:paper-look-ahead latches; the entry
+     step's intent read failing. Planted bugs 9, 9 caught.
 
 ## 4. Property-based tests (fast-check)
 

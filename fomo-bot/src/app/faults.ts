@@ -231,7 +231,11 @@ function classifyKnown(e: unknown): Fault {
   if (e instanceof PaperModelError) {
     // a bug of this intent or attempt, named by its code (review AH: the 8e alert carries it); look-ahead included
     const code = ownValue(e, 'code');
-    return typeof code === 'string' && (PAPER_MODEL_ERROR_CODES as readonly string[]).includes(code) ? fault(`error:paper-${code}`, 'intent', { bug: true }) : UNEXPECTED;
+    if (typeof code !== 'string' || !(PAPER_MODEL_ERROR_CODES as readonly string[]).includes(code)) {
+      return UNEXPECTED;
+    }
+    // look-ahead makes the paper results themselves invalid: entries latch at once (review AH re-check, risk)
+    return fault(`error:paper-${code}`, code === 'look-ahead' ? 'latch' : 'intent', { bug: true });
   }
   if (e instanceof RngError) {
     const code = ownValue(e, 'code');

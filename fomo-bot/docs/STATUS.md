@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 47%; Phase 2 left: the re-check of the review AH fix, then step 8 from 8e). The plain-English
+percentage with every report (now: the whole build about 48%; Phase 2 left: step 8 from 8e, the executor's tests written). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -74,22 +74,30 @@ Step 8, where it stands (2026-12-01):
   once in a full coverage run (the heap grew 151 MiB against its 128 MiB bound; coverage keeps more on the heap),
   passed alone 3 of 3 and in every full run since. If it fails again, make its heap check robust (not looser).
 - Next, in order:
-  1. The review AH fix is built and committed, UNREVIEWED (ENGINE_DESIGN s.22, TEST_PLAN s.3 "Done in the review
-     AH fix"): a to f of the reviewers' list, all six: one read checker `checkedRead` after every pool read and
-     both steps total (`step-error`, faults named `error:planner` and `error:paper-<code>`); the overlay per pool;
-     the exit watch told of every blocked exit; chain/http.ts and chain/ws-socket.ts only from cli/
-     (`MAX_REQUEST_BYTES` moved to chain/limits.ts); the log refuses seeds and nonces in codes; the exit step's
-     id by `isOwnId('position')`. Planted bugs 49, 48 caught (the survivor a repeated null check, removed).
-     Checks: typecheck, lockfile, 1,946 of 1,946 tests with the coverage gate; root pytest, ruff, mypy.
-     The re-check by both reviewers (fresh risk-guardian and security-auditor, the same scope: the fix commit's
-     diff and s.22) was sent at the end of the session of 2026-12-01: if REVIEWS.md has no "AH re-check" rows,
-     send it again (agents do not survive a session). s.22.2 lists every condition for 8e to 8i and Phase 3.
+  1. Review AH is closed: the fix (d59e78e, ENGINE_DESIGN s.22.1) was re-checked by both reviewers, APPROVED WITH
+     NOTES (REVIEWS.md "AH re-check"). Their notes were fixed at once (s.22.4: the curve read once, no 32-hex run in
+     a log code or number key, a fill pool a canonical address, look-ahead latches entries at once, a test of the
+     entry step's intent read failing; planted bugs 9 of 9); those small fixes are UNREVIEWED and go to the 8e
+     round. s.22.2 and s.22.4 list every condition for 8e to 8i and Phase 3. Checks after them: typecheck,
+     lockfile, 1,951 of 1,951 with the coverage gate; root pytest, ruff, mypy.
   2. Then 8e (paper-exec.ts, app/settle-tx.ts T3, app/paper-step.ts; ENGINE_DESIGN s.10 row 8e and every 8e
-     condition in s.17 and s.22.2, among them: the BuyGate uses the engine's one EntryLatch; a buy stopped by the gate
+     condition in s.17, s.22.2 and s.22.4, among them: the BuyGate uses the engine's one EntryLatch; a buy stopped by the gate
      before attempt 1 is stored as attempt 1, gate-closed, fees 0; window-passed charges nothing; venue rent
      booked only on the buy; the engine's check of its inputs asks for Rng.seedId; an OverlaySource from the
      position's fills for app/exit-step.ts), then 8f; review both together; then 8g to 8i in pairs. The
      researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
+     8e has started: the executor's tests are written (tests first), not yet its code. They are committed as
+     fomo-bot/docs/drafts/paper-exec.test.ts.draft (outside the test glob, so the suite stays green): move it to
+     tests/unit/execution/paper-exec.test.ts and build src/execution/paper-exec.ts to it. Its design choices, for
+     s.23 and the reviewers: `run` returns `{ fill, fault }`; any throw (a PaperModelError, look-ahead included,
+     or a malformed run) gives `fill: null` and the code, so the order stays submitted and the reconciler (8f)
+     fails it with every allowed attempt charged (worst case), never a guess; the wait before attempt n is
+     k x n x extraLatencyMs from the run's start (a new pure `attemptDelayMs` in paper-model.ts), the read floor
+     L(n) as s.4; the gate after the wait, before every buy attempt (a throwing gate is closed); the window before
+     attempt 2 and 3 (an unknown feed slot is window-passed); a read past endSlot is `read-failed` with fees and the
+     order expired (window-passed stays fee-free); bad reserves are `read-failed`; p75 per attempt (unknown or
+     throwing: clamped); a close-account reads no pool and lands at the feed slot; the executor checks every read
+     with checkedRead.
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
 - Open conditions for Phase 3, 7 and 8 stay in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37
