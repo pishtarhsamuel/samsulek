@@ -72,10 +72,13 @@ Step 8, where it stands (2026-11-30, night):
 - Next, in order:
   1. Review AG is done: both reviewers APPROVED WITH NOTES (REVIEWS.md AG). The review AG fix is committed
      (2823dfc, UNREVIEWED; ENGINE_DESIGN s.17 "as built": R1, R3 = S1, S3, S4, S6, S7 to S9a, S10, S11, S12;
-     R4 deferred to 8e, R5 answered; planted bugs 21, 19 caught, then 3 of 3; 1,822 of 1,822 tests). Its
-     re-check by both reviewers was sent on 2026-12-01; if REVIEWS.md has no "AG re-check" rows, start both
-     again, fresh, given s.17 and `git diff 75bacc8 2823dfc`. s.17 also holds every condition for 8c to 8h,
-     Phase 3, 4 and 8. After both confirm: 8c.
+     R4 deferred to 8e, R5 answered; planted bugs 21, 19 caught, then 3 of 3; 1,822 of 1,822 tests). Both
+     re-checked it (APPROVED WITH NOTES, REVIEWS.md "AG re-check"); their new findings are fixed in e8e2cc6
+     (risk N1 HIGH: plans over 3 attempts refused at approval; an exit fee cap; the log never reopens an
+     older day and deletes nothing while a far-future day file is there; s.17 "After the re-check"; 1,823 of
+     1,823 tests). A second re-check of e8e2cc6 was sent to both on 2026-12-01; if REVIEWS.md has no "AG
+     second re-check" rows, start both again, fresh, given s.17 and `git diff e38b797 e8e2cc6`. s.17 also
+     holds every condition for 8c to 8h, Phase 3, 4 and 8. After both confirm: 8c.
   2. Then 8c to 8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
