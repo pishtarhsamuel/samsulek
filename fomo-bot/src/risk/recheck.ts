@@ -527,7 +527,8 @@ function findProblems(plan: OrderPlan, contextInput: PlanContext): PlanProblem[]
   const landingBase = k.type === 'buy' ? plan.inAmount : k.quotedOut > k.costBasis ? k.quotedOut : k.costBasis;
   const landingCap = bpsOfFloor(landingBase, k.type === 'buy' ? caps.landingBuyBps : caps.landingExitBps);
   add('landing-spend-above-cap', (k.type === 'buy' || k.urgency === 'normal') && landing > landingCap);
-  add('attempts-above-allowed', plan.attempts > k.attempts);
+  // never more than the hard cap, whatever the engine allowed: storage settles no order over it (review AG re-check, risk N1)
+  add('attempts-above-allowed', plan.attempts > k.attempts || plan.attempts > HARD_CAPS.exitAttemptsPerWindow);
 
   if (k.type === 'buy') {
     add('buy-already-ordered', k.orders > 0); // one buy order per position, ever

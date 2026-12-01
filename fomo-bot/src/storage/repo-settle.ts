@@ -220,6 +220,10 @@ function checkApproved(fill: FillRecord, attempts: readonly AttemptRecord[], ord
   if (fill.kind === 'buy' && fill.inAmount + fill.networkFee + fill.tip + fill.rentPaid > order.maxSpend) {
     throw bad("a buy spends at most the approved order's max spend, fees and rent included");
   }
+  // an exit's cap is every attempt's fees (and rent): its fees stay within it (review AG re-check, risk)
+  if (fill.kind !== 'buy' && fill.networkFee + fill.tip > order.maxSpend) {
+    throw bad("an exit's fees stay within the approved order's max spend");
+  }
 }
 
 /** The executor's run starts: an approved paper order becomes submitted; false, and nothing written, when it is not approved. */

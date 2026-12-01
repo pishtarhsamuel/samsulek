@@ -315,6 +315,14 @@ describe('attempts, worst-case spend and rent', () => {
     assert.deepEqual(sell({ attempts: 2 }), []);
   });
 
+  it('never more than the hard cap of 3, whatever the engine allows (review AG re-check, risk N1)', () => {
+    const wide = buyCtx({ attemptsAllowed: 4, sizedAttemptFees: lamports(1_000_000n) });
+    assert.deepEqual(buy({ attempts: 4 }, wide), ['attempts-above-allowed']);
+    assert.deepEqual(buy({ attempts: 3 }, wide), []);
+    assert.deepEqual(sell({ attempts: 4 }, sellExit({ attemptsAllowed: 4 })), ['attempts-above-allowed']);
+    assert.deepEqual(sell({ attempts: 3 }, sellExit({ attemptsAllowed: 4 })), []);
+  });
+
   it('a buy\'s fees are at most what sizing reserved for them', () => {
     assert.deepEqual(buy({}, buyCtx({ sizedAttemptFees: lamports(108_000n) })), []);
     assert.deepEqual(buy({}, buyCtx({ sizedAttemptFees: lamports(107_999n) })), ['fees-above-sized']);

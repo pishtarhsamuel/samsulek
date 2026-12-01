@@ -281,7 +281,7 @@ latch, an alert goes out, and the reconciler (s.5) fails it as at a restart.
 | Slippage | out below plan.minOut: `below-min-out`, failed attempt with fees |
 | Landing roll | p = min(9,500, pFailBps + 2,000 if clamped) (shadow: min(9,500, 2p)); landed when `rollBps(seed, n) >= p`. Clamped: plan.cuPrice below the executor's own p75, or p75 unknown (never the planner's word) |
 | Fees per sent attempt | base 5,000 x 1 signature; priority ceil(cuPrice x cuLimit / 10^6) on the requested limit (the planner asks the cap, 300,000 CU: paper has no simulation); shadow x2. Tip: path `none` in paper (0); a landed tip would be charged once |
-| Attempts | at most min(plan.attempts, 3) (C59); a plan asking more is a bug alert and runs 3 |
+| Attempts | at most min(plan.attempts, 3) (C59); a plan asking more is refused at approval (T1's re-check, whatever the engine allowed: review AG re-check, risk N1), so none reaches the executor; the executor's own cap of 3 stays as a backstop |
 | Buy gate | re-read before every buy attempt; closed: stop, the order `failed` with the fees so far (0 if none sent); the entry still counts (RISK_POLICY s.8, invariant 21). Exits have no gate |
 | Partial fills | none: a swap lands whole at or above minOut or fails. A partial exit is its own order and pays a full transaction (C8: size = floor(sellable x fractionBps / 10,000), all when 10,000) |
 | Rent | from RentSource (`rentExemptMinimum`, read once per size and cached daily: review Z risk 7): paid on a landed buy (paper's token account is always new), never on a failed one (the creation reverts); refunded exactly the rent locked only by a landed close (a full sell with `closeAccountAfter`, or a close-account order); lost while stuck |
@@ -409,7 +409,7 @@ Must never be possible from Telegram (each pinned by a test or an architecture r
 | SQLite busy at T3 | busy | 5 retries in 10 s; then latch, alert; reconciler fails the order |
 | Crash between T2 and T3 | order `approved`/`submitted` at boot | failed, every allowed attempt charged (C67); a failed buy also abandoned |
 | Clock steps back | guarded clock | books at max(now, openedAt); never throws (C29) |
-| A plan asks more than 3 attempts | executor check | bug alert, at most 3 run (C59) |
+| A plan asks more than 3 attempts | T1's re-check (`attempts-above-allowed`); executor check as a backstop | refused at approval; the backstop runs at most 3 with a bug alert (C59) |
 | Exit fee budget spent | cost lines per Athens day | automatic exits `not-run`, alert; owner's /sell (later) unaffected |
 | Decision log cannot write, is full, or a line is refused | write result, 32 MiB, filters | latch entries and alert / stub line and alert; exits never wait |
 | A third-party address reaches a line or a message | `addressLike`, secret filter | stub line or withheld text, bug alert |
@@ -748,3 +748,23 @@ The review AG fix, as built (UNREVIEWED until both reviewers re-check it):
 - Planted bugs: 21, 19 caught. A stored plan of 0 or 4 attempts was taken as the limit: now refused as unreadable
   (tested; re-run 3 of 3 caught). Rotation guarded to newer days only: the guard could change nothing (an older
   day's cutoff only deletes what is past keeping), so it was removed, and rotation runs whenever a day file opens.
+
+After the re-check (both reviewers APPROVED WITH NOTES, REVIEWS.md "AG re-check"; UNREVIEWED until they confirm):
+- Risk N1 (HIGH, made by R1's fix): T1's re-check refuses any plan over HARD_CAPS.exitAttemptsPerWindow (3) as
+  `attempts-above-allowed`, whatever the engine allowed, for buys and exits, so no stored order can hold a plan
+  that storage refuses; `planAttemptsOf` stays as the backstop; s.4 and s.8 changed to match (a plan over 3 is
+  refused at approval). 8f condition: an order whose stored plan cannot be read is a reconcile mismatch (halt,
+  alert), never left approved or submitted.
+- Risk LOW: an exit's network fee and tip stay within its order's max spend (tested at the cap and one over).
+- Security N2: a running log never reopens an older day: any line stamped before the open file's day goes into the
+  open file (tested three days back; the log goes on). Only the next day moves forward.
+- Security N1 and risk's residual: while any day file dated more than a day after the opened day is there, nothing
+  is deleted (a far-future file a wrong clock left behind stops rotation until the owner removes it), so neither
+  far-future restarts (tested with 2150, 2160, 2170) nor a correct restart delete anything then. Residuals,
+  written down: such a file also stops normal rotation (old files stay, the disk check applies; 8e's boot line
+  names the count of day files dated after the boot's day, an 8e condition); a process started with a wrong clock
+  writes into the far-future file until a restart; a running log that writes nothing for a whole day refuses the
+  next day's lines until a restart (8f's 5-minute reconcile lines keep that from happening; an injected guarded
+  clock for the log is to be weighed in 8e).
+- Planted bugs: 7, 6 caught; the survivor was the "newest file before the line's day" filter, which the
+  future-file rule made repeat it: removed.

@@ -246,15 +246,18 @@ describe('the decision log: what a line may hold (D13, the secret filter)', () =
 });
 
 describe('the decision log: days, rotation, the daily cap, fsync and failures', () => {
-  it('a new UTC day opens a new file; a line stamped before the open day (a clock step back) goes into the open file', () => {
+  it('a new UTC day opens a new file; a line stamped before the open day (a clock step back, of any size) goes into the open file', () => {
     withDir((dir) => {
       const log = createDecisionLog({ dir });
       assert.equal(log.write(line({ at: D0 })), 'ok');
       assert.equal(log.write(line({ at: D0 + DAY_MS })), 'ok');
       assert.equal(log.write(line({ at: D0 - 5_000 })), 'ok');
+      assert.equal(log.write(line({ at: D0 - 3 * DAY_MS })), 'ok'); // three days back: still the open file
+      assert.equal(log.write(line({ at: D0 + DAY_MS })), 'ok'); // and the log goes on (review AG re-check, security N2)
       log.close();
       assert.equal(linesOf(fileOf(dir, D0)).length, 1);
-      assert.deepEqual(linesOf(fileOf(dir, D0 + DAY_MS)).map((l) => [l['seq'], l['at']]), [[2, D0 + DAY_MS], [3, D0 - 5_000]]);
+      assert.deepEqual(linesOf(fileOf(dir, D0 + DAY_MS)).map((l) => l['seq']), [2, 3, 4, 5]);
+      assert.ok(!readdirSync(dir).includes(path.basename(fileOf(dir, D0 - 3 * DAY_MS))));
     });
   });
 
@@ -309,14 +312,28 @@ describe('the decision log: days, rotation, the daily cap, fsync and failures', 
       assert.equal(log.write(line({ at: D0 + DAY_MS })), 'ok'); // the next day is fine
       log.close();
       assert.deepEqual(all(), [...six, path.basename(fileOf(dir, D0 + DAY_MS))].sort());
-      // a new process whose very first line is far in the future: its file is made, nothing old is deleted,
-      // and a correct line after it goes into its own day's file
+      // a new process whose very first line is far in the future: its file is made, nothing old is deleted, and
+      // a correct line after it goes into the open (far-future) file: a running log never reopens an older day
       const later = createDecisionLog({ dir });
       assert.equal(later.write(line({ at: FAR })), 'ok');
       assert.equal(later.write(line()), 'ok');
       later.close();
       assert.deepEqual(all(), [...six, path.basename(fileOf(dir, D0 + DAY_MS)), path.basename(fileOf(dir, FAR))].sort());
-      assert.equal(linesOf(fileOf(dir, D0)).length, 3);
+      assert.equal(linesOf(fileOf(dir, FAR)).length, 2);
+      // while that far-future file is there, nothing is deleted at all: not by restarts whose first line is far
+      // ahead (each a different year), nor by a correct restart, even of a file long past keeping (review AG re-check)
+      for (let back = 6; back <= 40; back += 1) {
+        writeFileSync(fileOf(dir, D0 - back * DAY_MS), '{}\n');
+      }
+      const kept = all();
+      for (const at of [Date.UTC(2150, 0, 1), Date.UTC(2160, 0, 1), Date.UTC(2170, 0, 1), D0 + DAY_MS]) {
+        const r = createDecisionLog({ dir });
+        assert.equal(r.write(line({ at })), 'ok');
+        r.close();
+      }
+      for (const name of kept) {
+        assert.ok(all().includes(name), name);
+      }
     });
   });
 

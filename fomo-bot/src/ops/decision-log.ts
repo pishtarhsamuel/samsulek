@@ -17,13 +17,14 @@
 // platform), and only kept when the opened file is a regular file of one name and the very file the lstat
 // saw (dev and ino); its mode is narrowed only then (review AG, security 7 to 9). The size is read at open.
 // A day stops at 32 MiB ('failed' for the rest of it). Days (review AG, risk 3 and security 1): a line
-// stamped one day before the open file's day (a small clock step back) goes into the open file, an older
-// one into its own day's file; a line more than one day after the open file's day is refused ('failed',
+// stamped before the open file's day (a clock step back) goes into the open file; a running log never reopens
+// an older day; a line more than one day after the open file's day is refused ('failed',
 // the log goes on): a clock that jumps forward cannot open a far-future file in a running process. When a
 // line opens a newer day, at most one file is deleted: the oldest regular file named exactly
 // `decisions-YYYY-MM-DD.jsonl` dated 14 or more days before the newer day, where that day is never taken
-// later than one day after the newest day file already there (so one far-future line at a start deletes
-// nothing it should not); nothing else is ever deleted. fsync after fill, settle, flag and owner lines. Any failure to open, write
+// later than one day after the newest day file there, and nothing at all while a day file dated
+// more than a day after it is there (a far-future file a wrong clock left behind stops rotation until the
+// owner removes it); nothing else is ever deleted. fsync after fill, settle, flag and owner lines. Any failure to open, write
 // or sync stops the log for the process ('failed' from then on; app/ latches entries and alerts): a half
 // written line is never followed by more. write() never throws. `seq` is the log's own, one per call
 // from 1 in each process, so a gap shows; `v` is 1.
@@ -303,6 +304,12 @@ export function createDecisionLog(o: {
   /** At most one deletion: the oldest regular day file 14 or more days before `day`, `day` never past the newest there + 1. */
   const rotate = (day: string): void => {
     const files = dayFiles();
+    // a day file dated more than a day after this one means a clock was wrong once: delete nothing while it is
+    // there (the owner removes it by hand), so a far-future file never moves the bound below (review AG
+    // re-check: risk, and security N1)
+    if (files.some((f) => f.date > dayAfter(day))) {
+      return;
+    }
     const newest = files.at(-1)?.date;
     const ref = newest !== undefined && dayAfter(newest) < day ? dayAfter(newest) : day;
     const cutoff = utcDay(Date.parse(`${ref}T00:00:00Z`) - (LOG_RULES.keepDays - 1) * DAY_MS);
@@ -322,8 +329,8 @@ export function createDecisionLog(o: {
 
   /** The open file for a line of `day`; null when the line is more than a day ahead of the open file (refused). */
   const fileFor = (day: string): { day: string; fd: number; size: number } | null => {
-    if (open !== null && (day === open.day || dayAfter(day) === open.day)) {
-      return open; // its own day, or a small step back
+    if (open !== null && day <= open.day) {
+      return open; // its own day, or any step back: a running log never reopens an older day (review AG re-check, security N2)
     }
     if (open !== null && day > dayAfter(open.day)) {
       return null; // a forward jump of more than a day inside a running process

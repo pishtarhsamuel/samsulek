@@ -77,12 +77,12 @@ function buyOrder(db: Db, n: number, mode: 'paper' | 'live' = 'paper', o: { read
 }
 
 /** An approved exit order (`kind`) x<n>-<k> of position p<n>, which must be open or exiting. */
-function exitOrder(db: Db, n: number, k: number, kind: 'sell' | 'close-account', tokens = '1000'): string {
+function exitOrder(db: Db, n: number, k: number, kind: 'sell' | 'close-account', tokens = '1000', maxSpend = '200000'): string {
   const id = `${n}-${k}`;
   write(db, INSERT_INTENT, `ix${id}`, 'exit', 'paper', null, `Mint${n}`, `p${n}`, null, null, BigInt(k), 10_000n, 'protective', BigInt(T), BigInt(T));
   write(db, INSERT_DECISION, `ix${id}`, BigInt(T));
-  write(db, INSERT_TOKEN, `tx${id}`, `ix${id}`, `p${n}`, 'paper', kind, 1n, HEX(2), '200000', kind === 'sell' ? '1000' : '0', BigInt(T), BigInt(T));
-  write(db, INSERT_ORDER, `x${id}`, `ix${id}`, `tx${id}`, `p${n}`, 'paper', kind, HEX(2), planText(3), kind === 'sell' ? tokens : '0', kind === 'sell' ? '1000' : '0', '200000', BigInt(T), BigInt(T));
+  write(db, INSERT_TOKEN, `tx${id}`, `ix${id}`, `p${n}`, 'paper', kind, 1n, HEX(2), maxSpend, kind === 'sell' ? '1000' : '0', BigInt(T), BigInt(T));
+  write(db, INSERT_ORDER, `x${id}`, `ix${id}`, `tx${id}`, `p${n}`, 'paper', kind, HEX(2), planText(3), kind === 'sell' ? tokens : '0', kind === 'sell' ? '1000' : '0', maxSpend, BigInt(T), BigInt(T));
   return `x${id}`;
 }
 
@@ -645,6 +645,24 @@ describe('repo-settle: the order moves and T3 settles it once (step 8a)', () => 
     one({ maxSpend: '52104279' }, (db) => refusedSettle(db, landedBuy(1), 'bad-param', /max spend/));
     one({ maxSpend: '52104280' }, (db) => settle(db, landedBuy(1)));
     // (a failed buy's fees alone can never pass the cap: the schema keeps a buy's cap at or above its input)
+    // an exit's fees within its cap: 65,000 of fees under a cap of 64,999 refused, at 65,000 settled
+    for (const [cap, ok] of [['64999', false], ['65000', true]] as const) {
+      withDb((db) => {
+        setUp(db);
+        buyOrder(db, 1);
+        submit(db, 'o1');
+        const b = landedBuy(1);
+        settle(db, b);
+        const x = exitOrder(db, 1, 1, 'sell', '1000', cap);
+        submit(db, x);
+        const f = failedExit(1, x, 'sell', b.position, b.solAfter);
+        if (ok) {
+          settle(db, f);
+        } else {
+          refusedSettle(db, f, 'bad-param', /exit's fees/);
+        }
+      });
+    }
     // the plan's attempts; a plan whose attempts cannot be read refuses
     one({ attempts: 2 }, (db) => refusedSettle(db, failedBuy(1), 'bad-param', /approved plan allows/));
     // a plan whose attempts cannot be read, or are not 1 to 3: the run never starts (markSubmitted reads the order too)
