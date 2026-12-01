@@ -177,11 +177,17 @@ function exitPositionOf(order: unknown): { readonly exit: boolean; readonly posi
     if (typeof order !== 'object' || order === null || (order as { readonly kind?: unknown }).kind !== 'exit') {
       return { exit: false, positionId: null };
     }
+  } catch {
+    return { exit: false, positionId: null };
+  }
+  // an order that said it is an exit stays one when a later read throws: its fault is at paper-exit, which always
+  // alerts (review AI re-check, security N1)
+  try {
     const request: unknown = (order as { readonly request?: unknown }).request;
     const id: unknown = typeof request === 'object' && request !== null ? (request as { readonly positionId?: unknown }).positionId : null;
     return { exit: true, positionId: typeof id === 'string' && isOwnId('position', id) ? id : null };
   } catch {
-    return { exit: false, positionId: null };
+    return { exit: true, positionId: null };
   }
 }
 

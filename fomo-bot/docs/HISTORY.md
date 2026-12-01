@@ -556,4 +556,6 @@ blocks; nothing can trade, and no key or account exists anywhere.
   failed could sit forever and block every later sale of its token; the self-check now fails such an order after 2
   minutes, charging every fee it could have cost. Also: a clock moved back past midnight no longer gives a fresh fee
   budget; a buy stops between attempts if you switch its strategy off, pause it, or ban the token; a malformed order
-  can no longer crash the step. All fixed and tested; both reviewers re-check the fixes next.
+  can no longer crash the step. All fixed and tested. Both reviewers re-checked and approved the fixes; one tiny
+  note (a broken sell order was filed under the wrong heading in the alarms) was fixed the same day. 8e and 8f are
+  done and reviewed. Next: 8g, the basic Telegram connection (its official rules are checked again first).

@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 55%; Phase 2 left: the review AI re-check, then 8g to 8i). The plain-English
+percentage with every report (now: the whole build about 56%; Phase 2 left: 8g to 8i (basic Telegram and the rest of step 8)). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -114,12 +114,15 @@ Step 8, where it stands (2026-12-01):
      3,375,000 before the 2-day stop), TEST_PLAN s.3 "Done in step 8f, part 2"; the two SQL tests rebuilt on real
      failed exit fills; planted bugs 24 (21 caught, one got a test, two equivalent). Checks: typecheck, lockfile,
      2,050 of 2,050 with the coverage gate; root pytest, ruff, mypy.
-     Review AI (8e and 8f together, d59e78e..25f9e4e): both reviewers APPROVED WITH NOTES (REVIEWS.md "AI"; one
-     MEDIUM, an order left approved never recovered while running; the rest LOW). The fixes are built and committed,
-     UNREVIEWED until both re-check (ENGINE_DESIGN s.28.1; planted bugs 21 of 21); s.28.2 lists every condition for
-     8g to 8i, the run loop, Phase 3, 7 and 8. Next: the re-check by both reviewers (the same scope as the fix
-     commit); if this session ended before their verdicts are in REVIEWS.md, give the fix commit's diff to fresh
-     ones. Then 8g (the researcher re-verifies the Telegram Bot API first, s.11).
+     Review AI (8e and 8f together, d59e78e..25f9e4e) is CLOSED: both reviewers APPROVED WITH NOTES (REVIEWS.md
+     "AI"; one MEDIUM, an order left approved never recovered while running; the rest LOW); the fix a1e5fa6
+     (ENGINE_DESIGN s.28.1; planted bugs 21 of 21) re-checked: risk-guardian APPROVED, security-auditor APPROVED WITH
+     NOTES (REVIEWS.md "AI re-check"). Its one note (N1, a malformed exit's fault site) was fixed at once (s.28.3,
+     planted bugs 2 of 2), UNREVIEWED: it goes to the 8g round. s.28.2 lists every condition for 8g to 8i, the run
+     loop (the reconciler's wiring above all), Phase 3, 7 and 8: read it before each step.
+     Next: 8g (basic Telegram; ENGINE_DESIGN s.7, s.10 row 8g, s.11, and every 8g condition in s.17, s.22.2, s.22.4
+     and s.28.2). The researcher re-verifies the Telegram Bot API first (s.11); the architect checks the 8g design
+     against it; tests first; then 8h, and review the two together.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
@@ -160,7 +163,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES); unreviewed since: the review AI fix (the commit after 4ff2803 on `ccr-055c5e5c-450zg2`, where this work continues from `ccr-e312f94e-wkz3oy`). The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (the commit after a1e5fa6), for the 8g round. This work continues on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`). The newest fully reviewed state, for the owner's fast-forward of the working line, is a1e5fa6. The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then

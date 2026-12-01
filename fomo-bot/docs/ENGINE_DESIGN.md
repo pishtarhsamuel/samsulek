@@ -1391,3 +1391,12 @@ executor two, the line three).
 - Phase 7: measure readReconcileView's time over the soak and bound it if it ever delays an exit (security 6).
 - Before Phase 8: tell the owner plainly that the fee reserve covers one day's exit budget per position and the second
   day before the 2-day stop is paid from free SOL.
+
+### 28.3 The re-check (risk-guardian APPROVED; security-auditor APPROVED WITH NOTES), and what followed
+
+Both confirmed every item of s.28.1 (REVIEWS.md "AI re-check"); risk-guardian found nothing new and accepted the gate's
+strategy pause and off and mint ban (stricter, buys only). Security N1 (LOW), fixed at once: a malformed exit whose
+`request` or `positionId` getter threw was reported at `paper-run`, not at `paper-exit` (which always alerts). Now
+`exitPositionOf` reads `kind` in its own try and, once it read `exit`, stays an exit when a later read throws. The
+five-shape test also checks the site (an exit alert for the four exit shapes, none for the throwing kind). Planted
+bugs 2, 2 caught. This small fix is UNREVIEWED and goes to the 8g round. Review AI is closed: 8e and 8f are reviewed.

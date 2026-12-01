@@ -368,6 +368,10 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
       const p = paperWorld();
       const out = await paperStep(p.deps, order as PaperOrder);
       assert.equal(out.kind, 'not-run', `order ${i}: ${show(out)}`);
+      // an order that said it is an exit stays one when a later read throws: the paper-exit site, which always
+      // alerts (review AI re-check, security N1); the kind that throws is no exit
+      const exitAlert = p.w.alerts.seen.some((a) => a.codes?.includes('paper-exit'));
+      assert.equal(exitAlert, i < 4, `order ${i}: ${show(p.w.alerts.seen)}`);
     }
   });
 

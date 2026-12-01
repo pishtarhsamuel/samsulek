@@ -1303,6 +1303,8 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      object is bad-plan.
    - reconcileLine: codes and counts only, the codes filtered, the counts copied; four shapes through the real log.
    - Planted bugs: 21, 21 caught.
+   - After the re-check (s.28.3, security N1): the five malformed orders also check the fault's site (paper-exit for
+     the four exit shapes, not for a throwing kind); planted bugs 2, 2 caught.
 
 ## 4. Property-based tests (fast-check)
 
