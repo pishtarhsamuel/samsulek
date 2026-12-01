@@ -1,0 +1,195 @@
+// The start-up runtime check (ENGINE_DESIGN s.17 S2, s.30; docs/research/telegram-8g.md s.11): Node 26.13.0's fetch
+// (undici 8.12.2) prints every request's origin, path and query to stderr under NODE_DEBUG (undici, fetch,
+// websocket, any case, lists and wildcards), so the bot token in the Bot API's path, and an RPC key in a query,
+// would be printed on every call. Before anything reads the token or sends a request, every entry point refuses
+// to run when NODE_DEBUG, NODE_DEBUG_NATIVE, NODE_OPTIONS or NODE_USE_ENV_PROXY is set and non-empty (whatever the
+// value, never parsed, never repeated), when a Node flag outside the exact allow-list was given, or under another
+// Node version than the one the research holds for. The canary (research s.11.6 c): real child processes with
+// an environment built from scratch and a canary token, against a local server that counts requests:
+// - a positive control that is not the bot: plain fetch under NODE_DEBUG=fetch prints the canary path (if a Node
+//   change ever stops that, this test fails and the research is redone; it never passes silently);
+// - the guarded child under each refused variable and flag exits non-zero naming the variable only, and the
+//   server received nothing; the baseline guarded child polls once and prints nothing of the token.
+// Written before src/core/runtime-check.ts.
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ALLOWED_EXEC_ARGV, NODE_VERSION, REFUSAL_EXIT_CODE, refusalText, runtimeRefusals } from '../../../src/core/runtime-check.ts';
+
+const TOKEN = '1234567890:CANARYcanaryCANARYcanary0123456789ab';
+const SECRET_PART = TOKEN.slice(TOKEN.indexOf(':') + 1);
+const VALUE = 'CANARYVALUE';
+const SRC = path.resolve(import.meta.dirname, '../../../src');
+
+const ok = { env: {}, execArgv: [], version: NODE_VERSION };
+
+describe('runtimeRefusals: what refuses a start', () => {
+  it('a clean runtime, and the allowed flags, pass', () => {
+    assert.deepEqual(runtimeRefusals(ok), []);
+    assert.deepEqual(runtimeRefusals({ ...ok, env: { PATH: '/usr/bin', HOME: '/home/bot', NODE_ENV: 'production', NODE_DEBUG: '', NODE_OPTIONS: '' } }), [], 'set but empty is not set');
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [...ALLOWED_EXEC_ARGV] }), []);
+    assert.deepEqual(ALLOWED_EXEC_ARGV, ['--frozen-intrinsics', '--disallow-code-generation-from-strings']);
+    assert.ok(Object.isFrozen(ALLOWED_EXEC_ARGV));
+    assert.equal(NODE_VERSION, 'v26.13.0');
+    assert.equal(process.version, NODE_VERSION, 'the suite runs on the pinned runtime: another one means the research is redone (s.11.6 c.4)');
+  });
+
+  it('each variable, whatever its value (whitespace included), in any letter case of its name', () => {
+    const values = ['undici', 'fetch', 'websocket', 'UNDICI', '*', 'f*', 'net', 'x', ' ', ',', `undici,${VALUE}*`];
+    for (const name of ['NODE_DEBUG', 'NODE_DEBUG_NATIVE', 'NODE_OPTIONS', 'NODE_USE_ENV_PROXY']) {
+      for (const value of values) {
+        assert.deepEqual(runtimeRefusals({ ...ok, env: { [name]: value } }), [name], `${name}=${JSON.stringify(value)}`);
+      }
+      // Windows reads environment names in any case: a copy of its environment keeps the case it was given
+      assert.deepEqual(runtimeRefusals({ ...ok, env: { [name.toLowerCase()]: 'fetch' } }), [name]);
+      assert.deepEqual(runtimeRefusals({ ...ok, env: { [`${name[0]}${name.slice(1).toLowerCase()}`]: '1' } }), [name]);
+    }
+    // names that only look like one are not
+    assert.deepEqual(runtimeRefusals({ ...ok, env: { NODE_DEBUGGER: 'x', XNODE_DEBUG: 'x', NODE_OPTION: 'x', NODE_USE_ENV_PROXY_X: '1', DEBUG: '*' } }), []);
+    // all at once, in a fixed order, each once
+    assert.deepEqual(runtimeRefusals({ env: { NODE_USE_ENV_PROXY: '1', NODE_OPTIONS: '--inspect', NODE_DEBUG_NATIVE: 'tls', NODE_DEBUG: 'fetch', node_debug: 'x' }, execArgv: ['--inspect'], version: 'v26.14.0' }), [
+      'NODE_DEBUG',
+      'NODE_DEBUG_NATIVE',
+      'NODE_OPTIONS',
+      'NODE_USE_ENV_PROXY',
+      'exec-argv',
+      'node-version',
+    ]);
+  });
+
+  it('any flag outside the exact allow-list, and any other Node version', () => {
+    for (const flag of ['--inspect', '--inspect=127.0.0.1:0', '--inspect-brk', '--report-on-signal', '--tls-keylog=k.log', '--use-env-proxy', '--require=x.js', '--import=x.mjs', '--trace-warnings', '--max-old-space-size=200', '--frozen-intrinsics=1', '--FROZEN-INTRINSICS', ' --frozen-intrinsics', '']) {
+      assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--frozen-intrinsics', flag] }), ['exec-argv'], JSON.stringify(flag));
+    }
+    for (const version of ['v26.13.1', 'v26.12.0', 'v27.0.0', '26.13.0', 'v26.13.0 ', '']) {
+      assert.deepEqual(runtimeRefusals({ ...ok, version }), ['node-version'], version);
+    }
+  });
+
+  it('what is not a runtime description is a TypeError', () => {
+    for (const bad of [null, {}, { env: {}, execArgv: [] }, { env: null, execArgv: [], version: NODE_VERSION }, { env: {}, execArgv: 'x', version: NODE_VERSION }, { env: {}, execArgv: [7], version: NODE_VERSION }, { env: {}, execArgv: [], version: 26 }]) {
+      assert.throws(() => runtimeRefusals(bad as unknown as Parameters<typeof runtimeRefusals>[0]), TypeError, JSON.stringify(bad));
+    }
+    // a value that is not text (an odd environment object) still counts as set
+    assert.deepEqual(runtimeRefusals({ ...ok, env: { NODE_DEBUG: 1 as unknown as string } }), ['NODE_DEBUG']);
+    assert.deepEqual(runtimeRefusals({ ...ok, env: { NODE_DEBUG: undefined } }), []);
+  });
+
+  it('the refusal text names the variables and why, in ASCII, and never a value', () => {
+    const text = refusalText(['NODE_DEBUG', 'NODE_OPTIONS', 'exec-argv', 'node-version']);
+    assert.match(text, /^[\x20-\x7e\n]+$/);
+    for (const part of ['NODE_DEBUG', 'NODE_OPTIONS', 'refusing to start', 'unset', 'v26.13.0']) {
+      assert.ok(text.includes(part), part);
+    }
+    assert.ok(!text.includes(VALUE) && !text.includes('fetch'));
+    assert.equal(REFUSAL_EXIT_CODE, 78);
+    assert.throws(() => refusalText([]), TypeError);
+  });
+});
+
+describe('the canary: real processes, a canary token, a local server (research s.11.6 c)', () => {
+  let server: Server;
+  let port = 0;
+  let requests = 0;
+  let dir = '';
+
+  before(async () => {
+    server = createServer((req, res) => {
+      requests += 1;
+      req.resume();
+      req.on('end', () => {
+        const body = '{"ok":true,"result":[]}';
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': String(body.length) });
+        res.end(body);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    port = (server.address() as AddressInfo).port;
+    dir = mkdtempSync(path.join(tmpdir(), 'fomo-s2-'));
+    const url = (rel: string): string => pathToFileURL(path.join(SRC, rel)).href;
+    // not the bot: a plain fetch of the canary path, for the positive control
+    writeFileSync(path.join(dir, 'plain.mjs'), `await (await fetch('http://127.0.0.1:${port}/bot${TOKEN}/getUpdates', { method: 'POST', body: '{}' })).text();\n`);
+    // the guarded entry: the check first, before the token is read or anything is sent, then one poll
+    writeFileSync(
+      path.join(dir, 'guarded.mjs'),
+      [
+        "import process from 'node:process';",
+        `import { REFUSAL_EXIT_CODE, refusalText, runtimeRefusals } from '${url('core/runtime-check.ts')}';`,
+        'const refusals = runtimeRefusals({ env: process.env, execArgv: process.execArgv, version: process.version });',
+        'if (refusals.length > 0) {',
+        "  process.stderr.write(refusalText(refusals) + '\\n');",
+        '  process.exit(REFUSAL_EXIT_CODE);',
+        '}',
+        `const { createBotTransport } = await import('${url('telegram/transport.ts')}');`,
+        'const timers = { timeoutSignal: (ms) => AbortSignal.timeout(ms), after: () => () => undefined };',
+        `const fetchImpl = (u, init) => fetch(u.replace('https://api.telegram.org', 'http://127.0.0.1:${port}'), init);`,
+        `const t = createBotTransport({ token: process.argv[2], timers, shutdown: new AbortController().signal, fetchImpl });`,
+        'const o = await t.getUpdates({ offset: null, limit: 1 });',
+        "process.stdout.write(o.kind + '\\n');",
+      ].join('\n'),
+    );
+  });
+
+  after(async () => {
+    rmSync(dir, { recursive: true, force: true });
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  /** Runs a script with an environment built from scratch (only PATH, plus what the case adds). */
+  const run = (script: string, env: Record<string, string>, flags: readonly string[] = []): Promise<{ code: number | null; out: string; err: string }> =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [...flags, path.join(dir, script), TOKEN], { env: { PATH: process.env['PATH'] ?? '', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (c: Buffer) => (out += c.toString('utf8')));
+      child.stderr.on('data', (c: Buffer) => (err += c.toString('utf8')));
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+
+  it('the positive control: under NODE_DEBUG=fetch, plain fetch prints the token in its path (if this fails, Node changed: redo the research)', { timeout: 20_000 }, async () => {
+    const before = requests;
+    const r = await run('plain.mjs', { NODE_DEBUG: 'fetch' });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(requests, before + 1);
+    assert.ok(r.err.includes(`/bot${TOKEN}/getUpdates`), 'the debug line carries the canary path');
+    const quiet = await run('plain.mjs', {});
+    assert.ok(!quiet.err.includes(SECRET_PART) && !quiet.out.includes(SECRET_PART), 'without it, nothing');
+  });
+
+  it('the guarded entry refuses under each variable and foreign flag: non-zero, the variable named, no value, no token, nothing sent', { timeout: 60_000 }, async () => {
+    const cases: [Record<string, string>, readonly string[], string][] = [
+      ...['undici', 'fetch', 'websocket', 'UNDICI', '*', 'f*', 'net', 'x', ' ', `undici,${VALUE}*`].map((v): [Record<string, string>, readonly string[], string] => [{ NODE_DEBUG: v }, [], 'NODE_DEBUG']),
+      ...[',', 'tls', '*', 'x', `tls,${VALUE}`].map((v): [Record<string, string>, readonly string[], string] => [{ NODE_DEBUG_NATIVE: v }, [], 'NODE_DEBUG_NATIVE']),
+      [{ NODE_OPTIONS: '--trace-env' }, [], 'NODE_OPTIONS'],
+      [{ NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${port}` }, [], 'NODE_USE_ENV_PROXY'],
+      [{}, ['--trace-warnings'], 'exec-argv'],
+    ];
+    const before = requests;
+    for (const [env, flags, name] of cases) {
+      const r = await run('guarded.mjs', env, flags);
+      const all = r.out + r.err;
+      const what = `${JSON.stringify(env)} ${flags.join(' ')}`;
+      assert.equal(r.code, REFUSAL_EXIT_CODE, `${what}: ${r.err.slice(0, 300)}`);
+      assert.ok(r.err.includes(name) && r.err.includes('refusing to start'), what);
+      assert.ok(!all.includes(SECRET_PART) && !all.includes(VALUE), `${what}: no token and no value`);
+    }
+    assert.equal(requests, before, 'no refused run sent anything');
+  });
+
+  it('the baseline: with none set, the guarded entry polls once and prints nothing of the token', { timeout: 20_000 }, async () => {
+    const before = requests;
+    const r = await run('guarded.mjs', {}, ALLOWED_EXEC_ARGV);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, 'ok\n');
+    assert.equal(requests, before + 1);
+    assert.ok(!(r.out + r.err).includes(SECRET_PART));
+  });
+});

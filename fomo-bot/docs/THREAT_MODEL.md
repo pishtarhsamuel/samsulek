@@ -66,7 +66,12 @@ change Claude Code guardrails or GitHub settings are proposals only (section 7).
 | Approval-token HMAC key | memory of the `bot` process, new each boot | `crypto.randomBytes` | stored |
 
 Process hygiene: core dumps off (`ulimits core 0`); start-up refuses `--heapsnapshot-signal`,
-`--report-*` and `--inspect` in `process.execArgv` or `NODE_OPTIONS`. Tests and any command
+`--report-*` and `--inspect` in `process.execArgv` or `NODE_OPTIONS`. As built in step 8g (S2,
+`core/runtime-check.ts`, ENGINE_DESIGN s.30): every entry point that can reach the network refuses to start
+when NODE_DEBUG (Node's fetch then prints every request path, the bot token included: VERIFIED_FACTS s.12),
+NODE_DEBUG_NATIVE, NODE_OPTIONS or NODE_USE_ENV_PROXY is set and non-empty, when any Node flag outside
+`--frozen-intrinsics` and `--disallow-code-generation-from-strings` was given, or under any Node but v26.13.0;
+the refusal names the variable, never its value. Tests and any command
 Claude runs never load the secrets: `tests/setup/no-secrets.ts`, loaded with `node --import`
 before every test file and inherited by child processes, makes the loader throw, like the root
 `no_side_effects` fixture. Deleting values from `process.env` is not a control and is not used.

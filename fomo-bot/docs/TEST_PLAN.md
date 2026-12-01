@@ -1305,6 +1305,44 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: 21, 21 caught.
    - After the re-check (s.28.3, security N1): the five malformed orders also check the fault's site (paper-exit for
      the four exit shapes, not for a throwing kind); planted bugs 2, 2 caught.
+   Done in step 8g, part 1 (the transport, the decoder, the owner check and S2; ENGINE_DESIGN.md s.30; UNREVIEWED):
+   - telegram/transport.ts against a local 127.0.0.1 server, with a canary token: the three bodies to the byte (offset,
+     limit, timeout 25, allowed_updates on every call; the chat id an exact integer up to 2^42 - 1; link previews off,
+     no parse_mode; one row of buttons; the query id only) and the timeouts asked (35 s, 10 s); the token's shape
+     (the three documented examples, the edges 13 digits, 30 characters, 80 in all; 20 refused shapes), the token and
+     its part after the colon registered (in any case, hex, base64), a refused token never registered nor repeated;
+     a non-JSON or non-UTF-8 200, a gzip bomb stopped past 5 MiB, exactly 5 MiB read and one byte more too large, the
+     socket closed at once past a cap; nine error statuses as method and number only (no description), error bodies
+     at most 4 KiB, a 421 a transport failure seen once or twice by the server (s.30 difference 3); 17 retry_after
+     cases (body, header, neither, floats, strings, negatives, dates, out of range; only a 429, only JSON); a redirect
+     refused unreached; a stalled answer as timeout or shutdown; a stopped bot sends nothing; fetch failures (thrown,
+     rejected, a body failing mid-read, a release that throws) never throw; exactly one getUpdates in flight (busy,
+     unsent; freed after every ending); 9 bad polls, 24 bad messages and 7 bad query ids are TypeErrors with nothing
+     sent; the largest valid request under 8 KiB; no outcome or TypeError of any path names the token, its parts, the
+     host or the path.
+   - telegram/updates.ts: a private text message and a callback as exact bigints; an inaccessible message's chat; no
+     chat id under callback_query_mode auto or inline; each foreign marker with five values (null, false included),
+     look-alike keys ignored; unknown keys ignored anywhere; 8 other kinds and none refused, both kinds refused; 23 bad
+     messages and 19 bad callbacks each refused; floats written 1.0 or 1e3 and -0 refused; the id edges +-(2^42 - 1);
+     4,096 characters and 64 bytes read; the offset the highest + 1 in any order, after ids restart lower, with
+     refused updates; 16 unreadable answers and 11 broken batches malformed with the right offset; 101 updates; no
+     refusal or malformed batch carries a stranger's words or name.
+   - telegram/auth.ts on decoded updates: the owner's text and press pass, frozen; 12 message conditions and 16 press
+     conditions each alone with its code; six foreign markers; refused updates; the paired id's range; a property
+     (300 runs) that only the exact id passes for sender and chat; no drop or pair refusal carries a stranger's words,
+     name or id; the pair claim (sha256 of the lower case), 17 drops each with its code; pairCodeFrom (vectors, every
+     one of the top 60 bits counts and the last 4 never, as a property), pairCodeHash, sameHash (32 bytes only).
+   - core/runtime-check.ts: each of the four variables with 11 values and in any case of its name, look-alike names
+     not; 14 foreign flags and 6 other versions; the refusal text (ASCII, names, no value); the canary in real child
+     processes from a clean environment against a local server: the positive control (NODE_DEBUG=fetch prints the
+     canary path, else the test fails), 18 refused runs with nothing sent and no token or value printed, the clean
+     baseline poll; and the suite itself on v26.13.0.
+   - Architecture: telegram/ pure (createHash and timingSafeEqual only), the transport naming fetch and AbortSignal only,
+     fetch in the decoder or the check refused (17 canaries, 4 passing); the transport and the loop from cli/ only,
+     the decoder and the check from app/telegram-loop.ts only (13 canaries, 4 passing); the brand rule over src/ and
+     12 ways to mint it caught (assertions, literals, a merged class, a copy, a function cast), uses of it not.
+   - Coverage: telegram/ gated at 90% (gates test updated); the four files 100% of lines.
+   - Planted bugs: 111, 106 caught; two survivors got tests, one repeat removed, two re-run (6 of 6; s.30).
 
 ## 4. Property-based tests (fast-check)
 

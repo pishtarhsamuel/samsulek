@@ -28,6 +28,8 @@ export const GATED: readonly RegExp[] = [
   /^src\/app\//,
   // the paper model, the planner and the paper executor: how every paper fill is priced and charged (step 8)
   /^src\/execution\//,
+  // the Telegram door, the update decoder and the owner check: the token and the owner's commands (step 8g)
+  /^src\/telegram\//,
 ];
 export const GATED_PERCENT = 90;
 export const OTHER_PERCENT = 80;

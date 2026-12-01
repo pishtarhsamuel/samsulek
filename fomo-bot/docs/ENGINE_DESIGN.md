@@ -1442,3 +1442,99 @@ live answer comes from the owner's machine (VERIFIED_FACTS s.12, UNVERIFIED). Wh
 The split: 8g part 1 is telegram/transport.ts, telegram/updates.ts, telegram/auth.ts and their architecture rules; 8g
 part 2 is migration 3, repo-telegram.ts and repo-pairing.ts. S2 (NODE_DEBUG) waits for the researcher's answer on what
 Node's fetch prints.
+
+## 30. As built in step 8g, part 1 (the transport, the decoder, the owner check, S2), and what changed
+
+Built tests first (UNREVIEWED; reviewed with 8h, D14): `telegram/transport.ts`, `telegram/updates.ts`, `telegram/auth.ts`,
+`core/runtime-check.ts` (S2), their architecture rules, and telegram/ under the 90% coverage gate. TEST_PLAN s.3 "Done in
+step 8g, part 1". S2 is settled by the researcher (docs/research/telegram-8g.md s.11, VERIFIED_FACTS s.12): Node
+26.13.0's fetch (undici 8.12.2) prints every request's origin, path and query to stderr when NODE_DEBUG turns on its
+undici, fetch or websocket section (any case, lists, wildcards; read once at start), so the token in the Bot API's path,
+and an RPC key in a query, would be printed on every request; NODE_DEBUG_NATIVE printed no request data in any run.
+
+What the files do:
+- transport.ts (cli/ only): the token's shape checked, then the token and its part after the colon registered as own
+  secrets (C21), before the transport exists; one constant base URL, the token joined to the path at call time; three
+  typed methods whose JSON bodies are built here (getUpdates: offset, limit, timeout 25, allowed_updates on every call;
+  sendMessage: chat id, text, link previews off, no parse_mode, one row of buttons; answerCallbackQuery: the id only);
+  `redirect: 'error'`, no credentials, 35 s (the long poll) or 10 s, joined with the shutdown signal; caps of 5 MiB for
+  getUpdates and 1 MiB for the others, counted in decoded bytes, the stream cancelled at once past them; a 200 must be
+  JSON and UTF-8; any other status is its method and number only, its body read at most 4 KiB and dropped, a 429's
+  `parameters.retry_after` (else its Retry-After header) kept as whole seconds; the fetch error dropped unread.
+- updates.ts (app/telegram-loop.ts only): s.29 items 1 to 3 and 5. The outcome is a frozen batch of decoded updates
+  (message, callback, or refused with a code: unknown-kind, two-kinds, bad-message, bad-callback) and the next offset
+  (highest id + 1, refused updates included), or `malformed` with the next offset past the highest readable id or none.
+- auth.ts (app/telegram-loop.ts only): `checkOwner(update, pairedId)` and `pairClaimOf(update)`, the only makers of the
+  CheckedUpdate brand (OwnerUpdate: `text`, or `tap` with query id, choice and nonce; PairClaim: sender id and the code's
+  sha256); drops carry a code only (refused, foreign, not-private, no-sender, bot-sender, not-owner, other-chat, no-chat,
+  no-text, bad-data, not-pair). `pairCodeFrom(8 random bytes)`, `pairCodeHash`, `sameHash` (constant time, 32 bytes).
+- core/runtime-check.ts (pure, any entry point): `runtimeRefusals({env, execArgv, version})` and `refusalText`.
+
+Differences from s.1.2, s.7 and s.29, for the reviewers:
+1. The transport's three methods are typed and build their own bodies (s.1.2 said "three methods"): no file can send
+   any other method (deleteWebhook, setWebhook, getMe) through it. sendMessage also holds the wire contract: a chat id
+   within +-(2^42 - 1) and not 0, text of 1 to 1,000 characters of printable ASCII and newlines, 1 to 3 buttons with
+   labels of 1 to 32 printable ASCII characters and data `c:` or `x:` with an own nonce (isOwnId('nonce')), no other
+   button key. The secret filter and the address scan stay at the outbox (8h, s.7): not repeated here.
+2. NETWORK_FILES gives telegram/transport.ts `fetch` and `AbortSignal` only (s.1.2 also listed URL and Headers): it builds
+   its URL as text. telegram/ is a PURE folder (stricter than ALLOWED alone), its crypto createHash and timingSafeEqual
+   only (PURE_CRYPTO).
+3. A 421 does not come back as a status: Node 26.13.0's fetch sends a request answered 421 again on a new connection
+   (the Fetch standard; a 421 means the server did not process it) and then fails with a TypeError, so the transport
+   reports `transport` and the server saw the request once or twice (tested). s.29 item 6's 421 rule (stop, TELEGRAM_DOWN)
+   therefore becomes: backoff 1 to 60 s, and the 30-minute rule opens TELEGRAM_DOWN. 401 and 403 are statuses as
+   designed. Not seen live (the sandbox cannot reach api.telegram.org).
+4. The token's shape also holds 80 characters in all (Telegram's server refuses longer, VERIFIED_FACTS s.12), on top of
+   s.29 item 8; `botTokenShapeOk` is exported for its own tests, so the registration test registers two tokens only
+   (core/redact.ts keeps at most 32 forms).
+5. No request-size guard: every part of every request is checked, the largest valid one is about 2.3 KiB (a test holds
+   it under 8 KiB), so a size guard would only repeat those checks (D14: removed; its lines were the only uncovered ones).
+   Nor a check of the shutdown signal before sending (chain/http.ts has one): fetch refuses an aborted signal before
+   sending anything, which the planted bugs showed (the check removed, the joined signal is what the test holds).
+6. A second getUpdates while one is in flight is `busy` and not sent: s.29 item 4's "exactly one" is enforced in the
+   transport, not only by the loop (a second poll would end the first with 409, the fatal path). The slot frees on every
+   ending (tested after ok, failure and a refused call).
+7. retry_after: only from a 429; the body's `parameters.retry_after` when the body is JSON and the value a plain integer
+   from 0 to 2,147,483 (a timer's range in seconds), else the Retry-After header in digits within that range, else null
+   (the loop then waits 60 s, s.29 item 6). The transport applies no 600-second rule: the loop does.
+8. Decoding (s.29 item 1) as built: a malformed batch hands over no update at all; one update id twice, or more than 100
+   updates, is malformed; a chat id of 0, a sender id below 1, a text over 4,096 characters, a callback query id outside
+   `[A-Za-z0-9_-]{1,64}` (it is echoed to answerCallbackQuery), or callback data of 0 or over 64 UTF-8 bytes refuses the
+   update; the foreign markers count by presence, null and false included.
+9. The owner check parses a press's data itself (`c:` or `x:`, then isOwnId('nonce') before any compare, s.22.4) and
+   hands over the choice and the nonce; a message without text is dropped (`no-text`). The constant-time compare of the
+   nonce with the stored confirmation, its single use and its 60 s are 8h's (with repo-telegram.ts, part 2).
+10. Pairing as built: a code is 12 characters of RFC 4648 base32 (60 bits, at least the 40 of s.17), read in any case and
+    hashed in lower case; the claim needs a private chat whose id is the sender's (`other-chat` otherwise). The tries
+    (5 in total), the 10 minutes, the burn and the `owner:pair` row are part 2's and 8h's.
+11. auth.ts repeats updates.ts's bound 2^42 (only the loop may import updates.ts at runtime); both are held by tests.
+12. The brand rule (`checkedUpdateProblems`, like the time-guard rule) also flags an assertion to a function or
+    constructor type that returns the brand (`JSON.parse as (s: string) => OwnerUpdate`): stricter than s.1.2's list.
+13. S2 is built as a pure check, not yet wired (no process entry exists): `runtimeRefusals` refuses when NODE_DEBUG,
+    NODE_DEBUG_NATIVE, NODE_OPTIONS or NODE_USE_ENV_PROXY is set and non-empty, whatever the value (never parsed, never
+    repeated), its name matched in any letter case (Windows); when a Node flag outside `--frozen-intrinsics` and
+    `--disallow-code-generation-from-strings` was given; and under any Node but v26.13.0. The research also proposed
+    `inspector.url()` as a second check: not built, because node:inspector is a network module (the door rule) and every
+    way to open the inspector at start is already refused (execArgv, NODE_OPTIONS); opening it later by SIGUSR1 needs
+    the bot's own user (who can read its memory anyway): for Phase 7, consider `--disable-sigusr1` on the start command
+    (a reviewed change to the allow-list). The canary test runs real child processes from a clean environment against
+    a local server: a positive control (plain fetch under NODE_DEBUG=fetch prints the canary path; if Node ever stops,
+    the test fails), 18 refused runs with no request sent and no value or token printed, and a clean baseline poll.
+
+Planted bugs: planted bugs 111, 106 caught: two survivors got tests (the whole token's base64, which its part's forms do not find; content types such as application/jsonp), one was a repeat and was removed (the shutdown check before fetch: fetch refuses an aborted signal itself), two did not apply and were re-run; the re-run 6 of 6.
+
+Conditions for 8g part 2, 8h and the process entry (with s.17, s.22.2, s.22.4 and s.28.2):
+- The process entry and any owner command that can reach the network run `runtimeRefusals` first, before reading the
+  token or any secret, before any request and before the first log write, and exit with REFUSAL_EXIT_CODE and
+  `refusalText` (the owner guide names it); the start command gives no Node flag outside the allow-list.
+- The loop stores `nextOffset` before handling a batch (s.29 item 3), also from a malformed batch; after a malformed one
+  it polls with limit 1, and two in a row open TELEGRAM_DOWN with an alert; a `busy` outcome is a bug alert; 401 and 403
+  stop sending and polling (TELEGRAM_DOWN, alert); 409 is fatal (s.7); 429 waits the full wait (null: 60 s; over
+  600 s: alert, TELEGRAM_DOWN); 400 on a send drops the row; transport failures (a 421 among them) back off 1 to 60 s.
+- Dropped updates are counted per code only (the hourly alert, s.7); no drop, refusal or batch text reaches a log, an
+  alert, an error or a row (the canaries of this step, again through the loop).
+- The pairing store compares with `sameHash`, burns on success and after 5 wrong tries in total, expires after 10
+  minutes, stores the claim's sender id, and writes `owner:pair` only after a matching claim; codes only from
+  `pairCodeFrom` with 8 bytes of the Rng, shown on the server's TTY only.
+- A `tap`'s nonce is compared in constant time with the stored confirmation bound to the owner's chat and one action,
+  single use, 60 s by the guarded clock; answerCallbackQuery after every owner press.

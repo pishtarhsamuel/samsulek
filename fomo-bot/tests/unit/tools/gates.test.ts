@@ -27,10 +27,13 @@ describe('coverage gate', () => {
   });
 
   it('uses 80% outside the gated folders', () => {
-    const ok = { ...full('src/telegram/client.ts'), linesHit: 8 }; // 80% is enough here
-    assert.deepEqual(checkCoverage([ok], [{ file: 'src/telegram/client.ts', text: '' }]), []);
-    const low = { ...full('src/telegram/client.ts'), linesHit: 7 };
-    assert.equal(checkCoverage([low], [{ file: 'src/telegram/client.ts', text: '' }]).length, 1);
+    const ok = { ...full('src/reports/daily.ts'), linesHit: 8 }; // 80% is enough here
+    assert.deepEqual(checkCoverage([ok], [{ file: 'src/reports/daily.ts', text: '' }]), []);
+    const low = { ...full('src/reports/daily.ts'), linesHit: 7 };
+    assert.equal(checkCoverage([low], [{ file: 'src/reports/daily.ts', text: '' }]).length, 1);
+    // telegram/ is gated at 90% since step 8g (the token and the owner's commands)
+    const telegram = { ...full('src/telegram/transport.ts'), linesHit: 8 };
+    assert.equal(checkCoverage([telegram], [{ file: 'src/telegram/transport.ts', text: '' }]).length, 1);
   });
 
   it('CANARY: fails a source file that is missing from the report', () => {

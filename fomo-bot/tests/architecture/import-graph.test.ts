@@ -164,6 +164,13 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // so no other file can send a request or open a socket of its own choosing, past the client's budget and checks
   'chain/http.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry wires the transport)' },
   'chain/ws-socket.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry wires the socket)' },
+  // the Telegram door (step 8g, ENGINE_DESIGN s.1.2): the transport gets the bot token, so only the process entry
+  // makes it and hands it to the loop; the decoder and the owner check (the only maker of an OwnerUpdate) only from
+  // the loop; the loop itself only from the process entry
+  'telegram/transport.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry holds the token)' },
+  'telegram/updates.ts': { allows: (rel) => rel === 'app/telegram-loop.ts', who: 'app/telegram-loop.ts (the poller, step 8h)' },
+  'telegram/auth.ts': { allows: (rel) => rel === 'app/telegram-loop.ts', who: 'app/telegram-loop.ts (the poller, step 8h)' },
+  'app/telegram-loop.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry starts Telegram)' },
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
   'core/clock.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry hands the clocks in)' },
@@ -220,6 +227,9 @@ const PURE: Readonly<Record<string, readonly string[]>> = {
   risk: ['node:crypto'], // HMAC approval tokens and plan hashes (CRYPTO_ALLOWED only)
   chain: [], // step 7: timers, clocks and the transports are handed in; only NETWORK_FILES name their globals
   execution: ['node:crypto'], // step 8c: the paper landing roll's HMAC (PURE_CRYPTO: createHmac only)
+  // step 8g (ENGINE_DESIGN s.1.2): the decoder and the owner check are pure; the pairing code's sha256 and its
+  // constant-time compare (PURE_CRYPTO); the transport is handed its timers, as chain/'s is
+  telegram: ['node:crypto'],
 };
 /**
  * Pure folders that may import even less of node:crypto than CRYPTO_ALLOWED (step 8c, ENGINE_DESIGN s.1.2): the
@@ -227,6 +237,7 @@ const PURE: Readonly<Record<string, readonly string[]>> = {
  */
 const PURE_CRYPTO: Readonly<Record<string, ReadonlySet<string>>> = {
   execution: new Set(['createHmac']),
+  telegram: new Set(['createHash', 'timingSafeEqual']),
 };
 /**
  * The only files that reach the network (step 7, CHAIN_DESIGN s.10 rules 1 and 2), each with the only
@@ -237,6 +248,8 @@ const PURE_CRYPTO: Readonly<Record<string, ReadonlySet<string>>> = {
 const NETWORK_FILES: Readonly<Record<string, ReadonlySet<string>>> = {
   'chain/http.ts': new Set(['fetch', 'AbortSignal', 'URL', 'Headers']),
   'chain/ws-socket.ts': new Set(['WebSocket', 'URL']),
+  // step 8g (ENGINE_DESIGN s.1.2): the Bot API's one door; it builds its URL as text, so not even URL or Headers
+  'telegram/transport.ts': new Set(['fetch', 'AbortSignal']),
 };
 /** Globals that open a connection: named, in every folder, only by the network file allowed it. */
 const NETWORK_GLOBALS = new Set(['fetch', 'WebSocket', 'WebSocketStream', 'EventSource', 'XMLHttpRequest']);
@@ -244,7 +257,7 @@ const NETWORK_GLOBALS = new Set(['fetch', 'WebSocket', 'WebSocketStream', 'Event
 const NETWORK_MODULES = new Set(['http', 'https', 'http2', 'net', 'tls', 'dgram', 'dns', 'diagnostics_channel', 'worker_threads', 'child_process', 'vm', 'inspector', 'undici']);
 /** chain/ names no method that sends or asks for funds, in any case (step 7, CHAIN_DESIGN s.10 rule 4). */
 const SENDING_METHODS = new Set(['sendtransaction', 'sendrawtransaction', 'requestairdrop']);
-const DOOR = 'reaches the network: only chain/http.ts and chain/ws-socket.ts do (step 7, CHAIN_DESIGN s.10)';
+const DOOR = 'reaches the network: only chain/http.ts, chain/ws-socket.ts and telegram/transport.ts do (step 7, CHAIN_DESIGN s.10; step 8g)';
 /** Globals that reach the outside world, the clock or code generation: never named in pure code. */
 const AMBIENT = new Set([
   'process', 'globalThis', 'global', 'fetch', 'crypto', 'performance', 'WebSocket', 'XMLHttpRequest',
@@ -3421,5 +3434,204 @@ describe('architecture: the time guard (step 7g; CHAIN_DESIGN s.10, rule 6, R11)
     assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('app/time-guard.ts:')), []);
     const none = virtualProgram({ 'app/ok.ts': "export const x = 1;" });
     assert.deepEqual(timeGuardProblems(none.program, none.srcRoot).problems, ['app/time-guard.ts: declares GuardedClock and TimeGuard (the rule has nothing to check against)']);
+  });
+});
+
+const CHECKED_FILE = 'telegram/auth.ts';
+const CHECKED_RULE = 'only telegram/auth.ts makes an OwnerUpdate or a PairClaim (step 8g; ENGINE_DESIGN s.1.2, s.7)';
+
+/** What the owner-check rule saw (step 8g; ENGINE_DESIGN s.1.2). */
+export interface CheckedUpdateResult {
+  readonly problems: string[];
+  readonly assertions: number;
+  readonly shapes: number;
+}
+
+/**
+ * The owner check is the only door to the owner's commands (ENGINE_DESIGN s.1.2, s.7): telegram/auth.ts
+ * declares the brand CheckedUpdate, which OwnerUpdate and PairClaim carry, and outside that file nothing in
+ * src/ mints it:
+ * - no type assertion to a type that carries the brand (through an alias, an intersection or a union member);
+ * - no object literal whose own or contextual type carries it;
+ * - no class whose instances carry it.
+ * A tripwire for mistakes like the time-guard rule (a Proxy or Reflect could still build one): review is the
+ * guard there. With RESTRICTED_FILES, only app/telegram-loop.ts calls the check at all.
+ */
+export function checkedUpdateProblems(program: ts.Program, srcRoot: string): CheckedUpdateResult {
+  const checker = program.getTypeChecker();
+  const relOf = (sf: ts.SourceFile): string => path.relative(srcRoot, sf.fileName).split(path.sep).join('/');
+  const inSrc = (rel: string): boolean => !rel.startsWith('..') && !path.isAbsolute(rel);
+  const problems: string[] = [];
+  let assertions = 0;
+  let shapes = 0;
+  const authFile = program.getSourceFiles().find((sf) => relOf(sf) === CHECKED_FILE);
+  const brandDecl = authFile?.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === 'CheckedUpdate');
+  if (brandDecl === undefined || brandDecl.members.length === 0) {
+    return { problems: [`${CHECKED_FILE}: declares the CheckedUpdate brand (the rule has nothing to check against)`], assertions, shapes };
+  }
+  const branded = (t: ts.Type): boolean => {
+    if ((t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0) {
+      return false;
+    }
+    if (t.isUnionOrIntersection() && t.types.some(branded)) {
+      return true;
+    }
+    return checker.getPropertiesOfType(t).some((p) => (p.declarations ?? []).some((d) => d.parent === brandDecl));
+  };
+  /** Branded, or a function or constructor type that returns a branded value (a cast of JSON.parse or of a class). */
+  const mints = (t: ts.Type): boolean =>
+    branded(t) || [...t.getCallSignatures(), ...t.getConstructSignatures()].some((sig) => branded(sig.getReturnType()));
+  for (const sf of program.getSourceFiles()) {
+    const rel = relOf(sf);
+    if (!inSrc(rel) || sf.isDeclarationFile || rel === CHECKED_FILE) {
+      continue;
+    }
+    const visit = (node: ts.Node): void => {
+      if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
+        assertions += 1;
+        if (mints(checker.getTypeFromTypeNode(node.type))) {
+          problems.push(`${rel}: an assertion to a checked update: ${CHECKED_RULE}`);
+        }
+      } else if (ts.isObjectLiteralExpression(node)) {
+        shapes += 1;
+        const contextual = checker.getContextualType(node);
+        if (branded(checker.getTypeAtLocation(node)) || (contextual !== undefined && branded(contextual))) {
+          problems.push(`${rel}: an object literal that is a checked update: ${CHECKED_RULE}`);
+        }
+      } else if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+        shapes += 1;
+        const own = checker.getTypeAtLocation(node);
+        if ([own, ...own.getConstructSignatures().map((s) => s.getReturnType())].some(branded)) {
+          problems.push(`${rel}: a class whose instances are checked updates: ${CHECKED_RULE}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return { problems, assertions, shapes };
+}
+
+describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1.2, s.29)', () => {
+  it('CANARY: telegram/ is pure (createHash and timingSafeEqual its only crypto), and only telegram/transport.ts names fetch and AbortSignal', () => {
+    const pure = (what: string): string => `${what} is not allowed in telegram/ (pure code`;
+    flaggedFor([
+      // the canary of s.1.2: fetch in the decoder (or the check) fails
+      ['telegram/updates.ts', "export const f = (): Promise<unknown> => fetch('https://x');", pure('fetch')],
+      ['telegram/auth.ts', "export const f = (): Promise<unknown> => globalThis.fetch('https://x');", 'globalThis'],
+      ['telegram/updates.ts', 'export const s = (): AbortSignal => AbortSignal.timeout(1);', pure('the global AbortSignal')],
+      // the transport names its two globals and nothing more: no URL, Headers, sockets, timers or process
+      ['telegram/transport.ts', "export const w = (): unknown => new WebSocket('wss://x');", pure('WebSocket')],
+      ['telegram/transport.ts', 'export const u = (s: string): unknown => new URL(s);', pure('the global URL')],
+      ['telegram/transport.ts', 'export const h = (): unknown => new Headers();', pure('the global Headers')],
+      ['telegram/transport.ts', 'export const t = (): void => { setTimeout(() => undefined, 1); };', pure('setTimeout')],
+      ['telegram/transport.ts', 'export const k = (): string | undefined => process.env.TOKEN;', pure('process')],
+      ['telegram/transport.ts', "import * as m from 'node:https';\nexport const x = m;", 'node:https is not allowed in telegram/ (pure code)'],
+      ['telegram/updates.ts', "import * as m from 'node:https';\nexport const x = m;", 'reaches the network'],
+      ['telegram/transport.ts', "import { readFileSync } from 'node:fs';\nexport const r = readFileSync;", 'node:fs is not allowed in telegram/ (pure code)'],
+      // crypto: the hash and the constant-time compare, nothing else
+      ['telegram/auth.ts', "import { randomBytes } from 'node:crypto';\nexport const r = randomBytes;", 'randomBytes from node:crypto is not allowed outside core/rng.ts'],
+      ['telegram/auth.ts', "import { createHmac } from 'node:crypto';\nexport const r = createHmac;", 'telegram/ imports only createHash, timingSafeEqual from node:crypto'],
+      ['telegram/auth.ts', "import * as c from 'node:crypto';\nexport const r = c;", 'node:crypto'],
+      // telegram/ reaches core/ only
+      ['telegram/x.ts', "import { TUNABLES } from '../config/tunables.ts';\nexport const t = TUNABLES;", 'telegram/ may not import config/'],
+      ['telegram/x.ts', "import { readOrder } from '../storage/repo-explain.ts';\nexport const r = readOrder;", 'telegram/ may not import storage/'],
+      ['telegram/x.ts', "import { parseLossless } from '../chain/http.ts';\nexport const p = parseLossless;", 'telegram/ may not import chain/'],
+    ]);
+    for (const [rel, text] of [
+      ['telegram/transport.ts', "export const f = (u: string, s: AbortSignal): Promise<unknown> => fetch(u, { signal: AbortSignal.any([s]), redirect: 'error' });"],
+      ['telegram/auth.ts', "import { createHash, timingSafeEqual } from 'node:crypto';\nexport const h = [createHash, timingSafeEqual];"],
+      ['telegram/updates.ts', "import { parseLossless } from '../core/json.ts';\nexport const p = parseLossless;"],
+      ['telegram/auth.ts', "import type { DecodedUpdate } from './updates.ts';\nexport type D = DecodedUpdate;"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `${rel}: ${text}`);
+    }
+  });
+
+  it('CANARY: the transport (it gets the token) only from cli/; the decoder and the check only from app/telegram-loop.ts; the loop only from cli/', () => {
+    const only = 'may be imported at runtime only by';
+    flaggedFor([
+      ['app/engine.ts', "import { createBotTransport } from '../telegram/transport.ts'; export function f(): void { createBotTransport(); }", `${only} cli/`],
+      ['app/telegram-loop.ts', "import { createBotTransport } from '../telegram/transport.ts'; export function f(): void { createBotTransport(); }", `${only} cli/`],
+      ['telegram/updates.ts', "import { createBotTransport } from './transport.ts'; export function f(): void { createBotTransport(); }", `${only} cli/`],
+      ['cli/x.ts', "export { createBotTransport } from '../telegram/transport.ts';", only],
+      ['cli/x.ts', "export const t = async (): Promise<unknown> => (await import('../telegram/transport.ts')).createBotTransport;", only],
+      ['app/owner.ts', "import { checkOwner } from '../telegram/auth.ts'; export function f(): void { checkOwner(); }", `${only} app/telegram-loop.ts`],
+      ['cli/x.ts', "import { pairClaimOf } from '../telegram/auth.ts'; export function f(): void { pairClaimOf(); }", `${only} app/telegram-loop.ts`],
+      ['telegram/x.ts', "import { checkOwner } from './auth.ts'; export function f(): void { checkOwner(); }", `${only} app/telegram-loop.ts`],
+      ['app/x.ts', "import { decodeUpdates } from '../telegram/updates.ts'; export function f(): void { decodeUpdates(); }", `${only} app/telegram-loop.ts`],
+      ['telegram/auth.ts', "import { decodeUpdates } from './updates.ts'; export const d = decodeUpdates;", `${only} app/telegram-loop.ts`],
+      ['app/telegram-loop.ts', "export { checkOwner } from '../telegram/auth.ts';", only],
+      ['app/engine.ts', "import { startTelegram } from './telegram-loop.ts'; export function f(): void { startTelegram(); }", `${only} cli/`],
+      ['app/owner.ts', "import { startTelegram } from './telegram-loop.ts'; export function f(): void { startTelegram(); }", `${only} cli/`],
+    ]);
+    for (const [rel, text] of [
+      ['cli/start.ts', "import { createBotTransport } from '../telegram/transport.ts';\nimport { startTelegram } from '../app/telegram-loop.ts';\nexport const s = [createBotTransport, startTelegram];"],
+      ['app/telegram-loop.ts', "import { checkOwner, pairClaimOf } from '../telegram/auth.ts';\nimport { decodeUpdates } from '../telegram/updates.ts';\nexport const c = [checkOwner, pairClaimOf, decodeUpdates];"],
+      ['app/telegram-loop.ts', "import type { BotTransport } from '../telegram/transport.ts';\nexport type T = BotTransport;"],
+      ['app/owner.ts', "import type { OwnerUpdate } from '../telegram/auth.ts';\nexport type U = OwnerUpdate;"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `${rel}: ${text}`);
+    }
+  });
+
+  it('nothing in src/ but telegram/auth.ts makes an OwnerUpdate or a PairClaim', () => {
+    const files = sourceFiles().map((rel) => path.join(SRC, rel));
+    const { problems, assertions, shapes } = checkedUpdateProblems(ts.createProgram(files, compilerOptions()), SRC);
+    assert.deepEqual(problems, []);
+    assert.ok(assertions >= 50, `the rule saw ${assertions} assertions`);
+    assert.ok(shapes >= 200, `the rule saw ${shapes} object literals and classes`);
+  });
+
+  it('CANARY: each way to mint the brand is caught, outside telegram/auth.ts only', () => {
+    const AUTH = [
+      'declare const checked: unique symbol;',
+      'export interface CheckedUpdate { readonly [checked]: true }',
+      "export type OwnerUpdate = CheckedUpdate & ({ readonly kind: 'text'; readonly text: string } | { readonly kind: 'tap'; readonly nonce: string });",
+      "export type PairClaim = CheckedUpdate & { readonly kind: 'pair'; readonly fromId: bigint };",
+      // its own minting is allowed here
+      "export const mint = (text: string): OwnerUpdate => Object.freeze({ kind: 'text', text }) as OwnerUpdate;",
+      "export const claim = (fromId: bigint): PairClaim => ({ kind: 'pair', fromId }) as PairClaim;",
+    ].join('\n');
+    const HEAD = "import type { OwnerUpdate, PairClaim, CheckedUpdate } from '../telegram/auth.ts';\n";
+    const lit = 'an object literal that is a checked update';
+    const cast = 'an assertion to a checked update';
+    const cls = 'a class whose instances are checked updates';
+    const bad: Record<string, readonly [string, ...string[]]> = {
+      'app/b1.ts': [`${HEAD}export const u = { kind: 'text', text: '/status' } as OwnerUpdate;`, cast],
+      'app/b2.ts': [`${HEAD}export const c = { kind: 'pair', fromId: 1n } as unknown as PairClaim;`, cast],
+      'app/b3.ts': [`${HEAD}type U = OwnerUpdate;\nexport const u = JSON.parse('{}') as U;`, cast],
+      'app/b4.ts': [`${HEAD}export const u = <OwnerUpdate>(<unknown>{ kind: 'text', text: 'x' });`, cast],
+      'app/b5.ts': [`${HEAD}export const f = <T extends object>(x: T): T & CheckedUpdate => x as T & CheckedUpdate;`, cast],
+      'app/b6.ts': [`${HEAD}export const u = { kind: 'tap', nonce: 'n' } as OwnerUpdate | null;`, cast, lit],
+      // a class merged with an interface that extends the brand: its instances carry it
+      'app/b7.ts': [`${HEAD}export interface Fake extends CheckedUpdate { readonly kind: 'text'; readonly text: string }\nexport class Fake {}`, cls],
+      'app/b8.ts': [`${HEAD}interface Deps { readonly u: OwnerUpdate; readonly n: number }\nexport const d = { u: { kind: 'text', text: 'x' }, n: 1 } as Deps;`, lit],
+      'telegram/b9.ts': [`${HEAD.replace('../telegram/auth.ts', './auth.ts')}export const c = Object.freeze({ kind: 'pair', fromId: 1n }) as PairClaim;`, cast],
+      // a copy is a new one
+      'app/b10.ts': [`${HEAD}export const m = (u: OwnerUpdate): OwnerUpdate => ({ ...u });`, lit],
+      'app/b12.ts': [`${HEAD}export const read = JSON.parse as (s: string) => OwnerUpdate;`, cast],
+      'app/b11.ts': [`${HEAD}interface Make extends CheckedUpdate { readonly kind: 'text'; readonly text: string }\nexport const K = class {} as unknown as new () => Make;\nexport const k: OwnerUpdate = Object.assign(new K(), {});`, cast],
+    };
+    const ok: Record<string, string> = {
+      'app/ok.ts': [
+        HEAD,
+        // using a checked update handed in is the point
+        "export const text = (u: OwnerUpdate): string => (u.kind === 'text' ? u.text : '');",
+        // a function that takes one is not a maker
+        'export const take = ((u: OwnerUpdate): number => u.kind.length) as (u: OwnerUpdate) => number;',
+        'export const from = (c: PairClaim): bigint => c.fromId;',
+        // a plain object of the same shape without the brand is not one
+        "export const plain = { kind: 'text', text: '/status' };",
+        'interface Holder { readonly update: OwnerUpdate; readonly n: number }',
+        'export const g = (h: Holder): Holder => ({ ...h, n: 2 });',
+      ].join('\n'),
+    };
+    const { program, srcRoot } = virtualProgram({ 'telegram/auth.ts': AUTH, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok });
+    const { problems } = checkedUpdateProblems(program, srcRoot);
+    typedFlaggedFor(problems, bad);
+    assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('telegram/auth.ts:')), []);
+    const none = virtualProgram({ 'app/ok.ts': 'export const x = 1;' });
+    assert.deepEqual(checkedUpdateProblems(none.program, none.srcRoot).problems, ['telegram/auth.ts: declares the CheckedUpdate brand (the rule has nothing to check against)']);
   });
 });

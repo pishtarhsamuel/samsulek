@@ -559,3 +559,11 @@ blocks; nothing can trade, and no key or account exists anywhere.
   can no longer crash the step. All fixed and tested. Both reviewers re-checked and approved the fixes; one tiny
   note (a broken sell order was filed under the wrong heading in the alarms) was fixed the same day. 8e and 8f are
   done and reviewed. Next: 8g, the basic Telegram connection (its official rules are checked again first).
+- Dec 1: 8g, part 1: the first Telegram pieces, not yet connected to anything. Telegram's official rules were
+  checked again (version 10.5). The bot's one door to Telegram can send only three kinds of request, never shows the
+  bot's password-like token in any error, and quits reading anything too big. The reader of incoming messages takes
+  only the fields it needs and ignores new ones Telegram adds; the owner check lets through only you, in your own
+  private chat, and drops everyone else without a word or a trace of what they wrote. A finding: a debugging switch
+  of Node.js (NODE_DEBUG) would print the token on every request, so the bot will refuse to start when it, or three
+  similar switches, is set. Tested with a fake token in real processes. Next: part 2 (saving the pairing and the
+  Telegram data), then 8h, and the reviewers look at 8g and 8h together.

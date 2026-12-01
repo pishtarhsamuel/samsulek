@@ -1,0 +1,74 @@
+// The start-up runtime check (ENGINE_DESIGN s.17 S2, s.30; docs/research/telegram-8g.md s.11; VERIFIED_FACTS s.12):
+// Node 26.13.0's fetch (undici 8.12.2) prints every request's origin, path and query to stderr when NODE_DEBUG turns
+// on its undici, fetch or websocket section (any case, comma lists, wildcards), and Node reads that variable once,
+// at start: the bot token in the Bot API's path, or an RPC key in a query, would be printed on every request.
+// NODE_OPTIONS can carry --inspect, --require, --report-*, --tls-keylog or --use-env-proxy; NODE_USE_ENV_PROXY sends
+// fetch through a proxy; NODE_DEBUG_NATIVE dumps internals (no request data was found in it, refused anyway).
+// So every entry point that can reach the network runs this first, before the token is read, before any request
+// and before the first log write, and refuses to start when:
+// - NODE_DEBUG, NODE_DEBUG_NATIVE, NODE_OPTIONS or NODE_USE_ENV_PROXY is set and non-empty, whatever the value (never
+//   parsed: Node's own matcher has wildcards and case folding), its name matched in any letter case (Windows reads
+//   environment names so);
+// - a Node flag outside the exact allow-list was given on the command line (process.execArgv);
+// - Node is not the version the research holds for (another version means the research is redone).
+// The refusal names the variables only, never a value. Pure: the entry point hands in process.env, process.execArgv
+// and process.version.
+
+export const NODE_VERSION = 'v26.13.0';
+/** The only Node flags the bot's start command may give, exactly as written. */
+export const ALLOWED_EXEC_ARGV: readonly string[] = Object.freeze(['--frozen-intrinsics', '--disallow-code-generation-from-strings']);
+/** EX_CONFIG of sysexits: the runtime is set up wrong. */
+export const REFUSAL_EXIT_CODE = 78;
+
+const VARIABLES = ['NODE_DEBUG', 'NODE_DEBUG_NATIVE', 'NODE_OPTIONS', 'NODE_USE_ENV_PROXY'] as const;
+
+export type RuntimeRefusal = (typeof VARIABLES)[number] | 'exec-argv' | 'node-version';
+
+export interface RuntimeDescription {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly execArgv: readonly string[];
+  readonly version: string;
+}
+
+/** What refuses a start, in a fixed order, each once; [] when the runtime is clean. */
+export function runtimeRefusals(r: RuntimeDescription): readonly RuntimeRefusal[] {
+  if (r === null || typeof r !== 'object' || r.env === null || typeof r.env !== 'object' || !Array.isArray(r.execArgv) || typeof r.version !== 'string') {
+    throw new TypeError('a runtime is its environment, its Node flags and its version');
+  }
+  if (!r.execArgv.every((a: unknown) => typeof a === 'string')) {
+    throw new TypeError('Node flags are text');
+  }
+  const set = new Set<string>();
+  for (const key of Object.keys(r.env)) {
+    const value = r.env[key];
+    if (value !== undefined && value !== '') {
+      set.add(key.toUpperCase());
+    }
+  }
+  const refusals: RuntimeRefusal[] = VARIABLES.filter((name) => set.has(name));
+  if (!r.execArgv.every((a) => ALLOWED_EXEC_ARGV.includes(a))) {
+    refusals.push('exec-argv');
+  }
+  if (r.version !== NODE_VERSION) {
+    refusals.push('node-version');
+  }
+  return Object.freeze(refusals);
+}
+
+const WHY: Readonly<Record<RuntimeRefusal, string>> = Object.freeze({
+  NODE_DEBUG: 'is set: Node would print every request address, the bot token included; unset it',
+  NODE_DEBUG_NATIVE: 'is set: Node would print its internals; unset it',
+  NODE_OPTIONS: 'is set: it can open a debugger, load code or write reports; unset it',
+  NODE_USE_ENV_PROXY: 'is set: requests would go through a proxy; unset it',
+  'exec-argv': `a Node flag other than ${ALLOWED_EXEC_ARGV.join(' and ')} was given; start the bot with its own command`,
+  'node-version': `Node is not ${NODE_VERSION}, the version the bot was checked on; install ${NODE_VERSION}`,
+});
+
+/** The message for the owner: ASCII, one line per refusal, each named by its code, never a value. */
+export function refusalText(refusals: readonly RuntimeRefusal[]): string {
+  const list: readonly unknown[] = Array.isArray(refusals) ? refusals : [];
+  if (list.length === 0 || !list.every((x): x is RuntimeRefusal => typeof x === 'string' && Object.hasOwn(WHY, x))) {
+    throw new TypeError('a refusal text names at least one refusal');
+  }
+  return ['refusing to start:', ...refusals.map((x) => `- ${x}: ${WHY[x]}`)].join('\n');
+}
