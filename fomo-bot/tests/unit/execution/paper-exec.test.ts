@@ -184,6 +184,24 @@ describe('a paper buy: wait, gate, read at the floor, price, roll (s.4)', () => 
     assert.ok(Object.isFrozen(fill) && Object.isFrozen(fill.attempts) && fill.attempts.every((a) => Object.isFrozen(a)));
   });
 
+  it('each plan field is read once: a getter cannot pass the checks with one value and fill with another (review AI, security 2)', async () => {
+    const reads = new Map<string, number>();
+    const tricky = {} as Record<string, unknown>;
+    for (const [k, v] of Object.entries(PLAN)) {
+      Object.defineProperty(tricky, k, {
+        enumerable: true,
+        get: () => {
+          const n = (reads.get(k) ?? 0) + 1;
+          reads.set(k, n);
+          return n === 1 ? v : k === 'minOut' ? 0n : k === 'orderId' ? 'or_made_up' : v;
+        },
+      });
+    }
+    const out = await world().ex.run({ ...RUN, plan: tricky as unknown as OrderPlan });
+    assert.deepEqual(out, await world().ex.run(RUN), 'the same fill as the plain plan');
+    assert.deepEqual([...reads.values()].filter((n) => n !== 1), [], `each field once: ${JSON.stringify([...reads])}`);
+  });
+
   it('golden replay: the same seed and the same reads give the same fill, to the lamport', async () => {
     const a = await world().ex.run(RUN);
     const b = await world().ex.run(RUN);
@@ -422,8 +440,11 @@ describe('never throws: a bug gives no fill and its code (the reconciler fails t
       assert.deepEqual(await ex.run({ ...RUN, ...over }), { fill: null, fault: code }, code);
       assert.deepEqual(asks, [], code);
     }
-    for (const bad of [null, 7, { ...RUN, plan: null }]) {
+    for (const bad of [null, 7]) {
       assert.deepEqual(await world().ex.run(bad as unknown as PaperRun), { fill: null, fault: 'unexpected' });
+    }
+    for (const plan of [null, 7, 'plan']) {
+      assert.deepEqual(await world().ex.run({ ...RUN, plan } as unknown as PaperRun), { fill: null, fault: 'bad-plan' }, String(plan));
     }
   });
 });

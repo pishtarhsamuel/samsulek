@@ -5,7 +5,7 @@
 // Lines hold counts and codes only. Every address below is fake.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { approveBuyTx } from '../../../src/app/approve-tx.ts';
+import { approveBuyTx, approveExitTx } from '../../../src/app/approve-tx.ts';
 import type { DecisionWriter } from '../../../src/app/decisions.ts';
 import * as file from '../../../src/app/reconcile-tx.ts';
 import { reconcilePaperTx, recoverAtBoot, type ReconcileDeps } from '../../../src/app/reconcile-tx.ts';
@@ -20,7 +20,7 @@ import { readBook, readPosition } from '../../../src/storage/repo-book.ts';
 import { readHalts } from '../../../src/storage/repo-flags.ts';
 import { attemptsOf, readFill } from '../../../src/storage/repo-settle.ts';
 import { StorageError } from '../../../src/storage/sqlite.ts';
-import { MARKET, WINDOW, entryRequest, txWorld, type TxWorld } from './tx-world.ts';
+import { EXIT_MARKET, MARKET, WINDOW, entryRequest, exitRequest, txWorld, type TxWorld } from './tx-world.ts';
 import { T } from './world.ts';
 
 const POOL = base58Of(new Uint8Array(32).fill(9));
@@ -132,6 +132,37 @@ describe('app/reconcile-tx.ts: the paper reconciler (step 8f)', () => {
     assert.deepEqual(reconcilePaperTx(deps(w).d), { kind: 'ok', restarted: 1 });
     assert.equal(status(w, p.orderId), 'failed');
     assert.ok(w.alerts.seen.some((x) => x.code === 'paper-order-stale'));
+  });
+
+  it('an exit left approved (its submitted mark failed) blocks the exits of its position until the reconciler fails it at 120 s (review AI, risk 1)', () => {
+    const w = txWorld();
+    const p = buy(w, 1);
+    markSubmittedTx(w.store, p.orderId);
+    assert.equal(settleTx(w.store, landed(p)).kind, 'settled');
+    const exit = (n: number): ReturnType<typeof approveExitTx> =>
+      approveExitTx(
+        w.deps,
+        exitRequest(w.deps, p.positionId, { market: { ...EXIT_MARKET, pool: { ...EXIT_MARKET.pool, id: POOL } } }, { orderId: orOf(50 + n), mint: mintOf(1), pool: POOL, tokenAccount: `AtaOf${mintOf(1)}` }),
+      );
+    const first = exit(1);
+    assert.equal(first.kind, 'approved');
+    if (first.kind !== 'approved') {
+      throw new Error('unreachable');
+    }
+    assert.ok(w.authority.redeemer.redeem(first.token, first.plan).ok); // the order is approved; the paper step's mark failed
+    const blocked = exit(2);
+    assert.ok(blocked.kind === 'refused' && blocked.problems.includes('exit-in-flight'), JSON.stringify(blocked.kind));
+    w.clock.advance(120_000);
+    assert.deepEqual(reconcilePaperTx(deps(w).d), { kind: 'ok', restarted: 0 }, 'at 120 s it is not stale yet');
+    w.clock.advance(1);
+    assert.deepEqual(reconcilePaperTx(deps(w, new Set([orOf(51)])).d), { kind: 'ok', restarted: 0 }, 'a run holds it');
+    assert.equal(status(w, orOf(51)), 'approved');
+    assert.deepEqual(reconcilePaperTx(deps(w).d), { kind: 'ok', restarted: 1 });
+    assert.equal(status(w, orOf(51)), 'failed');
+    assert.equal(attemptsOf(w.db, orOf(51)).length, 3, 'the worst case: every allowed attempt charged');
+    assert.ok(w.alerts.seen.some((x) => x.code === 'paper-order-stale'));
+    assert.equal(exit(3).kind, 'approved', 'the position can be sold again');
+    assert.deepEqual(halts(w), []);
   });
 
   it('a mismatch sets the paper-ledger:paper halt with a bug alert and the latch; the line names the codes', () => {

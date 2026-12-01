@@ -191,6 +191,20 @@ export function paperRefusalLine(ref: { readonly intentId?: string; readonly pos
   return { at, kind: 'refusal', mode: 'paper', ref, codes: codesOf(codes), nums: {} };
 }
 
+/** The reconciler's counts (app/reconcile-tx.ts): the boot gives only what it failed. */
+export interface ReconcileCounts {
+  readonly orders?: number;
+  readonly fills?: number;
+  readonly positions?: number;
+  readonly problems?: number;
+  readonly restarted: number;
+}
+
+/** The reconciler's line (step 8f): codes and counts only, never a ref (review AG, security; review AI, security 3). */
+export function reconcileLine(codes: readonly string[], counts: ReconcileCounts, at: number): DecisionInput {
+  return { at, kind: 'reconcile', mode: 'paper', ref: {}, codes: codesOf(codes), nums: { ...counts } };
+}
+
 export interface DecisionWriter {
   /** Writes each line in order; never throws. */
   write(lines: readonly DecisionInput[]): void;

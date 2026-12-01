@@ -25,7 +25,8 @@ import type { BreakerState } from '../../../src/risk/blocks.ts';
 import type { OrderPlan } from '../../../src/risk/plan.ts';
 import { athensDay } from '../../../src/core/day.ts';
 import { readBook, readPosition } from '../../../src/storage/repo-book.ts';
-import { readHalts, setEntriesStopped, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
+import { addBan, readHalts, setEntriesStopped, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
+import { setStrategyMode } from '../../../src/storage/repo-owner.ts';
 import { settleTx } from '../../../src/app/settle-tx.ts';
 import { attemptsOf, readFill } from '../../../src/storage/repo-settle.ts';
 import { StorageError, type Db, type Tx } from '../../../src/storage/sqlite.ts';
@@ -310,7 +311,7 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
     assert.ok(p.w.latch.killSeen(), 'the KILL file seen by the gate marks KILL seen');
   });
 
-  it('the gate closes for a stored halt, the latch, a pause-like day stop and a breaker in scope; not for one out of scope', async () => {
+  it("the gate closes for a stored halt, the latch, a pause-like day stop, a breaker in scope, the strategy not in paper and a ban of the token; not for one out of scope", async () => {
     const closes: readonly [string, (p: PaperWorld) => void, boolean][] = [
       ['a halt', (p) => void persistHaltTx(p.w.store, 'disk-db'), true],
       ['the latch', (p) => p.w.latch.set('bug'), true],
@@ -330,6 +331,15 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
       ['a breaker on another strategy', (p) => void p.probe.breakers.push({ name: 'FOMO_SIGNAL', scope: { kind: 'strategy', strategy: 'crowdflow' }, until: null }), false],
       ['a breaker on live only', (p) => void p.probe.breakers.push({ name: 'SEND_FAILURES', scope: { kind: 'live' }, until: null }), false],
       ['a breaker whose quiet time ended', (p) => void p.probe.breakers.push({ name: 'RPC_ERRORS', scope: { kind: 'all' }, until: T }), false],
+      // review AI, risk 4 (RISK_POLICY s.6 and s.8): the strategy's own mode, its pause or off, and a ban of the token
+      ['the strategy switched off', (p) => void p.w.db.transaction((tx) => setStrategyMode(tx, T, 'owner-telegram', 'momentum', 'off')), true],
+      ['another strategy put in paper', (p) => void p.w.db.transaction((tx) => setStrategyMode(tx, T, 'owner-telegram', 'crowdflow', 'paper')), false],
+      ['a pause of the strategy', (p) => void p.w.db.transaction((tx) => addBan(tx, { kind: 'strategy-pause', key: 'momentum', until: T + 3_600_000, reason: 'owner', at: T })), true],
+      ['an off of the strategy', (p) => void p.w.db.transaction((tx) => addBan(tx, { kind: 'strategy-off', key: 'momentum', until: T + 3_600_000, reason: 'owner', at: T })), true],
+      ['a pause of another strategy', (p) => void p.w.db.transaction((tx) => addBan(tx, { kind: 'strategy-pause', key: 'crowdflow', until: T + 3_600_000, reason: 'owner', at: T })), false],
+      ['a pause that ended', (p) => void p.w.db.transaction((tx) => addBan(tx, { kind: 'strategy-pause', key: 'momentum', until: T, reason: 'owner', at: T - 1 })), false],
+      ['a ban of the token', (p) => void p.w.db.transaction((tx) => addBan(tx, { kind: 'mint-ban', key: MINT, until: null, reason: 'owner', at: T })), true],
+      ['a ban of another token', (p) => void p.w.db.transaction((tx) => addBan(tx, { kind: 'mint-ban', key: OTHER_MINT, until: null, reason: 'owner', at: T })), false],
     ];
     for (const [what, close, closed] of closes) {
       const p = paperWorld();
@@ -340,6 +350,24 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
       if (closed) {
         assert.equal(attemptsOf(p.w.db, planOf(order).orderId)[0]?.outcome, 'gate-closed', what);
       }
+    }
+  });
+
+  it('a malformed order never makes the step reject: a null request, getters that throw (review AI, security 1)', async () => {
+    const boom = (): never => {
+      throw new Error('boom');
+    };
+    const orders: readonly unknown[] = [
+      { kind: 'exit', request: null, outcome: { kind: 'refused' } },
+      { kind: 'exit', request: undefined, outcome: { kind: 'refused' } },
+      Object.defineProperty({ kind: 'exit', outcome: { kind: 'refused' } }, 'request', { get: boom }),
+      { kind: 'exit', request: Object.defineProperty({}, 'positionId', { get: boom }), outcome: { kind: 'refused' } },
+      Object.defineProperty({ request: null, outcome: { kind: 'refused' } }, 'kind', { get: boom }),
+    ];
+    for (const [i, order] of orders.entries()) {
+      const p = paperWorld();
+      const out = await paperStep(p.deps, order as PaperOrder);
+      assert.equal(out.kind, 'not-run', `order ${i}: ${show(out)}`);
     }
   });
 

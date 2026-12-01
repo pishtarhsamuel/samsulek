@@ -5,17 +5,17 @@
 //   worst case, every allowed attempt (at most 3) charged its base and priority fee at the plan's CU price and
 //   limit (paper-model attemptFees), outcome 'restart', with a new seed; a failed buy is abandoned by T3 itself.
 // - reconcilePaperTx: the view read in one read transaction, the pure checks (portfolio/reconcile.ts), the stale
-//   submitted orders (over 120 s, held by no run) failed the same way with an alert, and any mismatch, an order
+//   approved or submitted orders (over 120 s, held by no run; review AI, risk 1) failed the same way with an alert,
+//   and any mismatch, an order
 //   whose plan cannot be read included, sets the paper-ledger:paper halt (only the owner lifts it, at the server),
 //   with a bug alert and the entry latch. Exits go on.
 // Its lines hold counts and codes only (review AG, security). It never throws: a fault is reported at 'reconcile'.
 import type { Lamports, MicroLamportsPerCu } from '../core/units.ts';
 import { attemptFees, paperModel, type PaperAttempt, type PaperFill, type PaperModel } from '../execution/paper-model.ts';
-import type { DecisionInput } from '../ops/decision-log.ts';
 import { paperProblems } from '../portfolio/reconcile.ts';
 import { readReconcileView, type ReconcileOrder, type ReconcileView } from '../storage/repo-reconcile.ts';
 import { alertSafely, persistHaltTx, type StoreDeps } from './approve-tx.ts';
-import type { DecisionWriter } from './decisions.ts';
+import { reconcileLine, type DecisionWriter, type ReconcileCounts } from './decisions.ts';
 import { classify } from './faults.ts';
 import { markSubmittedTx, settleTx } from './settle-tx.ts';
 import { readActiveConfig } from './snapshot.ts';
@@ -90,8 +90,8 @@ function halt(deps: ReconcileDeps, codes: readonly string[]): void {
   alertSafely(deps.engine.alerts, deps.engine.latch, { code: 'paper-reconcile', severity: 'bug', codes: [...codes] });
 }
 
-function line(deps: ReconcileDeps, codes: readonly string[], nums: Readonly<Record<string, number>>): void {
-  const l: DecisionInput = { at: deps.engine.clock.now(), kind: 'reconcile', mode: 'paper', ref: {}, codes: [...codes], nums };
+function line(deps: ReconcileDeps, codes: readonly string[], nums: ReconcileCounts): void {
+  const l = reconcileLine(codes, nums, deps.engine.clock.now());
   try {
     deps.decisions.write([l]);
   } catch {

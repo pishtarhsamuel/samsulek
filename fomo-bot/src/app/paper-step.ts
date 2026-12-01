@@ -34,7 +34,7 @@ import { dailyStopActive } from '../risk/daystate.ts';
 import type { OrderPlan } from '../risk/plan.ts';
 import { readPosition } from '../storage/repo-book.ts';
 import { readDayState } from '../storage/repo-day.ts';
-import { readFlags, readHalts } from '../storage/repo-flags.ts';
+import { activeBans, readFlags, readHalts, readModes } from '../storage/repo-flags.ts';
 import { alertSafely, persistHaltTx, type EngineDeps, type EntryOutcome, type EntryRequest, type ExitOutcome, type ExitRequest } from './approve-tx.ts';
 import { entryLines, exitLines, paperRefusalLine, settleLines, type DecisionWriter } from './decisions.ts';
 import type { OverlaySource } from './exit-step.ts';
@@ -118,6 +118,13 @@ function buyGate(e: EngineDeps, strategy: StrategyId, plan: OrderPlan): BuyGate 
       if (flags.pausedAt !== null || flags.entriesStopped || readHalts(e.db).length > 0) {
         return false;
       }
+      // the strategy still in paper, not paused or off, and the token not banned (RISK_POLICY s.6 and s.8; review AI, risk 4)
+      if (readModes(e.db)[strategy].mode !== 'paper') {
+        return false;
+      }
+      if (activeBans(e.db, now).some((b) => ((b.kind === 'strategy-pause' || b.kind === 'strategy-off') && b.key === strategy) || (b.kind === 'mint-ban' && b.key === plan.mint))) {
+        return false;
+      }
       const day = readDayState(e.db, 'paper');
       return !day.streakHalt && !day.jumpPending && !dailyStopActive(day, now);
     },
@@ -164,18 +171,29 @@ function reported(e: EngineDeps, site: FaultSite, err: unknown): string {
   return f.code;
 }
 
-/** The paper step; never throws. */
+/** An exit order's position id, or null when the order is no exit or its id cannot be read (getters included). */
+function exitPositionOf(order: unknown): { readonly exit: boolean; readonly positionId: string | null } {
+  try {
+    if (typeof order !== 'object' || order === null || (order as { readonly kind?: unknown }).kind !== 'exit') {
+      return { exit: false, positionId: null };
+    }
+    const request: unknown = (order as { readonly request?: unknown }).request;
+    const id: unknown = typeof request === 'object' && request !== null ? (request as { readonly positionId?: unknown }).positionId : null;
+    return { exit: true, positionId: typeof id === 'string' && isOwnId('position', id) ? id : null };
+  } catch {
+    return { exit: false, positionId: null };
+  }
+}
+
+/** The paper step; never throws, and never rejects, whatever the order looks like (review AI, security 1). */
 export async function paperStep(deps: PaperStepDeps, order: PaperOrder): Promise<PaperStepOutcome> {
-  const exit = typeof order === 'object' && (order as unknown) !== null && order.kind === 'exit';
   try {
     return await stepOnce(deps, order);
   } catch (err) {
+    const { exit, positionId } = exitPositionOf(order);
     const code = reported(deps.engine, exit ? 'paper-exit' : 'paper-run', err);
-    if (exit) {
-      const id = (order as { readonly request: ExitRequest }).request.positionId;
-      if (isOwnId('position', id)) {
-        exitFailed(deps.engine, id);
-      }
+    if (positionId !== null) {
+      exitFailed(deps.engine, positionId);
     }
     return Object.freeze({ kind: 'not-run', code });
   }

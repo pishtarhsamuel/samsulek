@@ -8,11 +8,14 @@
 // 3. each order's cost lines equal its fill per kind (the venue's rent is a network cost line), and each position's
 //    stored columns are the sum of its fills, as portfolio/ledger.ts books them;
 // 5. no opening position whose buy has a fill;
-// and no order whose plan cannot be read, no fill at the shadow's costs. Check 4 is not a mismatch: a submitted
-// order updated more than 120 s ago that no run holds is stale, and the caller fails it as at a restart (C67).
+// and no order whose plan cannot be read, no fill at the shadow's costs. Check 4 is not a mismatch: an approved or
+// submitted order updated more than 120 s ago that no run holds is stale, and the caller fails it as at a restart
+// (C67). An approved one is an order whose submitted mark failed: left alone it would block its position's exits
+// (exit-in-flight) or keep a buy's slot (review AI, risk 1); the paper step redeems and marks it in one synchronous
+// stretch, so no live step is ever in that state.
 import { checkConservation, type Ledger, type Position } from './ledger.ts';
 
-export const RECONCILE_RULES = Object.freeze({ staleSubmittedMs: 120_000 });
+export const RECONCILE_RULES = Object.freeze({ staleOrderMs: 120_000 });
 
 export type ViewPosition = Position;
 
@@ -213,6 +216,8 @@ export function paperProblems(view: BookView, now: number, running: ReadonlySet<
     }
   }
 
-  const stale = orders.filter((o) => o.status === 'submitted' && now - o.updatedAt > RECONCILE_RULES.staleSubmittedMs && !running.has(o.id)).map((o) => o.id);
+  const stale = orders
+    .filter((o) => (o.status === 'approved' || o.status === 'submitted') && now - o.updatedAt > RECONCILE_RULES.staleOrderMs && !running.has(o.id))
+    .map((o) => o.id);
   return Object.freeze({ problems: Object.freeze(problems), stale: Object.freeze(stale) });
 }

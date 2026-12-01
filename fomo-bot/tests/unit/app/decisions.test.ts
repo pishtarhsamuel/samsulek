@@ -13,12 +13,14 @@ import { planHash, type OrderPlan } from '../../../src/risk/plan.ts';
 import type { CheckedPlan } from '../../../src/risk/recheck.ts';
 import type { EntryOutcome, EntryRequest, ExitOutcome, ExitRequest } from '../../../src/app/approve-tx.ts';
 import * as decisionsFile from '../../../src/app/decisions.ts';
-import { createDecisionWriter, entryLines, exitLines, orderLine, paperRefusalLine, settleLines } from '../../../src/app/decisions.ts';
+import { createDecisionWriter, entryLines, exitLines, orderLine, paperRefusalLine, reconcileLine, settleLines } from '../../../src/app/decisions.ts';
 import type { PaperFill } from '../../../src/execution/paper-model.ts';
 import { createEntryLatch, type Alert } from '../../../src/app/faults.ts';
 import { removeDir, tempDir } from '../storage/helpers.ts';
 
 const AT = Date.UTC(2026, 10, 30, 12, 0, 0);
+/** Every code a reconcile line can carry (portfolio/reconcile.ts's problems and app/reconcile-tx.ts's own two). */
+const RECONCILE_CODES = ['conservation', 'cost-lines', 'fill-not-approved', 'opening-with-fill', 'order-fill', 'plan-unreadable', 'position-fills', 'restart-failed', 'settle-refused', 'shadow-fill'];
 const MINT = base58Of(new Uint8Array(32).fill(7));
 const POOL = base58Of(new Uint8Array(32).fill(9));
 const OTHER_MINT = base58Of(new Uint8Array(32).fill(8));
@@ -93,7 +95,7 @@ const approved: EntryOutcome = { kind: 'approved', intentId: INTENT, positionId:
 describe('the decision builders (step 8b)', () => {
   it('exports the builders and the writer, and nothing else', () => {
     // step 8e adds T3's lines and the paper step's refusal line
-    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine', 'paperRefusalLine', 'settleLines']);
+    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine', 'paperRefusalLine', 'reconcileLine', 'settleLines']);
   });
 
   it('an order line: the plan\'s amounts, fees and limits, its hash prefix, its own mint and pool', () => {
@@ -241,6 +243,11 @@ describe('the decision builders (step 8b)', () => {
         ...entryLines(entry(), { kind: 'not-run', latched: ['bug'] }, AT),
         ...exitLines(exit({ inputs: many }), { kind: 'approved', intentId: `ex_${'b'.repeat(40)}`, exitSeq: 4, token: {} as never, plan: sellPlan }, AT),
         ...exitLines(exit(), { kind: 'refused', intentId: `ex_${'b'.repeat(40)}`, exitSeq: 4, problems: ['not-an-exit'] }, AT),
+        // the reconciler's three shapes (review AI, security 3): every problem code at once, and the boot's
+        reconcileLine(['reconcile:boot'], { restarted: 3 }, AT),
+        reconcileLine(['reconcile:ok'], { orders: 9, fills: 8, positions: 4, problems: 0, restarted: 1 }, AT),
+        reconcileLine(['reconcile:boot', 'reconcile:mismatch', ...RECONCILE_CODES], { restarted: 0 }, AT),
+        reconcileLine(['reconcile:mismatch', ...RECONCILE_CODES], { orders: 9, fills: 8, positions: 4, problems: 11, restarted: 0 }, AT),
       ];
       for (const l of lines) {
         assert.equal(log.write(l), 'ok', JSON.stringify(l.codes));
@@ -252,6 +259,16 @@ describe('the decision builders (step 8b)', () => {
     } finally {
       removeDir(dir);
     }
+  });
+});
+
+describe('app/decisions.ts reconcileLine: the reconciler\'s line (step 8f; review AI, security 3)', () => {
+  it('codes and counts only: no ref, paper, the kind reconcile, a copy of the counts', () => {
+    const nums = { orders: 1, fills: 2, positions: 3, problems: 4, restarted: 5 };
+    const l = reconcileLine(['reconcile:ok'], nums, AT);
+    assert.deepEqual(l, { at: AT, kind: 'reconcile', mode: 'paper', ref: {}, codes: ['reconcile:ok'], nums });
+    assert.notEqual(l.nums, nums);
+    assert.deepEqual(reconcileLine(['Not A Code'], { restarted: 0 }, AT).codes, ['bad-code'], 'codes pass the same filter as every line');
   });
 });
 

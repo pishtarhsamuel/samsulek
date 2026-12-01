@@ -552,3 +552,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
   limit (the same amount over the position's whole life) held; the new rule allows at most twice that before the
   2-day stop. Tested on real pretend orders, across midnight and the clock-change day. Next: both reviewers look
   at 8e and 8f together (review AI).
+- Dec 1: review AI: both reviewers approved 8e and 8f with notes. The main one: a pretend order whose "sent" mark
+  failed could sit forever and block every later sale of its token; the self-check now fails such an order after 2
+  minutes, charging every fee it could have cost. Also: a clock moved back past midnight no longer gives a fresh fee
+  budget; a buy stops between attempts if you switch its strategy off, pause it, or ban the token; a malformed order
+  can no longer crash the step. All fixed and tested; both reviewers re-check the fixes next.

@@ -2,7 +2,7 @@
 // conservation; one fill per settled order and a settled order per fill, of the same status; each fill within what
 // risk approved (review AG, risk 1); the cost lines of each order equal to its fill; each position's stored columns
 // the sum of its fills, as portfolio/ledger.ts books them; no opening position whose buy has a fill; no unreadable
-// plan; no shadow fill in the main book. Submitted orders older than 120 s that no run holds are stale. Written
+// plan; no shadow fill in the main book. Approved or submitted orders older than 120 s that no run holds are stale. Written
 // before src/portfolio/reconcile.ts, on a hand-made view of one landed buy and one failed sell.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -75,7 +75,7 @@ const swapOrder = (v: BookView, i: number, o: Partial<ViewOrder>): readonly View
 describe('portfolio/reconcile.ts: the paper books against themselves (step 8f)', () => {
   it('exports the checks and their rules only', () => {
     assert.deepEqual(Object.keys(file).sort(), ['RECONCILE_RULES', 'paperProblems']);
-    assert.equal(RECONCILE_RULES.staleSubmittedMs, 120_000);
+    assert.equal(RECONCILE_RULES.staleOrderMs, 120_000);
   });
 
   it('a consistent book has no problem and nothing stale', () => {
@@ -181,7 +181,7 @@ describe('portfolio/reconcile.ts: the paper books against themselves (step 8f)',
     assert.ok(codes({ ...v, fills: swapFill(v, 1, { costMultiplier: 2 }) }).includes('shadow-fill'));
   });
 
-  it('4. stale: submitted, updated more than 120 s ago, and held by no run', () => {
+  it('4. stale: approved or submitted, updated more than 120 s ago, and held by no run (review AI, risk 1)', () => {
     const v = view();
     const sub = order({ id: 'or_new', kind: 'sell', status: 'submitted', updatedAt: T });
     const withSub = { ...v, orders: [...v.orders, sub] };
@@ -189,8 +189,15 @@ describe('portfolio/reconcile.ts: the paper books against themselves (step 8f)',
     assert.deepEqual(paperProblems(withSub, T + 120_001, new Set()).stale, ['or_new']);
     assert.deepEqual(paperProblems(withSub, T + 120_001, new Set(['or_new'])).stale, []);
     assert.deepEqual(paperProblems(withSub, T + 120_001, new Set()).problems, [], 'a stale order is no mismatch: it is failed as at a restart');
+    // an order left approved (its submitted mark failed) blocks its position's exits (exit-in-flight): stale too
     const approved = { ...v, orders: [...v.orders, { ...sub, status: 'approved' as const }] };
-    assert.deepEqual(paperProblems(approved, T + 999_999, new Set()).stale, [], 'only submitted orders (boot handles approved ones)');
+    assert.deepEqual(paperProblems(approved, T + 120_000, new Set()).stale, []);
+    assert.deepEqual(paperProblems(approved, T + 120_001, new Set()).stale, ['or_new']);
+    assert.deepEqual(paperProblems(approved, T + 120_001, new Set(['or_new'])).stale, []);
+    for (const status of ['landed', 'failed', 'expired'] as const) {
+      const done = { ...v, orders: [...v.orders, { ...sub, status }] };
+      assert.deepEqual(paperProblems(done, T + 999_999, new Set()).stale, [], `a ${status} order is never stale`);
+    }
   });
 
   it('each problem names its order or position, once', () => {

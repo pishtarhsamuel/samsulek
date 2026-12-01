@@ -1290,6 +1290,19 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      a landed exit starting the count again; exitFillsOf (order, a landed fill first at the same millisecond, frozen,
      a failed account close, an unknown position). The two tests that set failed_fees by SQL are gone.
    - Planted bugs: 24, 21 caught; one survivor got a test, two equivalent (s.27).
+   Done in the review AI fix (ENGINE_DESIGN.md s.28.1; UNREVIEWED until the re-check):
+   - The stale rule: an approved order too (120,000 ms no, 120,001 yes, held by a run no; landed, failed and expired
+     never); end to end, an exit left approved blocks the next exit until the reconciler fails it, then the position
+     is sold again.
+   - exitBudgetOf: a fill dated on a later Athens day counts as today's.
+   - The buy gate: the strategy switched off, its pause and its off, a ban of the token (closed); another strategy's
+     mode or pause, a pause that ended, a ban of another token (open).
+   - paperStep: five malformed orders (null and undefined requests, getters on request, positionId and kind) are
+     not-runs, never rejections.
+   - The executor: every plan field read once through getters, the same fill as the plain plan; a plan that is not an
+     object is bad-plan.
+   - reconcileLine: codes and counts only, the codes filtered, the counts copied; four shapes through the real log.
+   - Planted bugs: 21, 21 caught.
 
 ## 4. Property-based tests (fast-check)
 

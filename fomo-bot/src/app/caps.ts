@@ -52,7 +52,7 @@ const dayNumber = (ms: number): number => {
 
 /**
  * The exit fee budget of one position (C55, RISK_POLICY s.3a; step 8f), from its own exit fills, oldest first:
- * `left` is FAILED_FEE_BUDGET less the network fees and tips of today's (Athens) exits that did not land, never
+ * `left` is FAILED_FEE_BUDGET less the network fees and tips of today's (Athens; a later day counts too) exits that did not land, never
  * below 0; `stopped` is the 2-day stop: the first exit that did not land after the last landed one was 2 or more
  * Athens calendar days before today. Either one stops the automatic exits (the owner's /sell is not limited).
  */
@@ -66,7 +66,8 @@ export function exitBudgetOf(fills: readonly ExitFillFacts[], now: number): { re
       continue;
     }
     since ??= f.at;
-    if (dayNumber(f.at) === today) {
+    if (dayNumber(f.at) >= today) {
+      // a fill dated after today (a clock stepped back across midnight) counts as today's, never as nothing (review AI, risk 2)
       spent += f.networkFee + f.tip;
     }
   }

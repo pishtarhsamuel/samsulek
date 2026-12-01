@@ -1306,10 +1306,11 @@ Differences, for the reviewers:
    life. The fee reserve holds 3,380,000 per position (s.3a): one day's budget, not two. The second day is paid from
    free SOL (and the other positions' reserve if there is no other free SOL). Risk-guardian: confirm s.3a's reading,
    or ask for the stand-in's stricter rule to stay (then the owner decides, D4).
-2. The fill's `at` is T3's booking time (max(guarded now, opened_at)), so an exit's fees count on the day it settled,
-   not the day it was approved. An exit approved at 23:59 with the day's budget and settled after midnight is charged
-   to the new day; it still passed the budget it was approved against, and the total over two days stays within two
-   budgets.
+2. The fill's `at` is the executor's clock reading at the end of its run, stored unchanged (T3's booking time goes
+   only to the ledger and the position; corrected after review AI, risk 5: seconds apart, equal for restarts), so an
+   exit's fees count on the day its run ended, not the day it was approved. An exit approved at 23:59 with the day's
+   budget and ended after midnight is charged to the new day; it still passed the budget it was approved against, and
+   the total over two days stays within two budgets.
 3. Only settled fills count; an exit in flight does not. Risk refuses any exit while another of the same position is
    in flight or holds an unused token (`exit-in-flight`, C51), and an approved exit's fees are at most its max_spend,
    the worst fees, which were at most `left`: the day's spend never passes the budget.
@@ -1318,7 +1319,10 @@ Differences, for the reviewers:
    each plan as `exit-fee-budget`, which writes an intent and uses an exit number at every ask (as with the stand-in).
    Carried to Phase 3's exit loop: after an `exit-fee-budget` refusal, ask that position again only on the next Athens
    day or after a passing 5-minute sell simulation (RISK_POLICY s.3a), never every few seconds.
-5. Tips of fills that did not land are counted too (the ledger never charges them; stricter, and 0 in paper).
+5. Tips of fills that did not land are counted too (the ledger never charges them). Moot (review AI, risk): repo-settle
+   refuses a tip on a fill that did not land, so the count is always 0.
+5a. Accepted in review AI (risk 3): the failed attempts inside an exit that landed (up to 2 x 125,000) are not counted;
+   a landing proves the position sells, and it ends the 2-day count.
 6. Ties: fills of one millisecond are in no known order (a rowid can change in a VACUUM), so a landed one is taken as
    the earlier: the 2-day stop errs toward stopping.
 
@@ -1334,3 +1338,56 @@ Planted bugs: 24 over caps.ts, approve-tx.ts and repo-reconcile.ts; 21 caught at
 read: a failed account close). Two are equivalent: `spent >= budget ? 0` against `>` (0 either way at equality), and
 `automaticStopped: false` (T1 returns before risk whenever `stopped` is true; the value stays as risk's own backstop,
 and removing the early return is caught, planted bug 12). Re-run: the new test catches it.
+
+## 28. Review AI (the AH re-check notes, 8e, 8f): the fixes, and the conditions for later steps
+
+Both reviewers APPROVED WITH NOTES (REVIEWS.md "AI"): every s.23 to s.27 difference accepted; s.27 item 1 (the per-day
+budget) accepted by risk-guardian as RISK_POLICY s.3a's reading. AH's N1 and N2 confirmed.
+
+### 28.1 The fixes, as built (tests first; UNREVIEWED until both reviewers re-check)
+
+1. Risk 1 (MEDIUM) and security 4: an order left approved (its submitted mark failed) was never recovered while the
+   bot runs, and an exit one blocked every later exit of its position (`exit-in-flight`). portfolio/reconcile.ts:
+   an approved or submitted order updated more than 120 s ago that no run holds is stale (`RECONCILE_RULES.staleOrderMs`)
+   and reconcilePaperTx fails it as at a restart (markSubmittedTx, then T3's worst case). Safe: the paper step redeems
+   and marks in one synchronous stretch. Test: an exit left approved blocks the next exit, is left alone at 120 s and
+   while a run holds it, is failed at 120,001 ms with 3 attempts charged, and the position is sold again.
+2. Risk 2: exitBudgetOf counts a fill dated on a later Athens day than now as today's (a clock stepped back across
+   midnight no longer gives a fresh budget).
+3. Risk 4: the buy gate (app/paper-step.ts) also stays closed unless the strategy's stored mode is paper, and while a
+   pause or off of that strategy, or a ban of the token, is in force (stricter than asked: the two bans are the same
+   kind of switch). Eight new gate cases, closed and open.
+4. Security 1: paperStep reads the order's kind and position id in a function that cannot throw, so a malformed order
+   (a null request, getters that throw) is a not-run, never a rejected promise. Five shapes tested.
+5. Security 2: the executor copies the plan once and checks and runs only the copy (a getter test: every field read
+   once, the fill equal to the plain plan's); a plan that is not an object is `bad-plan`, a run that is not one
+   `unexpected` (as before).
+6. Security 3: app/decisions.ts `reconcileLine` builds the reconciler's line (codes through the common filter, a copy of
+   the counts, no ref); the real-log test writes its four shapes, every reconcile code at once.
+7. Docs: s.27 item 2 corrected (a fill's `at` is the executor's end-of-run reading: risk 5); item 5 moot (risk); risk 3
+   accepted (s.27 item 5a).
+
+Planted bugs: 21, 21 caught (the stale rule four ways, the later day two, the gate seven, the step's catch three, the
+executor two, the line three).
+
+### 28.2 Conditions for later steps (from the two AI reports)
+
+- Before anything calls the reconciler (the run loop or the process entry, 8g/8h or Phase 3, whichever first): at the
+  boot recoverAtBoot runs to completion before any paper step, then reconcilePaperTx, and reconcilePaperTx every 5
+  minutes, all with the paper step's one shared running set; a test that recoverAtBoot cannot fail an order a run
+  holds; the loop catches any rejection of a step.
+- The same change brings s.25's carried items (the decision log's wiring file named in RESTRICTED_FILES, the boot line
+  with the count of future-dated day files, the once-a-process rotation-skip alert) and security N3 (chain/http.ts and
+  chain/ws-socket.ts importable only from that entry file by name).
+- With the run loop, and in Phase 3 at the latest (security 5, risk 6): every pool read time-bounded (the chain
+  client's timeouts) and raced against the attempt window's end, with a test of a read that never resolves; the
+  reconciler alerts on any order a run has held for more than 5 minutes.
+- 8g and 8h: every alert text passes the 32-hex rule, the address scan and the secret filter before Telegram; no
+  PaperProblem's order or position id in any text; s.22.4's nonce conditions stand.
+- 8i: shadow fills never reach settleTx (checkedFill refuses costMultiplier 2; keep the test); the shadow's reads go
+  through checkedRead; s.22.2's shadow conditions (each shadow fill no better than its 1x fill, field by field).
+- Phase 3: exit `inputsAsOf` stamped by the same guarded clock (a look-ahead refusal must not repeat on every exit);
+  s.27 item 4's re-ask rule; the real PoolReader's answers through checkedRead; s.22.2 and s.22.4's Phase 3 items.
+- Phase 7: measure readReconcileView's time over the soak and bound it if it ever delays an exit (security 6).
+- Before Phase 8: tell the owner plainly that the fee reserve covers one day's exit budget per position and the second
+  day before the 2-day stop is paid from free SOL.

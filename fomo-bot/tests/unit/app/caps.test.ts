@@ -303,6 +303,12 @@ describe('app/caps.ts: exitBudgetOf, the exit fee budget per Athens day and the 
     assert.deepEqual(exitBudgetOf(fills, NOW), { left: 3_375_000n - 100_000n - 200_005n - 7n, stopped: false });
   });
 
+  it('a fill dated on a later Athens day than now counts as today (a clock stepped back across midnight; review AI, risk 2)', () => {
+    const later = [failed('2026-12-01T22:30:00Z', 3_375_000n)]; // 00:30 in Athens on 2026-12-02
+    assert.deepEqual(exitBudgetOf(later, at('2026-12-01T21:50:00Z')), { left: 0n, stopped: false }, '23:50 on 2026-12-01');
+    assert.equal(exitBudgetOf([failed('2026-12-03T10:00:00Z', 1n)], NOW).left, 3_374_999n);
+  });
+
   it('a budget spent to the lamport leaves 0, never below', () => {
     assert.equal(exitBudgetOf([failed('2026-12-01T09:00:00Z', 3_375_000n)], NOW).left, 0n);
     assert.equal(exitBudgetOf([failed('2026-12-01T09:00:00Z', 3_375_001n)], NOW).left, 0n);

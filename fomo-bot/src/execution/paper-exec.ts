@@ -107,7 +107,17 @@ interface Inputs {
 }
 
 function inputsOf(r: PaperRun): Inputs {
-  const { plan, seed, decidedAt, inputsAsOf, overlay, rentLocked, model } = r; // each read once
+  if (typeof r !== 'object' || (r as unknown) === null) {
+    throw new TypeError('a paper run is an object'); // a caller's bug: 'unexpected'
+  }
+  const { seed, decidedAt, inputsAsOf, overlay, rentLocked, model } = r; // each read once
+  // the plan copied once; the checks and the run use only the copy, so a getter cannot pass a check with one value and
+  // fill with another (review AI, security 2)
+  const given: unknown = r.plan;
+  if (typeof given !== 'object' || given === null) {
+    throw new PaperModelError('bad-plan', 'a plan is an object');
+  }
+  const plan = Object.freeze({ ...(given as OrderPlan) });
   const { mode, kind, orderId, positionId, attempts, inAmount, minOut, rentLamports, closeAccountAfter, quoteSlot, cuPrice, cuLimit, tip } = plan;
   if (mode !== 'paper') {
     throw new PaperModelError('not-paper', 'the paper executor runs paper plans only');
@@ -130,7 +140,7 @@ function inputsOf(r: PaperRun): Inputs {
     steps.push(Object.freeze({ latency, delay: attemptDelayMs(n, model), window: attemptWindow(quoteSlot as Slot, latency) }));
   }
   return Object.freeze({
-    plan: Object.freeze({ ...plan }),
+    plan,
     kind,
     seed,
     overlay,
