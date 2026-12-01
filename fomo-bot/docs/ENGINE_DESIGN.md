@@ -785,3 +785,22 @@ stuck on one wrong day cannot delete a file a start; tested, planted bug caught)
 advances a day at a time in a running process deletes one old file a wrong day (ordinary retention on the wrong
 calendar). Review AG is closed: both reviewers APPROVED WITH NOTES at every round; the last fix (N3) is small and is
 left for the 8c and 8d review round to confirm.
+
+## 18. A finding in the reviewed 8b code, fixed at the start of 8c (2026-12-01)
+
+Status: UNREVIEWED; goes to the 8c and 8d review round with s.19.
+
+The S4 fix of review AG gave the decision log's refs the grammar `or` + 32 hex and `ps` + 32 hex, but the ids the
+bot really makes (core/rng.ts) are `or_` + 32 hex and `ps_` + 32 hex (35 characters, with the underscore). The
+tests used the same wrong shape, so they passed. Effect, had it run: every order and settlement line with a real
+order or position id would have been a `line-refused` stub with a bug alert. No money effect (the log fails
+closed and nothing reads it yet), but the log would have explained nothing.
+
+Fixed so it cannot drift again: core/ids.ts holds the one grammar per own-id kind (`OWN_ID_KINDS`: token,
+position, order, intent; `isOwnId(kind, value)`, false for an unknown kind); the log takes its refs by it; the
+tests hold every id core/rng.ts makes, and both intent ids of app/approve-tx.ts, to it, and write 64 ids made by
+`idFromBytes` through the real log. The tests of the log and of app/decisions.ts now use the real shapes.
+Planted bugs: 15, 13 caught on the first run; the token grammar got a test; the other survivor was a grammar check
+added inside core/rng.ts that only repeated how the id is built: removed, with the `isIdText` check it replaced,
+which repeated it too (the tests hold the tie instead). Re-run:
+15 of 15 caught.

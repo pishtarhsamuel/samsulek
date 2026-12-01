@@ -1124,6 +1124,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: 21, 19 caught; a plan of 0 or 4 attempts got a test (re-run, 3 of 3 caught); the other survivor
      was a guard that could change nothing, removed.
 
+   Done in the own-id grammar fix (ENGINE_DESIGN.md s.18; UNREVIEWED):
+   - core/ids.ts's grammar per kind: each sample passes; 21 wrong shapes refused (no underscore, one hex too many or
+     too few, upper case, not hex, another kind's id, en_ with 32 hex); an unknown kind is never an own id.
+   - Every id core/rng.ts draws (1,000 a kind) and both intent ids of app/approve-tx.ts pass it; 64 ids from
+     `idFromBytes` written through the real log keep their refs; `or` + 32 hex (the old wrong shape) is a stub.
+   - Planted bugs: 15, 13 caught; one got a test, one was a repeated check (removed); re-run, 15 of 15 caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

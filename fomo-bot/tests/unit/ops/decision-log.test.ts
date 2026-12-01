@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { base58Of } from '../../../src/core/encode.ts';
+import { base58Of, hexOf } from '../../../src/core/encode.ts';
+import { idFromBytes } from '../../../src/core/rng.ts';
 import { BIP39_ENGLISH } from '../../../src/core/bip39-english.ts';
 import * as logFile from '../../../src/ops/decision-log.ts';
 import { DECISION_KINDS, LOG_RULES, createDecisionLog, nodeLogFs, type DecisionInput, type LogFs } from '../../../src/ops/decision-log.ts';
@@ -18,7 +19,7 @@ const DAY_MS = 86_400_000;
 const D0 = Date.UTC(2026, 10, 30, 12, 0, 0); // 2026-11-30 12:00 UTC
 const MINT = base58Of(new Uint8Array(32).fill(7));
 const POOL = base58Of(new Uint8Array(32).fill(9));
-const OWN_ORDER = `or${'f'.repeat(32)}`; // no 0 in it: address-like to the scan, but the bot's own id shape
+const OWN_ORDER = `or_${'f'.repeat(32)}`; // no 0 in it: address-like to the scan, but the bot's own id shape
 const OWN_INTENT = `en_${'a'.repeat(40)}`;
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const base58 = (n: number): string => Array.from({ length: n }, (_v, i) => B58[(i * 7 + 3) % 58]).join('');
@@ -27,7 +28,7 @@ const line = (o: Partial<DecisionInput> = {}): DecisionInput => ({
   at: D0,
   kind: 'order',
   mode: 'paper',
-  ref: { orderId: OWN_ORDER, positionId: 'ps0123456789abcdef0123456789abcdef', intentId: OWN_INTENT },
+  ref: { orderId: OWN_ORDER, positionId: 'ps_0123456789abcdef0123456789abcdef', intentId: OWN_INTENT },
   codes: ['order:submitted'],
   nums: { inAmount: 50_000_000n, attempts: 3, closeAfter: false },
   mint: MINT,
@@ -74,7 +75,7 @@ describe('the decision log: its file and its limits', () => {
       const [first, second] = text.split('\n');
       assert.equal(
         first,
-        `{"at":${D0},"codes":["order:submitted"],"kind":"order","mint":"${MINT}","mode":"paper","nums":{"attempts":3,"closeAfter":false,"inAmount":50000000},"pool":"${POOL}","ref":{"intentId":"${OWN_INTENT}","orderId":"${OWN_ORDER}","positionId":"ps0123456789abcdef0123456789abcdef"},"seq":1,"strategy":"crowdflow","v":1}`,
+        `{"at":${D0},"codes":["order:submitted"],"kind":"order","mint":"${MINT}","mode":"paper","nums":{"attempts":3,"closeAfter":false,"inAmount":50000000},"pool":"${POOL}","ref":{"intentId":"${OWN_INTENT}","orderId":"${OWN_ORDER}","positionId":"ps_0123456789abcdef0123456789abcdef"},"seq":1,"strategy":"crowdflow","v":1}`,
       );
       assert.equal(second, `{"at":${D0},"codes":[],"kind":"attempt","mode":"paper","nums":{},"ref":{},"seq":2,"v":1}`);
     });
@@ -120,7 +121,7 @@ describe('the decision log: its file and its limits', () => {
       const longest = line({
         at: 7_258_118_400_000 - 1,
         kind: 'reconcile',
-        ref: { intentId: `ex_${'0'.repeat(40)}`, orderId: `or${'0'.repeat(32)}`, positionId: `ps${'0'.repeat(32)}` },
+        ref: { intentId: `ex_${'0'.repeat(40)}`, orderId: `or_${'0'.repeat(32)}`, positionId: `ps_${'0'.repeat(32)}` },
         codes: Array.from({ length: 16 }, (_v, i) => `${'c'.repeat(15)}:${'d'.repeat(15)}:${'e'.repeat(15)}:${'f'.repeat(15)}${i.toString(16)}`),
         nums: Object.fromEntries(Array.from({ length: 32 }, (_v, i) => [`n${'x'.repeat(14)}0${'x'.repeat(14)}${String(i).padStart(2, '0')}`, -((1n << 64n) - 1n)])),
       });
@@ -198,13 +199,14 @@ describe('the decision log: what a line may hold (D13, the secret filter)', () =
   it('a ref has exactly its field\'s own-id grammar; anything else leaves a stub with the refs that passed (review AG, security 4)', () => {
     withDir((dir) => {
       const log = createDecisionLog({ dir });
-      const pos = `ps${'1'.repeat(32)}`;
+      const pos = `ps_${'1'.repeat(32)}`;
       const refused: readonly DecisionInput['ref'][] = [
         { orderId: base58(44), positionId: pos },
-        { orderId: `or${'f'.repeat(33)}`, positionId: pos }, // one hex too many
-        { orderId: `or${'g'.repeat(32)}`, positionId: pos }, // not hex
-        { orderId: `zz${'f'.repeat(32)}`, positionId: pos }, // another prefix
-        { orderId: `ps${'f'.repeat(32)}`, positionId: pos }, // a position id as an order id
+        { orderId: `or${'f'.repeat(32)}`, positionId: pos }, // no underscore: not the shape core/rng.ts makes
+        { orderId: `or_${'f'.repeat(33)}`, positionId: pos }, // one hex too many
+        { orderId: `or_${'g'.repeat(32)}`, positionId: pos }, // not hex
+        { orderId: `zz_${'f'.repeat(32)}`, positionId: pos }, // another prefix
+        { orderId: `ps_${'f'.repeat(32)}`, positionId: pos }, // a position id as an order id
         { orderId: 'o1', positionId: pos },
         { orderId: `x_${base58(28)}_${base58(16)}`, positionId: pos }, // a split address
         { intentId: `en_${'a'.repeat(39)}`, positionId: pos },
@@ -222,6 +224,25 @@ describe('the decision log: what a line may hold (D13, the secret filter)', () =
         assert.deepEqual(l['codes'], ['line-refused']);
       }
       assert.deepEqual(lines.at(-1)?.['codes'], ['order:submitted']);
+    });
+  });
+
+  it('every order and position id core/rng.ts makes is a ref the log keeps (the grammar is shared, never copied)', () => {
+    withDir((dir) => {
+      const log = createDecisionLog({ dir });
+      const refs: DecisionInput['ref'][] = [];
+      for (let i = 0; i < 64; i += 1) {
+        const bytes = (seed: number): Uint8Array => Uint8Array.from({ length: 16 }, (_v, j) => (seed * 31 + j * 17 + i * 7) % 256);
+        const orderId = idFromBytes('order', bytes(1));
+        const positionId = idFromBytes('position', bytes(2));
+        assert.ok(orderId !== null && positionId !== null);
+        refs.push({ orderId, positionId, intentId: `en_${hexOf(bytes(3))}${hexOf(bytes(4)).slice(0, 8)}` });
+      }
+      for (const ref of refs) {
+        assert.equal(log.write(line({ ref })), 'ok', JSON.stringify(ref));
+      }
+      log.close();
+      assert.deepEqual(linesOf(fileOf(dir, D0)).map((l) => l['ref']), refs);
     });
   });
 

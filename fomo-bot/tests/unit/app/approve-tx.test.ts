@@ -25,6 +25,7 @@ import {
 import { classify } from '../../../src/app/faults.ts';
 import { readBuySnapshot } from '../../../src/app/snapshot.ts';
 import { hexOf } from '../../../src/core/encode.ts';
+import { isOwnId } from '../../../src/core/ids.ts';
 import { lamports } from '../../../src/core/units.ts';
 import { approveBuy, type ActivePosition } from '../../../src/risk/approve.ts';
 import { readFlags, readHalts, setHalt, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
@@ -69,6 +70,7 @@ describe('the intent ids', () => {
     assert.notEqual(exitIntentId('ps_1', 1), ex);
     assert.notEqual(exitIntentId('ps_2', 0), ex);
     assert.equal(exitIntentId('ps_1', 999_999).length, 43);
+    assert.ok(isOwnId('intent', id) && isOwnId('intent', ex), 'the decision log takes them as refs (core/ids.ts)');
     for (const bad of [
       () => entryIntentId('copy' as 'momentum', 'MintA', WINDOW),
       () => entryIntentId('momentum', 'bad mint', WINDOW),

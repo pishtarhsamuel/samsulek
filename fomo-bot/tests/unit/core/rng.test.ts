@@ -7,7 +7,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { base58Of, base64UrlOf, hexOf } from '../../../src/core/encode.ts';
-import { isIdText } from '../../../src/core/ids.ts';
+import { isIdText, isOwnId } from '../../../src/core/ids.ts';
 import { registerOwnSecret } from '../../../src/core/redact.ts';
 import * as rngFile from '../../../src/core/rng.ts';
 import { RngError, drawId, drawKey, idFromBytes, keyFromBytes, newApprovalKey, newId, systemRng, unitFromBytes, unitInterval, type IdKind } from '../../../src/core/rng.ts';
@@ -101,7 +101,7 @@ describe('the approval key', () => {
 });
 
 describe('ids: a prefix and 32 hex characters, independent of the key', () => {
-  it('each kind has its shape, 35 characters, passes isIdText, and 1,000 draws are all different', () => {
+  it('each kind has its shape, 35 characters, passes isIdText and core/ids.ts\'s own-id grammar, and 1,000 draws are all different', () => {
     for (const kind of ['token', 'position', 'order'] as const) {
       const seen = new Set<string>();
       for (let i = 0; i < 1_000; i += 1) {
@@ -109,6 +109,7 @@ describe('ids: a prefix and 32 hex characters, independent of the key', () => {
         assert.match(id, SHAPE[kind]);
         assert.equal(id.length, 35);
         assert.ok(isIdText(id));
+        assert.ok(isOwnId(kind, id), id); // the grammar the decision log takes refs by (review AG, security 4)
         seen.add(id);
       }
       assert.equal(seen.size, 1_000);
@@ -116,6 +117,7 @@ describe('ids: a prefix and 32 hex characters, independent of the key', () => {
     assert.match(systemRng.tokenId(), SHAPE.token);
     assert.match(systemRng.positionId(), SHAPE.position);
     assert.match(systemRng.orderId(), SHAPE.order);
+    assert.ok(isOwnId('token', systemRng.tokenId()) && isOwnId('position', systemRng.positionId()) && isOwnId('order', systemRng.orderId()));
     assert.ok(Object.isFrozen(systemRng));
   });
 

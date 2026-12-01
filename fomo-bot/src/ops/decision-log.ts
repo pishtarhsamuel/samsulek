@@ -31,7 +31,7 @@
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, chmodSync, unlinkSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { isDay } from '../core/day.ts';
-import { isStrategyId, type StrategyId } from '../core/ids.ts';
+import { isOwnId, isStrategyId, type OwnIdKind, type StrategyId } from '../core/ids.ts';
 import { stringifyLossless, type Json } from '../core/json.ts';
 import { addressLike, secretKinds } from '../core/redact.ts';
 import { address } from '../core/solana.ts';
@@ -147,11 +147,14 @@ export const nodeLogFs: LogFs = Object.freeze({
 const CODE = /^[a-z0-9:._-]{1,64}$/;
 const REF_KEYS = ['intentId', 'orderId', 'positionId'] as const; // sorted
 const NUM_KEY = /^[a-z][A-Za-z0-9]{0,31}$/;
-/** Each ref's own-id grammar (review AG, security 4): nothing else is a ref. */
-const REF_GRAMMAR: Readonly<Record<(typeof REF_KEYS)[number], RegExp>> = Object.freeze({
-  intentId: /^e[nx]_[0-9a-f]{40}$/,
-  orderId: /^or[0-9a-f]{32}$/,
-  positionId: /^ps[0-9a-f]{32}$/,
+/**
+ * Each ref's own-id kind (review AG, security 4): its exact grammar is core/ids.ts's, the one the tests
+ * hold every id core/rng.ts makes to; nothing else is a ref.
+ */
+const REF_KIND: Readonly<Record<(typeof REF_KEYS)[number], OwnIdKind>> = Object.freeze({
+  intentId: 'intent',
+  orderId: 'order',
+  positionId: 'position',
 });
 const FILE_NAME = /^decisions-(\d{4}-\d{2}-\d{2})\.jsonl$/;
 const U64_MAX = (1n << 64n) - 1n;
@@ -178,7 +181,7 @@ function refsOf(ref: unknown): { readonly refs: Record<string, string>; readonly
     if (v === undefined) {
       continue;
     }
-    if (typeof v === 'string' && REF_GRAMMAR[k].test(v) && clean(v)) {
+    if (isOwnId(REF_KIND[k], v) && clean(v)) {
       refs[k] = v;
     } else {
       bad = true;

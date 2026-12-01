@@ -22,8 +22,8 @@ const MINT = base58Of(new Uint8Array(32).fill(7));
 const POOL = base58Of(new Uint8Array(32).fill(9));
 const OTHER_MINT = base58Of(new Uint8Array(32).fill(8));
 const INTENT = `en_${'a'.repeat(40)}`;
-const POSITION = `ps${'1'.repeat(32)}`;
-const ORDER = `or${'2'.repeat(32)}`;
+const POSITION = `ps_${'1'.repeat(32)}`;
+const ORDER = `or_${'2'.repeat(32)}`;
 
 const PLAN: OrderPlan = {
   orderId: ORDER,

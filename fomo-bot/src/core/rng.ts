@@ -10,7 +10,6 @@
 // apart from randomBytes.
 import { randomBytes } from 'node:crypto';
 import { hexOf } from './encode.ts';
-import { isIdText } from './ids.ts';
 import { secretKinds } from './redact.ts';
 
 /** What app/ code draws from; tests pass their own (a counter, a fixed key). */
@@ -79,7 +78,8 @@ export function idFromBytes(kind: IdKind, bytes: Uint8Array): string | null {
     throw new RngError('rng-bad-bytes', 'an id kind (token, position or order) and exactly 16 bytes');
   }
   const id = `${PREFIX[kind]}_${hexOf(bytes)}`;
-  return isIdText(id) && secretKinds(id).length === 0 ? id : null;
+  // its shape is core/ids.ts's own-id grammar by construction (the tests hold every kind to it)
+  return secretKinds(id).length === 0 ? id : null;
 }
 
 /** The first of at most 8 draws whose id the filter passes; rng-filter when all 8 are refused. */
