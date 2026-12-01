@@ -857,3 +857,41 @@ overlay (two: a property only showed that a round trip loses; an exact vector of
 curve now pins it), a buy's fee rounded down (every vector divided exactly; one that rounds now), a looser nonce
 grammar (a test); and "real tokens above the virtual ones after the overlay", a check that could change nothing
 (both move by the same amounts from real <= virtual, and halving keeps the order): removed. Re-run: 6 of 6 caught.
+
+## 20. As built in step 8d, part 1 (the planner and the size preview), and what changed
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy`; reviewed with 8c (s.18, s.19) and 8d part 2 in one round.
+
+Built, tests first (tests/unit/execution/planner.test.ts; tests/property/execution/planner.property.test.ts, 1,000
+cases each; two new properties in tests/property/risk/approve.property.test.ts): execution/planner.ts, pure:
+`planBuy`, `planExit`, `exitSize`, `cuPriceFor`, `PlannerError`. risk/approve.ts: `previewBuy` and its types.
+
+The one design gap found (s.13 item 4, made concrete): the planner needs a size before T1, and T1 sizes inside
+itself. A preview that sized with code of its own could drift from T1's. So approveBuy's steps 1 and 2 (the entry
+blocks and sizing, each input read once) moved, unchanged, into one internal function, `blocksAndSizing`, that
+approveBuy and the new `previewBuy` both call: the preview is T1's own sizing on a snapshot, and T1 still sizes
+again on its own and refuses a plan above that (fail closed when the world moved). previewBuy reads no plan, no
+quoted output and no simulated units, and issues nothing. A property over the existing 1,000 random approval
+cases shows it refuses at the same stage with the same reasons, and sizes the same (size, limit, binding cap,
+minimum, attempt fees). 8d part 2 will read its snapshot inside one transaction that only reads.
+
+Differences from s.1.1 and s.2, for the reviewers:
+1. The planner cannot import risk/ at runtime (the architecture rule, unchanged), so it does not call
+   `validatePlan`: it checks its own inputs (`PlannerError`, code `bad-input`) and builds every field; the tests
+   run every plan through `validatePlan` and risk's real `checkPlan` on a context they make apart from the planner.
+2. The minimum output is rounded UP (the re-check compares exactly, so a floor rounded down is refused); the CU
+   price is p75 (unknown: the most allowed, which costs more fees in paper), at most the price cap and what the
+   landing-spend cap leaves after the tip (buys and normal exits; protective and emergency exits have no
+   percentage cap); every cap is held to its hard value too; the route is `direct` and must be allowed.
+3. Exits: `exitSize` = floor(sellable x fraction / 10,000); the account closes after a sell only when the sell is
+   the whole ledger holding and the ledger agrees with the chain (sells in flight make it less); an exiting
+   position gets the account close, and one that still holds tokens is a bug (`bad-input`), never a close;
+   nothing to sell is `null`. A stuck position is refused until Phase 3 builds `stuck` (s.17).
+4. `ExitPlanInput.quotedOut` is the engine's quote for `exitSize(sellable, fraction)`: the caller computes the
+   size with the same exported function before it quotes.
+
+Planted bugs: 31 over planner.ts and approve.ts, 25 caught. Survivors: four got tests (the sellable against
+min(ledger, chain), the hard CU price caps, a close's expected output, the exact preview minimum); one showed
+that a close of an exiting position holding tokens should be refused by the planner (now `bad-input`); and the
+close rule's `fraction = 10,000` repeated `size = ledger` (a smaller fraction always sells less): removed. Re-run:
+8 of 8 caught.

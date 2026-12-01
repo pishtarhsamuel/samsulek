@@ -1152,6 +1152,21 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: 73, 68 caught; four got tests, one was a check that could change nothing (removed); re-run, 6 of
      6 caught.
 
+   Done in step 8d, part 1 (the planner and the size preview; ENGINE_DESIGN.md s.20; UNREVIEWED):
+   - The planner: exactly its exports; a buy plan field by field (the minimum output rounded up), passed by
+     risk's real re-check on a context the test makes apart; quote facts and output only from the market; the
+     slippage, CU limit and CU price within the caps and their hard values, the landing cap binding a small buy;
+     attempts min(allowed, 3); a plan on another quote, a smaller size, a lower quote or a stale slot refused by
+     risk; 18 malformed buy inputs refused. Exits: the size floor(sellable x fraction / 10,000); close-after only
+     for a whole agreeing holding with nothing in flight; null when nothing to sell; the sellable above min(ledger,
+     chain) refused; the account close for an exiting position, and a bug when it holds tokens; slippage and
+     landing by urgency; nine malformed exit inputs refused; every plan through the secret filter.
+   - Properties (1,000 cases each): random buys and exits pass risk's re-check, ask at most 3 attempts and pass
+     the secret filter; an exit sells exactly its fraction and closes only a whole agreeing holding. previewBuy
+     agrees with approveBuy on all of the existing random approval cases (stage, reasons, size, limit, binding
+     cap, minimum, attempt fees).
+   - Planted bugs: 31, 25 caught; five got tests or a fix, one was a repeated check (removed); re-run, 8 of 8.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

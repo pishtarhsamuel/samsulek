@@ -428,19 +428,43 @@ export function buyLimitViolations(check: BuyLimitCheck): readonly LimitViolatio
 const refuse = (stage: 'blocked' | 'sizing' | 'plan', reasons: readonly string[]): BuyDecision =>
   Object.freeze({ approved: false, stage, reasons: Object.freeze([...reasons]) });
 
+/** What blocks and sizing decided, with every input they read, each checked once: the later steps use the same. */
+type Sized =
+  | { readonly ok: false; readonly stage: 'blocked' | 'sizing'; readonly reasons: readonly string[] }
+  | {
+      readonly ok: true;
+      readonly intent: CheckedIntent;
+      readonly now: number;
+      readonly currentSlot: bigint;
+      readonly book: Snapshot;
+      readonly state: EntryState;
+      readonly approvedPool: ApprovedPool;
+      readonly quote: QuoteContext;
+      readonly poolRealSolReserve: Lamports;
+      readonly poolMinTrade: Lamports;
+      readonly attemptsAllowed: number;
+      readonly rentRequired: Lamports;
+      readonly wallet: unknown;
+      readonly ownTokenAccount: unknown;
+      readonly wsolMint: unknown;
+      readonly planCaps: PlanCaps;
+      readonly liveSol: LiveSolCaps | null;
+      readonly caps: SizingCaps;
+      readonly sizingEquity: Lamports;
+      readonly walletSol: Lamports;
+      readonly reserveAfterBuy: Lamports;
+      readonly buyAttemptFees: Lamports;
+      readonly size: Lamports;
+      readonly limitedBy: SizeLimit;
+      readonly binding: SizingCap;
+    };
+
 /**
- * The approval of one buy. The input is read once into checked copies; a malformed input throws
- * RiskError or AmountError (the engine refuses and alerts), a real refusal comes back as a decision.
- * The order is fixed: blocks, sizing, the plan re-check, the independent limit check, the token.
+ * Steps 1 and 2 of a buy's approval: the entry blocks and sizing. Every field of the intent, the world, the
+ * market (but the plan's two: risk's quoted output and the simulated units) and the caps is read exactly once,
+ * into a local. approveBuy and previewBuy both size here, so the engine's size preview can never size otherwise.
  */
-export function approveBuy(inputRaw: BuyApprovalInput, issuerRaw: ApprovalIssuer): BuyDecision {
-  const issuer = requireIssuer(issuerRaw);
-  // Every field of the input, the world and the market is read exactly once, into a local.
-  const { plan: planRaw, intent: intentRaw, world: worldRaw, market: marketRaw, caps: capsRaw } = object<BuyApprovalInput>('input', inputRaw);
-  const plan = validatePlan(planRaw as OrderPlan); // a frozen snapshot: all later reads are of this
-  if (plan.kind !== 'buy') {
-    return refuse('plan', ['plan:not-a-buy']);
-  }
+function blocksAndSizing(intentRaw: unknown, worldRaw: unknown, marketRaw: unknown, capsRaw: unknown): Sized {
   const intent = checkIntent(intentRaw);
 
   const { now, currentSlot: slotRaw, flags: flagsRaw, positions, equity: equityRaw, walletSol: walletRaw } = object<BuyWorld>('world', worldRaw);
@@ -460,8 +484,6 @@ export function approveBuy(inputRaw: BuyApprovalInput, issuerRaw: ApprovalIssuer
     quote: quoteRaw,
     poolRealSolReserve: reserveRaw,
     poolMinTrade: minTradeRaw,
-    quotedOut,
-    simulatedCu,
     attemptsAllowed: attemptsRaw,
     rentRequired: rentRaw,
     wallet,
@@ -502,11 +524,11 @@ export function approveBuy(inputRaw: BuyApprovalInput, issuerRaw: ApprovalIssuer
     creator: intent.creator,
   });
   if (blocks.length > 0 || equityNow === null) {
-    return refuse('blocked', blocks);
+    return { ok: false, stage: 'blocked', reasons: blocks };
   }
   // A live entry is sized under today's EUR caps (RISK_POLICY.md s.2): no price today, no live entries.
   if (intent.mode === 'live' && liveSol === null) {
-    return refuse('sizing', ['sizing:no-live-price']);
+    return { ok: false, stage: 'sizing', reasons: ['sizing:no-live-price'] };
   }
   // The caps in effect, once, as a frozen copy: no configured cap above its hard (live: LIVE_CAPS) value.
   const caps = capsInEffect(sizingCaps, intent.mode, liveSol);
@@ -537,29 +559,123 @@ export function approveBuy(inputRaw: BuyApprovalInput, issuerRaw: ApprovalIssuer
     caps,
   );
   if (!sized.ok) {
-    return refuse('sizing', [`sizing:${sized.reason}`]);
+    return { ok: false, stage: 'sizing', reasons: [`sizing:${sized.reason}`] };
   }
+  return {
+    ok: true,
+    intent,
+    now,
+    currentSlot,
+    book,
+    state,
+    approvedPool,
+    quote,
+    poolRealSolReserve,
+    poolMinTrade,
+    attemptsAllowed,
+    rentRequired,
+    wallet,
+    ownTokenAccount,
+    wsolMint,
+    planCaps,
+    liveSol,
+    caps,
+    sizingEquity,
+    walletSol,
+    reserveAfterBuy,
+    buyAttemptFees,
+    size: sized.size,
+    limitedBy: sized.limitedBy,
+    binding: sized.binding,
+  };
+}
+
+/** The input of a size preview: an approval's, without the plan (the engine builds it from the preview). */
+export interface BuyPreviewInput {
+  readonly intent: BuyIntent;
+  readonly world: BuyWorld;
+  /** Its quotedOut and simulatedCu are not read: they belong to the plan, made after the size. */
+  readonly market: BuyMarket;
+  readonly caps: BuyCaps;
+}
+
+export type BuyPreview =
+  | {
+      readonly ok: true;
+      /** What approveBuy would size on this snapshot: the plan's input at most. */
+      readonly size: Lamports;
+      /** The smallest input that meets the cost rule: the plan's input at least. */
+      readonly minInAmount: Lamports;
+      /** Every allowed attempt at the hard fee caps: the plan's fees at most. */
+      readonly attemptFees: Lamports;
+      readonly limitedBy: SizeLimit;
+      readonly binding: SizingCap;
+    }
+  | { readonly ok: false; readonly stage: 'blocked' | 'sizing'; readonly reasons: readonly string[] };
+
+/**
+ * The engine's size preview (step 8d, ENGINE_DESIGN s.3): approveBuy's own blocks and sizing on a snapshot, before
+ * any plan exists. It decides nothing and issues nothing: T1 sizes again on its own snapshot and refuses a plan
+ * above that size (fail closed when the world moved).
+ */
+export function previewBuy(inputRaw: BuyPreviewInput): BuyPreview {
+  const { intent, world, market, caps } = object<BuyPreviewInput>('input', inputRaw);
+  const s = blocksAndSizing(intent, world, market, caps);
+  if (!s.ok) {
+    return Object.freeze({ ok: false, stage: s.stage, reasons: Object.freeze([...s.reasons]) });
+  }
+  return Object.freeze({
+    ok: true,
+    size: s.size,
+    minInAmount: tradeMinimum(s.poolMinTrade, s.caps),
+    attemptFees: s.buyAttemptFees,
+    limitedBy: s.limitedBy,
+    binding: s.binding,
+  });
+}
+
+/**
+ * The approval of one buy. The input is read once into checked copies; a malformed input throws
+ * RiskError or AmountError (the engine refuses and alerts), a real refusal comes back as a decision.
+ * The order is fixed: blocks, sizing, the plan re-check, the independent limit check, the token.
+ */
+export function approveBuy(inputRaw: BuyApprovalInput, issuerRaw: ApprovalIssuer): BuyDecision {
+  const issuer = requireIssuer(issuerRaw);
+  // Every field of the input, the world and the market is read exactly once, into a local.
+  const { plan: planRaw, intent: intentRaw, world: worldRaw, market: marketRaw, caps: capsRaw } = object<BuyApprovalInput>('input', inputRaw);
+  const plan = validatePlan(planRaw as OrderPlan); // a frozen snapshot: all later reads are of this
+  if (plan.kind !== 'buy') {
+    return refuse('plan', ['plan:not-a-buy']);
+  }
+  // 1 and 2. the entry blocks and sizing
+  const s = blocksAndSizing(intentRaw, worldRaw, marketRaw, capsRaw);
+  if (!s.ok) {
+    return refuse(s.stage, s.reasons);
+  }
+  const { intent, book, state, caps, sizingEquity, reserveAfterBuy } = s;
+  // the market's two plan facts, which blocks and sizing never read
+  const { quotedOut, simulatedCu } = object<BuyMarket>('market', marketRaw);
 
   // 3. the plan re-check, against what this snapshot sized and what the engine knows
   const checked = checkPlan(plan, {
-    currentSlot,
+    currentSlot: s.currentSlot,
     intentId: intent.intentId,
-    quote,
+    quote: s.quote,
     position: { id: intent.positionId, mint: intent.mint, mode: intent.mode, status: 'opening' },
-    wallet: wallet as string,
-    ownTokenAccount: ownTokenAccount as string,
-    wsolMint: wsolMint as string,
-    pool: approvedPool,
+    wallet: s.wallet as string,
+    ownTokenAccount: s.ownTokenAccount as string,
+    wsolMint: s.wsolMint as string,
+    pool: s.approvedPool,
     ledgerTokens: tokenUnits(0n),
     chainTokens: tokenUnits(0n),
     simulatedCu: simulatedCu as number | null,
-    caps: planCaps,
+    caps: s.planCaps,
     buy: {
-      minInAmount: tradeMinimum(poolMinTrade, caps),
-      sizedInAmount: sized.size,
-      sizedAttemptFees: buyAttemptFees,
-      rentRequired,
-      attemptsAllowed,
+      minInAmount: tradeMinimum(s.poolMinTrade, caps),
+      sizedInAmount: s.size,
+      sizedAttemptFees: s.buyAttemptFees,
+      rentRequired: s.rentRequired,
+      attemptsAllowed: s.attemptsAllowed,
       quotedOut: quotedOut as bigint,
       buyOrdersForPosition: 0, // a new position: its one buy order is made in this transaction
     },
@@ -574,15 +690,15 @@ export function approveBuy(inputRaw: BuyApprovalInput, issuerRaw: ApprovalIssuer
     plan,
     strategy: intent.strategy,
     mode: intent.mode,
-    liveSol,
+    liveSol: s.liveSol,
     activePositions: book.count,
     maxPositions: state.maxPositions,
     sameMintActive: book.mints.has(intent.mint),
     sizingEquity,
     exposure: lamports(book.exposure),
     launchExposure: lamports(book.launchExposure),
-    poolRealSolReserve,
-    walletSol,
+    poolRealSolReserve: s.poolRealSolReserve,
+    walletSol: s.walletSol,
     held: lamports(book.held),
     reserveAfterBuy,
     caps,
@@ -598,15 +714,15 @@ export function approveBuy(inputRaw: BuyApprovalInput, issuerRaw: ApprovalIssuer
     approved: true,
     token,
     plan: checked.plan,
-    size: sized.size,
-    limitedBy: sized.limitedBy,
-    binding: sized.binding,
+    size: s.size,
+    limitedBy: s.limitedBy,
+    binding: s.binding,
     opening: Object.freeze({
       id: intent.positionId,
       mint: intent.mint,
       strategy: intent.strategy,
       mode: intent.mode,
-      openedAt: now,
+      openedAt: s.now,
       maxSpend: planMaxSpend(checked.plan),
     }),
     entriesToday: state.entriesToday + 1,

@@ -18,13 +18,13 @@ import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { STRATEGY_IDS, type StrategyId } from '../../../src/core/ids.ts';
 import { bps, lamports, microLamportsPerCu, type Lamports } from '../../../src/core/units.ts';
-import { approveBuy, approveExit, type ActivePosition, type BuyApprovalInput, type BuyDecision, type EntryFlags } from '../../../src/risk/approve.ts';
+import { approveBuy, approveExit, previewBuy, type ActivePosition, type BuyApprovalInput, type BuyDecision, type EntryFlags } from '../../../src/risk/approve.ts';
 import { createApprovalAuthority, type ApprovalAuthority } from '../../../src/risk/approval.ts';
 import { entryBlocks } from '../../../src/risk/blocks.ts';
 import { planMaxSpend, type OrderPlan } from '../../../src/risk/plan.ts';
 import { checkPlan } from '../../../src/risk/recheck.ts';
 import { feeReserve } from '../../../src/risk/reserve.ts';
-import { sizeEntry, tradeMinimum } from '../../../src/risk/sizing.ts';
+import { capsInEffect, sizeEntry, tradeMinimum } from '../../../src/risk/sizing.ts';
 import { CAPS, RESERVE_CAPS, SIZING_CAPS, WSOL, passingContext } from '../../unit/risk/fixtures.ts';
 
 fc.configureGlobal({ numRuns: 1_000 }); // TEST_PLAN.md s.4 (this file's process only)
@@ -481,6 +481,41 @@ describe('approval step properties', () => {
       [],
       'faults that never caused a refusal',
     );
+  });
+
+  it('previewBuy (step 8d\'s size preview) agrees with approveBuy on every case: the same blocks, the same sizing, the same size', () => {
+    let sized = 0;
+    fc.assert(
+      fc.property(caseArb, ({ input, faults }) => {
+        const decision = approveBuy(input, authority(input.intent.mode).issuer);
+        const { plan: _plan, ...rest } = input;
+        const preview = previewBuy({ ...rest, market: { ...rest.market, quotedOut: 0n } }); // the output is not known before the size
+        assert.ok(Object.isFrozen(preview));
+        if (!decision.approved && decision.reasons[0] === 'plan:not-a-buy') {
+          return; // refused on the plan's kind before any block: the preview never sees a plan
+        }
+        if (!decision.approved && decision.stage !== 'plan') {
+          assert.deepEqual(preview, { ok: false, stage: decision.stage, reasons: decision.reasons }, faults.join('+'));
+          return;
+        }
+        assert.equal(preview.ok, true, faults.join('+'));
+        if (preview.ok && decision.approved) {
+          sized += 1;
+          assert.deepEqual([preview.size, preview.limitedBy, preview.binding], [decision.size, decision.limitedBy, decision.binding]);
+          assert.ok(preview.minInAmount <= decision.plan.inAmount && decision.plan.inAmount <= preview.size);
+          assert.equal(preview.minInAmount, tradeMinimum(input.market.poolMinTrade, capsInEffect(input.caps.sizing, input.intent.mode, input.caps.liveSol)));
+          assert.equal(preview.attemptFees, BigInt(input.market.attemptsAllowed) * 70_000n);
+        }
+      }),
+    );
+    assert.ok(sized >= 50, `only ${sized} approved cases compared`);
+  });
+
+  it('previewBuy reads no plan and issues nothing: a malformed input throws as approveBuy does', () => {
+    const { plan: _plan, ...rest } = baseInput('crowdflow', 'normal', false);
+    assert.throws(() => previewBuy({ ...rest, world: null as unknown as BuyApprovalInput['world'] }));
+    assert.throws(() => previewBuy(null as unknown as Parameters<typeof previewBuy>[0]));
+    assert.throws(() => previewBuy({ ...rest, intent: { ...rest.intent, strategy: 'copy' as StrategyId } }));
   });
 
   it('sequences of approvals, each seen by the next as T1 would see it, never exceed a cap (invariants 3 and 17)', () => {
