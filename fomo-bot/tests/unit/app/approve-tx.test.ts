@@ -21,16 +21,22 @@ import {
   type EntryOutcome,
   type EntryRequest,
   type ExitOutcome,
+  type ExitRequest,
 } from '../../../src/app/approve-tx.ts';
 import { classify } from '../../../src/app/faults.ts';
+import { markSubmittedTx, settleTx } from '../../../src/app/settle-tx.ts';
 import { readBuySnapshot } from '../../../src/app/snapshot.ts';
-import { hexOf } from '../../../src/core/encode.ts';
+import { base58Of, hexOf } from '../../../src/core/encode.ts';
 import { isOwnId } from '../../../src/core/ids.ts';
+import { slot } from '../../../src/core/solana.ts';
 import { lamports } from '../../../src/core/units.ts';
+import { attemptFees, paperModel, type PaperAttempt, type PaperFill } from '../../../src/execution/paper-model.ts';
 import { approveBuy, type ActivePosition } from '../../../src/risk/approve.ts';
+import type { OrderPlan } from '../../../src/risk/plan.ts';
 import { readFlags, readHalts, setHalt, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
 import { verifyAuditChain } from '../../../src/storage/repo-audit.ts';
 import { insertOpening, readPosition } from '../../../src/storage/repo-book.ts';
+import { exitFillsOf } from '../../../src/storage/repo-reconcile.ts';
 import { StorageError, type Db, type Tx } from '../../../src/storage/sqlite.ts';
 import { count, dump } from '../storage/helpers.ts';
 import { CLOSE } from '../storage/money-fixtures.ts';
@@ -424,52 +430,6 @@ describe('T1 exit', () => {
     });
   });
 
-  it('the fee budget of automatic exits: 3,375,000 lamports over the position life, never 3,380,000 (C55, review L)', () => {
-    withWorld((w) => {
-      openPosition(w.db, 'ps_1');
-      openPosition(w.db, 'ps_2', 'MintB');
-      openPosition(w.db, 'ps_3', 'MintC');
-      // the plan's worst fees: 3 attempts x 66,000
-      const fees = (id: string, failed: bigint): void => {
-        w.db.transaction((tx) => tx.run('UPDATE positions SET failed_fees = ?, cost_basis = ? WHERE id = ?', failed.toString(), failed.toString(), id));
-      };
-      fees('ps_1', 3_375_000n - 198_000n); // exactly the plan's fees left
-      fees('ps_2', 3_375_000n - 198_000n + 1n);
-      fees('ps_3', 3_375_000n);
-      exitApproved(approveExitTx(w.deps, exitRequest(w.deps, 'ps_1')));
-      const short = approveExitTx(w.deps, exitRequest(w.deps, 'ps_2', {}, { mint: 'MintB', tokenAccount: 'AtaOfMintB' }));
-      assert.ok(short.kind === 'refused' && short.problems.includes('exit-fee-budget'));
-      const before = dump(w.db);
-      const none = approveExitTx(w.deps, exitRequest(w.deps, 'ps_3', {}, { mint: 'MintC', tokenAccount: 'AtaOfMintC' }));
-      // review U, risk 1: a spent budget is known before any plan is checked: nothing written, no exit number used
-      assert.deepEqual({ ...none }, { kind: 'not-run', code: 'auto-exits-stopped' });
-      assert.equal(dump(w.db), before);
-      assert.deepEqual(
-        w.alerts.seen.filter((a) => a.code === 'exit-fee-budget').map((a) => a.codes),
-        [['ps_2'], ['ps_3']],
-        'risk 8: a refusal for the fee budget says so',
-      );
-    });
-  });
-
-  it('a spent fee budget, asked again every 2 s for an hour: no exit number used, the fee-budget alert once a minute, exit-blocked once in ten minutes (review U, risk 1)', () => {
-    withWorld((w) => {
-      openPosition(w.db, 'ps_1');
-      w.db.transaction((tx) => tx.run('UPDATE positions SET failed_fees = ?, cost_basis = ? WHERE id = ?', '3375000', '3375000', 'ps_1'));
-      const before = dump(w.db);
-      for (let i = 0; i < 1_800; i += 1) {
-        assert.deepEqual({ ...approveExitTx(w.deps, exitRequest(w.deps, 'ps_1')) }, { kind: 'not-run', code: 'auto-exits-stopped' });
-        w.clock.advance(2_000);
-      }
-      assert.equal(dump(w.db), before);
-      assert.equal(readPosition(w.db, 'ps_1').exitSeq, 0);
-      const budget = w.alerts.seen.filter((a) => a.code === 'exit-fee-budget').length;
-      assert.ok(budget >= 60 && budget <= 61, `once a minute: ${budget}`);
-      const blocked = w.alerts.seen.filter((a) => a.code === 'exit-blocked').length;
-      assert.ok(blocked >= 6 && blocked <= 7, `once in ten minutes: ${blocked}`);
-    });
-  });
-
   it('a secret-looking input of the exit planner alerts as a bug and the sale goes ahead without it (review T, security on D1; C31)', () => {
     withWorld((w) => {
       openPosition(w.db, 'ps_1');
@@ -604,6 +564,251 @@ describe('T1 exit', () => {
       exitApproved(approveExitTx(w.deps, exitRequest(w.deps, 'ps_1')));
       assert.equal(EXIT_SEQ_ALERT, 10_000);
       assert.deepEqual(w.alerts.seen.at(-1), { code: 'exit-seq-high', severity: 'warn', codes: ['ps_1'] });
+    });
+  });
+});
+
+// ---------------------------------------------------------------- the exit fee budget, on real fills (C55; step 8f)
+
+const BUDGET_POOL = base58Of(new Uint8Array(32).fill(9));
+const BUDGET_MARKET = Object.freeze({ ...EXIT_MARKET, pool: Object.freeze({ ...EXIT_MARKET.pool, id: BUDGET_POOL }) }) as ExitRequest['market'];
+const MODEL = paperModel({ pFailBps: 2_000, extraLatencyMs: 2_000, competitionBpsPerLeg: 50 }, 1).model;
+/** Athens is UTC+2 in November: T (12:00 UTC) is 14:00 on 2026-11-16 there, and that day ends at 22:00 UTC. */
+const MIDNIGHT = Date.UTC(2026, 10, 16, 22);
+const DAY = 86_400_000;
+/** Exit plans without a tip: their worst fees are exactly what their failed attempts burn. */
+const NO_TIP = Object.freeze({ tip: Object.freeze({ path: 'none', lamports: lamports(0n) }) }) as Partial<OrderPlan>;
+const show = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'bigint' ? `${x}n` : x));
+
+interface Held {
+  readonly id: string;
+  readonly mint: string;
+}
+
+/**
+ * The real orders of one test, as the paper step runs them: own ids, T1, T2 (redeem), markSubmittedTx and T3, at the
+ * clock's time. Each sent attempt is charged what the paper executor charges (paper-model attemptFees: 5,000 and
+ * ceil(cuPrice x cuLimit / 10^6); the standard plan, 200,000 uL/CU x 300,000 CU, is 65,000 an attempt).
+ */
+function realOrders(w: TxWorld) {
+  let n = 0;
+  const next = (prefix: 'or' | 'sd'): string => `${prefix}_${(n += 1).toString(16).padStart(32, '0')}`;
+  const redeemed = (out: EntryOutcome | ExitOutcome): OrderPlan => {
+    assert.equal(out.kind, 'approved', show(out));
+    if (out.kind !== 'approved') {
+      throw new Error('unreachable');
+    }
+    const r = w.authority.redeemer.redeem(out.token, out.plan);
+    assert.ok(r.ok, show(r));
+    return r.plan;
+  };
+  const fillOf = (plan: OrderPlan, status: PaperFill['status'], sent: number, out = 0n): PaperFill => {
+    const { base, priority } = attemptFees(plan, MODEL);
+    const at = w.clock.now();
+    const landed = status === 'landed';
+    const attempts: PaperAttempt[] = Array.from({ length: sent }, (_, k) => {
+      const lands = landed && k === sent - 1;
+      return { n: k + 1, at, readSlot: slot(1_008n), outcome: lands ? 'landed' : 'rolled-fail', baseFee: base, priorityFee: priority, quotedOut: lands ? out : 0n, rollBps: lands ? 9_000 : 100, pFailBps: 2_000 };
+    });
+    return {
+      orderId: plan.orderId,
+      positionId: plan.positionId,
+      kind: plan.kind as PaperFill['kind'],
+      status,
+      attempts,
+      inAmount: landed ? plan.inAmount : 0n,
+      outAmount: landed ? out : 0n,
+      venueFee: lamports(landed ? 687_500n : 0n),
+      networkFee: lamports(BigInt(sent) * (base + priority)),
+      tip: lamports(0n),
+      rentPaid: lamports(landed && plan.kind === 'buy' ? plan.rentLamports : 0n),
+      rentRefunded: lamports(0n),
+      fillSlot: landed ? slot(1_008n) : null,
+      latencyMs: 3_000,
+      seed: next('sd'),
+      costMultiplier: 1,
+      at,
+    };
+  };
+  const settled = (plan: OrderPlan, fill: PaperFill): bigint => {
+    assert.equal(markSubmittedTx(w.store, plan.orderId), 'ok');
+    const out = settleTx(w.store, fill);
+    assert.equal(out.kind, 'settled', show(out));
+    return fill.networkFee;
+  };
+  const ask = (p: Held, plan: Partial<OrderPlan> = {}, market: ExitRequest['market'] = BUDGET_MARKET): ExitOutcome =>
+    approveExitTx(w.deps, exitRequest(w.deps, p.id, { market }, { orderId: next('or'), mint: p.mint, pool: BUDGET_POOL, tokenAccount: `AtaOf${p.mint}`, ...plan }));
+  return {
+    /** Positions 1 to n, bought for real (990,000,000 tokens each): every buy approved before any settles (no marks needed). */
+    buy(count: number): readonly Held[] {
+      const market = { ...MARKET, pool: { ...MARKET.pool, id: BUDGET_POOL } };
+      const bought = Array.from({ length: count }, (_, k) => {
+        const id = `ps_${(0xc1 + k).toString(16).padStart(32, '0')}`;
+        const mint = base58Of(new Uint8Array(32).fill(41 + k));
+        const plan = redeemed(approveBuyTx(w.deps, entryRequest({ positionId: id, mint, windowStartMs: WINDOW + k, market }, { orderId: next('or'), pool: BUDGET_POOL })));
+        return { id, mint, plan };
+      });
+      for (const { plan } of bought) {
+        settled(plan, fillOf(plan, 'landed', 1, 990_000_000n));
+      }
+      return bought.map(({ id, mint }) => Object.freeze({ id, mint }));
+    },
+    /** T1 for one automatic sell of 400,000 tokens. */
+    ask,
+    /** An exit approved and settled as not landed after `sent` attempts; returns the fees it burnt. */
+    fail(p: Held, plan: Partial<OrderPlan> = {}, sent = 3, status: 'failed' | 'expired' = 'failed', market: ExitRequest['market'] = BUDGET_MARKET): bigint {
+      const approvedPlan = redeemed(ask(p, plan, market));
+      return settled(approvedPlan, fillOf(approvedPlan, status, sent));
+    },
+    /** A sell that lands on its first attempt (400,000 tokens unless the plan says otherwise). */
+    land(p: Held, plan: Partial<OrderPlan> = {}): void {
+      const approvedPlan = redeemed(ask(p, plan));
+      settled(approvedPlan, fillOf(approvedPlan, 'landed', 1, 1_000_000_000n));
+    },
+    /** The whole day's budget burnt by exits without a tip: 60,000 + 17 x 195,000 = 3,375,000. */
+    spendAll(p: Held): void {
+      assert.equal(this.fail(p, { ...NO_TIP, attempts: 1, cuLimit: 275_000 }, 1), 60_000n);
+      for (let k = 0; k < 17; k += 1) {
+        w.clock.advance(1_000);
+        assert.equal(this.fail(p, NO_TIP), 195_000n);
+      }
+    },
+  };
+}
+
+const feeBudgetAlerts = (w: TxWorld): readonly (readonly string[] | undefined)[] => w.alerts.seen.filter((a) => a.code === 'exit-fee-budget').map((a) => a.codes);
+
+describe('T1 exit: the fee budget per Athens day and the 2-day stop, from the exit fills (C55, RISK_POLICY s.3a; step 8f)', () => {
+  it("the fee budget of automatic exits: 3,375,000 lamports of the day's exits that did not land, never 3,380,000 (C55, review L)", () => {
+    withWorld((w) => {
+      const o = realOrders(w);
+      const [a, b, c] = o.buy(3) as [Held, Held, Held];
+      // a and b: 16 standard exits (3 x 65,000), then one of 1 attempt at 5,000 + ceil(200,000 x CU limit / 10^6)
+      for (let k = 0; k < 16; k += 1) {
+        w.clock.advance(1_000);
+        assert.equal(o.fail(a), 195_000n);
+        assert.equal(o.fail(b), 195_000n);
+      }
+      assert.equal(o.fail(a, { attempts: 1, cuLimit: 260_000 }, 1), 57_000n);
+      assert.equal(o.fail(b, { attempts: 1, cuLimit: 260_005 }, 1), 57_001n);
+      o.spendAll(c);
+      assert.equal(readPosition(w.db, c.id).failedFees, 3_375_000n);
+      // a: 3,375,000 - 3,177,000 leaves exactly the plan's worst fees, 3 x (65,000 + the 1,000 tip) = 198,000
+      exitApproved(o.ask(a));
+      const short = o.ask(b);
+      assert.ok(short.kind === 'refused' && short.problems.includes('exit-fee-budget'), show(short));
+      const before = dump(w.db);
+      // review U, risk 1: a spent budget is known before any plan is checked: nothing written, no exit number used
+      assert.deepEqual({ ...o.ask(c) }, { kind: 'not-run', code: 'auto-exits-stopped' });
+      assert.equal(dump(w.db), before);
+      assert.deepEqual(feeBudgetAlerts(w), [[b.id], [c.id]], 'risk 8: a refusal for the fee budget says so');
+    });
+  });
+
+  it('a spent fee budget, asked again every 2 s for an hour: no exit number used, the fee-budget alert once a minute, exit-blocked once in ten minutes (review U, risk 1)', () => {
+    withWorld((w) => {
+      const o = realOrders(w);
+      const [p] = o.buy(1) as [Held];
+      o.spendAll(p);
+      const before = dump(w.db);
+      const seq = readPosition(w.db, p.id).exitSeq;
+      for (let i = 0; i < 1_800; i += 1) {
+        assert.deepEqual({ ...o.ask(p) }, { kind: 'not-run', code: 'auto-exits-stopped' });
+        w.clock.advance(2_000);
+      }
+      assert.equal(dump(w.db), before);
+      assert.equal(readPosition(w.db, p.id).exitSeq, seq);
+      const budget = feeBudgetAlerts(w).length;
+      assert.ok(budget >= 60 && budget <= 61, `once a minute: ${budget}`);
+      const blocked = w.alerts.seen.filter((a) => a.code === 'exit-blocked').length;
+      assert.ok(blocked >= 6 && blocked <= 7, `once in ten minutes: ${blocked}`);
+    });
+  });
+
+  it("the budget is per Athens day: the day before's exits do not count, so it is whole again at 00:00 in Athens", () => {
+    withWorld((w) => {
+      const o = realOrders(w);
+      const [p] = o.buy(1) as [Held];
+      w.clock.set(MIDNIGHT - 3_600_000); // 23:00 in Athens
+      o.spendAll(p);
+      w.clock.set(MIDNIGHT - 1);
+      assert.deepEqual({ ...o.ask(p) }, { kind: 'not-run', code: 'auto-exits-stopped' }, '23:59:59.999 in Athens: spent');
+      w.clock.set(MIDNIGHT);
+      exitApproved(o.ask(p)); // 00:00 in Athens: a new day, and the first exit that did not land was 1 day before
+    });
+  });
+
+  it('expired exits count as failed ones; landed exits and the buy do not; other positions never', () => {
+    withWorld((w) => {
+      const o = realOrders(w);
+      const [p, q] = o.buy(2) as [Held, Held];
+      for (let k = 0; k < 16; k += 1) {
+        w.clock.advance(1_000);
+        o.fail(p, {}, 3, k % 2 === 0 ? 'failed' : 'expired');
+        o.fail(q);
+      }
+      o.land(p);
+      o.fail(q);
+      // p: 3,120,000 of 3,375,000 spent, 255,000 left: a standard plan (198,000) passes; q: 3,315,000, 60,000 left
+      exitApproved(o.ask(p));
+      const short = o.ask(q);
+      assert.ok(short.kind === 'refused' && short.problems.includes('exit-fee-budget'), show(short));
+    });
+  });
+
+  it('the 2-day stop: when the first exit that did not land after the last landed one is 2 Athens days old, automatic exits stop and nothing is written; a landed exit starts the count again', () => {
+    withWorld((w) => {
+      const o = realOrders(w);
+      const [a, b] = o.buy(2) as [Held, Held];
+      w.clock.set(MIDNIGHT - 2_000); // 23:59:58 in Athens on day D
+      o.fail(a);
+      o.fail(b);
+      w.clock.set(MIDNIGHT + DAY / 2); // noon on D+1
+      o.land(b);
+      o.fail(b); // b's count starts again on D+1
+      w.clock.set(MIDNIGHT + DAY - 1); // 23:59:59.999 on D+1: a's first failure was 1 day before
+      o.fail(a);
+      w.clock.set(MIDNIGHT + DAY); // 00:00 on D+2
+      const before = dump(w.db);
+      const seq = readPosition(w.db, a.id).exitSeq;
+      assert.deepEqual({ ...o.ask(a) }, { kind: 'not-run', code: 'auto-exits-stopped' });
+      assert.equal(dump(w.db), before);
+      assert.equal(readPosition(w.db, a.id).exitSeq, seq);
+      assert.deepEqual(feeBudgetAlerts(w), [[a.id]]);
+      exitApproved(o.ask(b));
+    });
+  });
+
+  it("exitFillsOf: the position's own sell and close fills, oldest first; at the same millisecond a landed one first, so the one that did not land counts as later (fail closed)", () => {
+    withWorld((w) => {
+      const o = realOrders(w);
+      const [p, q, r] = o.buy(3) as [Held, Held, Held];
+      w.clock.advance(1_000);
+      const t1 = w.clock.now();
+      o.fail(p, {}, 2, 'expired');
+      w.clock.advance(1_000);
+      const t2 = w.clock.now();
+      o.fail(q);
+      o.fail(p); // settled before the landed one, in the same millisecond
+      o.land(p);
+      assert.deepEqual(
+        exitFillsOf(w.db, p.id).map((f) => ({ ...f })),
+        [
+          { status: 'expired', networkFee: 130_000n, tip: 0n, at: t1 },
+          { status: 'landed', networkFee: 65_000n, tip: 0n, at: t2 },
+          { status: 'failed', networkFee: 195_000n, tip: 0n, at: t2 },
+        ],
+      );
+      assert.ok(Object.isFrozen(exitFillsOf(w.db, p.id)) && exitFillsOf(w.db, p.id).every((f) => Object.isFrozen(f)));
+      assert.deepEqual(exitFillsOf(w.db, 'ps_none'), []);
+      // an account close that did not land is an exit too: r sells every token, then its close fails
+      o.land(r, { inAmount: 990_000_000n });
+      const { intentId: _i, positionId: _p, orderId: _o, mint: _m, pool: _pool, tokenAccount: _t, ...close } = CLOSE;
+      assert.equal(o.fail(r, close, 1, 'failed', Object.freeze({ ...BUDGET_MARKET, quotedOut: 0n })), 5_000n);
+      assert.deepEqual(
+        exitFillsOf(w.db, r.id).map((f) => f.status),
+        ['landed', 'failed'],
+      );
     });
   });
 });

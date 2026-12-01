@@ -1277,6 +1277,19 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      periodically; a writer that throws (latch decision-log, nothing stops); a handle that throws (error, latch).
    - paper-step: the order held in the running set at every wait of its run, and released after.
    - Planted bugs: 31 then 7 (s.26): every survivor a test or a removed repetition; re-run 7 of 7.
+   Done in step 8f, part 2 (C55, the exit fee budget per Athens day and the 2-day stop; ENGINE_DESIGN.md s.27;
+   UNREVIEWED):
+   - app/caps.ts exitBudgetOf, pure: no exit yet; today's unlanded fees and tips count, yesterday's and landed ones
+     do not (Athens midnight to the millisecond); the budget to the lamport (0, never below); the 2-day stop at its
+     edges, a landed exit ending the run, the first failure counting; Athens days across the DST day (2026-10-25).
+   - T1 on real failed exit fills (T1, T2, markSubmittedTx, T3; own ids; attempts charged by paper-model
+     attemptFees): exactly a plan's worst fees left (approved), one lamport short (exit-fee-budget), the whole budget
+     spent (stopped, nothing written, no exit number); an hour of asks every 2 s on a spent budget (alerts once a
+     minute, exit-blocked once in ten); whole again at 00:00 in Athens; expired counts, landed, the buy and other
+     positions do not; the 2-day stop at 23:59:59.999 on D+1 (not yet) and 00:00 on D+2 (stopped, nothing written),
+     a landed exit starting the count again; exitFillsOf (order, a landed fill first at the same millisecond, frozen,
+     a failed account close, an unknown position). The two tests that set failed_fees by SQL are gone.
+   - Planted bugs: 24, 21 caught; one survivor got a test, two equivalent (s.27).
 
 ## 4. Property-based tests (fast-check)
 

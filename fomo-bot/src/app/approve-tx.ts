@@ -40,8 +40,9 @@ import {
   outstandingExitApprovals,
   type IntentInputs,
 } from '../storage/repo-orders.ts';
+import { exitFillsOf } from '../storage/repo-reconcile.ts';
 import type { Db } from '../storage/sqlite.ts';
-import { FAILED_FEE_BUDGET, exitPlanCapsOf } from './caps.ts';
+import { exitBudgetOf, exitPlanCapsOf } from './caps.ts';
 import type { ExitWatch } from './exit-watch.ts';
 import type { AnchorStore } from './run-files.ts';
 import { AppError, classify, isSecretRefusal, type Alert, type AlertSink, type EntryLatch, type FaultScope, type FaultSink, type KillSentinel, type LatchReason } from './faults.ts';
@@ -477,12 +478,14 @@ function exitOnce(deps: EngineDeps, req: ExitRequest, retried: boolean): ExitOut
       const inFlight = exitsInFlight(tx, p.id);
       const outstanding = outstandingExitApprovals(tx, p.id, slot); // an unused token can still become an order (C51)
       const { versionId, tunables } = readActiveConfig(tx);
-      // until T3: failed_fees is lifetime, so this budget never resets (C55, D5 of s.16.11)
-      const budgetLeft = lamports(FAILED_FEE_BUDGET > p.failedFees ? FAILED_FEE_BUDGET - p.failedFees : 0n);
-      if (budgetLeft === 0n) {
-        // risk would refuse every automatic exit as auto-exits-stopped, and no retry can change that:
-        // nothing is written, so a loop that keeps asking never uses up the position's exit numbers
-        // (review U, risk 1). The owner's /sell (Phase 3) is no automatic exit and is not stopped here.
+      // C55 (RISK_POLICY s.3a; step 8f): the budget of the Athens day and the 2-day stop, from this position's
+      // own exit fills, read in this transaction
+      const budget = exitBudgetOf(exitFillsOf(tx, p.id), now);
+      if (budget.left === 0n || budget.stopped) {
+        // risk would refuse every automatic exit as auto-exits-stopped or exit-fee-budget, and no retry
+        // today can change that: nothing is written, so a loop that keeps asking never uses up the
+        // position's exit numbers (review U, risk 1). The owner's /sell (Phase 3) is no automatic exit
+        // and is not stopped here.
         return { kind: 'stopped', positionId: p.id };
       }
       const context: PlanContext = Object.freeze({
@@ -506,7 +509,7 @@ function exitOnce(deps: EngineDeps, req: ExitRequest, retried: boolean): ExitOut
           quotedOut: x.market.quotedOut,
           inFlightSellTokens: inFlight.sellTokens,
           inFlightExits: inFlight.count + outstanding,
-          origin: Object.freeze({ kind: 'automatic' as const, budgetLeft, automaticStopped: budgetLeft === 0n, sellSimPassed: x.origin.sellSimPassed }),
+          origin: Object.freeze({ kind: 'automatic' as const, budgetLeft: budget.left, automaticStopped: budget.stopped, sellSimPassed: x.origin.sellSimPassed }),
         }),
       });
       const decision = approveExit({ plan: x.plan, context }, deps.issuer);

@@ -81,7 +81,10 @@ const FILLS =
   "SELECT f.order_id, f.position_id, f.kind, f.status, f.in_amount, f.out_amount, f.venue_fee, f.network_fee, f.tip, f.rent_paid, f.rent_refunded, f.cost_multiplier, f.at FROM fills AS f JOIN positions AS p ON p.id = f.position_id WHERE p.mode = 'paper' ORDER BY f.order_id";
 const LINES = "SELECT c.order_id, c.kind, c.lamports FROM cost_lines AS c JOIN orders AS o ON o.id = c.order_id WHERE o.mode = 'paper' ORDER BY c.order_id, c.seq";
 const ATTEMPTS = "SELECT a.order_id, count(*) AS n FROM attempts AS a JOIN orders AS o ON o.id = a.order_id WHERE o.mode = 'paper' GROUP BY a.order_id ORDER BY a.order_id";
-const EXIT_FILLS = "SELECT status, network_fee, tip, at FROM fills WHERE position_id = ? AND kind IN ('sell', 'close-account') ORDER BY at, order_id";
+// Oldest first; at the same millisecond a landed fill first, so one that did not land counts as the later (the 2-day
+// stop errs toward stopping: fills of one millisecond are in no known order, and a rowid can change in a VACUUM).
+const EXIT_FILLS =
+  "SELECT status, network_fee, tip, at FROM fills WHERE position_id = ? AND kind IN ('sell', 'close-account') ORDER BY at, CASE status WHEN 'landed' THEN 0 ELSE 1 END, order_id";
 
 /** A whole number from a parsed plan: a bigint (parseLossless) or decimal text (canonical plans write bigints so). */
 function whole(v: unknown): bigint | null {

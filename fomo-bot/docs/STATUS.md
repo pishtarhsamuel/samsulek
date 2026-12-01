@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 53%; Phase 2 left: 8f part 2 (C55), review AI, then 8g to 8i). The plain-English
+percentage with every report (now: the whole build about 54%; Phase 2 left: review AI (8e and 8f), then 8g to 8i). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -107,14 +107,15 @@ Step 8, where it stands (2026-12-01):
      8f part 1 is built and committed, UNREVIEWED: the paper reconciler (items a to c below, as built: ENGINE_DESIGN
      s.26, four differences for the reviewers; TEST_PLAN s.3 "Done in step 8f, part 1"; planted bugs re-run 7 of 7;
      checks 2,041 of 2,041 with the coverage gate, root pytest, ruff, mypy). Not wired yet (no process entry).
-     8f part 2 started (UNREVIEWED): app/caps.ts `exitBudgetOf(fills, now)` (the per-day budget and the 2-day
-     stop, pure, with tests across the DST day) is committed; NOT yet wired into T1. Left of item d: in
-     app/approve-tx.ts exit, replace the lifetime `failed_fees` budget with exitBudgetOf(exitFillsOf(tx, p.id),
-     now) (stopped when left is 0 or the 2-day stop); rebuild the two T1 tests that set failed_fees by SQL on real
-     failed exit fills (T1, redeem, markSubmittedTx, settleTx with own-id ids; 16 x 198,000 + 9,000 leaves exactly
-     one plan's 198,000); planted bugs; docs (ENGINE_DESIGN s.27).
-     Next: finish 8f part 2 (item d), then review AI (8e and 8f together, with the s.22.4 notes, the 8c
-     finding of s.24 and the findings at the end of s.25). The plan worked out on 2026-12-01:
+     8f part 2 is built and committed, UNREVIEWED (item d below, C55): app/caps.ts exitBudgetOf (2c6ac15) wired
+     into T1 (app/approve-tx.ts exit: exitBudgetOf(exitFillsOf(tx, p.id), now), stopped when nothing is left or at
+     the 2-day stop); exitFillsOf orders ties landed-first (fail closed). ENGINE_DESIGN s.27 (six differences for the
+     reviewers; the first: per day is looser than the lifetime stand-in, as RISK_POLICY s.3a says, up to 2 x
+     3,375,000 before the 2-day stop), TEST_PLAN s.3 "Done in step 8f, part 2"; the two SQL tests rebuilt on real
+     failed exit fills; planted bugs 24 (21 caught, one got a test, two equivalent). Checks: typecheck, lockfile,
+     2,050 of 2,050 with the coverage gate; root pytest, ruff, mypy.
+     Next: review AI (8e and 8f together, with the s.22.4 notes, the 8c finding of s.24 and the findings at the end
+     of s.25). The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
         every paper fill, cost-line sums per order and kind, attempt counts) and exitFillsOf(position) (sell and

@@ -1282,3 +1282,55 @@ test covered one another): the order side now only counts fills, the fill side c
 re-run catches both. Four got tests (a landed sell with a tip; a stale restart T3 refuses; plan texts with 0 or 4
 attempts, no CU price, a CU limit of 0). Re-run: 7 of 7 caught. Part 2 (C55, the exit fee budget per Athens day and
 the 2-day stop in T1) is next.
+
+## 27. As built in step 8f, part 2 (C55: the exit fee budget per Athens day and the 2-day stop), and what changed
+
+Status: UNREVIEWED, on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`); reviewed with 8e and 8f part 1 in review AI.
+
+Built, tests first: app/caps.ts `exitBudgetOf(fills, now)` (pure; 2c6ac15) and its use in T1 (app/approve-tx.ts exit,
+reviewed code): the lifetime `budgetLeft = max(0, 3,375,000 - p.failedFees)` (STORAGE_DESIGN s.16.5.2 item 6, "until
+T3") is replaced, inside the same transaction, by `exitBudgetOf(exitFillsOf(tx, p.id), now)`:
+- `left`: FAILED_FEE_BUDGET (3,375,000) less the network fees and tips of the position's sell and close fills that did
+  not land (failed or expired) whose `at` is today in Athens, never below 0. Landed exits and the buy never count.
+- `stopped` (the 2-day stop): the first exit fill that did not land after the last landed one has an `at` 2 or more
+  Athens calendar days before today (day names, so the 25-hour DST day is one day; tests across 2026-10-25).
+- Either `left === 0` or `stopped`: the 'stopped' result as before (not-run `auto-exits-stopped`, nothing written, no
+  exit number used, the exit watch's exit-fee-budget alert); else risk gets `budgetLeft: left` and
+  `automaticStopped: stopped` (false there) and refuses `exit-fee-budget` when a plan's worst fees exceed it.
+storage/repo-reconcile.ts `exitFillsOf` orders by `at`, then a landed fill before one that did not land, then order id.
+
+Differences, for the reviewers:
+1. Looser than the code it replaces, as RISK_POLICY s.3a (owner decision D4) says: the lifetime budget is now per Athens
+   day. A stuck position can burn one day's budget on the day of its first failure and another the next day, at most
+   2 x 3,375,000 = 6,750,000 lamports before the 2-day stop, where the stand-in allowed 3,375,000 over the position's
+   life. The fee reserve holds 3,380,000 per position (s.3a): one day's budget, not two. The second day is paid from
+   free SOL (and the other positions' reserve if there is no other free SOL). Risk-guardian: confirm s.3a's reading,
+   or ask for the stand-in's stricter rule to stay (then the owner decides, D4).
+2. The fill's `at` is T3's booking time (max(guarded now, opened_at)), so an exit's fees count on the day it settled,
+   not the day it was approved. An exit approved at 23:59 with the day's budget and settled after midnight is charged
+   to the new day; it still passed the budget it was approved against, and the total over two days stays within two
+   budgets.
+3. Only settled fills count; an exit in flight does not. Risk refuses any exit while another of the same position is
+   in flight or holds an unused token (`exit-in-flight`, C51), and an approved exit's fees are at most its max_spend,
+   the worst fees, which were at most `left`: the day's spend never passes the budget.
+4. With a tip in the plan (jito: 1,000 an attempt), failed attempts never burn the whole budget (the tip is not paid
+   when an attempt fails), so `left` reaches 0 only through tip-less plans; otherwise a small `left` makes risk refuse
+   each plan as `exit-fee-budget`, which writes an intent and uses an exit number at every ask (as with the stand-in).
+   Carried to Phase 3's exit loop: after an `exit-fee-budget` refusal, ask that position again only on the next Athens
+   day or after a passing 5-minute sell simulation (RISK_POLICY s.3a), never every few seconds.
+5. Tips of fills that did not land are counted too (the ledger never charges them; stricter, and 0 in paper).
+6. Ties: fills of one millisecond are in no known order (a rowid can change in a VACUUM), so a landed one is taken as
+   the earlier: the 2-day stop errs toward stopping.
+
+Tests (TEST_PLAN s.3 "Done in step 8f, part 2"): the two T1 tests that set `failed_fees` by SQL are rebuilt on real
+failed exit fills (T1, T2, markSubmittedTx, T3, own ids, each attempt charged by paper-model attemptFees): 16 x 195,000
++ 57,000 leaves exactly a plan's 198,000 (approved), 57,001 one lamport short (refused `exit-fee-budget`), 60,000 + 17 x
+195,000 tip-less is the whole budget (stopped, nothing written); the hour of asks every 2 s on a spent budget; the
+budget whole again at 00:00 in Athens; expired exits count, landed exits, the buy and other positions do not; the
+2-day stop at 23:59:59.999 on D+1 (not yet) and 00:00 on D+2 (stopped, nothing written), and a landed exit starting the
+count again; exitFillsOf's order, ties, freezing, a failed account close, an unknown position.
+
+Planted bugs: 24 over caps.ts, approve-tx.ts and repo-reconcile.ts; 21 caught at first. One got a test (close fills not
+read: a failed account close). Two are equivalent: `spent >= budget ? 0` against `>` (0 either way at equality), and
+`automaticStopped: false` (T1 returns before risk whenever `stopped` is true; the value stays as risk's own backstop,
+and removing the early return is caught, planted bug 12). Re-run: the new test catches it.

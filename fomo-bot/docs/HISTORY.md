@@ -546,3 +546,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   themselves (money in and out, every fee line, every trade against what risk approved), and any difference
   stops new buys until the owner looks. Not yet switched on: nothing starts the bot yet. Next: the daily limit on
   failed-exit fees (8f, part 2).
+- Dec 1: 8f, part 2: the daily limit on failed-sell fees, as the risk policy you approved says. Each position may
+  burn at most 3,375,000 lamports (about 0.0034 SOL) on sells that fail in one Athens day; after 2 Athens days
+  without a sale that works, the bot stops trying by itself and leaves it to you. Until now a stricter stand-in
+  limit (the same amount over the position's whole life) held; the new rule allows at most twice that before the
+  2-day stop. Tested on real pretend orders, across midnight and the clock-change day. Next: both reviewers look
+  at 8e and 8f together (review AI).
