@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-11-30
+Updated: 2026-12-01
 
 ## FIRST: make sure this is the newest handoff
 
@@ -16,12 +16,12 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## Handoff for the next session (written 2026-11-30)
+## Handoff for the next session (written 2026-12-01)
 
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 43%; Phase 2 left: step 8, 8a and 8b built, both unreviewed). The plain-English
+percentage with every report (now: the whole build about 44%; Phase 2 left: step 8 from 8d; 8c built, unreviewed). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -47,36 +47,34 @@ What comes next, and why (D20):
   (VERIFIED_FACTS s.11, docs/research/phase3-data-safety.md). Before 3a the design must be brought up to
   s.11: the ten points are at the top of PHASE3_DESIGN.md ("Pending").
 
-Step 8, where it stands (2026-11-30, night):
-- 8a is built and committed, UNREVIEWED: 421b557 (part 1: migration 2, C16, the pause's audit row), 3a0ef27
-  (part 2: storage/repo-settle.ts, T3's writers; settled orders from the fills; the write rules), and the
-  commit after it (the planted-bug run, and every check of `settleOrder` moved before its first write: each
-  value converted first, the schema's own rules repeated in code). What was built and what differs from the
-  design, for the reviewers: ENGINE_DESIGN s.14 (seven items; s.2 has part 1's three changes). Tests:
-  TEST_PLAN s.3 "Done in step 8a". Planted bugs: 46, 45 caught, the survivor got a test; 12 more on the new
-  checks, all caught. Checks at that commit: typecheck, lockfile, 1,733 of 1,733 tests, the coverage gate; root
-  pytest, ruff, mypy.
-- 8b, part 1 is built and committed, UNREVIEWED (the commit after fda3de0, "step 8b, part 1"):
-  core/redact.ts `MAX_SCAN_CHARS` (65,536, kind `too-long`, unread), the BIP39 word check (any
-  case, any separator, camel case; kind `seed-phrase`), `addressLike`; core/bip39-english.ts (the official
-  list, its sha256 pinned; VERIFIED_FACTS s.8). ENGINE_DESIGN s.15 (four items for the reviewers), TEST_PLAN
-  s.3 "Done in step 8b, part 1". Planted bugs 19, 18 caught, the survivor got a test. Checks: typecheck,
-  lockfile, 1,763 of 1,763 tests, the coverage gate; root pytest, ruff, mypy.
-- 8b, part 2 is built and committed, UNREVIEWED ("step 8b, part 2"): ops/decision-log.ts (the decision log),
-  app/decisions.ts (T1's lines, the order line, the writer: alerts and the `decision-log` latch). ENGINE_DESIGN
-  s.16 (nine differences for the reviewers, among them: `seq` is the log's own; the log returns outcomes, app/
-  alerts and latches; own-id refs skip the address scan; app/decisions.ts's tests came right after its first
-  draft, not before). TEST_PLAN s.3 "Done in step 8b, part 2". Planted bugs 49, 42 caught; five survivors got
-  tests, two showed a repeated check (removed); re-run 7 of 7. Checks: typecheck, lockfile, 1,817 of 1,817 tests, the
-  coverage gate; root pytest, ruff, mypy. T3's lines (attempts, fill, settlement) come with 8e.
+Step 8, where it stands (2026-12-01):
+- 8a and 8b are built and reviewed: review AG is closed (REVIEWS.md AG, AG re-check, AG second re-check: both
+  reviewers APPROVED WITH NOTES at every round; ENGINE_DESIGN s.14 to s.17). Its last fix (security N3, rotation
+  only when a day file is made, f21f85d) is to be confirmed in the 8c and 8d round. ENGINE_DESIGN s.17 holds every
+  condition for 8c to 8h and later: read it before each step.
+- A finding in the reviewed 8b code, fixed (bd42b6c, UNREVIEWED): the decision log took refs as `or`/`ps` + 32
+  hex, but the bot's ids are `or_`/`ps_` + 32 hex, so every real order line would have been a stub. One grammar
+  now in core/ids.ts (`isOwnId`), shared by the log and held to every id the bot makes by the tests
+  (ENGINE_DESIGN s.18).
+- 8c is built and committed, UNREVIEWED (6495292): execution/paper-model.ts, pure (the model clamped to its
+  floors, latency and window, fees, tip, p and the seeded roll, the overlay, the fill; the 2x shadow never
+  better); `sd_` and `cf_` ids, `Rng.seedId()`; execution/ pure in the architecture test (createHmac only, no
+  storage) and under the 90% coverage gate. ENGINE_DESIGN s.19 (eight differences for the reviewers), TEST_PLAN
+  s.3 "Done in step 8c". Planted bugs 73, 68 caught; four got tests, one repeated check removed; re-run 6 of 6.
+  Checks: typecheck, lockfile, 1,875 of 1,875 tests, the coverage gate; root pytest, ruff, mypy.
+- Known flake, not from this work: tests/unit/chain/ws-logs.test.ts "a note is charged by its lines too" failed
+  once in a full coverage run (the heap grew 151 MiB against its 128 MiB bound; coverage keeps more on the heap),
+  passed alone 3 of 3 and in the next full runs. If it fails again, make its heap check robust (not looser).
 - Next, in order:
-  1. Review AG is closed (REVIEWS.md AG, AG re-check, AG second re-check): both reviewers APPROVED WITH NOTES
-     at every round; every finding due before 8e is fixed (ENGINE_DESIGN s.17), the last one (security N3,
-     rotation only when a day file is made) after the second re-check, to be confirmed in the 8c and 8d round.
-     Checks at that commit: typecheck, lockfile, 1,824 of 1,824 tests, the coverage gate; root pytest, ruff,
-     mypy. ENGINE_DESIGN s.17 holds every condition for 8c to 8h and later: read it before each step.
-  2. Next: 8c (execution/paper-model.ts, ENGINE_DESIGN s.10 row 8c and s.17's 8c conditions), then 8d; review
-     both together; then 8e to 8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
+  1. 8d: execution/planner.ts, app/entry-step.ts, app/exit-step.ts (ENGINE_DESIGN s.10 row 8d; s.13 item 4:
+     the size preview needs `readBuySnapshot` on a read-only reader or a read transaction; s.17's 8d conditions:
+     every valid plan passes `secretKinds` (R8), attempts = min(allowed, 3) with a property test and a planted
+     bug at 4; s.9: market facts from the engine's own venue read, plan and market made by separate code
+     (review U risk 2), rent read once per size and cached (review Z risk 7), the exit size tied to fractionBps
+     (C8)). Architect first if anything in s.3 does not fit the code as it is.
+  2. Review 8c and 8d together (with s.18 and the N3 confirmation): fresh risk-guardian and security-auditor
+     agents in the background, given only the diff from f21f85d and the open conditions (s.17).
+  3. Then 8e to 8i in pairs. The researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
 - Open conditions for Phase 3, 7 and 8 stay in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37
@@ -88,9 +86,9 @@ Branches:
   up to 871d580 (the merge 8ec34eb, the port and review AF, the last reviewed merge; then the Phase 3 design
   and research), joined with `claude/fomo-bot-status-continuation-756g3d` (its own 7h-4, 595f292, kept as
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
-  `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). The only unreviewed code is 8a parts 1
-  and 2 (421b557 and the commit after it); the docs added since 8ec34eb are designs and records. The joined line itself, before 8a,
-  is 8b5a0f7.
+  `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
+  f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
+  own-id grammar) and 6495292 (8c). The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
