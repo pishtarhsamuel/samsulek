@@ -106,7 +106,7 @@ function expected(s: EntryState, e: EntryCheck): BlockReason[] {
   if (m === 'off') out.push('strategy-off');
   if (m !== 'off' && m !== e.mode) out.push('mode-mismatch');
   for (const b of s.breakers) {
-    const reason: BlockReason = `breaker:${b.name}`;
+    const reason: BlockReason = `breaker:${b.name.toLowerCase() as Lowercase<typeof b.name>}`;
     if (breakerBlocks(s, e, b) && !out.includes(reason)) out.push(reason);
   }
   if (active(s.strategyPausedUntil[e.strategy])) out.push('strategy-cooldown');

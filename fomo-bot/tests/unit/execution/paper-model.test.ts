@@ -20,6 +20,7 @@ import {
   attemptFees,
   attemptWindow,
   bidClamped,
+  exactOut,
   fillQuote,
   landedTip,
   latencyMs,
@@ -125,6 +126,7 @@ describe('the paper model file: exactly what it exports', () => {
       'attemptFees',
       'attemptWindow',
       'bidClamped',
+      'exactOut',
       'fillQuote',
       'landedTip',
       'latencyMs',
@@ -461,6 +463,37 @@ describe('fillQuote: the exact venue math on the read pool plus our overlay, min
   it('Raydium CPMM is priced as the same constant product', () => {
     const p = plan({ venue: 'raydium-cpmm' });
     assert.deepEqual(fillQuote(p, read({ venue: 'raydium-cpmm' }), NO_OVERLAY, AT_FLOORS), fillQuote(PLAN, READ, NO_OVERLAY, AT_FLOORS));
+  });
+});
+
+describe('exactOut: the engine\'s own quote on the same math as the fill (step 8d)', () => {
+  it('the exact venue math on the read moved by the overlay, at the given fee: no competition, never halved', () => {
+    assert.equal(exactOut('buy', 50_000_000n, READ, NO_OVERLAY, 30 as Bps), 498_251_621_566n);
+    assert.equal(exactOut('sell', 10n ** 12n, READ, NO_OVERLAY, 30 as Bps), 99_600_698n);
+    const ov: Overlay = { quoteAdded: 49_850_000n, quoteRemoved: 0n, tokensRemoved: 495_760_363_458n, tokensAdded: 0n };
+    assert.equal(exactOut('sell', 495_760_363_458n, READ, ov, 30 as Bps), cpAmountOut(495_760_363_458n, 10n ** 15n - 495_760_363_458n, 100n * SOL + 49_850_000n, 30 as Bps));
+    assert.equal(exactOut('buy', 50_000_000n, CURVE_READ, NO_OVERLAY, 95 as Bps), 1_768_424_792_072n);
+    assert.equal(exactOut('sell', 10n ** 12n, CURVE_READ, NO_OVERLAY, 95 as Bps), 27_667_596n);
+  });
+
+  it('the fill is that quote at the higher fee less the competition, so the plan and the fill share one version of our impact', () => {
+    const ov: Overlay = { quoteAdded: 7n * SOL, quoteRemoved: 0n, tokensRemoved: 9n * 10n ** 13n, tokensAdded: 0n };
+    const sell = plan({ kind: 'sell', inAmount: 10n ** 12n });
+    const fill = quoted(fillQuote(sell, READ, ov, AT_FLOORS));
+    const q = exactOut('sell', 10n ** 12n, READ, ov, 30 as Bps);
+    assert.equal(fill.out, ((q as bigint) * 9_950n) / 10_000n);
+  });
+
+  it('no quote on an empty side, a complete curve or a curve on a pool; malformed inputs throw', () => {
+    assert.equal(exactOut('buy', 1n, READ, { ...NO_OVERLAY, quoteRemoved: 100n * SOL }, 30 as Bps), 'bad-reserves');
+    assert.equal(exactOut('buy', 1n, read({ ...CURVE_READ, curve: { ...CURVE, complete: true } }), NO_OVERLAY, 95 as Bps), 'curve-complete');
+    assert.equal(exactOut('buy', 1n, read({ curve: CURVE }), NO_OVERLAY, 30 as Bps), 'bad-reserves');
+    modelError(() => exactOut('close' as 'buy', 1n, READ, NO_OVERLAY, 30 as Bps), 'not-a-swap');
+    modelError(() => exactOut('buy', -1n, READ, NO_OVERLAY, 30 as Bps), 'bad-plan');
+    modelError(() => exactOut('buy', 1n, READ, NO_OVERLAY, 10_000 as Bps), 'bad-plan');
+    modelError(() => exactOut('buy', 1n, READ, null as unknown as Overlay, 30 as Bps), 'bad-overlay');
+    modelError(() => exactOut('buy', 1n, null as unknown as PoolRead, NO_OVERLAY, 30 as Bps), 'wrong-read');
+    modelError(() => exactOut('buy', 1n, read({ venue: 'orca' as PoolRead['venue'] }), NO_OVERLAY, 30 as Bps), 'wrong-read');
   });
 });
 

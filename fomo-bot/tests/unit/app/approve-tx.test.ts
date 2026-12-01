@@ -157,6 +157,18 @@ describe('T1 buy: refusals and errors are recorded', () => {
     });
   });
 
+  it('an entry a breaker blocks is recorded as a refusal with its code, never an error (found by step 8d)', () => {
+    withWorld((w) => {
+      const deps = { ...w.deps, breakers: { breakers: () => [{ name: 'DATA_STALE' as const, scope: { kind: 'all' as const }, until: null }] } };
+      const o = approveBuyTx(deps, entryRequest());
+      assert.ok(o.kind === 'refused', JSON.stringify(o.kind));
+      assert.deepEqual([o.stage, [...o.reasons]], ['blocked', ['breaker:data_stale']]);
+      const d = decisionOf(w.db, o.intentId);
+      assert.deepEqual([d?.['approved'], d?.['stage']], [0n, 'blocked']);
+      assert.deepEqual(w.latch.blocked(), []);
+    });
+  });
+
   it('while entries are latched nothing is written and the database is not touched', () => {
     withWorld((w) => {
       w.latch.set('storage');

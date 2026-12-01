@@ -1,0 +1,221 @@
+// Step 8d, part 2 (docs/ENGINE_DESIGN.md s.3, the paper buy up to T1; s.10 row 8d): the entry step. It reads the
+// pool itself (P1), makes the market facts from that read (the quote, the output, the rent from the cache), previews
+// the size with T1's own blocks and sizing on a snapshot read in a transaction that writes nothing, plans, and hands
+// the plan to T1, which decides on its own snapshot. Every intent reaches T1 once (a refused preview too, so the
+// window is recorded and spent); a failed read, an unknown rent or a stale read runs nothing. Written before
+// src/app/entry-step.ts, on the approval world of tx-world.ts. Every address below is fake.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { entryIntentId } from '../../../src/app/approve-tx.ts';
+import * as stepFile from '../../../src/app/entry-step.ts';
+import { entryStep, type EntrySignal, type EntryStepDeps, type SafetyVerdict } from '../../../src/app/entry-step.ts';
+import { slot, type Slot } from '../../../src/core/solana.ts';
+import { bps, lamports, microLamportsPerCu, tokenUnits, type Lamports } from '../../../src/core/units.ts';
+import type { PoolRead } from '../../../src/execution/paper-model.ts';
+import { canonicalPlan } from '../../../src/risk/plan.ts';
+import { cpAmountOut } from '../../../src/venues/math.ts';
+import { WSOL } from '../risk/fixtures.ts';
+import { SLOT, txWorld, WINDOW, type TxWorld } from './tx-world.ts';
+import { T } from './world.ts';
+
+const POOL = Object.freeze({ id: 'PoolA', venue: 'pumpswap' as const, quoteMint: WSOL });
+const READ: PoolRead = Object.freeze({
+  venue: 'pumpswap',
+  pool: 'PoolA',
+  mint: 'MintA',
+  contextSlot: slot(1_000n),
+  quoteReserve: lamports(20_000_000_000n),
+  tokenReserve: tokenUnits(10n ** 15n),
+  feeBps: Object.freeze({ buy: bps(125), sell: bps(100) }), // a buy is quoted at the buy side's fee
+  feeConfigSlot: slot(995n),
+  curve: null,
+});
+
+const SIGNAL: EntrySignal = Object.freeze({
+  strategy: 'momentum',
+  mint: 'MintA',
+  creator: 'CreatorA',
+  sizeHint: 'normal',
+  windowStartMs: WINDOW,
+  confidenceBps: 7_500,
+  inputsAsOf: T - 1_000,
+  reasons: Object.freeze(['flow-up']),
+  inputs: Object.freeze({ netFlowLamports: 123_456n }),
+});
+
+const VERDICT: SafetyVerdict = Object.freeze({
+  pool: POOL,
+  poolMinTrade: lamports(20_000_000n),
+  newPositionP95ExitCost: lamports(125_000n),
+  wsolHelper: false,
+  tokenAccountBytes: 165,
+});
+
+interface Probe {
+  readonly reads: { pool: string; minSlot: Slot; priority: string }[];
+  read: PoolRead | null | 'throw';
+  rent: Lamports | null;
+  p75: bigint | null;
+}
+
+function stepWorld(w: TxWorld = txWorld()): { w: TxWorld; deps: EntryStepDeps; probe: Probe } {
+  const probe: Probe = { reads: [], read: READ, rent: lamports(2_074_080n), p75: 100_000n }; // not the wSOL helper's 2,039,280
+  let n = 0;
+  const deps: EntryStepDeps = {
+    engine: w.deps,
+    pools: {
+      read: (pool, _venue, minSlot, priority) => {
+        probe.reads.push({ pool, minSlot, priority });
+        if (probe.read === 'throw') {
+          return Promise.reject(new Error('node down'));
+        }
+        return Promise.resolve(probe.read);
+      },
+    },
+    fees: { p75: () => (probe.p75 === null ? null : microLamportsPerCu(probe.p75)) },
+    accountRent: { rentFor: (bytes) => (bytes === 165 ? probe.rent : null) },
+    ids: { positionId: () => `ps_${(n += 1).toString(16).padStart(32, '0')}`, orderId: () => `or_${(n += 1).toString(16).padStart(32, '0')}` },
+  };
+  return { w, deps, probe };
+}
+
+const show = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'bigint' ? `${x}n` : x));
+
+const decisionOf = (w: TxWorld, intentId: string): Record<string, unknown> | undefined => w.db.get('SELECT approved, stage, reasons_json, size FROM risk_decisions WHERE intent_id = ?', intentId);
+
+describe('the entry step file', () => {
+  it('exports the entry step only', () => {
+    assert.deepEqual(Object.keys(stepFile).sort(), ['entryStep']);
+  });
+});
+
+describe('entryStep: the pool read, the market, the preview, the plan, T1', () => {
+  it('an entry that passes: T1 approves the plan built from the engine\'s own read, sized as T1 sized it', async () => {
+    const { w, deps, probe } = stepWorld();
+    const out = await entryStep(deps, SIGNAL, VERDICT);
+    assert.equal(out.kind, 'sent');
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out.kind === 'sent' ? out.outcome : out));
+    const plan = out.outcome.plan;
+    const intentId = entryIntentId('momentum', 'MintA', WINDOW);
+    assert.equal(plan.intentId, intentId);
+    // the market, worked out here apart from the planner: the read's slot and fee config, its buy fee, venue math
+    assert.deepEqual([plan.quoteSlot, plan.feeBps, plan.feeConfigSlot, plan.venue, plan.pool], [1_000n, 125, 995n, 'pumpswap', 'PoolA']);
+    assert.equal(plan.expectedOut, cpAmountOut(plan.inAmount, 20_000_000_000n, 10n ** 15n, bps(125)));
+    assert.deepEqual(out.request.market.quote, { slot: 1_000n, feeBps: 125, feeConfigSlot: 995n });
+    assert.equal(out.request.market.quotedOut, plan.expectedOut);
+    assert.equal(out.request.market.poolRealSolReserve, 20_000_000_000n);
+    assert.equal(out.request.market.rentRequired, 2_074_080n);
+    assert.equal(out.request.market.simulatedCu, null);
+    assert.equal(out.request.market.attemptsAllowed, 3);
+    assert.equal(plan.rentLamports, 2_074_080n);
+    assert.equal(plan.cuPrice, 100_000n);
+    assert.equal(plan.tokenAccount, 'AtaOfMintA');
+    assert.equal(plan.wallet, 'OurWallet');
+    // T1 sized on its own snapshot: the preview's size is the same
+    const d = decisionOf(w, intentId);
+    assert.deepEqual([d?.['approved'], d?.['size']], [1n, plan.inAmount.toString()]);
+    assert.equal(out.previewed, true);
+    assert.deepEqual(probe.reads, [{ pool: 'PoolA', minSlot: SLOT - 23n, priority: 'P1' }]);
+    assert.ok(canonicalPlan(plan).length > 0);
+  });
+
+  it('the same window again: duplicate, decided before the pool is read', async () => {
+    const { deps, probe } = stepWorld();
+    await entryStep(deps, SIGNAL, VERDICT);
+    probe.reads.length = 0;
+    const again = await entryStep(deps, SIGNAL, VERDICT);
+    assert.deepEqual(again, { kind: 'duplicate', intentId: entryIntentId('momentum', 'MintA', WINDOW) });
+    assert.deepEqual(probe.reads, []);
+  });
+
+  it('a refused preview still goes to T1 once, at the pool minimum, so the refusal is recorded and the window spent', async () => {
+    const { w, deps } = stepWorld();
+    w.sentinel.on = true; // KILL: T1 stores it, and the preview sees the latch after
+    w.latch.markKill();
+    const out = await entryStep(deps, SIGNAL, VERDICT);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'refused');
+    assert.equal(out.previewed, false);
+    assert.equal(out.outcome.stage, 'blocked');
+    assert.equal(out.request.plan.inAmount, 20_000_000n);
+    const d = decisionOf(w, entryIntentId('momentum', 'MintA', WINDOW));
+    assert.deepEqual([d?.['approved'], d?.['stage']], [0n, 'blocked']);
+  });
+
+  it('the world moved between the preview and T1: T1 refuses on its own snapshot (fail closed)', async () => {
+    const { w, deps } = stepWorld();
+    let calls = 0;
+    const moving: EntryStepDeps = {
+      ...deps,
+      engine: { ...w.deps, breakers: { breakers: () => ((calls += 1) === 1 ? [] : [{ name: 'DATA_STALE', scope: { kind: 'all' }, until: null }]) } },
+    };
+    const out = await entryStep(moving, SIGNAL, VERDICT);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'refused', show(out));
+    assert.equal(out.previewed, true);
+    assert.equal(out.outcome.stage, 'blocked');
+  });
+
+  it('latched entries, an unknown slot, a bad signal: nothing read, nothing recorded', async () => {
+    const latched = stepWorld();
+    latched.w.latch.set('storage');
+    assert.deepEqual(await entryStep(latched.deps, SIGNAL, VERDICT), { kind: 'not-run', code: 'latched' });
+    assert.deepEqual(latched.probe.reads, []);
+    const noSlot = stepWorld();
+    noSlot.w.slot.value = null;
+    assert.deepEqual(await entryStep(noSlot.deps, SIGNAL, VERDICT), { kind: 'not-run', code: 'slot-unknown' });
+    const bad = stepWorld();
+    for (const s of [{ ...SIGNAL, strategy: 'copy' }, { ...SIGNAL, mint: 'bad mint' }, { ...SIGNAL, windowStartMs: -1 }]) {
+      assert.deepEqual(await entryStep(bad.deps, s as EntrySignal, VERDICT), { kind: 'not-run', code: 'bad-request' });
+    }
+    assert.deepEqual(bad.probe.reads, []);
+    assert.equal(bad.w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'], 0n);
+  });
+
+  it('a failed or wrong read, an unknown rent, a stale read or fee config, no quote: not run, nothing recorded', async () => {
+    const cases: readonly [string, (p: Probe, w: TxWorld) => void][] = [
+      ['pool-read-failed', (p) => void (p.read = null)],
+      ['pool-read-failed', (p) => void (p.read = 'throw')],
+      ['wrong-read', (p) => void (p.read = { ...READ, pool: 'PoolB' })],
+      ['wrong-read', (p) => void (p.read = { ...READ, mint: 'MintB' })],
+      ['wrong-read', (p) => void (p.read = { ...READ, venue: 'raydium-cpmm' })],
+      ['rent-unknown', (p) => void (p.rent = null)],
+      ['rent-unknown', (_p, w) => void (w.rent.value = null)],
+      ['stale-read', (p) => void (p.read = { ...READ, contextSlot: slot(SLOT - 24n) })],
+      ['stale-read', (p) => void (p.read = { ...READ, contextSlot: slot(SLOT + 1n) })],
+      ['stale-read', (p) => void (p.read = { ...READ, feeConfigSlot: slot(SLOT - 24n) })],
+      ['no-quote', (p) => void (p.read = { ...READ, quoteReserve: lamports(0n) })],
+      ['no-quote', (p) => void (p.read = { ...READ, curve: { virtualQuote: lamports(1n), virtualToken: tokenUnits(1n), realToken: tokenUnits(0n), complete: false } })],
+    ];
+    for (const [code, set] of cases) {
+      const { w, deps, probe } = stepWorld();
+      set(probe, w);
+      assert.deepEqual(await entryStep(deps, SIGNAL, VERDICT), { kind: 'not-run', code }, code);
+      assert.equal(w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'], 0n, code);
+    }
+  });
+
+  it('a preview that fails (the money check is stale) runs nothing and reports the fault; a busy database too', async () => {
+    const { w, deps } = stepWorld();
+    w.clock.advance(31_000); // the money check is now older than 30 s: readBuySnapshot refuses
+    assert.deepEqual(await entryStep(deps, SIGNAL, VERDICT), { kind: 'not-run', code: 'preview-error' });
+    assert.equal(w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'], 0n);
+  });
+
+  it('the plan\'s output is the quote of exactly its own size (a pool with no fee: no rounding hides an error)', async () => {
+    const { deps, probe } = stepWorld();
+    probe.read = { ...READ, feeBps: { buy: bps(0), sell: bps(0) } };
+    const out = await entryStep(deps, SIGNAL, VERDICT);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+    assert.equal(out.request.plan.expectedOut, cpAmountOut(out.request.plan.inAmount, 20_000_000_000n, 10n ** 15n, bps(0)));
+    assert.notEqual(out.request.plan.expectedOut, cpAmountOut(out.request.plan.inAmount + 1n, 20_000_000_000n, 10n ** 15n, bps(0)));
+  });
+
+  it('the curve: the output from the curve math on the read', async () => {
+    const { deps, probe } = stepWorld();
+    const curve = { virtualQuote: lamports(30_000_000_000n), virtualToken: tokenUnits(1_073_000_000_000_000n), realToken: tokenUnits(793_100_000_000_000n), complete: false };
+    probe.read = { ...READ, venue: 'pump-curve', curve };
+    const out = await entryStep(deps, SIGNAL, { ...VERDICT, pool: { ...POOL, venue: 'pump-curve' } });
+    assert.ok(out.kind === 'sent');
+    assert.equal(out.request.plan.venue, 'pump-curve');
+    assert.ok(out.request.market.quotedOut > 0n);
+  });
+});

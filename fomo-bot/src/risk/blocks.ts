@@ -99,7 +99,8 @@ export type BlockReason =
   | 'halt-recovery'
   | 'strategy-off'
   | 'mode-mismatch'
-  | `breaker:${BreakerName}`
+  /** In lower case: a reason is stored as a code (lower case only), so T1 can record the refusal (step 8d). */
+  | `breaker:${Lowercase<BreakerName>}`
   | 'strategy-cooldown'
   | 'strategy-off-today'
   | 'token-cooldown'
@@ -248,7 +249,7 @@ export function entryBlocks(state: EntryState, entryInput: EntryCheck): readonly
       throw new RiskError('unknown breaker');
     }
     const until = breaker.until === null ? null : time('breaker until', breaker.until);
-    add(`breaker:${breaker.name}`, inScope(breaker.scope, entry) && (until === null || now < until));
+    add(`breaker:${breaker.name.toLowerCase() as Lowercase<BreakerName>}`, inScope(breaker.scope, entry) && (until === null || now < until));
   }
 
   const paused = strategyTime('strategyPausedUntil', state.strategyPausedUntil, entry.strategy);

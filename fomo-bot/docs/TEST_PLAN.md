@@ -1167,6 +1167,21 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      cap, minimum, attempt fees).
    - Planted bugs: 31, 25 caught; five got tests or a fix, one was a repeated check (removed); re-run, 8 of 8.
 
+   Done in step 8d, part 2 (the entry and exit steps; ENGINE_DESIGN.md s.21; UNREVIEWED):
+   - The entry step on the real T1: an entry that passes (the market worked out apart: the read's slot, buy fee
+     and fee config, venue math; the preview's size equal to T1's stored size; the reader asked at P1); a
+     duplicate before any read; a refused preview recorded once by T1 at the pool minimum; a world that moved
+     between the preview and T1 refused by T1; latched, no slot, three bad signals; twelve failed, wrong, stale,
+     unquotable or rent-less reads, nothing recorded; a stale money check; the curve; a fee-free pool's exact
+     output.
+   - The exit step on the real T1: a full exit with close-after; the overlay in the quote; a fraction; a sell in
+     flight (the rest planned, T1 refuses); nothing to sell, a position not open, a missing one, three bad signals,
+     no exit number used; eight failed, wrong, stale, overlay and quote cases; KILL, a halt and latched entries do
+     not stop it; the account close of an exiting position.
+   - exactOut: the same math as the fill, the fill being it less the competition; refusals.
+   - Blocks: every breaker's reason and every fixed reason is a stored code; T1 records a breaker refusal.
+   - Planted bugs: 30, 25 caught; four got tests, one repeated check removed; re-run, 5 of 5.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

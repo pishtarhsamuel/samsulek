@@ -73,6 +73,20 @@ export interface PoolRead {
   readonly curve: CurveState | null;
 }
 
+/**
+ * The engine's pool reads (Phase 3's decoders behind the chain client; fakes until then): a read at or after
+ * minSlot, at the priority given (P0 exits, P1 entries, P3 the shadow, shed first), or null. It never throws on a
+ * failed read: null is a failed read.
+ */
+export interface PoolReader {
+  read(pool: string, venue: Venue, minSlot: Slot, priority: 'P0' | 'P1' | 'P3'): Promise<PoolRead | null>;
+}
+
+/** The cached priority-fee p75 (30 s) for a writable account; null while unknown. */
+export interface FeeSource {
+  p75(writable: string): MicroLamportsPerCu | null;
+}
+
 /** Our own landed paper trades in this pool, from their fills (overlayOf): the chain never saw them. */
 export interface Overlay {
   readonly quoteAdded: bigint;
@@ -461,6 +475,64 @@ function curveAfter(c: unknown, ov: Overlay, k: CostMultiplier): CurveState | 'c
   return { virtualQuote: virtualQuote as Lamports, virtualToken: virtualToken as TokenUnits, realToken: real as TokenUnits, complete: false };
 }
 
+/** The venue math of one swap on the read moved by the overlay (halved for k = 2): its output and, for a sell, its output at fee 0. */
+function swapOn(
+  read: PoolRead,
+  ov: Overlay,
+  k: CostMultiplier,
+  side: 'buy' | 'sell',
+  amount: bigint,
+  fee: Bps,
+): { readonly exact: bigint; readonly noFee: bigint } | 'curve-complete' | 'bad-reserves' {
+  if (read.venue === 'pump-curve') {
+    const c = curveAfter(read.curve, ov, k);
+    if (c === null || c === 'curve-complete') {
+      return c ?? 'bad-reserves';
+    }
+    // curveAfter refused a complete or inconsistent curve, so neither call can throw
+    return side === 'buy'
+      ? { exact: curveBuy(c, amount as Lamports, fee), noFee: 0n }
+      : { exact: curveSell(c, amount as TokenUnits, fee), noFee: curveSell(c, amount as TokenUnits, 0 as Bps) };
+  }
+  const { quoteReserve, tokenReserve } = read; // each read once
+  if (read.curve !== null || !isU64(quoteReserve) || !isU64(tokenReserve)) {
+    return 'bad-reserves';
+  }
+  const quote = reserveAfter(quoteReserve, ov.quoteAdded, ov.quoteRemoved, k);
+  const token = reserveAfter(tokenReserve, ov.tokensAdded, ov.tokensRemoved, k);
+  if (quote === null || token === null) {
+    return 'bad-reserves';
+  }
+  return side === 'buy'
+    ? { exact: cpAmountOut(amount, quote, token, fee), noFee: 0n }
+    : { exact: cpAmountOut(amount, token, quote, fee), noFee: cpAmountOut(amount, token, quote, 0 as Bps) };
+}
+
+function readOf(read: PoolRead): PoolRead {
+  if (typeof read !== 'object' || (read as unknown) === null || !(['pump-curve', 'pumpswap', 'raydium-cpmm'] as const).includes(read.venue)) {
+    throw new PaperModelError('wrong-read', 'a read of a known venue');
+  }
+  return read;
+}
+
+/**
+ * The engine's own quote (step 8d, the market T1 checks the plan against): the exact venue math for a buy (SOL in)
+ * or a sell (tokens in) of `amount` on this read moved by our overlay, at this fee: no competition, never halved.
+ * The fill (fillQuote) prices on the same math, so the plan's expected output and its fill can never use two
+ * versions of our own impact. 'curve-complete' or 'bad-reserves' is no quote.
+ */
+export function exactOut(side: 'buy' | 'sell', amount: bigint, read: PoolRead, overlay: Overlay, feeBps: Bps): bigint | 'curve-complete' | 'bad-reserves' {
+  if (side !== 'buy' && side !== 'sell') {
+    throw new PaperModelError('not-a-swap', 'a quote is of a buy or a sell');
+  }
+  if (!isU64(amount) || !isBps(feeBps) || feeBps > MAX_FEE_BPS) {
+    throw new PaperModelError('bad-plan', 'a quote needs a u64 amount and a fee below 100%');
+  }
+  const ov = checkedOverlay(overlay);
+  const q = swapOn(readOf(read), ov, 1, side, amount, feeBps as Bps);
+  return typeof q === 'string' ? q : q.exact;
+}
+
 /**
  * The fill of one attempt on this read (s.4, Price, Own impact, Competition): the exact venue math on the read
  * reserves moved by our overlay (halved in the shadow), at max(plan fee, read fee for the side) (doubled in the
@@ -495,30 +567,11 @@ export function fillQuote(
     return 'bad-reserves';
   }
   const fee = Math.min(MAX_FEE_BPS, k * Math.max(feeBps, sideFee)) as Bps;
-  let exact: bigint;
-  let noFee: bigint;
-  if (venue === 'pump-curve') {
-    const c = curveAfter(read.curve, ov, k);
-    if (c === null || c === 'curve-complete') {
-      return c ?? 'bad-reserves';
-    }
-    // curveAfter refused a complete or inconsistent curve, so neither call can throw
-    exact = kind === 'buy' ? curveBuy(c, inAmount as Lamports, fee) : curveSell(c, inAmount as TokenUnits, fee);
-    noFee = kind === 'buy' ? 0n : curveSell(c, inAmount as TokenUnits, 0 as Bps);
-  } else {
-    const { quoteReserve, tokenReserve } = read; // each read once
-    if (read.curve !== null || !isU64(quoteReserve) || !isU64(tokenReserve)) {
-      return 'bad-reserves';
-    }
-    const quote = reserveAfter(quoteReserve, ov.quoteAdded, ov.quoteRemoved, k);
-    const token = reserveAfter(tokenReserve, ov.tokensAdded, ov.tokensRemoved, k);
-    if (quote === null || token === null) {
-      return 'bad-reserves';
-    }
-    exact = kind === 'buy' ? cpAmountOut(inAmount, quote, token, fee) : cpAmountOut(inAmount, token, quote, fee);
-    noFee = kind === 'buy' ? 0n : cpAmountOut(inAmount, token, quote, 0 as Bps);
+  const q = swapOn(read, ov, k, kind, inAmount, fee);
+  if (typeof q === 'string') {
+    return q;
   }
-  const venueFee = kind === 'buy' ? ceilDiv(inAmount * BigInt(fee), BPS_ONE) : noFee - exact;
+  const venueFee = kind === 'buy' ? ceilDiv(inAmount * BigInt(fee), BPS_ONE) : q.noFee - q.exact;
   const competition = BigInt(Math.min(10_000, k * m.competitionBps));
-  return Object.freeze({ out: (exact * (BPS_ONE - competition)) / BPS_ONE, venueFee: venueFee as Lamports });
+  return Object.freeze({ out: (q.exact * (BPS_ONE - competition)) / BPS_ONE, venueFee: venueFee as Lamports });
 }

@@ -4,7 +4,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { RiskError } from '../../../src/risk/reserve.ts';
-import { entryBlocks, type EntryCheck, type EntryState } from '../../../src/risk/blocks.ts';
+import { BREAKER_NAMES, entryBlocks, type EntryCheck, type EntryState } from '../../../src/risk/blocks.ts';
+import { isCodeText } from '../../../src/storage/codec.ts';
 
 const T0 = 1_762_000_000_000;
 const MIN = 60_000;
@@ -88,23 +89,43 @@ describe('strategy modes: only the flags table decides', () => {
   });
 });
 
+describe('every block reason is a code the database stores (found by step 8d: an upper-case breaker name was not)', () => {
+  it('each breaker\'s reason, and every fixed reason, passes the stored code rule', () => {
+    for (const name of BREAKER_NAMES) {
+      const [reason] = blocks({ breakers: [{ name, scope: { kind: 'all' }, until: null }] });
+      assert.equal(reason, `breaker:${name.toLowerCase()}`);
+      assert.ok(isCodeText(reason), String(reason));
+    }
+    const all = blocks({
+      kill: true,
+      haltReasons: ['x'],
+      paused: true,
+      dailyStop: true,
+      entriesStopped: true,
+      equityKnown: false,
+      equityJumpPending: true,
+    });
+    assert.ok(all.length > 0 && all.every((r) => isCodeText(r)), all.join(', '));
+  });
+});
+
 describe('breakers (s.8): blocked while open and during the quiet time after they close', () => {
   it('scope all blocks every entry; an open breaker has until = null', () => {
-    assert.deepEqual(blocks({ breakers: [{ name: 'DATA_STALE', scope: { kind: 'all' }, until: null }] }), ['breaker:DATA_STALE']);
+    assert.deepEqual(blocks({ breakers: [{ name: 'DATA_STALE', scope: { kind: 'all' }, until: null }] }), ['breaker:data_stale']);
   });
 
   it('scope strategy blocks that strategy only (FOMO_SIGNAL stops crowdflow)', () => {
     const state = { breakers: [{ name: 'FOMO_SIGNAL' as const, scope: { kind: 'strategy' as const, strategy: 'crowdflow' as const }, until: null }] };
-    assert.deepEqual(blocks(state), ['breaker:FOMO_SIGNAL']);
+    assert.deepEqual(blocks(state), ['breaker:fomo_signal']);
     assert.deepEqual(blocks(state, { strategy: 'momentum' }), []);
   });
 
   it('scope mint and scope venue block that token or venue only', () => {
     const mint = { breakers: [{ name: 'PRICE_DIVERGENCE' as const, scope: { kind: 'mint' as const, mint: 'MintA' }, until: null }] };
-    assert.deepEqual(blocks(mint), ['breaker:PRICE_DIVERGENCE']);
+    assert.deepEqual(blocks(mint), ['breaker:price_divergence']);
     assert.deepEqual(blocks(mint, { mint: 'MintB' }), []);
     const venue = { breakers: [{ name: 'VENUE_CHANGED' as const, scope: { kind: 'venue' as const, venue: 'pumpswap' }, until: null }] };
-    assert.deepEqual(blocks(venue), ['breaker:VENUE_CHANGED']);
+    assert.deepEqual(blocks(venue), ['breaker:venue_changed']);
     assert.deepEqual(blocks(venue, { venue: 'pump-curve' }), []);
   });
 
@@ -113,7 +134,7 @@ describe('breakers (s.8): blocked while open and during the quiet time after the
       modes: { ...CLEAR.modes, crowdflow: 'live' as const },
       breakers: [{ name: 'SEND_FAILURES' as const, scope: { kind: 'live' as const }, until: null }],
     };
-    assert.deepEqual(blocks(state, { mode: 'live' }), ['breaker:SEND_FAILURES']);
+    assert.deepEqual(blocks(state, { mode: 'live' }), ['breaker:send_failures']);
     assert.deepEqual(blocks({ breakers: state.breakers }), []);
   });
 
@@ -124,12 +145,12 @@ describe('breakers (s.8): blocked while open and during the quiet time after the
         { name: 'DECODE' as const, scope: { kind: 'mint' as const, mint: 'MintA' }, until: null },
       ],
     };
-    assert.deepEqual(blocks(twice), ['breaker:DECODE']);
+    assert.deepEqual(blocks(twice), ['breaker:decode']);
   });
 
   it('a closed breaker keeps blocking until its quiet time ends (5 min), then not', () => {
     const quiet = (until: number) => ({ breakers: [{ name: 'RPC_ERRORS' as const, scope: { kind: 'all' as const }, until }] });
-    assert.deepEqual(blocks(quiet(T0 + 1)), ['breaker:RPC_ERRORS']);
+    assert.deepEqual(blocks(quiet(T0 + 1)), ['breaker:rpc_errors']);
     assert.deepEqual(blocks(quiet(T0)), []);
   });
 

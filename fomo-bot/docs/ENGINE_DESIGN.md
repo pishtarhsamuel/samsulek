@@ -895,3 +895,51 @@ min(ledger, chain), the hard CU price caps, a close's expected output, the exact
 that a close of an exiting position holding tokens should be refused by the planner (now `bad-input`); and the
 close rule's `fraction = 10,000` repeated `size = ledger` (a smaller fraction always sells less): removed. Re-run:
 8 of 8 caught.
+
+## 21. As built in step 8d, part 2 (the entry and exit steps), and a finding in reviewed code
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy`; reviewed with s.18 to s.20 in one round.
+
+Built, tests first (tests/unit/app/entry-step.test.ts, tests/unit/app/exit-step.test.ts, on the approval world of
+tx-world.ts with the real T1, authority and storage): app/entry-step.ts (`entryStep`) and app/exit-step.ts
+(`exitStep`), as s.0 to s.3 describe up to T1 (the paper run, T2 to T3, is 8e). execution/paper-model.ts gains
+the `PoolReader` and `FeeSource` interfaces (s.2 placed them in paper-exec.ts; the steps need them first) and
+`exactOut`: the exact venue math on a read moved by our overlay, no competition, never halved. fillQuote now
+prices on the same internal function, so the engine's quote (the plan's expected output) and the fill can never
+use two versions of our own impact.
+
+The entry step, in order: nothing while entries are latched, the slot is unknown or the signal is malformed; a
+window already decided is a duplicate before anything is read; the engine's own read (P1), which must be of the
+verdict's pool, mint and venue; the rent for the account's size from the cache, and the wSOL helper's, else no
+entry; the size preview (s.20) on a snapshot read in a transaction that writes nothing; the read and its fee
+config at most (planFreshSlots - 2) slots old and not ahead of our slot, else not sent; the quote (exactOut at
+the read's buy fee); the plan; T1. A refused preview still goes to T1, planned at the pool's minimum, so T1
+records the refusal once and spends the window (later asks are duplicates); a read, rent, freshness, quote or
+preview failure runs nothing and records nothing. The exit step: the position, its sells in flight and the exit
+caps in one read; only an open or exiting paper position; the read (P0); the overlay from an `OverlaySource`
+(8e wires it to the fills); sellable = the holding less the sells in flight; the quote (exactOut at the read's
+sell fee, with the overlay); the plan for the exit number T1 will re-read; T1. No flag is read: exits run under
+KILL, a halt and latched entries (tested).
+
+Differences from s.1.1 to s.3, for the reviewers:
+1. Faults of the steps' own reads are reported at the existing sites `t1-buy` and `t1-exit` (the same handling
+   as T1's: busy counting, bug storms, the disk halt); no new site.
+2. Freshness is checked before T1 (with a 2-slot margin), so a lagging node never spends an entry's window or an
+   exit number on a refusal T1 would make; the read's minimum slot asks the reader for at most 23 slots back.
+3. `SafetyVerdict` (Phase 3 makes it) carries the pool, its minimum trade, the new position's p95 exit cost, the
+   wSOL helper flag and the token account's size; `AccountRent.rentFor(bytes)` is the cache of review Z risk 7.
+4. The pool's real SOL reserve is the read's `quoteReserve` (the curve's decoder fills it with the real reserve,
+   Phase 3).
+
+Found by the step's "world moved" test, in reviewed code (risk/blocks.ts, step 6): an entry blocked by a breaker
+had the reason `breaker:DATA_STALE`, but stored reasons are lower-case codes, so T1 could not record the refusal:
+it became an error (`storage-bad-param`, a bug-class fault; five in ten minutes latch entries until a restart). A
+stale-data breaker in Phase 3 would have done exactly that. Fail closed (no buy), but wrong. Fixed: the reason is
+`breaker:` and the breaker's name in lower case (`breaker:data_stale`); a test holds every breaker's reason and
+every fixed reason to the stored code rule, and a T1 test records a breaker refusal as `blocked`.
+
+Planted bugs: 30 over the two steps, the blocks fix and exactOut, 25 caught. Survivors: weak fixtures (the same
+buy and sell fee, the same account and helper rent: now different), a quote one lamport off that rounding hid at
+the tested size (a test on a fee-free pool now), the sells in flight (a test with a real order in flight: the
+next plan sells the rest and T1 refuses it), and an early "nothing to sell" in the exit step that repeated the
+planner's null: removed. Re-run: 5 of 5 caught.
