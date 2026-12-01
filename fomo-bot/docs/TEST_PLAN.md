@@ -1343,6 +1343,39 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      12 ways to mint it caught (assertions, literals, a merged class, a copy, a function cast), uses of it not.
    - Coverage: telegram/ gated at 90% (gates test updated); the four files 100% of lines.
    - Planted bugs: 111, 106 caught; two survivors got tests, one repeat removed, two re-run (6 of 6; s.30).
+   Done in step 8g, part 2 (migration 3, repo-telegram.ts, repo-pairing.ts; ENGINE_DESIGN.md s.31; UNREVIEWED):
+   - Migration 3 (raw SQL through the wrapper): follows migration 2, four tables and their two rows, STRICT, TEXT or
+     INTEGER only, pinned, no ALTER, DROP or comment, every RAISE quoted; its copies tied to their sources (the id bound,
+     the largest offset, the text cap, 10 minutes, 5 tries, 60 s); an upgrade of a version 2 file with data through its
+     pre-migration copy. Each tripwire alone: a code only right after the server's pair-code row (no row, another
+     action, another server action, the owner's row, an older or no audit id, tries set), never twice on one row,
+     burned or not; parts together, issue and expiry kept; tries up one at a time, four at most; the owner only right
+     after the owner's pair row from Telegram, with the code burned, within [issued, expiry) (the first and the last
+     millisecond, both id edges), never unpaired (also with a live code and an `owner:pair` row), the pairing time
+     never alone; the offset's range; a confirmation for the paired owner only, an own nonce (six bad shapes), one
+     action with exactly its arguments (eleven bad ones), 60 s exactly, one open per chat, closed once, confirmed only
+     within its window (both edges) and only while its chat is the paired owner; the outbox's kinds, severities,
+     counts, button nonce, text (eight bad texts and a blob), queued first, final once sent or dropped, never deleted
+     while queued.
+   - The repositories (30 tests): a new code stored as its sha256 only, after the server's row, replacing a pending
+     one, a re-pairing that leaves the owner, five refusals with nothing written, a code from 8 bytes paired in upper
+     case; the claim: no code writes nothing, a match pairs and writes the owner's row from Telegram, five wrong tries
+     from anyone burn the code, a hash wrong in its first or last byte, the window's edges and a clock behind, a
+     re-pairing naming the previous owner, nine bad claims and a getter read once; the offset; confirmations: each
+     action handed back exactly once, cancel, expiry at 60 s, a clock behind, an unknown nonce writing nothing, a
+     re-pairing, a tap checked against another id or a stale one, superseding, the 3-in-10-minutes count, sixteen
+     refusals to open; the outbox: send order, coalescing by code and severity with the 10-minute hold from the last
+     send, the count's maximum, overflow at 500 step by step, a rejected send, texts refused (empty, 1,001 characters,
+     tab, CR, non-ASCII, an address, hex runs bare, 33 long, inside a word, under sd_, cf_, tk_ or en_, 32 digits, a
+     URL with a token, a seed phrase; whole order and position ids pass), bad codes, severities and button
+     nonces; the prune's edges and a clock near 1970; bad-param for what a typed caller cannot pass; a tampered text,
+     nonce or tunable's name a bad cell.
+   - Architecture: repo-telegram.ts from app/telegram-loop.ts and app/owner.ts only, repo-pairing.ts from cli/ only
+     (9 canaries, 4 passing); each file's one actor and one action as literal types (7 canaries, the right pair
+     passing); the write rules of the four tables (30 canaries, 15 passing).
+   - Coverage: repo-pairing.ts and schema-v3.ts 100%, repo-telegram.ts 100% of lines.
+   - Planted bugs: 94, 80 caught; three repeats removed, five survivors got tests and five canaries, one equivalent
+     (written down); re-runs 12 of 12 (s.31).
 
 ## 4. Property-based tests (fast-check)
 

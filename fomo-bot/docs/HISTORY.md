@@ -567,3 +567,11 @@ blocks; nothing can trade, and no key or account exists anywhere.
   of Node.js (NODE_DEBUG) would print the token on every request, so the bot will refuse to start when it, or three
   similar switches, is set. Tested with a fake token in real processes. Next: part 2 (saving the pairing and the
   Telegram data), then 8h, and the reviewers look at 8g and 8h together.
+- 2026-12-01 (night), step 8g part 2: the database now has a place for Telegram's records. Your Telegram id once you
+  pair; the pairing code only as a fingerprint (the code itself is shown once on the server and stored nowhere), which
+  dies after 10 minutes or 5 wrong tries; where the bot is in reading your messages; your pending confirmations (each
+  for one action, 60 seconds, one tap); and the queue of messages to you (repeats of one alert folded into one line
+  with a count, at most one per 10 minutes, the queue capped at 500). The database itself refuses the dangerous
+  changes: only the server can issue a code, only a matching code can change who the owner is, and nothing can
+  unpair. Every message text is checked again for secrets and addresses before it is stored. Next: 8h (the commands
+  and the Telegram loop), then the reviewers look at 8g and 8h together.

@@ -184,9 +184,11 @@ function bareWords(sql: string): string[] {
 
 describe('migration 2: what it creates', () => {
   it('follows migration 1, is recorded, and adds only its four tables', () => {
-    assert.deepEqual(MIGRATIONS, [SCHEMA_V1, SCHEMA_V2]);
+    assert.deepEqual(MIGRATIONS.slice(0, 2), [SCHEMA_V1, SCHEMA_V2]); // migration 3 follows (schema-v3.test.ts)
     assert.deepEqual([SCHEMA_V2.version, SCHEMA_V2.name], [2, 'schema-v2']);
-    withFresh((db) => {
+    const db = memDb();
+    migrateWith(db, [SCHEMA_V1, SCHEMA_V2], { now: () => NOW, backupDir: null, nodeVersion: 'v26.13.0', allowFresh: true });
+    try {
       const rows = db.all('SELECT version, name, sha256 FROM schema_migrations ORDER BY version');
       assert.deepEqual(
         rows.map((r) => ({ ...r })),
@@ -199,7 +201,9 @@ describe('migration 2: what it creates', () => {
       assert.equal(tables.length, 17 + 4);
       assert.deepEqual(db.foreignKeyCheck(), []);
       assert.deepEqual(db.quickCheck(), []);
-    });
+    } finally {
+      db.close();
+    }
   });
 
   it('never changes once released: its SQL is pinned by sha256; new tables and triggers only, no ALTER, DROP or comment', () => {
@@ -234,7 +238,7 @@ describe('migration 2: what it creates', () => {
       const db = fileDb(file);
       migrateWith(db, [SCHEMA_V1], { now: () => NOW, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: true });
       buyOrder(db, 1, 'landed');
-      const r = migrate(db, { now: () => NOW + 1, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: false });
+      const r = migrateWith(db, [SCHEMA_V1, SCHEMA_V2], { now: () => NOW + 1, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: false });
       assert.deepEqual([r.from, r.to], [1, 2]);
       assert.ok(r.backup !== null && r.backup.startsWith(dir));
       fill(db, 'o1', 'p1'); // the new tables work on the upgraded file
@@ -289,7 +293,7 @@ describe('migration 2: what it creates', () => {
         },
       });
     // the copy is named by the second it is made: each upgrade here takes its own second
-    const upgrade = (db: Db, s: number): unknown => migrate(db, { now: () => NOW + s * 1_000, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: false });
+    const upgrade = (db: Db, s: number): unknown => migrateWith(db, [SCHEMA_V1, SCHEMA_V2], { now: () => NOW + s * 1_000, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: false });
     const version = (db: Db): unknown => db.get('SELECT max(version) AS v FROM schema_migrations')?.['v'];
     try {
       // a sound VACUUM INTO copy, but of a database already at version 2: not the one this file could be restored from

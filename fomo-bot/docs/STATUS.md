@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 57%; Phase 2 left: 8g part 2 to 8i (basic Telegram and the rest of step 8)). The plain-English
+percentage with every report (now: the whole build about 58%; Phase 2 left: 8h, 8i and the 8g-8h review (basic Telegram and the rest of step 8)). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -133,9 +133,22 @@ Step 8, where it stands (2026-12-01):
      transport failure, because Node's fetch re-sends it and then fails; and the conditions for part 2, 8h and the
      process entry), TEST_PLAN s.3 "Done in step 8g, part 1". Checks: typecheck, lockfile, 2,162 of 2,162 with the
      coverage gate; root pytest, ruff, mypy, the guard-hook tests.
-     Next: 8g part 2 (migration 3, storage/repo-telegram.ts, storage/repo-pairing.ts; ENGINE_DESIGN s.7, s.29 and
-     s.30's conditions; tests first), then 8h, and review 8g and 8h together (D14: both reviewers, fresh, given the
-     diff from 1ee6a5a and the open conditions; the N1 fix after a1e5fa6 goes to that round too).
+     8g part 2 is built and committed, UNREVIEWED: migration 3 (storage/schema-v3.ts, pinned: telegram_auth,
+     telegram_offset, confirmations, outbox, with their tripwires), storage/repo-telegram.ts (the pairing claim, the
+     offset, the confirmations, the outbox, the prune; from app/telegram-loop.ts and app/owner.ts only) and
+     storage/repo-pairing.ts (a new code's sha256 after the server's `server:pair-code` row; cli/ only), their
+     architecture rules (importers, each file's one audit actor and action, the four tables' write rules).
+     ENGINE_DESIGN s.31 (eight differences for the reviewers, the conditions for 8h, the ops step and the process
+     entry), TEST_PLAN s.3 "Done in step 8g, part 2"; planted bugs 94, 80 caught, three repeats removed, ten got
+     tests or canaries, one equivalent, re-runs 12 of 12. Checks: typecheck, lockfile, 2,213 of 2,213 with the coverage gate; root
+     pytest, ruff, mypy.
+     Next: 8h (ENGINE_DESIGN s.7, s.10 row 8h, and every 8h condition in s.17, s.22.2, s.22.4, s.28.2, s.30, s.31;
+     tests first), in three parts: (1) storage/repo-explain.ts (readOrder with its plan, readDecision, readTrades;
+     deferred from 8a), telegram/commands.ts (parseCommand), telegram/format.ts (the templates); (2) app/owner.ts
+     (handleOwnerUpdate: the read-only commands, /why, /set, /rollback, /cancel, /resume with confirmations, the actor
+     literal 'owner-telegram'); (3) app/telegram-loop.ts (poller, pairing, dispatcher, outbox mover and sender, alert
+     sink, rate limits, TELEGRAM_DOWN, 409/401/403/429/400). Then review 8g and 8h together (D14: both reviewers,
+     fresh, given the diff from 1ee6a5a and the open conditions; the N1 fix after a1e5fa6 goes to that round too).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
@@ -176,7 +189,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (the commit after a1e5fa6), and 8g part 1 (after 1ee6a5a), for the 8g and 8h round. This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g part 1, from 1ee6a5a). The newest fully reviewed state, for the owner's fast-forward of the working line, is a1e5fa6. The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (the commit after a1e5fa6), and 8g parts 1 and 2 (after 1ee6a5a), for the 8g and 8h round. This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g parts 1 and 2, from 1ee6a5a). The newest fully reviewed state, for the owner's fast-forward of the working line, is a1e5fa6. The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then

@@ -103,9 +103,16 @@ const SCRIPT_FILES = new Set([SQLITE_FILE, 'storage/migrations.ts']);
  */
 const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string) => boolean; readonly who: string }>> = {
   'storage/audit-chain.ts': {
-    allows: (rel) => ['storage/repo-audit.ts', 'storage/repo-owner.ts', 'storage/repo-server.ts'].includes(rel),
-    who: 'storage/repo-audit.ts, repo-owner.ts and repo-server.ts',
+    allows: (rel) => ['storage/repo-audit.ts', 'storage/repo-owner.ts', 'storage/repo-server.ts', 'storage/repo-telegram.ts', 'storage/repo-pairing.ts'].includes(rel),
+    who: 'storage/repo-audit.ts, repo-owner.ts, repo-server.ts, repo-telegram.ts and repo-pairing.ts',
   },
+  // Telegram's records (step 8g part 2, ENGINE_DESIGN s.1.1): the claim, the offset, the confirmations and the outbox
+  // only from the Telegram loop and the owner's handler; a new pairing code only from the server's terminal
+  'storage/repo-telegram.ts': {
+    allows: (rel) => rel === 'app/telegram-loop.ts' || rel === 'app/owner.ts',
+    who: 'app/telegram-loop.ts and app/owner.ts (step 8h)',
+  },
+  'storage/repo-pairing.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (`fomo pair` at the server)' },
   'storage/repo-owner.ts': {
     allows: (rel) => rel === 'app/owner.ts' || rel === 'app/owner-tx.ts' || rel.startsWith('cli/'),
     who: 'app/owner.ts (Telegram, after the owner check), app/owner-tx.ts (the owner\'s transactions) and cli/',
@@ -186,6 +193,18 @@ const AUDIT_ACTORS: Readonly<Record<string, readonly string[]>> = {
   'storage/repo-audit.ts': ['engine'],
   'storage/repo-owner.ts': ['owner-telegram', 'owner-server'],
   'storage/repo-server.ts': ['owner-server'],
+  'storage/repo-telegram.ts': ['owner-telegram'],
+  'storage/repo-pairing.ts': ['owner-server'],
+};
+/**
+ * The one action a writer of the chain may write, where its file writes only that (step 8g part 2): the pairing
+ * claim writes `owner:pair` and nothing else, the server's code `server:pair-code` and nothing else. Its every call of
+ * appendAuditRow passes an action whose type is one of these literals. Files not listed check theirs against their
+ * own list at run time (repo-audit.ts, repo-owner.ts, repo-server.ts).
+ */
+const AUDIT_ACTIONS: Readonly<Record<string, readonly string[]>> = {
+  'storage/repo-telegram.ts': ['owner:pair'],
+  'storage/repo-pairing.ts': ['server:pair-code'],
 };
 /**
  * A conflict clause in SQL text (reviews P; VERIFIED_FACTS, conflict clauses): OR REPLACE deletes the
@@ -1044,6 +1063,94 @@ function settleMoveProblems(rel: string, w: SqlWrite): string[] {
   }
   return out;
 }
+/**
+ * Telegram's records (migration 3; ENGINE_DESIGN s.7, step 8g part 2): a pairing code only from the server's terminal
+ * file (repo-pairing.ts), everything else only from repo-telegram.ts, which never sets a code; the migration's two rows
+ * never added to or deleted; a confirmation only closed; a waiting message only counted, sent or dropped; deletes only
+ * by age. Migration 3's triggers hold the same rules underneath.
+ */
+const TELEGRAM_FILE = 'storage/repo-telegram.ts';
+const PAIRING_FILE = 'storage/repo-pairing.ts';
+const TELEGRAM_TABLES: ReadonlySet<string | null> = new Set(['telegram_auth', 'telegram_offset', 'confirmations', 'outbox']);
+const SET_CODE_SETS: readonly (readonly [string, string])[] = [
+  ['code_hash', '?'],
+  ['code_issued_at', '?'],
+  ['code_expires_at', '?'],
+  ['code_tries', '0'],
+  ['code_audit_id', '?'],
+  ['updated_at', '?'],
+];
+const OUTBOX_UPDATES: readonly string[] = ['count', 'updated_at', 'sent_at', 'dropped_at', 'drop_reason'];
+
+/** The statement sets exactly these columns, each once, to exactly these values. */
+function setsExactly(w: SqlWrite, pairs: readonly (readonly [string, string])[]): boolean {
+  return (
+    w.sets.length === pairs.length &&
+    pairs.every(([column, value]) => {
+      const set = w.sets.filter((s) => s.column === column);
+      return set.length === 1 && set[0] !== undefined && sameTokens(set[0].value, sqlTokens(value));
+    })
+  );
+}
+
+/** The WHERE ends with `tail` as a whole clause (the whole WHERE, or after AND) and has no OR. */
+const endsWithClause = (where: readonly SqlToken[], tail: readonly SqlToken[]): boolean =>
+  where.length >= tail.length &&
+  sameTokens(where.slice(where.length - tail.length), tail) &&
+  (where.length === tail.length || isWordToken(where[where.length - tail.length - 1], 'and')) &&
+  !where.some((t) => isWordToken(t, 'or'));
+
+function telegramWriteProblems(rel: string, w: SqlWrite): string[] {
+  const items = (column: string): readonly SetItem[] => w.sets.filter((s) => s.column === column);
+  const named = w.sets.flatMap((s) => (s.column === null ? [] : [s.column]));
+  const columnsOnce = !w.sets.some((s) => s.column === null) && new Set(named).size === named.length;
+  const onlyNull = (...columns: readonly string[]): boolean => columns.every((c) => items(c).every((s) => sameTokens(s.value, sqlTokens('NULL'))));
+  if (w.table === 'telegram_auth') {
+    const byId = sameTokens(w.where, sqlTokens('id = 1'));
+    if (rel === PAIRING_FILE) {
+      return w.kind === 'update' && byId && setsExactly(w, SET_CODE_SETS)
+        ? []
+        : [`${rel}: repo-pairing.ts only sets a new code (code_hash = ?, code_issued_at = ?, code_expires_at = ?, code_tries = 0, code_audit_id = ?, updated_at = ? WHERE id = 1)`];
+    }
+    if (rel !== TELEGRAM_FILE || w.kind !== 'update' || !byId || !columnsOnce) {
+      return [`${rel}: only repo-pairing.ts (a new code) and repo-telegram.ts (tries, burns, the pairing) write telegram_auth, each column once, WHERE id = 1; never an INSERT or a DELETE`];
+    }
+    const out: string[] = [];
+    if (items('code_audit_id').length > 0 || !onlyNull('code_hash', 'code_issued_at', 'code_expires_at')) {
+      out.push(`${rel}: repo-telegram.ts never sets a code (code_hash, code_issued_at and code_expires_at only to NULL; never code_audit_id)`);
+    }
+    const pairs = items('owner_id').length > 0 || items('paired_at').length > 0;
+    if (pairs && (items('owner_id').length !== 1 || items('paired_at').length !== 1 || items('code_hash').length !== 1)) {
+      out.push(`${rel}: the owner is set only with the pairing time and the code burned, in one statement`);
+    }
+    return out;
+  }
+  if (w.table === 'telegram_offset') {
+    return rel === TELEGRAM_FILE && w.kind === 'update' && sameTokens(w.where, sqlTokens('id = 1')) && setsExactly(w, [['next_offset', '?'], ['updated_at', '?']])
+      ? []
+      : [`${rel}: only repo-telegram.ts stores the offset (next_offset = ?, updated_at = ? WHERE id = 1); never an INSERT or a DELETE`];
+  }
+  if (rel !== TELEGRAM_FILE) {
+    return [`${rel}: only repo-telegram.ts writes ${String(w.table)}`];
+  }
+  if (w.kind === 'insert') {
+    return [];
+  }
+  if (w.table === 'confirmations') {
+    if (w.kind === 'delete') {
+      return sameTokens(w.where, sqlTokens('created_at < ?')) ? [] : [`${rel}: confirmations are deleted only by age (WHERE created_at < ?)`];
+    }
+    const closes = columnsOnce && named.length === 2 && items('closed_at').length === 1 && items('outcome').length === 1 && endsWithClause(w.where, sqlTokens('closed_at IS NULL'));
+    return closes ? [] : [`${rel}: a confirmation is only closed (closed_at and outcome, WHERE ... closed_at IS NULL)`];
+  }
+  if (w.kind === 'delete') {
+    const byAge = sameTokens(w.where, sqlTokens('sent_at < ?')) || sameTokens(w.where, sqlTokens('dropped_at < ?'));
+    return byAge ? [] : [`${rel}: a message is deleted only when finished, by age (WHERE sent_at < ? or WHERE dropped_at < ?)`];
+  }
+  const waits = columnsOnce && named.every((c) => OUTBOX_UPDATES.includes(c)) && endsWithClause(w.where, sqlTokens('sent_at IS NULL AND dropped_at IS NULL'));
+  return waits ? [] : [`${rel}: a waiting message only grows its count or is sent or dropped (${OUTBOX_UPDATES.join(', ')}; WHERE ... sent_at IS NULL AND dropped_at IS NULL)`];
+}
+
 /** A position's amounts: in this step only the abandon moves them (review S, risk 5). */
 const POSITION_MONEY: readonly string[] = [
   'token_units',
@@ -1136,6 +1243,8 @@ function writeProblems(rel: string, sql: string): string[] {
       if (w.kind !== 'insert' || rel !== SHADOW_FILE) {
         out.push(`${rel}: only repo-shadow.ts adds shadow fills (step 8i); none is changed or deleted`);
       }
+    } else if (TELEGRAM_TABLES.has(w.table)) {
+      out.push(...telegramWriteProblems(rel, w));
     } else if (w.table === 'positions') {
       if (rel === SETTLE_FILE) {
         out.push(...settleMoveProblems(rel, w));
@@ -1576,6 +1685,14 @@ export function sqlProblems(program: ts.Program, srcRoot: string): TypedRuleResu
           if (allowed === undefined || parts.length === 0 || !parts.every((t) => t.isStringLiteral() && allowed.includes(t.value))) {
             const who = allowed === undefined ? "nobody (this file is not one of the chain's writers)" : allowed.join(' or ');
             problems.push(`${rel}: appendAuditRow's actor here must be ${who}, as a literal type (never a string or a wider union)`);
+          }
+          // the action is the fourth argument: where the file has one action, its type must be that literal
+          const actions = Object.hasOwn(AUDIT_ACTIONS, rel) ? AUDIT_ACTIONS[rel] : undefined;
+          const action = node.arguments[3];
+          const actionType = action === undefined ? undefined : checker.getTypeAtLocation(action);
+          const actionParts = actionType === undefined ? [] : actionType.isUnion() ? actionType.types : [actionType];
+          if (actions !== undefined && (actionParts.length === 0 || !actionParts.every((t) => t.isStringLiteral() && actions.includes(t.value)))) {
+            problems.push(`${rel}: appendAuditRow's action here must be ${actions.join(' or ')}, as a literal type (never a string or a wider union)`);
           }
         }
       }
@@ -3633,5 +3750,134 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
     assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('telegram/auth.ts:')), []);
     const none = virtualProgram({ 'app/ok.ts': 'export const x = 1;' });
     assert.deepEqual(checkedUpdateProblems(none.program, none.srcRoot).problems, ['telegram/auth.ts: declares the CheckedUpdate brand (the rule has nothing to check against)']);
+  });
+});
+
+describe('architecture: the Telegram records of step 8g, part 2 (migration 3; ENGINE_DESIGN s.1.1, s.7, s.30)', () => {
+  const HANDLE_STUB = [
+    'export type SqlParam = string | bigint | null;',
+    'export interface Reader { get(sql: string, ...p: SqlParam[]): unknown; all(sql: string, ...p: SqlParam[]): readonly unknown[]; }',
+    'export interface Tx extends Reader { run(sql: string, ...p: SqlParam[]): number; script(sql: string): void; }',
+    'export interface Db extends Reader { readonly file: string; transaction<T>(fn: (tx: Tx) => T): T; close(): void; }',
+  ].join('\n');
+
+  it('CANARY: the claim, offset, confirmations and outbox only from the loop and the owner\'s handler; a new code only from cli/', () => {
+    const only = 'may be imported at runtime only by';
+    flaggedFor([
+      ['app/engine.ts', "import { claimPairing } from '../storage/repo-telegram.ts'; export function f(): void { claimPairing(); }", `${only} app/telegram-loop.ts and app/owner.ts`],
+      ['app/approve-tx.ts', "import { queueAlert } from '../storage/repo-telegram.ts'; export function f(): void { queueAlert(); }", `${only} app/telegram-loop.ts and app/owner.ts`],
+      ['cli/x.ts', "import { claimPairing } from '../storage/repo-telegram.ts'; export function f(): void { claimPairing(); }", `${only} app/telegram-loop.ts and app/owner.ts`],
+      ['storage/repo-x.ts', "import { claimPairing } from './repo-telegram.ts'; export function f(): void { claimPairing(); }", `${only} app/telegram-loop.ts and app/owner.ts`],
+      ['app/telegram-loop.ts', "export { useConfirmation } from '../storage/repo-telegram.ts';", only],
+      ['app/telegram-loop.ts', "import { newPairingCode } from '../storage/repo-pairing.ts'; export function f(): void { newPairingCode(); }", `${only} cli/`],
+      ['app/owner.ts', "import { newPairingCode } from '../storage/repo-pairing.ts'; export function f(): void { newPairingCode(); }", `${only} cli/`],
+      ['storage/repo-telegram.ts', "import { newPairingCode } from './repo-pairing.ts'; export function f(): void { newPairingCode(); }", `${only} cli/`],
+      ['storage/repo-x.ts', "import { appendAuditRow } from './audit-chain.ts'; export function f(): void { appendAuditRow(); }", only],
+    ]);
+    for (const [rel, text] of [
+      ['app/telegram-loop.ts', "import { claimPairing, storeOffset } from '../storage/repo-telegram.ts';\nexport function f(): void { claimPairing(); storeOffset(); }"],
+      ['app/owner.ts', "import { openConfirmation } from '../storage/repo-telegram.ts';\nexport function f(): void { openConfirmation(); }"],
+      ['cli/pair.ts', "import { newPairingCode } from '../storage/repo-pairing.ts';\nexport function f(): void { newPairingCode(); }"],
+      ['app/engine.ts', "import type { OutboxRow } from '../storage/repo-telegram.ts';\nexport type R = OutboxRow;"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `${rel}: ${text}`);
+    }
+  });
+
+  it('CANARY: the claim writes only owner:pair from Telegram, the server\'s code only server:pair-code, each as a literal', () => {
+    const HEAD = "import type { Tx } from './sqlite.ts';\nimport { appendAuditRow, type AuditActor } from './audit-chain.ts';\n";
+    const CHAIN = [
+      "import type { Tx } from './sqlite.ts';",
+      "export type AuditActor = 'owner-telegram' | 'owner-server' | 'engine' | 'ai';",
+      "export function appendAuditRow(tx: Tx, at: number, actor: AuditActor, action: string): number { return tx.run('INSERT INTO audit_log (id) VALUES (?)', String(at) + actor + action); }",
+    ].join('\n');
+    const actor = "appendAuditRow's actor here must be";
+    const action = "appendAuditRow's action here must be";
+    const bad: readonly (readonly [string, string, string])[] = [
+      ['storage/repo-telegram.ts', `${HEAD}export const f = (tx: Tx): number => appendAuditRow(tx, 0, 'owner-server', 'owner:pair');`, `${actor} owner-telegram`],
+      ['storage/repo-telegram.ts', `${HEAD}export const f = (tx: Tx): number => appendAuditRow(tx, 0, 'owner-telegram', 'owner:resume-peak');`, `${action} owner:pair`],
+      ['storage/repo-telegram.ts', `${HEAD}export const f = (tx: Tx, a: string): number => appendAuditRow(tx, 0, 'owner-telegram', a);`, `${action} owner:pair`],
+      ['storage/repo-telegram.ts', `${HEAD}export const f = (tx: Tx): number => appendAuditRow(tx, 0, 'owner-telegram');`, `${action} owner:pair`],
+      ['storage/repo-telegram.ts', `${HEAD}export const f = (tx: Tx, a: 'owner:pair' | 'owner:set'): number => appendAuditRow(tx, 0, 'owner-telegram', a);`, `${action} owner:pair`],
+      ['storage/repo-pairing.ts', `${HEAD}export const f = (tx: Tx): number => appendAuditRow(tx, 0, 'owner-server', 'server:clear-kill');`, `${action} server:pair-code`],
+      ['storage/repo-pairing.ts', `${HEAD}export const f = (tx: Tx): number => appendAuditRow(tx, 0, 'owner-telegram', 'server:pair-code');`, `${actor} owner-server`],
+    ];
+    for (const [rel, text, why] of bad) {
+      const wrong = virtualProgram({ 'storage/sqlite.ts': HANDLE_STUB, 'storage/audit-chain.ts': CHAIN, [rel]: text });
+      typedFlaggedFor(sqlProblems(wrong.program, wrong.srcRoot).problems, { [rel]: [text, why] });
+    }
+    const right = virtualProgram({
+      'storage/sqlite.ts': HANDLE_STUB,
+      'storage/audit-chain.ts': CHAIN,
+      'storage/repo-telegram.ts': `${HEAD}export const f = (tx: Tx): number => appendAuditRow(tx, 0, 'owner-telegram', 'owner:pair');`,
+      'storage/repo-pairing.ts': `${HEAD}export const f = (tx: Tx): number => appendAuditRow(tx, 0, 'owner-server', 'server:pair-code');`,
+    });
+    const fine = sqlProblems(right.program, right.srcRoot);
+    assert.deepEqual(fine.problems, []);
+    assert.equal(fine.auditCalls, 2);
+  });
+
+  it('CANARY: each Telegram table is written only as its file may', () => {
+    const tg = 'storage/repo-telegram.ts';
+    const pair = 'storage/repo-pairing.ts';
+    const bad: readonly (readonly [string, string, string])[] = [
+      // the owner row: a code only from repo-pairing.ts, the owner only with the code burned
+      [tg, 'UPDATE telegram_auth SET code_hash = ?, code_issued_at = ?, code_expires_at = ?, code_tries = 0, code_audit_id = ?, updated_at = ? WHERE id = 1', 'repo-telegram.ts never sets a code'],
+      [tg, 'UPDATE telegram_auth SET code_audit_id = NULL, updated_at = ? WHERE id = 1', 'repo-telegram.ts never sets a code'],
+      [tg, 'UPDATE telegram_auth SET code_hash = ?, code_issued_at = ?, code_expires_at = ?, updated_at = ? WHERE id = 1', 'repo-telegram.ts never sets a code'],
+      [tg, 'UPDATE telegram_auth SET paired_at = ?, code_hash = NULL, updated_at = ? WHERE id = 1', 'the owner is set only with the pairing time and the code burned'],
+      [tg, 'UPDATE telegram_auth SET owner_id = ?, paired_at = ?, updated_at = ? WHERE id = 1', 'the owner is set only with the pairing time and the code burned'],
+      [tg, 'UPDATE telegram_auth SET owner_id = ?, code_hash = NULL, updated_at = ? WHERE id = 1', 'the owner is set only with the pairing time and the code burned'],
+      [tg, 'UPDATE telegram_auth SET code_tries = ?, code_tries = 0 WHERE id = 1', 'each column once'],
+      [tg, 'UPDATE telegram_auth SET code_tries = ? WHERE id = ?', 'WHERE id = 1'],
+      [tg, 'DELETE FROM telegram_auth WHERE id = 1', 'never an INSERT or a DELETE'],
+      [tg, 'INSERT INTO telegram_auth (id) VALUES (2)', 'never an INSERT or a DELETE'],
+      [pair, 'UPDATE telegram_auth SET code_hash = ?, code_issued_at = ?, code_expires_at = ?, code_tries = 0, updated_at = ? WHERE id = 1', 'repo-pairing.ts only sets a new code'],
+      [pair, 'UPDATE telegram_auth SET code_hash = ?, code_issued_at = ?, code_expires_at = ?, code_tries = 0, code_audit_id = ?, owner_id = ?, updated_at = ? WHERE id = 1', 'repo-pairing.ts only sets a new code'],
+      [pair, 'UPDATE telegram_auth SET code_hash = ?, code_issued_at = ?, code_expires_at = ?, code_tries = ?, code_audit_id = ?, updated_at = ? WHERE id = 1', 'repo-pairing.ts only sets a new code'],
+      ['storage/repo-owner.ts', 'UPDATE telegram_auth SET owner_id = ?, paired_at = ?, code_hash = NULL WHERE id = 1', 'only repo-pairing.ts (a new code) and repo-telegram.ts'],
+      // the offset
+      ['storage/repo-x.ts', 'UPDATE telegram_offset SET next_offset = ?, updated_at = ? WHERE id = 1', 'only repo-telegram.ts stores the offset'],
+      [tg, 'UPDATE telegram_offset SET next_offset = next_offset + 1, updated_at = ? WHERE id = 1', 'only repo-telegram.ts stores the offset'],
+      [tg, 'DELETE FROM telegram_offset', 'only repo-telegram.ts stores the offset'],
+      // confirmations and the outbox
+      ['storage/repo-owner.ts', 'INSERT INTO confirmations (nonce) VALUES (?)', 'only repo-telegram.ts writes confirmations'],
+      [tg, 'UPDATE confirmations SET closed_at = ?, outcome = ? WHERE nonce = ?', 'a confirmation is only closed'],
+      [tg, 'UPDATE confirmations SET closed_at = ?, outcome = ? WHERE nonce = ? OR closed_at IS NULL', 'a confirmation is only closed'],
+      [tg, 'UPDATE confirmations SET expires_at = ?, closed_at = ?, outcome = ? WHERE closed_at IS NULL', 'a confirmation is only closed'],
+      [tg, 'UPDATE confirmations SET closed_at = ?, outcome = ? WHERE 1 = 1 OR nonce = ? AND closed_at IS NULL', 'a confirmation is only closed'],
+      [tg, 'UPDATE confirmations SET closed_at = ?, outcome = ? WHERE nonce = closed_at IS NULL', 'a confirmation is only closed'],
+      [tg, 'DELETE FROM confirmations WHERE nonce = ?', 'confirmations are deleted only by age'],
+      ['storage/repo-x.ts', 'INSERT INTO outbox (kind) VALUES (?)', 'only repo-telegram.ts writes outbox'],
+      [tg, 'UPDATE outbox SET text = ? WHERE id = ? AND sent_at IS NULL AND dropped_at IS NULL', 'a waiting message only grows its count or is sent or dropped'],
+      [tg, 'UPDATE outbox SET sent_at = ? WHERE id = ?', 'a waiting message only grows its count or is sent or dropped'],
+      [tg, 'UPDATE outbox SET sent_at = ? WHERE id = ? AND sent_at IS NULL AND dropped_at IS NULL OR 1 = 1', 'a waiting message only grows its count or is sent or dropped'],
+      [tg, 'DELETE FROM outbox WHERE id = ?', 'a message is deleted only when finished, by age'],
+      [tg, 'DELETE FROM outbox', 'a message is deleted only when finished, by age'],
+    ];
+    for (const [rel, sql, why] of bad) {
+      const problems = writeProblems(rel, sql);
+      assert.ok(problems.some((p) => p.startsWith(`${rel}: `) && p.includes(why)), `should flag ${rel} because "${why}": ${sql}\n  got: ${problems.join('\n  got: ')}`);
+    }
+    const fine: readonly (readonly [string, string])[] = [
+      [pair, 'UPDATE telegram_auth SET code_hash = ?, code_issued_at = ?, code_expires_at = ?, code_tries = 0, code_audit_id = ?, updated_at = ? WHERE id = 1'],
+      [tg, 'UPDATE telegram_auth SET code_hash = NULL, code_issued_at = NULL, code_expires_at = NULL, code_tries = 0, updated_at = ? WHERE id = 1'],
+      [tg, 'UPDATE telegram_auth SET code_tries = ?, updated_at = ? WHERE id = 1'],
+      [tg, 'UPDATE telegram_auth SET owner_id = ?, paired_at = ?, code_hash = NULL, code_issued_at = NULL, code_expires_at = NULL, code_tries = 0, updated_at = ? WHERE id = 1'],
+      [tg, 'UPDATE telegram_offset SET next_offset = ?, updated_at = ? WHERE id = 1'],
+      [tg, 'INSERT INTO confirmations (nonce, chat_id, action, path, value, which, created_at, expires_at, closed_at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)'],
+      [tg, "UPDATE confirmations SET closed_at = ?, outcome = 'superseded' WHERE closed_at IS NULL"],
+      [tg, 'UPDATE confirmations SET closed_at = ?, outcome = ? WHERE nonce = ? AND closed_at IS NULL'],
+      [tg, 'DELETE FROM confirmations WHERE created_at < ?'],
+      [tg, 'INSERT INTO outbox (kind, severity, code, text, count) VALUES (?, ?, ?, ?, 1)'],
+      [tg, 'UPDATE outbox SET count = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL AND dropped_at IS NULL'],
+      [tg, 'UPDATE outbox SET sent_at = ? WHERE id = ? AND sent_at IS NULL AND dropped_at IS NULL'],
+      [tg, 'UPDATE outbox SET dropped_at = ?, drop_reason = ? WHERE id = ? AND sent_at IS NULL AND dropped_at IS NULL'],
+      [tg, 'DELETE FROM outbox WHERE sent_at < ?'],
+      [tg, 'DELETE FROM outbox WHERE dropped_at < ?'],
+    ];
+    for (const [rel, sql] of fine) {
+      assert.deepEqual(writeProblems(rel, sql), [], `${rel}: ${sql}`);
+    }
   });
 });

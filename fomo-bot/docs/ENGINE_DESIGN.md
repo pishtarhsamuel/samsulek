@@ -1538,3 +1538,105 @@ Conditions for 8g part 2, 8h and the process entry (with s.17, s.22.2, s.22.4 an
   `pairCodeFrom` with 8 bytes of the Rng, shown on the server's TTY only.
 - A `tap`'s nonce is compared in constant time with the stored confirmation bound to the owner's chat and one action,
   single use, 60 s by the guarded clock; answerCallbackQuery after every owner press.
+
+## 31. As built in step 8g, part 2 (migration 3, Telegram's records), and what changed
+
+Built tests first (UNREVIEWED; reviewed with 8h, D14): `storage/schema-v3.ts` (migration 3, pinned by sha256),
+`storage/repo-telegram.ts`, `storage/repo-pairing.ts`, their architecture rules. TEST_PLAN s.3 "Done in step 8g, part 2".
+No process entry, loop or command calls them yet (8h and the ops step do).
+
+Migration 3 (new tables, one index, two rows and triggers; no ALTER):
+- `telegram_auth`, one row: the paired owner's id (1 to 2^42 - 1) and pairing time; the pending code as its sha256
+  only, issued and expiring exactly 10 minutes later, its wrong tries (0 to 4: the fifth burns it), and
+  `code_audit_id`, the id of the server row that issued the newest code (kept after a burn).
+- `telegram_offset`, one row: the next getUpdates offset, 0 to 2,000,000,000, or none before the first batch.
+- `confirmations`: own nonce (`cf_` + 32 hex) as the key; the chat it was opened for; one action (`set` with a
+  tunable's name and a canonical value, `rollback`, or `resume` with peak or streak, each with exactly its arguments);
+  created and expiring exactly 60 s later; closed once with confirmed, cancelled, expired or superseded. One open per
+  chat (a unique partial index).
+- `outbox`: reply or alert (an alert with its severity, info, warn, bug or fatal, and a count; a reply neither, but
+  maybe a confirmation's nonce for its two buttons); the text 1 to 1,000 characters of printable ASCII and line feeds;
+  created, due (`send_after`, never before creation), sent or dropped (overflow or rejected) once, then final.
+- Tripwires: a code only right after the server's own `server:pair-code` row (`owner-server`), naming that row's id,
+  a newer row than the last code's, with no tries; the code link moves only with a new code; a code keeps its issue
+  time (the CHECK ties its expiry to it); tries go up one at a time; the owner (and the pairing time) only right
+  after the owner's `owner:pair` row from Telegram (`owner-telegram`), with a non-null owner, burning a live code in
+  the same write, within [issued, expiry); a confirmation opens only for the paired owner, is closed once and
+  otherwise never changed, and is confirmed only within [created, expiry) while its chat is still the paired owner;
+  a message is queued first, then only its count grows until it is sent or dropped once; a queued one is never
+  deleted; the two one-row tables are never added to or deleted.
+
+repo-pairing.ts (cli/ only): `newPairingCode(tx, at, sha256)`: the server's row first (detail `{repair}`), then the
+code; a new code replaces a pending one; while an owner is paired it is a re-pairing and the owner stays until a
+claim matches. Refused, with nothing written, for anything but 32 bytes or the pending code's own hash again.
+
+repo-telegram.ts (app/telegram-loop.ts and app/owner.ts only):
+- `claimPairing(tx, at, claim: PairClaim)`: no code: nothing written; outside [issued, expiry) (a clock behind the
+  issue included): burned, `expired`; a wrong hash (compared in constant time as hex text): a try, the fifth burns
+  (`wrong` with the tries left, or `burned`); a match: `owner:pair` (detail `{repair}`), the owner stored, the code
+  burned; `paired` with `previousOwner` (null on a first pairing). Each part of the claim read once.
+- `readPairing` (owner, pairing time, the code's times and tries, never its hash), `readOwnerId`.
+- `readOffset`, `storeOffset(tx, at, next)` (0 to 2,000,000,000, lower than before too).
+- `openConfirmation(tx, at, ownerId, nonce, action)`: only for the paired owner's id, an own nonce, a valid action;
+  any open one is closed `superseded` first. `useConfirmation(tx, at, ownerId, tap: OwnerUpdate tap)`: every open row's
+  nonce compared in constant time (no lookup by the nonce); none: `unknown`, nothing written; the row's chat and the
+  stored owner both the tap's checked id and the time within [created, expiry): `confirmed` with the stored action,
+  or `cancelled`; else closed `expired`. `confirmedSince(r, since)` for the 3-in-10-minutes rule.
+- `queueAlert(tx, at, {code, severity, text})`, `queueReply(tx, at, {code, text, confirmNonce})`, `nextToSend(r, at)`,
+  `markSent`, `markRejected`, `readOutboxCounts`, `pruneTelegram(tx, at)` (finished messages after 7 days,
+  confirmations after a day; a queued message never).
+
+Differences from s.1.1 and s.7, for the reviewers:
+1. The two audit rows are written by the files that own them, each through `appendAuditRow` with its own literal
+   actor and action: repo-telegram.ts `owner-telegram` / `owner:pair`, repo-pairing.ts `owner-server` /
+   `server:pair-code` (a new server action; neither is in repo-owner.ts's or repo-server.ts's lists). The
+   architecture test gains `AUDIT_ACTIONS` (a file's one action, as a literal type) next to `AUDIT_ACTORS`, and
+   audit-chain.ts's importers gain the two files.
+2. A code names its server row (`code_audit_id`, strictly newer than the last code's): "the newest row is the
+   server's" alone would let one server row stand in for a second code after a burn.
+3. Re-pairing: nothing unpairs (no schema path sets the owner to null). A new code while paired leaves the owner
+   in charge until a matching claim; the claim returns the previous owner. While such a code is pending, anyone's
+   wrong `/pair` counts toward its five tries (a stranger who knows the bot's name can burn it; the owner makes a
+   new one at the server): accepted, written down.
+4. One open confirmation per chat: a new command that needs a tap supersedes the old one, whose button then
+   answers "expired" (stricter than s.7, which did not say).
+5. The confirmation's use takes the checked tap's type and the claim the PairClaim type, so only values the owner
+   check made can reach them (the brand rule of s.30 holds every other maker out).
+6. Outbox policy, as built: alerts coalesce by code and severity (not code alone: a severity is never lowered); after
+   one is sent, the next of its code and severity waits until 10 minutes after that send (s.7 said "within 10
+   minutes"; measured from the send, so a delayed message does not let a second through at once); at most 500 wait,
+   and beyond that the oldest of the least urgent is dropped as overflow, in the order info, reply (stale after a long
+   wait), warn, bug, fatal; sending goes fatal, reply (the owner waits for it), bug, warn, info. Rows keep no chat
+   id: a message goes to the paired owner when it is sent.
+7. Every text is checked again in storage (bad-param, never repeated): the secret filter, the address scan, and any
+   run of 32 or more lower-case hex (digits count) that is not exactly the body of a whole order or position id
+   (`or_` or `ps_` and 32 hex, with no id character before or after it): /trades and /why show those ids (s.17 8h),
+   while a seed's or a nonce's body never passes, bare or under another prefix (s.22.4). 8h's mover must check first
+   and queue "alert <code> (text withheld)" instead. A reply's button nonce must name an open confirmation.
+8. The migration 2 tests now migrate to version 2 explicitly where they test migration 2 (MIGRATIONS has three).
+
+Planted bugs: 94 (65 over the schema and the repositories, with the schema's pin test left out of that run; 23 over
+the new architecture rules, with the architecture test alone; 6 over the id rule of item 7), 80 caught. Three survivors repeated another check and
+were removed (the trigger's expiry clause, which the CHECK already ties to the issue time; repo-pairing's byte count,
+which hex64Param holds; the message id's safe-integer test, which intParam holds); five got tests (an unpairing that
+burns a live code right after an `owner:pair` row; a claim of another kind or none; a 1,001-character clean text; an
+address without a 32-hex run in it; the overflow order step by step); five got canaries (a code set without its link,
+a pairing time without the owner, an OR before the closed clause, a clause continued by a comparison, a missing
+action). Re-runs 7 of 7 and 5 of 5. Of the id rule's six, one survived and cannot change a result: a run counted
+in pieces of 32 instead of whole is refused all the same by the check of the character after it; and its own
+length test was removed before the run, since isOwnId already asks for exactly 32 hex.
+
+Conditions for 8h, the ops step and the process entry (with s.17, s.22.2, s.22.4, s.28.2 and s.30):
+- The loop: before pairing every update goes through `pairClaimOf` and `claimPairing`; once paired through
+  `checkOwner`; while paired and a code is pending (`readPairing().code`), an update dropped as `not-owner` may be
+  tried as a claim, and nothing else. The old owner is told when a code is issued while paired (the loop sees the
+  pending code) and when the owner changed (`previousOwner`); every other message goes only to the paired owner.
+- A tap: `useConfirmation` in its own transaction before the owner's transaction, then answerCallbackQuery; a
+  `confirmed` result runs exactly the stored action through app/owner-tx.ts with the literal `'owner-telegram'`.
+- `openConfirmation` with a nonce from the Rng (8h adds `nonceId()` to it; the secret filter as every id); the 3
+  confirmed actions per 10 minutes from `confirmedSince`.
+- The outbox mover runs the secret filter, the address scan and the 32-hex rule before `queueAlert`, and on a hit
+  queues the withheld text; `markSent` on ok, `markRejected` on 400, `pruneTelegram` at most once an hour.
+- `fomo pair` (cli/): `runtimeRefusals` first; 8 bytes of the Rng; `pairCodeFrom`; the code on the TTY only, never in
+  a log or a file; `newPairingCode(tx, now, pairCodeHash(code))`; telegram/auth.ts's importers gain that one cli file
+  by name (a reviewed change of RESTRICTED_FILES).
