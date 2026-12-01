@@ -107,7 +107,13 @@ Step 8, where it stands (2026-12-01):
      8f part 1 is built and committed, UNREVIEWED: the paper reconciler (items a to c below, as built: ENGINE_DESIGN
      s.26, four differences for the reviewers; TEST_PLAN s.3 "Done in step 8f, part 1"; planted bugs re-run 7 of 7;
      checks 2,041 of 2,041 with the coverage gate, root pytest, ruff, mypy). Not wired yet (no process entry).
-     Next: 8f part 2 = item d below (C55 in T1), then review AI (8e and 8f together, with the s.22.4 notes, the 8c
+     8f part 2 started (UNREVIEWED): app/caps.ts `exitBudgetOf(fills, now)` (the per-day budget and the 2-day
+     stop, pure, with tests across the DST day) is committed; NOT yet wired into T1. Left of item d: in
+     app/approve-tx.ts exit, replace the lifetime `failed_fees` budget with exitBudgetOf(exitFillsOf(tx, p.id),
+     now) (stopped when left is 0 or the 2-day stop); rebuild the two T1 tests that set failed_fees by SQL on real
+     failed exit fills (T1, redeem, markSubmittedTx, settleTx with own-id ids; 16 x 198,000 + 9,000 leaves exactly
+     one plan's 198,000); planted bugs; docs (ENGINE_DESIGN s.27).
+     Next: finish 8f part 2 (item d), then review AI (8e and 8f together, with the s.22.4 notes, the 8c
      finding of s.24 and the findings at the end of s.25). The plan worked out on 2026-12-01:
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

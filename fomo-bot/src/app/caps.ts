@@ -9,6 +9,7 @@
 // is a Phase 8 change.
 import { HARD_CAPS } from '../config/caps.ts';
 import type { Tunables } from '../config/tunables.ts';
+import { athensDay } from '../core/day.ts';
 import { bps, bpsOfFloor, lamports, microLamportsPerCu, type Lamports } from '../core/units.ts';
 import type { EquityPolicy as MarkPolicy } from '../portfolio/equity.ts';
 import type { BuyCaps } from '../risk/approve.ts';
@@ -32,8 +33,46 @@ const EXIT_ATTEMPT: Lamports = attemptCost(
   BASE_FEE_PER_SIGNATURE,
 );
 
-/** RISK_POLICY s.3a: what failed automatic exits of one position may burn, until T3's per-day budget. */
+/** RISK_POLICY s.3a: what failed automatic exits of one position may burn in one Athens day. */
 export const FAILED_FEE_BUDGET: Lamports = lamports(BigInt(HARD_CAPS.exitBudgetWindows * HARD_CAPS.exitAttemptsPerWindow) * EXIT_ATTEMPT);
+
+/** A position's sell or close fill, as storage/repo-reconcile.ts exitFillsOf reads it. */
+export interface ExitFillFacts {
+  readonly status: 'landed' | 'failed' | 'expired';
+  readonly networkFee: Lamports;
+  readonly tip: Lamports;
+  readonly at: number;
+}
+
+/** The Athens calendar day as a day count (DST-proof: the day's name, not 24-hour blocks). */
+const dayNumber = (ms: number): number => {
+  const d = athensDay(ms);
+  return Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10))) / 86_400_000;
+};
+
+/**
+ * The exit fee budget of one position (C55, RISK_POLICY s.3a; step 8f), from its own exit fills, oldest first:
+ * `left` is FAILED_FEE_BUDGET less the network fees and tips of today's (Athens) exits that did not land, never
+ * below 0; `stopped` is the 2-day stop: the first exit that did not land after the last landed one was 2 or more
+ * Athens calendar days before today. Either one stops the automatic exits (the owner's /sell is not limited).
+ */
+export function exitBudgetOf(fills: readonly ExitFillFacts[], now: number): { readonly left: Lamports; readonly stopped: boolean } {
+  const today = dayNumber(now);
+  let spent = 0n;
+  let since: number | null = null;
+  for (const f of fills) {
+    if (f.status === 'landed') {
+      since = null;
+      continue;
+    }
+    since ??= f.at;
+    if (dayNumber(f.at) === today) {
+      spent += f.networkFee + f.tip;
+    }
+  }
+  const left = spent >= FAILED_FEE_BUDGET ? 0n : FAILED_FEE_BUDGET - spent;
+  return Object.freeze({ left: lamports(left), stopped: since !== null && today - dayNumber(since) >= 2 });
+}
 
 /** Marks: stale after the hard 30 s (entries blocked), valued 0 for the stops after 5 min (RISK_POLICY s.4). */
 export const MARK_POLICY: MarkPolicy = Object.freeze({ staleAfterMs: HARD_CAPS.markStaleMs, stopZeroAfterMs: 300_000 });

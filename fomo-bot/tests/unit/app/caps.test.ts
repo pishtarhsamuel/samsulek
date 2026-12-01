@@ -14,6 +14,7 @@ import {
   MIN_TRADE_LAMPORTS,
   buyCapsOf,
   dayPolicyOf,
+  exitBudgetOf,
   exitPlanCapsOf,
   lowEquityStopOf,
 } from '../../../src/app/caps.ts';
@@ -283,5 +284,43 @@ describe('app/caps.ts: lowEquityStopOf, the low-equity stop (C33, RISK_POLICY s.
       }),
       { numRuns: 1_000 },
     );
+  });
+});
+
+describe('app/caps.ts: exitBudgetOf, the exit fee budget per Athens day and the 2-day stop (C55, RISK_POLICY s.3a; step 8f)', () => {
+  const at = (iso: string): number => Date.parse(iso);
+  const NOW = at('2026-12-01T12:00:00Z'); // Athens 14:00, 2026-12-01
+  const failed = (iso: string, fee: bigint, tip = 0n): { status: 'failed'; networkFee: Lamports; tip: Lamports; at: number } => ({ status: 'failed', networkFee: lamports(fee), tip: lamports(tip), at: at(iso) });
+  const landed = (iso: string): { status: 'landed'; networkFee: Lamports; tip: Lamports; at: number } => ({ status: 'landed', networkFee: lamports(65_000n), tip: lamports(0n), at: at(iso) });
+
+  it('no exit yet: the whole 3,375,000, not stopped', () => {
+    assert.deepEqual(exitBudgetOf([], NOW), { left: 3_375_000n, stopped: false });
+  });
+
+  it("today's exits that did not land (fees and tips) count; yesterday's and landed ones do not", () => {
+    const fills = [failed('2026-11-30T21:59:59Z', 1_000_000n), failed('2026-11-30T22:00:00Z', 100_000n), landed('2026-12-01T08:00:00Z'), failed('2026-12-01T09:00:00Z', 200_000n, 5n), { ...failed('2026-12-01T10:00:00Z', 7n), status: 'expired' as const }];
+    // 2026-11-30T22:00Z is 00:00 in Athens on 2026-12-01: today; one millisecond before is yesterday
+    assert.deepEqual(exitBudgetOf(fills, NOW), { left: 3_375_000n - 100_000n - 200_005n - 7n, stopped: false });
+  });
+
+  it('a budget spent to the lamport leaves 0, never below', () => {
+    assert.equal(exitBudgetOf([failed('2026-12-01T09:00:00Z', 3_375_000n)], NOW).left, 0n);
+    assert.equal(exitBudgetOf([failed('2026-12-01T09:00:00Z', 3_375_001n)], NOW).left, 0n);
+    assert.equal(exitBudgetOf([failed('2026-12-01T09:00:00Z', 3_374_999n)], NOW).left, 1n);
+  });
+
+  it('the 2-day stop: the first exit that did not land after the last landed one, 2 or more Athens days before today', () => {
+    assert.equal(exitBudgetOf([failed('2026-11-29T21:59:59Z', 1n)], NOW).stopped, true, 'Athens 2026-11-29 23:59:59: 2 days before');
+    assert.equal(exitBudgetOf([failed('2026-11-28T21:59:59Z', 1n)], NOW).stopped, true, 'Athens 2026-11-28: 3 days before');
+    assert.equal(exitBudgetOf([failed('2026-11-28T22:00:00Z', 1n)], NOW).stopped, true, 'Athens 2026-11-29 00:00: 2 days before');
+    assert.equal(exitBudgetOf([failed('2026-11-29T22:00:00Z', 1n)], NOW).stopped, false, 'Athens 2026-11-30 00:00: 1 day before');
+    assert.equal(exitBudgetOf([failed('2026-11-28T10:00:00Z', 1n), landed('2026-11-30T10:00:00Z'), failed('2026-12-01T10:00:00Z', 1n)], NOW).stopped, false, 'a landed exit ends the run');
+    assert.equal(exitBudgetOf([failed('2026-11-28T10:00:00Z', 1n), failed('2026-12-01T10:00:00Z', 1n)], NOW).stopped, true, 'the first failure counts, not the last');
+  });
+
+  it('across the DST day (2026-10-25 in Athens has 25 hours): Athens calendar days, not 24-hour blocks', () => {
+    const first = [failed('2026-10-24T19:30:00Z', 1n)]; // Athens 2026-10-24 22:30 (UTC+3)
+    assert.equal(exitBudgetOf(first, at('2026-10-25T21:30:00Z')).stopped, false, 'Athens 2026-10-25 23:30 (UTC+2): 1 day later');
+    assert.equal(exitBudgetOf(first, at('2026-10-25T22:00:00Z')).stopped, true, 'Athens 2026-10-26 00:00: 2 days later, 26.5 hours on');
   });
 });
