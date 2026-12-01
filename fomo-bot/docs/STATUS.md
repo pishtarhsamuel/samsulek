@@ -120,9 +120,12 @@ Step 8, where it stands (2026-12-01):
      NOTES (REVIEWS.md "AI re-check"). Its one note (N1, a malformed exit's fault site) was fixed at once (s.28.3,
      planted bugs 2 of 2), UNREVIEWED: it goes to the 8g round. s.28.2 lists every condition for 8g to 8i, the run
      loop (the reconciler's wiring above all), Phase 3, 7 and 8: read it before each step.
-     Next: 8g (basic Telegram; ENGINE_DESIGN s.7, s.10 row 8g, s.11, and every 8g condition in s.17, s.22.2, s.22.4
-     and s.28.2). The researcher re-verifies the Telegram Bot API first (s.11); the architect checks the 8g design
-     against it; tests first; then 8h, and review the two together.
+     Next: 8g (basic Telegram; ENGINE_DESIGN s.7, s.10 row 8g, and every 8g condition in s.17, s.22.2, s.22.4 and
+     s.28.2). The research is done (2026-12-01: docs/research/telegram-8g.md, VERIFIED_FACTS s.12, Bot API 10.5; the
+     sandbox cannot reach api.telegram.org, so tests use a local server only) and ENGINE_DESIGN s.29 records the
+     eight design changes it brings and the split: 8g part 1 (telegram/transport.ts, updates.ts, auth.ts and their
+     architecture rules), 8g part 2 (migration 3, repo-telegram.ts, repo-pairing.ts). S2 (NODE_DEBUG) waits for the
+     researcher's follow-up (section 11 of the research file). Tests first; then 8h, and review 8g and 8h together.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

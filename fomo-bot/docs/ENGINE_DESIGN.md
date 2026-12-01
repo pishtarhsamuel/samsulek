@@ -1400,3 +1400,45 @@ strategy pause and off and mint ban (stricter, buys only). Security N1 (LOW), fi
 `exitPositionOf` reads `kind` in its own try and, once it read `exit`, stays an exit when a later read throws. The
 five-shape test also checks the site (an exit alert for the four exit shapes, none for the throwing kind). Planted
 bugs 2, 2 caught. This small fix is UNREVIEWED and goes to the 8g round. Review AI is closed: 8e and 8f are reviewed.
+
+## 29. Step 8g: the Telegram research (2026-12-01) and what it changes
+
+s.11 is settled by the researcher (docs/research/telegram-8g.md; VERIFIED_FACTS s.12): Bot API 10.5 (2026-11-22). The
+cloud sandbox cannot reach api.telegram.org, so the transport is tested against a local server only and its first
+live answer comes from the owner's machine (VERIFIED_FACTS s.12, UNVERIFIED). What changes in s.7, s.8 and s.10:
+1. Decoding (s.10 row 8g "strict"): strict types and presence on every field the bot reads, unknown keys ignored
+   (Telegram adds fields in nearly every release and has no version parameter; refusing them would drop the owner's
+   commands after a release), unknown update kinds dropped. Ids are JSON integers within +-2^42 (every Telegram id),
+   read losslessly and compared as bigints; a float, a string or an id out of range refuses the update.
+2. The getUpdates size cap (s.8 "1 MiB"): the server stops adding updates near 4 MiB and one update is at most
+   524,288 bytes, so the cap is 5 MiB for getUpdates (1 MiB stays for the other two methods). A body over it is not
+   read; the next poll asks with limit 1 (one update always fits), so a stranger can never jam the queue. A batch whose
+   JSON is malformed after a complete read: its highest readable `update_id` moves the offset when one can be read,
+   else the next poll uses limit 1, and two such polls in a row open the TELEGRAM_DOWN path with an alert.
+3. The offset: (the highest id in the batch) + 1, stored before the batch is handled, even when lower than the old
+   offset (after a quiet week Telegram restarts ids at random). An id below the stored offset is never a replay.
+4. Polling: exactly one getUpdates in flight (a second one ends the first with 409, s.7's fatal path); long-poll
+   timeout 25 s, the client's own timeout 35 s; `allowed_updates` = ["message", "callback_query"] sent on every call
+   (the setting persists at the server, and updates queued before it can be of other kinds: dropped).
+5. The owner check (s.7, s.17 8g) also drops: a message without `from`; a message carrying `sender_chat`, `via_bot`,
+   `forward_origin`, `is_automatic_forward`, `business_connection_id` or `guest_query_id`; a callback without
+   `message` (10.5's callback_query_mode "auto" or "inline": no chat id) or without `data`. An inaccessible message
+   (date 0) still has `chat.id` and is checked as any other. The owner guide: never change callback_query_mode,
+   `/setjoingroups` off.
+6. Statuses (for 8h's outbox and poller; the transport only reports them): 429 waits the full `parameters.retry_after`
+   (whole seconds; the `Retry-After` header when the body has none; 60 s when neither is readable), never retrying
+   early; a wait over 600 s alerts. 400 on a send: the row is dropped and counted, a log alert, never retried. 403
+   ("bot was blocked by the user") and 401 and 421 (the token or its instance): sending and polling stop, the
+   TELEGRAM_DOWN path, an alert in the log. 409: s.7. 5xx, 502, 504 and transport errors: backoff 1 to 60 s with
+   jitter.
+7. Texts and buttons: `link_preview_options: {"is_disabled": true}` (not the old field), `parse_mode` unset,
+   callback_data `c:<nonce>` or `x:<nonce>` (37 bytes of 64). Confirmations stay 60 s (callbacks live 150 s at the
+   server). answerCallbackQuery after every press.
+8. The token: its form is checked before the transport exists (an id of 1 to 13 digits not starting with 0, a colon,
+   30 to 80 characters of A-Z a-z 0-9 _ -, nothing else; Telegram documents examples only, 34 characters), and the
+   whole token and its part after the colon are registered as the bot's own secrets first (C21). Every error path is
+   tested with a canary token.
+
+The split: 8g part 1 is telegram/transport.ts, telegram/updates.ts, telegram/auth.ts and their architecture rules; 8g
+part 2 is migration 3, repo-telegram.ts and repo-pairing.ts. S2 (NODE_DEBUG) waits for the researcher's answer on what
+Node's fetch prints.
