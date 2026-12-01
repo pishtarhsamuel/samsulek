@@ -1177,3 +1177,55 @@ settle lines (new builders in app/decisions.ts) and the alerts; the exit watch t
 `createOverlaySource` for the exit step through `overlayFor`); the engine's input check asking for `Rng.seedId`; an
 end-to-end exit whose quote and fill include the buy's overlay; every built line written through the real log in
 a test; the boot line and the log's wiring file (s.17).
+
+## 25. As built in step 8e, part 2b (the paper step), and what changed
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy`; reviewed with the rest of 8e and 8f in one round.
+
+Built, tests first (tests/unit/app/paper-step.test.ts, end to end with the real entry and exit steps, T1, T2, the
+executor and T3): app/paper-step.ts, `paperStep(deps, order)` (never throws) and `createOverlaySource(engine)`;
+app/decisions.ts gains `settleLines` (each attempt, the fill, the settlement: codes and numbers only, mint and pool
+from the frozen plan, never the seed) and `paperRefusalLine`; app/engine.ts asks the Rng for `seedId` at its input
+check and hands it out in `ids` (s.17). The step, in order: T1's lines (a buy's before its redeem: tested, 3 lines
+before the redeem call); nothing more unless T1 approved; before the token is used, the model from the active
+config, one seed (own-id grammar), the latency check (look-ahead), the overlay in T1's plan pool and an exit's rent
+locked; T2's redeem (only its frozen plan used after it); markSubmittedTx; the executor made for this order, with
+the engine's guarded clock and this order's buy gate; no fill: a fault at `paper-run` or `paper-exit` with the
+code, a refusal line, the order left submitted for 8f; T3 with up to 5 retries 2 s apart while busy; T3's lines, an
+info alert of the trade (`paper-buy`, `paper-sell`, `paper-close`, codes only), the exit watch told of every exit
+that did not land or was not booked.
+
+The buy gate, re-read before every buy attempt: closed by any latch reason, KILL seen, the KILL file (it then marks
+KILL seen), the stored KILL (the same), the pause, the low-equity entry stop, any halt, the day state (daily stop,
+streak halt, held jump), and a breaker open or in its quiet time whose scope is all, this strategy, this mint or this
+venue (never one scoped to live). Tested one by one, with four breakers out of scope that leave it open. Exits get a
+gate that is always closed and never asked (the executor asks only for buys).
+
+Differences from s.2 to s.4 and s.17, for the reviewers:
+1. `decidedAt` is the paper step's start by the guarded clock, at or after T1's decision, so L(n) is never shorter
+   than from T1's own time (more pessimistic); look-ahead is checked against it before the redeem.
+2. Everything that can fail is read before the redeem, so a failure leaves the token unused (it expires, and T1's
+   opening is abandoned as before). The overlay is read with T1's plan's pool; the redeem checks that plan's hash, so
+   it is the frozen plan's pool.
+3. The decision writer is contained: were it to throw (its contract says never), the lines are lost, entries latch
+   (`decision-log`) and the step goes on, so lines never stop an exit (tested: a sell lands with a writer that
+   throws) and a buy then meets T2's latch check (`redeem-refused`).
+4. After 5 busy retries the latch is the fault sink's busy storm (each busy T3 is reported; three in ten minutes
+   latch `storage-busy` and ask for the disk-db halt); the step adds the `settle-busy` alert. s.3 said "entries
+   latch": they do, by the storm, and the disk-db halt comes with it (stricter).
+5. A model value below its floor alerts `paper-model-below-floor` (bug), but cannot happen today: the config's
+   bounds for `paper.*` are the floors (config/caps.ts), so no stored value is below one; no test reaches it.
+
+Not built in 8e, carried (the reviewers to confirm): the decision log's wiring file (the one file that calls
+createDecisionLog, named in RESTRICTED_FILES), the `boot` line at start with the count of day files dated after the
+boot's day, and the once-a-process alert when rotation skips for a future-dated file (s.17: 8e or 8h). Nothing
+starts the engine yet (no process entry in cli/), so there is no start to write them at; they come with the
+process entry and the run loop (8h's Telegram wiring or Phase 3), whichever is first.
+
+Planted bugs: 37 over paper-step.ts and the new builders, then 6 more after the writer was contained (the T1 lines,
+the seed and look-ahead before the redeem, the overlay, the rent, the redeem refusal, every gate input and scope,
+the retries and their wait, the busy alert, the exit watch, the fault site, the alert code, the no-fill line, the
+optional numbers, the error code, realized, the pool): 41 of 43 caught. Survivors, each unable to change a result:
+the run fault's ternary (an 'unexpected' code classifies as error:unexpected either way; simplified away) and the
+exit gate open instead of closed (the executor never asks the gate for a sell or a close; paper-exec's tests pin
+it; kept closed as a backstop).

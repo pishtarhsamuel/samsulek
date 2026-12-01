@@ -1245,6 +1245,23 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - A finding in reviewed 8c code (the shadow property failed on 2 of 40 runs): a curve's real tokens were
      halved before their sign was checked; fixed, with a unit test of the counterexample; 48 of 48 runs pass.
    - Planted bugs: 26, 26 caught.
+   Done in step 8e, part 2b (the paper step; ENGINE_DESIGN.md s.25; UNREVIEWED), end to end with the real entry and
+   exit steps, T1, T2, the executor and T3:
+   - A buy: T1's 3 lines before the redeem, landed, the fill equal to the paper model at the fill slot, the book to
+     the lamport, T3's lines with mint and pool, no seed in any code, the info alert. An exit: its quote and fill
+     include the buy's own overlay (and differ from the fill without it), the closing sell refunds the rent, the
+     round trip loses its costs, realized equals the SOL lost.
+   - Refused T1 (lines only); a used token (redeem-refused, alert, refusal line); the gate before attempt 1 for the
+     KILL file, a halt, the latch, KILL seen, the stored KILL, the pause, the entry stop, the daily stop, the streak
+     halt and five breakers in scope (gate-closed, no fees, closed at no cost), and four out of scope (lands); an
+     exit lands under a halt, the latch and KILL; an exit that fails is told to the exit watch; look-ahead and a bad
+     seed before the redeem (nothing used); a run bug (no fill, order left submitted, bug alert, line); T3 busy
+     twice (settles after two 2 s waits) and six times (unsettled, storage-busy, settle-busy); a throwing writer (a
+     buy: latch and redeem-refused; an exit: still lands); a throwing redeemer, seed source and a null order
+     (not-run); an exit that throws (paper-exit alert, exit watch); every line through the real decision log (all
+     'ok', no seed, no creator). decisions.ts: settleLines for halted, error, duplicate and settled, the optional
+     numbers left out when null; paperRefusalLine. engine.ts: an Rng without seedId refused; ids.seedId.
+   - Planted bugs: 43, 41 caught; the two survivors cannot change a result (s.25).
 
 ## 4. Property-based tests (fast-check)
 

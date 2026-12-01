@@ -1,0 +1,495 @@
+// Step 8e, part 2b (docs/ENGINE_DESIGN.md s.3, s.17, s.22.2, s.22.4, s.24): the paper step. From T1's outcome to a
+// booked trade: T1's lines first (a buy's before its redeem), the model, the seed, the overlay and the rent read
+// before the token is used, then T2's redeem, the submitted mark, the executor (made per order, its buy gate on the
+// engine's one latch, the KILL file, the stored flags, halts and day state, and the breakers in scope), T3 with its
+// busy retries, the attempt, fill and settle lines, and the alerts; an exit that does not land is told to the exit
+// watch. It never throws. End to end on the approval world of tx-world.ts with the real entry and exit steps, T1, T2
+// and T3; every address below is fake.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { approveBuyTx, persistHaltTx } from '../../../src/app/approve-tx.ts';
+import { createDecisionWriter } from '../../../src/app/decisions.ts';
+import { entryStep, type EntrySignal, type EntryStepDeps, type SafetyVerdict } from '../../../src/app/entry-step.ts';
+import { exitStep, type ExitSignal, type ExitStepDeps } from '../../../src/app/exit-step.ts';
+import * as stepFile from '../../../src/app/paper-step.ts';
+import { createOverlaySource, paperStep, type PaperOrder, type PaperStepDeps, type PaperStepOutcome } from '../../../src/app/paper-step.ts';
+import { base58Of } from '../../../src/core/encode.ts';
+import { slot } from '../../../src/core/solana.ts';
+import { bps, lamports, microLamportsPerCu, tokenUnits } from '../../../src/core/units.ts';
+import { NO_OVERLAY, fillQuote, paperModel, rollBps, type PoolRead } from '../../../src/execution/paper-model.ts';
+import { createDecisionLog, type DecisionInput } from '../../../src/ops/decision-log.ts';
+import type { BreakerState } from '../../../src/risk/blocks.ts';
+import type { OrderPlan } from '../../../src/risk/plan.ts';
+import { athensDay } from '../../../src/core/day.ts';
+import { readBook, readPosition } from '../../../src/storage/repo-book.ts';
+import { setEntriesStopped, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
+import { attemptsOf, readFill } from '../../../src/storage/repo-settle.ts';
+import { StorageError, type Db, type Tx } from '../../../src/storage/sqlite.ts';
+import { WSOL } from '../risk/fixtures.ts';
+import { count } from '../storage/helpers.ts';
+import { WINDOW, entryRequest, txWorld, MARKET, type TxWorld } from './tx-world.ts';
+import { T } from './world.ts';
+
+const MINT = base58Of(new Uint8Array(32).fill(7));
+const POOL = base58Of(new Uint8Array(32).fill(9));
+const OTHER_MINT = base58Of(new Uint8Array(32).fill(13));
+const VERDICT: SafetyVerdict = Object.freeze({
+  pool: Object.freeze({ id: POOL, venue: 'pumpswap' as const, quoteMint: WSOL }),
+  poolMinTrade: lamports(20_000_000n),
+  newPositionP95ExitCost: lamports(125_000n),
+  wsolHelper: false,
+  tokenAccountBytes: 165,
+});
+const READ: PoolRead = Object.freeze({
+  venue: 'pumpswap',
+  pool: POOL,
+  mint: MINT,
+  contextSlot: slot(1_000n),
+  quoteReserve: lamports(20_000_000_000n),
+  tokenReserve: tokenUnits(10n ** 15n),
+  feeBps: Object.freeze({ buy: bps(125), sell: bps(100) }),
+  feeConfigSlot: slot(995n),
+  curve: null,
+});
+const SIGNAL: EntrySignal = Object.freeze({
+  strategy: 'momentum',
+  mint: MINT,
+  creator: 'CreatorA',
+  sizeHint: 'normal',
+  windowStartMs: WINDOW,
+  confidenceBps: 7_500,
+  inputsAsOf: T - 1_000,
+  reasons: Object.freeze(['flow-up']),
+  inputs: Object.freeze({ netFlowLamports: 123_456n }),
+});
+const MODEL = paperModel({ pFailBps: 2_000, extraLatencyMs: 2_000, competitionBpsPerLeg: 50 }, 1).model; // the defaults: the floors
+
+const seedOf = (i: number): string => `sd_${i.toString(16).padStart(32, '0')}`;
+/** Seeds whose first roll lands whatever p is (p is at most 9,500), and one whose three rolls all fail at 2,000. */
+function seedsWhere(n: number, ok: (s: string) => boolean): string[] {
+  const out: string[] = [];
+  for (let i = 1; out.length < n; i += 1) {
+    if (ok(seedOf(i))) {
+      out.push(seedOf(i));
+    }
+  }
+  return out;
+}
+const LANDING = seedsWhere(4, (s) => rollBps(s, 1) >= 9_500);
+const FAILING = seedsWhere(1, (s) => [1, 2, 3].every((n) => rollBps(s, n) < 2_000))[0] as string;
+
+const show = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'bigint' ? `${x}n` : x));
+
+interface Probe {
+  /** Run in order, one at each wait the executor or the retry loop asks for. */
+  readonly hooks: (() => void)[];
+  readonly waits: number[];
+  readonly seeds: string[];
+  readonly breakers: BreakerState[];
+  /** Transactions that answer busy at BEGIN, once armed by a hook. */
+  busy: number;
+  monoBroken: boolean;
+  readonly redeemedAfter: number[];
+}
+
+interface PaperWorld {
+  readonly w: TxWorld;
+  readonly deps: PaperStepDeps;
+  readonly entry: EntryStepDeps;
+  readonly exit: ExitStepDeps;
+  readonly lines: DecisionInput[];
+  readonly probe: Probe;
+}
+
+/** The engine's database, answering busy at BEGIN while the probe says so (the plain reads pass). */
+function busyDb(real: Db, probe: Probe): Db {
+  return {
+    file: real.file,
+    readOnly: false,
+    get: (s: string, ...p: never[]) => real.get(s, ...p),
+    all: (s: string, ...p: never[]) => real.all(s, ...p),
+    close: () => real.close(),
+    transaction: (fn: (tx: Tx) => unknown) => {
+      if (probe.busy > 0) {
+        probe.busy -= 1;
+        throw new StorageError('busy', 'injected by the test');
+      }
+      return real.transaction(fn as (tx: Tx) => never);
+    },
+  } as unknown as Db;
+}
+
+function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
+  const w = txWorld();
+  const probe: Probe = { hooks: [], waits: [], seeds: [...seeds], breakers: [], busy: 0, monoBroken: false, redeemedAfter: [] };
+  let t = 0;
+  let n = 0;
+  const lines: DecisionInput[] = [];
+  const pools = {
+    read: (_pool: string, _venue: string, minSlot: bigint): Promise<PoolRead | null> => Promise.resolve({ ...READ, contextSlot: slot(minSlot > 1_000n ? minSlot : 1_000n) }),
+  };
+  const fees = { p75: () => microLamportsPerCu(100_000n) };
+  const ids = {
+    positionId: (): string => `ps_${(n += 1).toString(16).padStart(32, '0')}`,
+    orderId: (): string => `or_${(n += 1).toString(16).padStart(32, '0')}`,
+    seedId: (): string => probe.seeds.shift() ?? seedOf(999_999),
+  };
+  const engine = { ...w.deps, db: busyDb(w.db, probe), breakers: { breakers: () => [...probe.breakers] } };
+  const decisions = { write: (ls: readonly DecisionInput[]): void => void lines.push(...ls) };
+  const redeemer = {
+    mode: w.authority.redeemer.mode,
+    redeem: (...a: Parameters<typeof w.authority.redeemer.redeem>) => {
+      probe.redeemedAfter.push(lines.length);
+      return w.authority.redeemer.redeem(...a);
+    },
+  };
+  const deps: PaperStepDeps = {
+    engine,
+    redeemer,
+    exec: {
+      pools,
+      fees,
+      timers: {
+        after: (ms, fn) => {
+          probe.waits.push(ms);
+          t += ms;
+          probe.hooks.shift()?.();
+          queueMicrotask(fn);
+          return () => undefined;
+        },
+        timeoutSignal: () => new AbortController().signal,
+      },
+      mono: { nowMs: () => (probe.monoBroken ? Number.NaN : t) },
+      slots: { currentSlot: () => w.slot.value },
+    },
+    decisions,
+    ids,
+  };
+  const entry: EntryStepDeps = { engine: w.deps, pools, fees, accountRent: { rentFor: (bytes) => (bytes === 165 ? lamports(2_039_280n) : null) }, ids };
+  const exit: ExitStepDeps = { engine: w.deps, pools, fees, overlays: createOverlaySource(w.deps), ids };
+  return { w, deps, entry, exit, lines, probe };
+}
+
+/** The entry step to T1 approved, as the loop will run it. */
+async function approvedEntry(p: PaperWorld, signal: EntrySignal = SIGNAL): Promise<PaperOrder> {
+  const out = await entryStep(p.entry, signal, VERDICT);
+  assert.equal(out.kind, 'sent', show(out));
+  if (out.kind !== 'sent') {
+    throw new Error('unreachable');
+  }
+  assert.equal(out.outcome.kind, 'approved', show(out.outcome));
+  return { kind: 'entry', request: out.request, outcome: out.outcome };
+}
+
+const EXIT: Omit<ExitSignal, 'positionId'> = Object.freeze({
+  fractionBps: 10_000,
+  urgency: 'normal',
+  reasons: Object.freeze(['take-profit']),
+  inputs: Object.freeze({}),
+  inputsAsOf: null,
+  origin: Object.freeze({ kind: 'automatic' as const, sellSimPassed: true }),
+});
+
+async function approvedExit(p: PaperWorld, positionId: string): Promise<PaperOrder> {
+  const out = await exitStep(p.exit, { ...EXIT, positionId }, VERDICT.pool);
+  assert.equal(out.kind, 'sent', show(out));
+  if (out.kind !== 'sent') {
+    throw new Error('unreachable');
+  }
+  assert.equal(out.outcome.kind, 'approved', show(out.outcome));
+  return { kind: 'exit', request: out.request, outcome: out.outcome };
+}
+
+const planOf = (o: PaperOrder): OrderPlan => {
+  assert.equal(o.outcome.kind, 'approved');
+  return (o.outcome as { readonly plan: OrderPlan }).plan;
+};
+const orderStatus = (w: TxWorld, id: string): unknown => w.db.get('SELECT status FROM orders WHERE id = ?', id)?.['status'];
+const kinds = (lines: readonly DecisionInput[]): string[] => lines.map((l) => l.kind);
+
+describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
+  it('exports paperStep and createOverlaySource only', () => {
+    assert.deepEqual(Object.keys(stepFile).sort(), ['createOverlaySource', 'paperStep']);
+  });
+
+  it('a buy end to end: T1 lines before the redeem, submitted, run, booked to the lamport, its lines and an alert', async () => {
+    const p = paperWorld();
+    const order = await approvedEntry(p);
+    const plan = planOf(order);
+    const out = await paperStep(p.deps, order);
+    assert.deepEqual(out, { kind: 'settled', orderId: plan.orderId, fill: 'landed', status: 'open' });
+    assert.equal(orderStatus(p.w, plan.orderId), 'landed');
+    assert.deepEqual(p.probe.redeemedAfter, [3], "T1's intent, decision and order lines are written before the redeem");
+    assert.deepEqual(kinds(p.lines), ['intent', 'decision', 'order', 'attempt', 'fill', 'settle']);
+    const fill = readFill(p.w.db, plan.orderId);
+    assert.ok(fill !== null);
+    assert.equal(fill.seed, LANDING[0], 'the seed the engine drew for this order');
+    const q = fillQuote(plan, { ...READ, contextSlot: slot(fill.fillSlot ?? 0n) }, NO_OVERLAY, MODEL);
+    assert.ok(typeof q === 'object');
+    assert.equal(fill.outAmount, q.out, 'the fill is the paper model on the read at the fill slot');
+    const pos = readPosition(p.w.db, plan.positionId);
+    assert.equal(pos.tokenUnits, q.out);
+    assert.equal(readBook(p.w.db, 'paper').account.sol, 550_000_000n - plan.inAmount - fill.networkFee - plan.rentLamports);
+    const settle = p.lines.at(-1);
+    assert.deepEqual(settle?.codes, ['settle:settled', 'position:open']);
+    assert.equal(settle?.mint, MINT);
+    assert.equal(settle?.pool, POOL);
+    assert.ok(p.lines.every((l) => !JSON.stringify(l.codes).includes('sd_')), 'no seed in any code');
+    assert.ok(p.w.alerts.seen.some((a) => a.code === 'paper-buy' && a.severity === 'info'), show(p.w.alerts.seen));
+    assert.deepEqual(p.w.latch.blocked(), []);
+  });
+
+  it('an exit end to end: its quote and its fill include the buy\'s own overlay; the round trip loses its costs', async () => {
+    const p = paperWorld();
+    const buy = await approvedEntry(p);
+    assert.equal((await paperStep(p.deps, buy)).kind, 'settled');
+    const positionId = planOf(buy).positionId;
+    const overlay = createOverlaySource(p.w.deps).overlayOf(positionId, POOL);
+    assert.notDeepEqual(overlay, NO_OVERLAY, "the buy's own trade is in the pool's overlay");
+    const exit = await approvedExit(p, positionId);
+    const sell = planOf(exit);
+    const out = await paperStep(p.deps, exit);
+    assert.deepEqual(out, { kind: 'settled', orderId: sell.orderId, fill: 'landed', status: 'closed' }, show(out));
+    const fill = readFill(p.w.db, sell.orderId);
+    assert.ok(fill !== null);
+    const at = { ...READ, contextSlot: slot(fill.fillSlot ?? 0n) };
+    const withOwn = fillQuote(sell, at, overlay, MODEL);
+    const without = fillQuote(sell, at, NO_OVERLAY, MODEL);
+    assert.ok(typeof withOwn === 'object' && typeof without === 'object');
+    assert.equal(fill.outAmount, withOwn.out, "the sell is priced with the buy's overlay");
+    assert.notEqual(withOwn.out, without.out);
+    assert.equal(fill.rentRefunded, planOf(buy).rentLamports, 'the closing sell refunds the rent locked');
+    const book = readBook(p.w.db, 'paper');
+    assert.ok(book.account.sol < 550_000_000n, 'a round trip loses at least its fees');
+    assert.equal(readPosition(p.w.db, positionId).realized, book.account.sol - 550_000_000n);
+    assert.ok(p.w.alerts.seen.some((a) => a.code === 'paper-sell'));
+  });
+
+  it('a refused T1 outcome writes its lines and runs nothing', async () => {
+    const p = paperWorld();
+    const req = entryRequest({ positionId: `ps_${'a1'.repeat(16)}`, mint: MINT, market: { ...MARKET, pool: { ...MARKET.pool, id: POOL } } }, { orderId: `or_${'11'.repeat(16)}`, pool: POOL, inAmount: 1n });
+    const outcome = approveBuyTx(p.w.deps, req);
+    assert.equal(outcome.kind, 'refused');
+    assert.deepEqual(await paperStep(p.deps, { kind: 'entry', request: req, outcome }), { kind: 'not-approved' });
+    assert.deepEqual(kinds(p.lines), ['intent', 'decision']);
+    assert.deepEqual(p.probe.redeemedAfter, []);
+    assert.equal(count(p.w.db, 'orders'), 0n);
+  });
+
+  it('a token used already: the redeem refuses, nothing runs, an alert', async () => {
+    const p = paperWorld();
+    const order = await approvedEntry(p);
+    assert.equal((await paperStep(p.deps, order)).kind, 'settled');
+    p.lines.length = 0;
+    const again = await paperStep(p.deps, order);
+    assert.equal(again.kind, 'redeem-refused', show(again));
+    assert.ok(p.w.alerts.seen.some((a) => a.code === 'paper-redeem-refused'));
+    assert.equal(count(p.w.db, 'fills'), 1n);
+    assert.ok(p.lines.some((l) => l.kind === 'refusal' && l.codes.includes('redeem:refused')));
+  });
+
+  it('the buy gate before attempt 1 reads the KILL file: gate-closed, no fees, the position closed at no cost', async () => {
+    const p = paperWorld();
+    const order = await approvedEntry(p);
+    p.probe.hooks.push(() => p.w.sentinel.on = true);
+    const out = await paperStep(p.deps, order);
+    assert.deepEqual(out, { kind: 'settled', orderId: planOf(order).orderId, fill: 'failed', status: 'closed' });
+    assert.deepEqual(attemptsOf(p.w.db, planOf(order).orderId).map((a) => [a.outcome, a.baseFee]), [['gate-closed', 0n]]);
+    assert.equal(readBook(p.w.db, 'paper').account.sol, 550_000_000n);
+    assert.ok(p.w.latch.killSeen(), 'the KILL file seen by the gate marks KILL seen');
+  });
+
+  it('the gate closes for a stored halt, the latch, a pause-like day stop and a breaker in scope; not for one out of scope', async () => {
+    const closes: readonly [string, (p: PaperWorld) => void, boolean][] = [
+      ['a halt', (p) => void persistHaltTx(p.w.store, 'disk-db'), true],
+      ['the latch', (p) => p.w.latch.set('bug'), true],
+      ['KILL seen elsewhere', (p) => p.w.latch.markKill(), true],
+      ['KILL stored by another process', (p) => void p.w.db.transaction((tx) => setKill(tx, T, 'cli')), true],
+      ['the pause', (p) => void p.w.db.transaction((tx) => setPaused(tx, T)), true],
+      ['the low-equity entry stop', (p) => void p.w.db.transaction((tx) => setEntriesStopped(tx, true, T)), true],
+      ['the daily stop', (p) => void p.w.db.transaction((tx) => tx.run("UPDATE day_state SET daily_stop_day = ? WHERE mode = 'paper'", athensDay(T))), true],
+      ['the streak halt', (p) => void p.w.db.transaction((tx) => tx.run("UPDATE day_state SET daily_stop_streak = 2, streak_halt = 1 WHERE mode = 'paper'")), true],
+      ['a breaker on another venue', (p) => void p.probe.breakers.push({ name: 'VENUE_CHANGED', scope: { kind: 'venue', venue: 'raydium-cpmm' }, until: null }), false],
+      ['a breaker on all', (p) => void p.probe.breakers.push({ name: 'DATA_STALE', scope: { kind: 'all' }, until: null }), true],
+      ['a breaker on this mint', (p) => void p.probe.breakers.push({ name: 'DECODE', scope: { kind: 'mint', mint: MINT }, until: null }), true],
+      ['a breaker on this strategy', (p) => void p.probe.breakers.push({ name: 'FOMO_SIGNAL', scope: { kind: 'strategy', strategy: 'momentum' }, until: null }), true],
+      ['a breaker on this venue', (p) => void p.probe.breakers.push({ name: 'VENUE_CHANGED', scope: { kind: 'venue', venue: 'pumpswap' }, until: null }), true],
+      ['a breaker in its quiet time', (p) => void p.probe.breakers.push({ name: 'RPC_ERRORS', scope: { kind: 'all' }, until: T + 60_000 }), true],
+      ['a breaker on another mint', (p) => void p.probe.breakers.push({ name: 'DECODE', scope: { kind: 'mint', mint: OTHER_MINT }, until: null }), false],
+      ['a breaker on another strategy', (p) => void p.probe.breakers.push({ name: 'FOMO_SIGNAL', scope: { kind: 'strategy', strategy: 'crowdflow' }, until: null }), false],
+      ['a breaker on live only', (p) => void p.probe.breakers.push({ name: 'SEND_FAILURES', scope: { kind: 'live' }, until: null }), false],
+      ['a breaker whose quiet time ended', (p) => void p.probe.breakers.push({ name: 'RPC_ERRORS', scope: { kind: 'all' }, until: T }), false],
+    ];
+    for (const [what, close, closed] of closes) {
+      const p = paperWorld();
+      const order = await approvedEntry(p);
+      p.probe.hooks.push(() => close(p));
+      const out = await paperStep(p.deps, order);
+      assert.equal(out.kind === 'settled' ? out.fill : out.kind, closed ? 'failed' : 'landed', `${what}: ${show(out)}`);
+      if (closed) {
+        assert.equal(attemptsOf(p.w.db, planOf(order).orderId)[0]?.outcome, 'gate-closed', what);
+      }
+    }
+  });
+
+  it('an exit never asks the gate: it lands under a halt, the latch and KILL', async () => {
+    const p = paperWorld();
+    const buy = await approvedEntry(p);
+    await paperStep(p.deps, buy);
+    const exit = await approvedExit(p, planOf(buy).positionId);
+    p.probe.hooks.push(() => {
+      void persistHaltTx(p.w.store, 'disk-db');
+      p.w.latch.set('bug');
+      p.w.sentinel.on = true;
+    });
+    const out = await paperStep(p.deps, exit);
+    assert.equal(out.kind === 'settled' ? out.fill : out.kind, 'landed', show(out));
+  });
+
+  it('an exit that does not land is told to the exit watch', async () => {
+    const p = paperWorld([LANDING[0] as string, FAILING]);
+    const buy = await approvedEntry(p);
+    await paperStep(p.deps, buy);
+    const exit = await approvedExit(p, planOf(buy).positionId);
+    const told: string[] = [];
+    const out = await paperStep({ ...p.deps, engine: { ...p.deps.engine, exitWatch: { approved: () => undefined, refused: () => undefined, failed: (id) => void told.push(id) } } }, exit);
+    assert.equal(out.kind === 'settled' ? out.fill : out.kind, 'failed', show(out));
+    assert.deepEqual(told, [planOf(buy).positionId]);
+  });
+
+  it('look-ahead (inputs stamped after the decision) is found before the redeem: nothing used, entries latched', async () => {
+    const p = paperWorld();
+    const req = entryRequest(
+      { positionId: `ps_${'a1'.repeat(16)}`, mint: MINT, inputsAsOf: T + 5_000, market: { ...MARKET, pool: { ...MARKET.pool, id: POOL } } },
+      { orderId: `or_${'11'.repeat(16)}`, pool: POOL },
+    );
+    const outcome = approveBuyTx(p.w.deps, req);
+    assert.equal(outcome.kind, 'approved', show(outcome));
+    const out = await paperStep(p.deps, { kind: 'entry', request: req, outcome });
+    assert.deepEqual(out, { kind: 'not-run', code: 'error:paper-look-ahead' });
+    assert.deepEqual(p.probe.redeemedAfter, []);
+    assert.equal(count(p.w.db, 'orders'), 0n);
+    assert.ok(p.w.latch.blocked().includes('bug'));
+  });
+
+  it('a seed that is not a paper seed runs nothing; the token stays unused', async () => {
+    const p = paperWorld([`cf_${'0'.repeat(32)}`]);
+    const order = await approvedEntry(p);
+    const out = await paperStep(p.deps, order);
+    assert.equal(out.kind, 'not-run', show(out));
+    assert.deepEqual(p.probe.redeemedAfter, []);
+  });
+
+  it('a bug in the run gives no fill: the order stays submitted for the reconciler, a bug alert, a line', async () => {
+    const p = paperWorld([FAILING]); // attempt 1 fails, so the broken clock is read before attempt 2
+    const order = await approvedEntry(p);
+    p.probe.hooks.push(() => {
+      p.probe.monoBroken = true;
+    });
+    const out = await paperStep(p.deps, order);
+    assert.deepEqual(out, { kind: 'no-fill', orderId: planOf(order).orderId, code: 'error:unexpected' });
+    assert.equal(orderStatus(p.w, planOf(order).orderId), 'submitted');
+    assert.ok(p.w.alerts.seen.some((a) => a.code === 'error:unexpected' && a.severity === 'bug'));
+    assert.ok(p.lines.some((l) => l.kind === 'refusal' && l.codes.includes('run:no-fill')));
+  });
+
+  it('T3 busy: retried every 2 s, at most 5 times; then the order stays submitted, entries latch, an alert', async () => {
+    const ok = paperWorld();
+    const order = await approvedEntry(ok);
+    ok.probe.hooks.push(() => {
+      ok.probe.busy = 2;
+    });
+    const out = await paperStep(ok.deps, order);
+    assert.equal(out.kind, 'settled', show(out));
+    assert.deepEqual(ok.probe.waits.slice(-2), [2_000, 2_000]);
+    const bad = paperWorld();
+    const order2 = await approvedEntry(bad);
+    bad.probe.hooks.push(() => {
+      bad.probe.busy = 6;
+    });
+    const out2 = await paperStep(bad.deps, order2);
+    assert.deepEqual(out2, { kind: 'unsettled', orderId: planOf(order2).orderId, code: 'error:storage-busy' });
+    assert.equal(orderStatus(bad.w, planOf(order2).orderId), 'submitted');
+    assert.ok(bad.w.latch.blocked().includes('storage-busy'));
+    assert.ok(bad.w.alerts.seen.some((a) => a.code === 'settle-busy'));
+  });
+
+  it('a decision writer that throws stops nothing but entries: the latch, then T2 refuses the buy token', async () => {
+    const p = paperWorld();
+    const order = await approvedEntry(p);
+    const out = await paperStep({ ...p.deps, decisions: { write: () => { throw new Error('broken writer'); } } }, order);
+    assert.equal(out.kind, 'redeem-refused', show(out));
+    assert.ok(p.w.latch.blocked().includes('decision-log'));
+  });
+
+  it('never throws: a redeemer or an id source that throws is a not-run with a fault', async () => {
+    const p = paperWorld();
+    const order = await approvedEntry(p);
+    const broken = [
+      { ...p.deps, ids: { seedId: () => { throw new Error('rng broken'); } } },
+      { ...p.deps, redeemer: { mode: 'paper' as const, redeem: () => { throw new Error('broken redeemer'); } } },
+    ];
+    for (const deps of broken) {
+      const out = await paperStep(deps, order);
+      assert.equal(out.kind, 'not-run', show(out));
+    }
+    assert.equal((await paperStep(p.deps, null as unknown as PaperOrder)).kind, 'not-run');
+  });
+
+  it('an exit that throws is a not-run, a paper-exit fault that alerts, and a run toward exit-blocked', async () => {
+    const p = paperWorld();
+    const buy = await approvedEntry(p);
+    await paperStep(p.deps, buy);
+    const exit = await approvedExit(p, planOf(buy).positionId);
+    const told: string[] = [];
+    const engine = { ...p.deps.engine, exitWatch: { approved: () => undefined, refused: () => undefined, failed: (id: string) => void told.push(id) } };
+    const out = await paperStep({ ...p.deps, engine, ids: { seedId: () => { throw new Error('rng broken'); } } }, exit);
+    assert.deepEqual(out, { kind: 'not-run', code: 'error:unexpected' });
+    assert.deepEqual(told, [planOf(buy).positionId]);
+    assert.ok(p.w.alerts.seen.some((a) => a.codes?.includes('paper-exit')), show(p.w.alerts.seen));
+  });
+
+  it("an exit's lines never stop it: with a writer that throws, the sell still lands and is booked", async () => {
+    const p = paperWorld();
+    const buy = await approvedEntry(p);
+    await paperStep(p.deps, buy);
+    const exit = await approvedExit(p, planOf(buy).positionId);
+    const out = await paperStep({ ...p.deps, decisions: { write: () => { throw new Error('broken writer'); } } }, exit);
+    assert.equal(out.kind === 'settled' ? out.fill : out.kind, 'landed', show(out));
+    assert.ok(p.w.latch.blocked().includes('decision-log'), 'entries latch, as for a failed write');
+  });
+
+  it('every line it builds is written through the real decision log: none is a stub', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'paper-step-log-'));
+    try {
+      const p = paperWorld();
+      const log = createDecisionLog({ dir });
+      const outcomes: string[] = [];
+      const recording = {
+        write: (l: DecisionInput) => {
+          const o = log.write(l);
+          outcomes.push(o);
+          return o;
+        },
+        close: () => log.close(),
+      };
+      const writer = createDecisionWriter({ log: recording, latch: p.w.latch, alerts: p.w.alerts });
+      const deps = { ...p.deps, decisions: writer };
+      const buy = await approvedEntry(p);
+      const b: PaperStepOutcome = await paperStep(deps, buy);
+      assert.equal(b.kind, 'settled');
+      const exit = await approvedExit(p, planOf(buy).positionId);
+      assert.equal((await paperStep(deps, exit)).kind, 'settled');
+      assert.ok(outcomes.length >= 10);
+      assert.deepEqual([...new Set(outcomes)], ['ok'], show(outcomes));
+      const text = readdirSync(dir).map((f) => readFileSync(path.join(dir, f), 'utf8')).join('');
+      assert.ok(!text.includes('sd_') && !text.includes('CreatorA'), 'no seed and no creator in the log');
+      log.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

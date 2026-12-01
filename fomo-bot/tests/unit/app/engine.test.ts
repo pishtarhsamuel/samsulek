@@ -172,6 +172,7 @@ describe('the paper engine: a start', { skip: !POSIX }, () => {
         assert.equal(statSync(path.join(w.dir, 'run', ANCHOR_FILE)).mode & 0o777, 0o600);
         assert.equal(e.ids.positionId(), `ps_${'1'.padStart(32, '0')}`, 'ids from the Rng');
         assert.equal(e.ids.orderId(), `or_${'2'.padStart(32, '0')}`);
+        assert.equal(e.ids.seedId(), `sd_${'3'.padStart(32, '0')}`, 'one paper seed per order, from the Rng');
         assert.equal(e.slotFeed.currentSlot(), null, 'no slot until a channel reports one');
       });
       closed(w);
@@ -325,6 +326,8 @@ describe('the paper engine: refusals', { skip: !POSIX }, () => {
       ['onFatal', { onFatal: 'exit' as unknown as PaperEngineOptions['onFatal'] }],
       ['rng ids', { rng: { approvalKey: () => new Uint8Array(32).fill(1), tokenId: () => 'tk_1', positionId: () => 'ps_1' } as unknown as PaperEngineOptions['rng'] }],
       ['rng', { rng: null as unknown as PaperEngineOptions['rng'] }],
+      // step 8e: one paper seed per order from the engine's Rng (ENGINE_DESIGN s.17)
+      ['rng seeds', { rng: { ...testRng(), seedId: undefined } as unknown as PaperEngineOptions['rng'] }],
       ['wall', { wall: { now: 1 } as unknown as PaperEngineOptions['wall'] }],
       ['mono', { mono: {} as unknown as PaperEngineOptions['mono'] }],
       ['a wall clock with no number', { wall: { now: () => Number.NaN } }],

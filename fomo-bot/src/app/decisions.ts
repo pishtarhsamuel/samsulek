@@ -10,14 +10,16 @@
 // - The writer: a stub line raises a `bug` alert (`decision-line-refused`); a line the log could not
 //   write latches entries (`decision-log`) and alerts `decision-log-failed`, each alert once per process
 //   (the latch is sticky until the restart anyway). Exits never wait for the log, and nothing here throws.
-// T3's lines (attempts, fill, settlement) come with step 8e.
+// T3's lines (attempts, fill, settlement) and the paper step's refusal line: step 8e (settleLines, paperRefusalLine).
 import type { StrategyId } from '../core/ids.ts';
+import type { PaperFill } from '../execution/paper-model.ts';
 import type { DecisionInput, DecisionLog } from '../ops/decision-log.ts';
 import { planHash, type OrderPlan } from '../risk/plan.ts';
 import type { CheckedPlan } from '../risk/recheck.ts';
 import type { IntentInputs } from '../storage/repo-orders.ts';
 import type { EntryOutcome, EntryRequest, ExitOutcome, ExitRequest } from './approve-tx.ts';
 import type { AlertSink, EntryLatch } from './faults.ts';
+import type { SettleOutcome } from './settle-tx.ts';
 
 const MAX_CODES = 16;
 /** Inputs kept a line: 32 numbers a line, less the four a builder may add (fractionBps, inputsLeftOut, inputsAsOf, exitSeq). */
@@ -130,6 +132,63 @@ export function exitLines(req: ExitRequest, out: ExitOutcome, at: number): reado
     case 'error':
       return [{ at, kind: 'refusal', mode: 'paper', ref: { positionId: req.positionId }, codes: codesOf(['exit:error', out.code, `scope:${out.scope}`]), nums: { recorded: out.recorded } }];
   }
+}
+
+/**
+ * T3's lines (step 8e): each attempt, the fill and the settlement, after T3's commit. Codes and numbers only; mint
+ * and pool from the frozen plan T2 returned; never the seed (only the attempt and fill rows hold it: review AH).
+ */
+export function settleLines(plan: OrderPlan, fill: PaperFill, out: SettleOutcome, at: number): readonly DecisionInput[] {
+  const ref = { intentId: plan.intentId, positionId: plan.positionId, orderId: plan.orderId };
+  const where = { mint: plan.mint, pool: plan.pool };
+  const lines: DecisionInput[] = fill.attempts.map((a) => ({
+    at,
+    kind: 'attempt',
+    mode: 'paper',
+    ref,
+    codes: codesOf([`attempt:${a.outcome}`]),
+    nums: {
+      n: a.n,
+      baseFee: a.baseFee,
+      priorityFee: a.priorityFee,
+      quotedOut: a.quotedOut,
+      pFailBps: a.pFailBps,
+      ...(a.readSlot === null ? {} : { readSlot: a.readSlot }),
+      ...(a.rollBps === null ? {} : { rollBps: a.rollBps }),
+    },
+    ...where,
+  }));
+  lines.push({
+    at,
+    kind: 'fill',
+    mode: 'paper',
+    ref,
+    codes: codesOf([`fill:${fill.status}`, `order:${fill.kind}`]),
+    nums: {
+      inAmount: fill.inAmount,
+      outAmount: fill.outAmount,
+      venueFee: fill.venueFee,
+      networkFee: fill.networkFee,
+      tip: fill.tip,
+      rentPaid: fill.rentPaid,
+      rentRefunded: fill.rentRefunded,
+      latencyMs: fill.latencyMs,
+      attempts: fill.attempts.length,
+      ...(fill.fillSlot === null ? {} : { fillSlot: fill.fillSlot }),
+    },
+    ...where,
+  });
+  const settle =
+    out.kind === 'settled'
+      ? { codes: codesOf(['settle:settled', `position:${out.status}`]), nums: { realized: out.realized, sol: out.sol } }
+      : { codes: codesOf([`settle:${out.kind}`, ...(out.kind === 'halted' || out.kind === 'error' ? [out.code] : [])]), nums: {} };
+  lines.push({ at, kind: 'settle', mode: 'paper', ref, ...settle, ...where });
+  return lines;
+}
+
+/** A paper order that stopped before its settlement: one refusal line of codes, with the refs known so far. */
+export function paperRefusalLine(ref: { readonly intentId?: string; readonly positionId?: string; readonly orderId?: string }, codes: readonly string[], at: number): DecisionInput {
+  return { at, kind: 'refusal', mode: 'paper', ref, codes: codesOf(codes), nums: {} };
 }
 
 export interface DecisionWriter {

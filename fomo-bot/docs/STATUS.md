@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 50%; Phase 2 left: step 8 from 8e part 2b, the paper step). The plain-English
+percentage with every report (now: the whole build about 52%; Phase 2 left: step 8 from 8f, then 8g to 8i). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -96,8 +96,15 @@ Step 8, where it stands (2026-12-01):
      no money effect). ENGINE_DESIGN s.24 (four differences for the reviewers), TEST_PLAN s.3 "Done in step 8e,
      part 2a"; planted bugs 26 of 26. Checks: typecheck, lockfile, 1,998 of 1,998 with the coverage gate; root
      pytest, ruff, mypy.
-     Next in 8e, part 2b: app/paper-step.ts, tests first; the end of ENGINE_DESIGN s.24 lists exactly what is left
-     (with every 8e condition of s.17, s.22.2 and s.22.4). Then 8f, then review 8e and 8f together.
+     8e part 2b is built and committed, UNREVIEWED: the paper step (app/paper-step.ts: paperStep,
+     createOverlaySource; decisions.ts settleLines and paperRefusalLine; the engine asks the Rng for seedId).
+     ENGINE_DESIGN s.25 (five differences for the reviewers, and three s.17 items carried to the process entry: the
+     decision log's wiring file, the boot line, the rotation-skip alert), TEST_PLAN s.3 "Done in step 8e, part 2b";
+     planted bugs 41 of 43 (two equivalent, s.25). Checks: typecheck, lockfile, 2,018 of 2,018 with the coverage
+     gate; root pytest, ruff, mypy.
+     Next: 8f (execution/reconcile.ts, app/reconcile-tx.ts: boot C67, the periodic check, the exit fee budget from
+     cost lines; ENGINE_DESIGN s.5, s.10 row 8f, and every 8f condition of s.17, s.22.2 and s.24), then review AI
+     (8e and 8f together, with the s.22.4 notes and the 8c finding of s.24).
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
 - Open conditions for Phase 3, 7 and 8 stay in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37
@@ -111,7 +118,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); unreviewed since: the re-check notes (1e1158d), 8e part 1 (the executor, d075ba0) and 8e part 2a (T3 and the 8c finding, the commit after D21's 041fbcc), for the 8e and 8f round. The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); unreviewed since: the re-check notes (1e1158d), 8e part 1 (the executor, d075ba0) and 8e part 2a (T3 and the 8c finding, eb3e61a) and 8e part 2b (the paper step, the commit after it), for the 8e and 8f round. The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then

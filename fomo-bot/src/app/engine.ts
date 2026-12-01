@@ -53,7 +53,8 @@ export interface PaperEngine {
   readonly slotFeed: SlotFeed;
   /** The one time guard: the loop notes each chainTime reading, and the day observation takes the guard. */
   readonly time: { readonly guard: VerdictGuard; note(r: ChainTimeReading): void };
-  readonly ids: { positionId(): string; orderId(): string };
+  /** The ids the steps draw; seedId is one paper seed per order (step 8e, ENGINE_DESIGN s.17). */
+  readonly ids: { positionId(): string; orderId(): string; seedId(): string };
   readonly report: BootReport;
   /** Closes the database; a second call does nothing. */
   close(): void;
@@ -79,7 +80,7 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
   const boot = typeof o.boot === 'object' && o.boot !== null ? { ...o.boot } : null;
   if (
     typeof onFatal !== 'function' ||
-    !hasFns(rng, 'approvalKey', 'tokenId', 'positionId', 'orderId') ||
+    !hasFns(rng, 'approvalKey', 'tokenId', 'positionId', 'orderId', 'seedId') ||
     !hasFns(alerts, 'alert') ||
     !hasFns(marks, 'marks') ||
     !hasFns(rent, 'wsolHelperRent') ||
@@ -128,7 +129,7 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
       exitWatch: createExitWatch({ alerts, clock, latch }),
       anchors,
     });
-    const ids = Object.freeze({ positionId: (): string => rng.positionId(), orderId: (): string => rng.orderId() });
+    const ids = Object.freeze({ positionId: (): string => rng.positionId(), orderId: (): string => rng.orderId(), seedId: (): string => rng.seedId() });
     return Object.freeze({ deps, redeemer: authority.redeemer, slotFeed, time, ids, report: booted.report, close: (): void => db.close() });
   } catch (e) {
     db.close();

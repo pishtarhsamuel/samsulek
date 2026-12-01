@@ -535,3 +535,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   difference undoes everything and stops new buys until the owner looks (selling goes on). A random test also
   found a tiny rounding slip in the 2x-cost check of 8c (no money effect); fixed. Next: the paper step that
   ties the pretend sender and the booking together (8e, part 2b).
+- Dec 1: 8e, part 2b: the paper step. A pretend trade now runs end to end in the tests: the strategy's wish,
+  the risk check and its permission slip, the slip used once, the pretend send (which checks before every buy
+  attempt that buying is still allowed: no KILL, no halt, no pause, no daily stop, no alarm on that token),
+  the booking checked to the lamport, and the log lines. A sell is priced with our own earlier buy in the pool,
+  so a buy and its sell lose at least their costs, as in reality. Next: the self-check of the books (8f), then
+  both reviewers look at 8e and 8f together.

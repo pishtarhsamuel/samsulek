@@ -13,7 +13,8 @@ import { planHash, type OrderPlan } from '../../../src/risk/plan.ts';
 import type { CheckedPlan } from '../../../src/risk/recheck.ts';
 import type { EntryOutcome, EntryRequest, ExitOutcome, ExitRequest } from '../../../src/app/approve-tx.ts';
 import * as decisionsFile from '../../../src/app/decisions.ts';
-import { createDecisionWriter, entryLines, exitLines, orderLine } from '../../../src/app/decisions.ts';
+import { createDecisionWriter, entryLines, exitLines, orderLine, paperRefusalLine, settleLines } from '../../../src/app/decisions.ts';
+import type { PaperFill } from '../../../src/execution/paper-model.ts';
 import { createEntryLatch, type Alert } from '../../../src/app/faults.ts';
 import { removeDir, tempDir } from '../storage/helpers.ts';
 
@@ -91,7 +92,8 @@ const approved: EntryOutcome = { kind: 'approved', intentId: INTENT, positionId:
 
 describe('the decision builders (step 8b)', () => {
   it('exports the builders and the writer, and nothing else', () => {
-    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine']);
+    // step 8e adds T3's lines and the paper step's refusal line
+    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine', 'paperRefusalLine', 'settleLines']);
   });
 
   it('an order line: the plan\'s amounts, fees and limits, its hash prefix, its own mint and pool', () => {
@@ -308,5 +310,70 @@ describe('the decision writer: the log\'s outcomes become alerts and the entry l
     };
     createDecisionWriter({ log, latch: createEntryLatch(), alerts: { alert: () => undefined } }).write(entryLines(entry(), approved, AT));
     assert.deepEqual(seen, ['intent', 'decision', 'order']);
+  });
+});
+
+describe("T3's lines and the paper step's refusal line (step 8e)", () => {
+  const plan = {
+    orderId: `or_${'1'.repeat(32)}`,
+    intentId: `en_${'a'.repeat(40)}`,
+    positionId: `ps_${'2'.repeat(32)}`,
+    mint: base58Of(new Uint8Array(32).fill(7)),
+    pool: base58Of(new Uint8Array(32).fill(9)),
+  } as unknown as OrderPlan;
+  const fill: PaperFill = Object.freeze({
+    orderId: plan.orderId,
+    positionId: plan.positionId,
+    kind: 'buy',
+    status: 'failed',
+    attempts: Object.freeze([
+      Object.freeze({ n: 1, at: AT, readSlot: null, outcome: 'gate-closed', baseFee: lamports(0n), priorityFee: lamports(0n), quotedOut: 0n, rollBps: null, pFailBps: 0 }),
+    ]) as PaperFill['attempts'],
+    inAmount: 0n,
+    outAmount: 0n,
+    venueFee: lamports(0n),
+    networkFee: lamports(0n),
+    tip: lamports(0n),
+    rentPaid: lamports(0n),
+    rentRefunded: lamports(0n),
+    fillSlot: null,
+    latencyMs: 3_000,
+    seed: `sd_${'3'.repeat(32)}`,
+    costMultiplier: 1,
+    at: AT,
+  });
+
+  it('an attempt with no read slot and no roll leaves both out; the fill and the settlement name what happened', () => {
+    const lines = settleLines(plan, fill, { kind: 'halted', code: 'error:ledger', halt: 'set' }, AT);
+    assert.deepEqual(
+      lines.map((l) => [l.kind, l.codes]),
+      [
+        ['attempt', ['attempt:gate-closed']],
+        ['fill', ['fill:failed', 'order:buy']],
+        ['settle', ['settle:halted', 'error:ledger']],
+      ],
+    );
+    assert.deepEqual(Object.keys(lines[0]?.nums ?? {}).sort(), ['baseFee', 'n', 'pFailBps', 'priorityFee', 'quotedOut']);
+    assert.ok(!('fillSlot' in (lines[1]?.nums ?? {})));
+    assert.deepEqual(lines[2]?.ref, { intentId: plan.intentId, positionId: plan.positionId, orderId: plan.orderId });
+    assert.equal(lines[2]?.mint, plan.mint);
+    assert.equal(lines[2]?.pool, plan.pool);
+    assert.ok(!JSON.stringify(lines, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v)).includes(fill.seed), 'never the seed');
+    assert.deepEqual(settleLines(plan, fill, { kind: 'error', code: 'error:storage-busy', scope: 'intent', busy: true }, AT).at(-1)?.codes, ['settle:error', 'error:storage-busy']);
+    assert.deepEqual(settleLines(plan, fill, { kind: 'duplicate', orderId: plan.orderId }, AT).at(-1)?.codes, ['settle:duplicate']);
+    const landed = settleLines(plan, { ...fill, status: 'landed', fillSlot: 1_008n as PaperFill['fillSlot'] }, { kind: 'settled', orderId: plan.orderId, fill: 'landed', status: 'open', realized: -5n as never, sol: 7n as never }, AT);
+    assert.deepEqual(landed.at(-1)?.nums, { realized: -5n, sol: 7n });
+    assert.equal(landed[1]?.nums['fillSlot'], 1_008n);
+  });
+
+  it('the refusal line: its codes and refs, no numbers', () => {
+    assert.deepEqual(paperRefusalLine({ positionId: plan.positionId }, ['redeem:refused', 'expired'], AT), {
+      at: AT,
+      kind: 'refusal',
+      mode: 'paper',
+      ref: { positionId: plan.positionId },
+      codes: ['redeem:refused', 'expired'],
+      nums: {},
+    });
   });
 });
