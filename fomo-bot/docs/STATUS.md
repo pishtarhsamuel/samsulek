@@ -102,9 +102,36 @@ Step 8, where it stands (2026-12-01):
      decision log's wiring file, the boot line, the rotation-skip alert), TEST_PLAN s.3 "Done in step 8e, part 2b";
      planted bugs 41 of 43 (two equivalent, s.25). Checks: typecheck, lockfile, 2,018 of 2,018 with the coverage
      gate; root pytest, ruff, mypy.
-     Next: 8f (execution/reconcile.ts, app/reconcile-tx.ts: boot C67, the periodic check, the exit fee budget from
-     cost lines; ENGINE_DESIGN s.5, s.10 row 8f, and every 8f condition of s.17, s.22.2 and s.24), then review AI
-     (8e and 8f together, with the s.22.4 notes and the 8c finding of s.24).
+     Then two findings fixed (64f5ccf, s.25 end): T3 refuses a close that pays a tip; a duplicate in the paper
+     step halts.
+     Next: 8f (ENGINE_DESIGN s.5, s.10 row 8f, every 8f condition of s.17, s.22.2 and s.24), then review AI (8e and
+     8f together, with the s.22.4 notes and the 8c finding of s.24). The plan worked out on 2026-12-01:
+     a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
+        with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
+        every paper fill, cost-line sums per order and kind, attempt counts) and exitFillsOf(position) (sell and
+        close fills: status, network fee, tip, at). A draft is in the session scratchpad only (lost with it); it
+        broke two rules: repo-book.ts's importers must add it (RESTRICTED_FILES), and a catch in storage/ must
+        rethrow (planCostOf returns null on a bad plan text: do it without try/catch).
+     b. The pure checks in portfolio/reconcile.ts (execution/ may not import portfolio/; portfolio/ may import core
+        only, the view's types defined there): conservation; each landed, failed or expired order has exactly one
+        fill of its status, each fill such an order; R1 per fill (attempts at most the plan's, a landed fill's input
+        equal and output at least the minimum, a buy's spend and an exit's fees within max_spend); cost lines per
+        kind equal the fill; per position its fills sum to its stored columns (bought, tokensBought, sold,
+        tokensSold, venueFees, networkFees, failedFees, tips, rentPaid, rentRefunded, exitFees as the ledger books
+        them); no opening position whose buy has a fill; an unreadable plan; a shadow fill. Stale: submitted, updated
+        more than 120 s ago, not in the paper step's running set.
+     c. app/reconcile-tx.ts: recoverAtBoot (every approved or submitted paper order: approved through
+        markSubmittedTx, then settleTx with the worst case: min(plan attempts, 3) attempts 'restart', each base and
+        priority by paper-model attemptFees, a new seedId, status failed) and reconcilePaperTx (the checks; stale
+        orders restarted the same way with an alert; any problem: paper-ledger:paper halt, bug alert, latch; a
+        'reconcile' line of counts and codes only). paper-step gains a running set (added after submit, removed after
+        settle). The engine's start calls recoverAtBoot (or the run loop does: decide and say so).
+     d. C55 in T1 (app/approve-tx.ts exit, reviewed code): budgetLeft = 3,375,000 less today's (Athens) network
+        fees and tips of the position's exit fills that did not land; the 2-day stop: the first unlanded exit fill
+        after the last landed one is 2 or more Athens calendar days before today; either one is 'stopped'. A pure
+        exitBudgetOf(fills, now) in app/caps.ts; tests across the DST day (2026-10-25). The two T1 tests that set
+        failed_fees by SQL (approve-tx.test.ts, "the fee budget of automatic exits" and "a spent fee budget") must
+        be rebuilt on real failed exit fills (T1, T2, markSubmittedTx, settleTx in a loop).
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
 - Open conditions for Phase 3, 7 and 8 stay in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37
