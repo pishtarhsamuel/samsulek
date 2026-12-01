@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 52%; Phase 2 left: step 8 from 8f, then 8g to 8i). The plain-English
+percentage with every report (now: the whole build about 53%; Phase 2 left: 8f part 2 (C55), review AI, then 8g to 8i). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -104,8 +104,11 @@ Step 8, where it stands (2026-12-01):
      gate; root pytest, ruff, mypy.
      Then two findings fixed (64f5ccf, s.25 end): T3 refuses a close that pays a tip; a duplicate in the paper
      step halts.
-     Next: 8f (ENGINE_DESIGN s.5, s.10 row 8f, every 8f condition of s.17, s.22.2 and s.24), then review AI (8e and
-     8f together, with the s.22.4 notes and the 8c finding of s.24). The plan worked out on 2026-12-01:
+     8f part 1 is built and committed, UNREVIEWED: the paper reconciler (items a to c below, as built: ENGINE_DESIGN
+     s.26, four differences for the reviewers; TEST_PLAN s.3 "Done in step 8f, part 1"; planted bugs re-run 7 of 7;
+     checks 2,041 of 2,041 with the coverage gate, root pytest, ruff, mypy). Not wired yet (no process entry).
+     Next: 8f part 2 = item d below (C55 in T1), then review AI (8e and 8f together, with the s.22.4 notes, the 8c
+     finding of s.24 and the findings at the end of s.25). The plan worked out on 2026-12-01:
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
         every paper fill, cost-line sums per order and kind, attempt counts) and exitFillsOf(position) (sell and

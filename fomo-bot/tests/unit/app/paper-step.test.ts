@@ -94,6 +94,9 @@ interface Probe {
   busy: number;
   monoBroken: boolean;
   readonly redeemedAfter: number[];
+  /** The step's running orders, and what they held at each wait. */
+  readonly running: Set<string>;
+  readonly heldAtWaits: string[][];
 }
 
 interface PaperWorld {
@@ -125,7 +128,7 @@ function busyDb(real: Db, probe: Probe): Db {
 
 function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
   const w = txWorld();
-  const probe: Probe = { hooks: [], waits: [], seeds: [...seeds], breakers: [], busy: 0, monoBroken: false, redeemedAfter: [] };
+  const probe: Probe = { hooks: [], waits: [], seeds: [...seeds], breakers: [], busy: 0, monoBroken: false, redeemedAfter: [], running: new Set(), heldAtWaits: [] };
   let t = 0;
   let n = 0;
   const lines: DecisionInput[] = [];
@@ -156,6 +159,7 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
       timers: {
         after: (ms, fn) => {
           probe.waits.push(ms);
+          probe.heldAtWaits.push([...probe.running]);
           t += ms;
           probe.hooks.shift()?.();
           queueMicrotask(fn);
@@ -168,6 +172,7 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
     },
     decisions,
     ids,
+    running: probe.running,
   };
   const entry: EntryStepDeps = { engine: w.deps, pools, fees, accountRent: { rentFor: (bytes) => (bytes === 165 ? lamports(2_039_280n) : null) }, ids };
   const exit: ExitStepDeps = { engine: w.deps, pools, fees, overlays: createOverlaySource(w.deps), ids };
@@ -241,6 +246,8 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
     assert.ok(p.lines.every((l) => !JSON.stringify(l.codes).includes('sd_')), 'no seed in any code');
     assert.ok(p.w.alerts.seen.some((a) => a.code === 'paper-buy' && a.severity === 'info'), show(p.w.alerts.seen));
     assert.deepEqual(p.w.latch.blocked(), []);
+    assert.ok(p.probe.heldAtWaits.length > 0 && p.probe.heldAtWaits.every((held) => held.length === 1 && held[0] === plan.orderId), 'the order is held while it runs');
+    assert.deepEqual([...p.probe.running], [], 'and released after its settlement');
   });
 
   it('an exit end to end: its quote and its fill include the buy\'s own overlay; the round trip loses its costs', async () => {

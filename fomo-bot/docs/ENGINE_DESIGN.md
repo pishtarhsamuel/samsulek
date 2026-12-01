@@ -1238,3 +1238,47 @@ Two findings while starting 8f, fixed (UNREVIEWED, tests first, each failing bef
 - A duplicate at T3 inside the paper step (the order settled by someone else while it ran: the reconciler's
   120-second rule or a second run) was returned quietly as unsettled. It now sets the paper-ledger:paper halt with
   a `settle-duplicate` bug alert and the latch (s.17, 8f: "never silence").
+
+## 26. As built in step 8f, part 1 (the paper reconciler), and what changed
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy`; reviewed with 8e in review AI.
+
+Built, tests first: storage/repo-reconcile.ts (reads only, importable from app/ only: `readReconcileView`, the
+paper account, positions, orders with what risk approved and the plan's attempts, CU price and limit or null,
+fills, cost-line sums per order and kind, attempt counts; `exitFillsOf` for part 2), portfolio/reconcile.ts (pure:
+`paperProblems(view, now, running)`, `RECONCILE_RULES`), app/reconcile-tx.ts (`recoverAtBoot`, `reconcilePaperTx`);
+app/paper-step.ts holds each order in a shared `running` set from its submitted mark to the end of its step.
+
+The checks (s.5, with s.17's 8f conditions): conservation; the fills each settled order has (exactly one) and the
+order each fill has (one, landed, failed or expired, of the fill's own status); R1 per fill (its order's kind and
+position, attempts at most the plan's, a landed input equal and output at least the minimum, a buy's spend and an
+exit's fees and tip within max_spend); cost lines per kind equal to the fill (a venue's rent is a network line);
+each position's 11 summed columns from its fills as portfolio/ledger.ts books them (a landed sell's tip in tips and
+exit fees, an unlanded order's fee in failed fees); no opening position whose buy has a fill; no unreadable plan; no
+shadow fill. Stale (check 4): submitted, updated more than 120 s ago, held by no run.
+
+recoverAtBoot (C67): every approved or submitted paper order, an approved one through markSubmittedTx first, is
+settled by T3 as failed with min(plan attempts, 3) attempts of outcome `restart`, each its base and priority fee at
+the plan's CU price and limit (paper-model attemptFees at k = 1), a new seed; T3 abandons a failed buy itself.
+reconcilePaperTx: the view in one read transaction, the checks, the stale orders restarted the same way
+(`paper-order-stale` alert), and any mismatch (a restart T3 refused, `settle-refused`, or that could not be marked,
+`restart-failed`, included) sets the paper-ledger:paper halt with a `paper-reconcile` bug alert and the latch.
+Lines: one `reconcile` line of codes and counts (orders, fills, positions, problems, restarted), no refs.
+
+Differences, for the reviewers:
+1. The pure checks are in portfolio/, not execution/ as s.1.1 said: execution/ may not import portfolio/
+   (checkConservation), and portfolio/ may import core/ only; the view's types are its own (storage's view is
+   structurally the same).
+2. Nothing calls recoverAtBoot or reconcilePaperTx yet: no process entry starts the engine (s.25's carried items);
+   the run loop or the process entry calls recoverAtBoot after the engine's start and reconcilePaperTx every 5
+   minutes, with the paper step's running set. Until then C67 is built and tested, not wired.
+3. An order whose plan text cannot be read is a mismatch (halt), never restarted on a guess, and left as it was.
+4. A plan text that is not JSON at all throws in the read (a storage catch must rethrow): the reconciler's error
+   path (a fault at `reconcile`; error:unexpected latches entries); migration 1's JSON check makes it impossible.
+
+Planted bugs: 31 over the four files, then 7 in a re-run: 7 survivors at first. Three were checks that repeated
+each other (the order side's status test, its "an unsettled order has no fill" test, and the fill side's status
+test covered one another): the order side now only counts fills, the fill side checks each one's status, and the
+re-run catches both. Four got tests (a landed sell with a tip; a stale restart T3 refuses; plan texts with 0 or 4
+attempts, no CU price, a CU limit of 0). Re-run: 7 of 7 caught. Part 2 (C55, the exit fee budget per Athens day and
+the 2-day stop in T1) is next.

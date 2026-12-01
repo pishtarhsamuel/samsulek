@@ -1262,6 +1262,21 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      'ok', no seed, no creator). decisions.ts: settleLines for halted, error, duplicate and settled, the optional
      numbers left out when null; paperRefusalLine. engine.ts: an Rng without seedId refused; ids.seedId.
    - Planted bugs: 43, 41 caught; the two survivors cannot change a result (s.25).
+   Done in step 8f, part 1 (the paper reconciler; ENGINE_DESIGN.md s.26; UNREVIEWED):
+   - portfolio/reconcile.ts on a hand-made book (a landed buy, a failed sell): consistent (nothing); each check
+     alone: conservation (the SOL, a basis), the fills per settled order and the order per fill (a missing fill, a
+     second fill, another status, an unsettled order with a fill, a fill with no order), R1 (eight ways, and the cap
+     itself passes), cost lines (five ways; a venue's rent passes), each of the 11 summed columns and a venue fee
+     moved, a landed sell with a tip (consistent), an opening with a fill, an unreadable plan, a shadow fill; stale at
+     120,000 ms (no) and 120,001 (yes), held by a run (no), approved (no); a problem named once, frozen.
+   - app/reconcile-tx.ts on the real chain: at the boot an approved and a submitted buy failed with 3 restart
+     attempts of 65,000 each, both positions closed, the SOL down by both, an alert and one line; nothing to do;
+     a consistent book (counts only, no refs); the 120-second rule at its edge and with a run holding the order;
+     a stored venue fee bent (halt, bug alert, latch, the codes); six unreadable plan texts (halt, left approved);
+     a restart that cannot be marked (restart-failed) or that T3 refuses (settle-refused), at the boot and
+     periodically; a writer that throws (latch decision-log, nothing stops); a handle that throws (error, latch).
+   - paper-step: the order held in the running set at every wait of its run, and released after.
+   - Planted bugs: 31 then 7 (s.26): every survivor a test or a removed repetition; re-run 7 of 7.
 
 ## 4. Property-based tests (fast-check)
 

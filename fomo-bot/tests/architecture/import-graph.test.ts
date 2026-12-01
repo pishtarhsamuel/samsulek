@@ -142,9 +142,12 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   'storage/repo-jump.ts': { allows: (rel) => rel === 'app/jump-tx.ts', who: 'app/jump-tx.ts (the jump confirmation)' },
   'storage/repo-observe.ts': { allows: (rel) => rel === 'app/day-tx.ts', who: 'app/day-tx.ts (the equity observation)' },
   'storage/repo-book.ts': {
-    allows: (rel) => rel.startsWith('app/') || rel === 'storage/repo-orders.ts' || rel === 'storage/repo-redeem.ts' || rel === 'storage/repo-settle.ts',
-    who: 'app/, storage/repo-orders.ts, storage/repo-redeem.ts and storage/repo-settle.ts',
+    allows: (rel) =>
+      rel.startsWith('app/') || rel === 'storage/repo-orders.ts' || rel === 'storage/repo-redeem.ts' || rel === 'storage/repo-settle.ts' || rel === 'storage/repo-reconcile.ts',
+    who: 'app/, storage/repo-orders.ts, storage/repo-redeem.ts, storage/repo-settle.ts and storage/repo-reconcile.ts',
   },
+  // the reconciler's and the exit fee budget's reads (step 8f): reads only, from app/ alone
+  'storage/repo-reconcile.ts': { allows: (rel) => rel.startsWith('app/'), who: 'app/ (the reconciler and T1, step 8f)' },
   // T3's writers (step 8a, ENGINE_DESIGN s.1.1): the order status moves, the settlement record, the position's
   // moves and the paper SOL, only from T3's own transaction file (STORAGE_DESIGN s.15.15, review S risk 5)
   'storage/repo-settle.ts': { allows: (rel) => rel === 'app/settle-tx.ts', who: 'app/settle-tx.ts (T3, step 8e)' },

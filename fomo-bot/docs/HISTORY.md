@@ -541,3 +541,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
   the booking checked to the lamport, and the log lines. A sell is priced with our own earlier buy in the pool,
   so a buy and its sell lose at least their costs, as in reality. Next: the self-check of the books (8f), then
   both reviewers look at 8e and 8f together.
+- Dec 1: 8f, part 1: the self-check of the books. At start-up, any pretend order a crash cut off is booked as if
+  every allowed attempt failed (the most pessimistic outcome); every 5 minutes the books are checked against
+  themselves (money in and out, every fee line, every trade against what risk approved), and any difference
+  stops new buys until the owner looks. Not yet switched on: nothing starts the bot yet. Next: the daily limit on
+  failed-exit fees (8f, part 2).

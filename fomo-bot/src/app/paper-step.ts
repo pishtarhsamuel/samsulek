@@ -27,7 +27,7 @@ import type { DecisionInput } from '../ops/decision-log.ts';
 import { isOwnId, type StrategyId } from '../core/ids.ts';
 import type { Lamports } from '../core/units.ts';
 import { createPaperExecutor, type BuyGate, type PaperExecutorParts } from '../execution/paper-exec.ts';
-import { PaperModelError, latencyMs, paperModel, type Overlay, type PaperFill, type PaperModelErrorCode } from '../execution/paper-model.ts';
+import { PaperModelError, latencyMs, paperModel, type Overlay, type PaperFill, type PaperModel, type PaperModelErrorCode } from '../execution/paper-model.ts';
 import type { ApprovalRedeemer } from '../risk/approval.ts';
 import type { BreakerScope } from '../risk/blocks.ts';
 import { dailyStopActive } from '../risk/daystate.ts';
@@ -51,6 +51,8 @@ export interface PaperStepDeps {
   readonly decisions: DecisionWriter;
   /** The engine's Rng: one paper seed per order. */
   readonly ids: { seedId(): string };
+  /** The orders a run holds now, shared with the reconciler (its 120-second rule passes them over: s.5, check 4). */
+  readonly running: Set<string>;
 }
 
 /** What the entry or exit step sent to T1, and T1's answer. */
@@ -238,6 +240,32 @@ async function stepOnce(deps: PaperStepDeps, order: PaperOrder): Promise<PaperSt
     return Object.freeze({ kind: 'not-submitted', orderId: plan.orderId });
   }
 
+  deps.running.add(plan.orderId);
+  try {
+    return await runAndSettle(deps, { plan, seed, decidedAt, inputsAsOf, overlay, rentLocked, model, strategy, exit, positionId, ref, site });
+  } finally {
+    deps.running.delete(plan.orderId);
+  }
+}
+
+interface Submitted {
+  readonly plan: OrderPlan;
+  readonly seed: string;
+  readonly decidedAt: number;
+  readonly inputsAsOf: number | null;
+  readonly overlay: Overlay;
+  readonly rentLocked: Lamports;
+  readonly model: PaperModel;
+  readonly strategy: StrategyId | null;
+  readonly exit: boolean;
+  readonly positionId: string;
+  readonly ref: { readonly intentId: string; readonly positionId: string; readonly orderId: string };
+  readonly site: FaultSite;
+}
+
+async function runAndSettle(deps: PaperStepDeps, s: Submitted): Promise<PaperStepOutcome> {
+  const e = deps.engine;
+  const { plan, seed, decidedAt, inputsAsOf, overlay, rentLocked, model, strategy, exit, positionId, ref, site } = s;
   // 6. the run, with this order's gate on the engine's one latch
   const executor = createPaperExecutor({ ...deps.exec, gate: strategy === null ? NEVER_ASKED : buyGate(e, strategy, plan), clock: e.clock });
   const result = await executor.run({ plan, seed, decidedAt, inputsAsOf, overlay, rentLocked, model });
