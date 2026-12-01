@@ -115,7 +115,9 @@ Step 8, where it stands (2026-12-01):
      failed exit fills; planted bugs 24 (21 caught, one got a test, two equivalent). Checks: typecheck, lockfile,
      2,050 of 2,050 with the coverage gate; root pytest, ruff, mypy.
      Next: review AI (8e and 8f together, with the s.22.4 notes, the 8c finding of s.24 and the findings at the end
-     of s.25). The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
+     of s.25): started 2026-12-01 with a fresh risk-guardian and a fresh security-auditor, scope d59e78e..25f9e4e
+     (fomo-bot/). If this session ended before their verdicts are in REVIEWS.md, start the round again (fresh
+     agents, the same scope). The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
         every paper fill, cost-line sums per order and kind, attempt counts) and exitFillsOf(position) (sell and
