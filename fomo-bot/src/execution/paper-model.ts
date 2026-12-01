@@ -303,6 +303,18 @@ export function latencyMs(n: number, decidedAt: number, inputsAsOf: number | nul
   return m.costMultiplier * (d + n * m.extraLatencyMs);
 }
 
+/**
+ * How long the executor waits from the start of its run before attempt n: k x n x extraLatencyMs (step 8e). The
+ * inputs' age D has passed before the run starts, so L(n) = k D + this; the read floor still counts the whole L(n).
+ */
+export function attemptDelayMs(n: number, model: PaperModel): number {
+  const m = inEffect(model);
+  if (!Number.isInteger(n) || n < 1 || n > PAPER_RULES.maxAttempts) {
+    throw new PaperModelError('bad-attempt', `an attempt number from 1 to ${PAPER_RULES.maxAttempts}`);
+  }
+  return m.costMultiplier * n * m.extraLatencyMs;
+}
+
 /** Slots from the quote: the read floor ceil(L / 400) after it, the window's end 150 after it (s.4). */
 export function attemptWindow(quoteSlot: Slot, latency: number): AttemptWindow {
   if (typeof quoteSlot !== 'bigint' || quoteSlot < 0n || quoteSlot > I63_MAX) {

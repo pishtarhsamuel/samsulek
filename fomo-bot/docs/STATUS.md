@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 48%; Phase 2 left: step 8 from 8e, the executor's tests written). The plain-English
+percentage with every report (now: the whole build about 49%; Phase 2 left: step 8 from 8e part 2, T3 and the paper step). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -86,18 +86,10 @@ Step 8, where it stands (2026-12-01):
      booked only on the buy; the engine's check of its inputs asks for Rng.seedId; an OverlaySource from the
      position's fills for app/exit-step.ts), then 8f; review both together; then 8g to 8i in pairs. The
      researcher re-verifies the Telegram Bot API (ENGINE_DESIGN s.11) before 8g.
-     8e has started: the executor's tests are written (tests first), not yet its code. They are committed as
-     fomo-bot/docs/drafts/paper-exec.test.ts.draft (outside the test glob, so the suite stays green): move it to
-     tests/unit/execution/paper-exec.test.ts and build src/execution/paper-exec.ts to it. Its design choices, for
-     s.23 and the reviewers: `run` returns `{ fill, fault }`; any throw (a PaperModelError, look-ahead included,
-     or a malformed run) gives `fill: null` and the code, so the order stays submitted and the reconciler (8f)
-     fails it with every allowed attempt charged (worst case), never a guess; the wait before attempt n is
-     k x n x extraLatencyMs from the run's start (a new pure `attemptDelayMs` in paper-model.ts), the read floor
-     L(n) as s.4; the gate after the wait, before every buy attempt (a throwing gate is closed); the window before
-     attempt 2 and 3 (an unknown feed slot is window-passed); a read past endSlot is `read-failed` with fees and the
-     order expired (window-passed stays fee-free); bad reserves are `read-failed`; p75 per attempt (unknown or
-     throwing: clamped); a close-account reads no pool and lands at the feed slot; the executor checks every read
-     with checkedRead.
+     8e part 1 is built and committed, UNREVIEWED: the paper executor (execution/paper-exec.ts, ENGINE_DESIGN
+     s.23: its six differences from s.2 to s.4 are for the reviewers; TEST_PLAN s.3 "Done in step 8e, part 1";
+     planted bugs 30, re-run 30 of 30). Next in 8e: app/settle-tx.ts (T3) and app/paper-step.ts, tests first,
+     with every 8e condition of s.17, s.22.2, s.22.4 and s.23 (the end of s.23 lists what is left).
      At the end of step 8 the brief's Phase 2 is complete: stop with a short Greek summary and wait for the
      owner's OK before Phase 3.
 - Open conditions for Phase 3, 7 and 8 stay in CHAIN_DESIGN s.26, s.27, s.29, s.33, s.36 and s.37
@@ -111,7 +103,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all in review AH. The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); unreviewed since: the re-check notes (1e1158d) and 8e part 1 (the executor, the next commit), for the 8e and 8f round. The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then

@@ -1211,6 +1211,22 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      number key; non-canonical fill and asked pools are bad-overlay; error:paper-look-ahead latches; the entry
      step's intent read failing. Planted bugs 9, 9 caught.
 
+   Done in step 8e, part 1 (the paper executor; ENGINE_DESIGN.md s.23; UNREVIEWED):
+   - The executor: exactly its export; refused without its parts; a buy that fails then lands, every field of the
+     fill and its attempts worked out by hand (waits, read floors, priorities, fees, rolls, p); golden replay;
+     the clamp (p75 above the bid, unknown, throwing; equal is not clamped); every attempt failing; at most
+     min(plan.attempts, 3). The gate: closed before attempt 1 (gate-closed, no fees, nothing read), closing or
+     throwing before attempt 2, never asked by a sell. Reads: read-early, six read-failed shapes (null, a throw,
+     another pool, a fee of 10,000, a slot as a number, empty reserves); the window before attempt 2 (past 1,137
+     or unknown: window-passed, no fees, expired; 1,137 sent); past the end (1,151: read-failed with fees,
+     expired, nothing priced; 1,150 lands); below-min-out and curve-complete with fees; the minimum and the roll
+     at their exact edges; the tip only when landed. Exits: a closing sell refunds the rent locked, a plain sell
+     nothing; a close-account reads no pool, lands at the feed slot, and with no feed slot is read-failed. Bugs:
+     look-ahead, a bad seed, not paper, not an order kind, a bad plan, a bad model, a bad time, a malformed run,
+     a thrown PaperModelError (its code), a forged code or other throw (unexpected): no fill, nothing read.
+   - attemptDelayMs: k x n x extra, the floor clamped, L(n) = k D + the delay; refusals.
+   - Planted bugs: 30; five survivors got tests; re-run 30 of 30.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

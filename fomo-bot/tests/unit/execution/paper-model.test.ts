@@ -17,6 +17,7 @@ import {
   NO_OVERLAY,
   PAPER_RULES,
   PaperModelError,
+  attemptDelayMs,
   attemptFees,
   attemptWindow,
   bidClamped,
@@ -125,6 +126,7 @@ describe('the paper model file: exactly what it exports', () => {
       'PAPER_MODEL_ERROR_CODES',
       'PAPER_RULES',
       'PaperModelError',
+      'attemptDelayMs',
       'attemptFees',
       'attemptWindow',
       'bidClamped',
@@ -218,6 +220,21 @@ describe('paperModel: the config values clamped UP to their HARD_CAPS floors (s.
       modelError(() => attemptFees(PLAN, bad as unknown as PaperModel), 'bad-model');
       modelError(() => fillQuote(PLAN, READ, NO_OVERLAY, bad as unknown as PaperModel), 'bad-model');
     }
+  });
+});
+
+describe('attemptDelayMs: the executor waits k x n x extra from the run\'s start before attempt n (step 8e)', () => {
+  it('2,000, 4,000 and 6,000 ms at the floors; twice that in the shadow; a model below its floor waits the floor', () => {
+    assert.deepEqual([1, 2, 3].map((n) => attemptDelayMs(n, AT_FLOORS)), [2_000, 4_000, 6_000]);
+    assert.deepEqual([1, 2, 3].map((n) => attemptDelayMs(n, SHADOW)), [4_000, 8_000, 12_000]);
+    assert.equal(attemptDelayMs(2, { ...AT_FLOORS, extraLatencyMs: 0 }), 4_000);
+    assert.equal(attemptDelayMs(1, { ...AT_FLOORS, extraLatencyMs: 2_500 }), 2_500);
+    // the delay and the latency differ by the inputs' age only: L(n) = k D + delay(n)
+    assert.equal(latencyMs(3, T0, T0 - 1_000, SHADOW) - attemptDelayMs(3, SHADOW), 2_000);
+    for (const n of [0, 4, 1.5, Number.NaN]) {
+      modelError(() => attemptDelayMs(n, AT_FLOORS), 'bad-attempt');
+    }
+    modelError(() => attemptDelayMs(1, { ...AT_FLOORS, costMultiplier: 3 as 1 }), 'bad-model');
   });
 });
 

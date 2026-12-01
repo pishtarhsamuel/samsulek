@@ -524,3 +524,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
   cannot run is always reported, and five in a row raise an alarm; only the program's start-up file may open
   network connections; the log refuses the bot's private dice seeds. Next: both reviewers re-check these
   fixes, then 8e (the pretend sending and the booking of each trade).
+- Dec 1: both reviewers re-checked those fixes and approved them with a few small notes, fixed the same day.
+  8e, part 1: the pretend sender. It waits as long as a real send would, checks before every buy attempt that
+  buying is still allowed, reads the pool again, prices the trade with the rules of 8c and charges every fee;
+  if anything looks wrong it books nothing at all and the order is later failed at its worst-case cost. Next:
+  the booking of each pretend trade (8e, part 2).

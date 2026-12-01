@@ -1068,3 +1068,52 @@ Conditions added (with s.22.2):
   importable only from that file by name, not from every cli/ file.
 - Phase 3 (risk): a position with landed fills but none in the pool asked for may be exited there only when that
   pool is its recorded migration pool; otherwise `wrong-read` with an alert, never the exit loop's guess.
+
+## 23. As built in step 8e, part 1 (the paper executor), and what changed
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy`; reviewed with the rest of 8e and 8f (and the s.22.4 fixes) in one round.
+
+Built, tests first (tests/unit/execution/paper-exec.test.ts): execution/paper-exec.ts, pure (it takes the pool reader,
+fee source, buy gate, timers, both clocks and the slot feed as interfaces; the architecture test holds it to
+execution/'s rules: no storage/, no chain/, no clock or timer of its own). paper-model.ts gains `attemptDelayMs`.
+The run, for each attempt n up to min(plan.attempts, 3): wait until k x n x extraLatencyMs after the run's start;
+a buy re-reads the gate; before attempt 2 and 3 the window; then the attempt is sent and pays its base and priority
+fee; a swap reads at the floor quoteSlot + ceil(L(n) / 400) (buys P1, sells P0) and runs `checkedRead`; the price
+is the paper model's `fillQuote` with the run's overlay; the roll uses p from the executor's own p75.
+
+Hand-worked (the test's run: D = 1,000 ms, the model at its floors, seed `sd_0123...cdef`): read floors 1,008,
+1,013 and 1,018, window end 1,150, last feed slots 1,137 and 1,132; each sent attempt 5,000 + 60,000 lamports;
+attempt 1 rolls 1,755 (fails at p = 2,000), attempt 2 rolls 8,105 and lands at the read of slot 1,013; network fee
+130,000, rent 2,039,280, latency 5,000 ms. Two runs with the same seed and reads give the same fill.
+
+Differences from s.2 to s.4, for the reviewers:
+1. `run` returns `{ fill, fault }`, not a bare fill. Any throw (a PaperModelError, look-ahead included, a malformed
+   run, a timer or clock that throws) gives `fill: null` and the code (`unexpected` for anything not a listed
+   PaperModelError code, read as its own data property). The order then stays submitted; paper-step (8e part 2)
+   alerts the code as a bug (look-ahead latches entries: s.22.4), and the reconciler (8f) fails the order after
+   120 s with every allowed attempt charged, the restart's worst case (C67). Stricter than s.4's "a failed attempt
+   with a bug alert": no fill is ever built after a bug, so nothing can land on a guess. Security's s.22.4 case
+   (a curve read that passes the checker and still throws in the math) is one of these.
+2. The wait: s.3 said "wait L(n)"; L(n) includes the inputs' age D, which passed before the run started, so the
+   executor waits k x n x extraLatencyMs from its start (L(n) = k D + that) and still reads at the floor of the
+   whole L(n). The gate and the window are checked after the wait, right before the attempt would be sent.
+3. Not sent, no fees: `gate-closed` (any buy attempt; a gate that throws is closed) and `window-passed` (attempt 2
+   and 3; an unknown feed slot counts as passed; the order expired). Both stored with p and roll 0 and null.
+4. A read past the window's end was sent and cannot land: stored as `read-failed` with its fees and the order
+   expired (no outcome name for it in migration 2's list; `window-passed` stays fee-free, review AG's condition).
+   Nothing is priced past the end. Reserves that give no fill are `read-failed` too.
+5. p75 is read before each sent attempt; unknown, malformed or throwing: clamped (p + 2,000).
+6. An account close reads no pool: it needs a known feed slot (else `read-failed` with fees), rolls, and lands at
+   the feed slot (a landed fill needs its slot, migration 2), refunding exactly the run's `rentLocked`; a sell
+   with `closeAccountAfter` refunds it too. The tip is charged once, only on landing; rent only on a landed buy.
+
+Planted bugs: 30 over paper-exec.ts and attemptDelayMs (the gate and its throw, the window and its unknown feed,
+the fee-free outcomes, the clamp and a throwing p75, the read floor and priorities, read-early, the window's end,
+the minimum output, the roll's boundary and attempt, the attempt cap, rent, refund, tip, the wait, a blind close,
+the read check, the fault code). First run: 22 of 27 caught (three did not apply: their indentation), the five
+survivors each got a test (the minimum output and the roll at their exact edges, the tip, nothing priced past the
+end, a forged fault code); re-run of all 30: 30 caught.
+
+Still to build in 8e: app/settle-tx.ts (T3, s.3 and every 8e condition of s.17, s.22.2 and s.22.4) and
+app/paper-step.ts (redeem, submitted, run, settle, the lines and alerts; the OverlaySource from the position's
+fills with each order's pool; the BuyGate on the engine's one EntryLatch).

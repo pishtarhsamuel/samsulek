@@ -82,17 +82,16 @@ interface Fake {
   p75: bigint | null | 'throw';
 }
 
-function world(): { ex: execFile.PaperExecutor; fake: Fake; asks: { minSlot: bigint; priority: string; at: number }[]; waits: number[]; gateAsked: () => number } {
+function world(): { ex: execFile.PaperExecutor; fake: Fake; asks: { pool: string; venue: string; minSlot: bigint; priority: string; at: number }[]; waits: number[]; gateAsked: () => number } {
   let t = 100;
   let gateCalls = 0;
-  const asks: { minSlot: bigint; priority: string; at: number }[] = [];
+  const asks: { pool: string; venue: string; minSlot: bigint; priority: string; at: number }[] = [];
   const waits: number[] = [];
   const fake: Fake = { read: (minSlot) => ({ ...READ, contextSlot: slot(minSlot) }), gate: [], feed: 1_005n, p75: 150_000n };
   const ex = createPaperExecutor({
     pools: {
       read: (pool, venue, minSlot, priority) => {
-        assert.deepEqual([pool, venue], [POOL, 'pumpswap']);
-        asks.push({ minSlot, priority, at: t });
+        asks.push({ pool, venue, minSlot, priority, at: t });
         const r = fake.read(minSlot);
         return r === 'throw' ? Promise.reject(new Error('node down')) : Promise.resolve(r as PoolRead | null);
       },
@@ -156,7 +155,7 @@ describe('a paper buy: wait, gate, read at the floor, price, roll (s.4)', () => 
     assert.deepEqual(fill.attempts.map((a) => [a.n, a.readSlot, a.rollBps, a.pFailBps]), [[1, 1_008n, 1_755, 2_000], [2, 1_013n, 8_105, 2_000]]);
     // the waits on the monotonic timers: 2,000 ms a step from the run's start; the reads at the floors, buys at P1
     assert.deepEqual(waits, [2_000, 2_000]);
-    assert.deepEqual(asks.map((a) => [a.minSlot, a.priority, a.at]), [[1_008n, 'P1', 2_100], [1_013n, 'P1', 4_100]]);
+    assert.deepEqual(asks.map((a) => [a.pool, a.venue, a.minSlot, a.priority, a.at]), [[POOL, 'pumpswap', 1_008n, 'P1', 2_100], [POOL, 'pumpswap', 1_013n, 'P1', 4_100]]);
     const q = fillQuote(PLAN, { ...READ, contextSlot: slot(1_013n) }, NO_OVERLAY, MODEL);
     assert.ok(typeof q === 'object');
     assert.equal(fill.attempts[1]?.quotedOut, q.out);
@@ -316,10 +315,70 @@ describe('the read and the window (s.4, Fill state and Window)', () => {
     const curve = world();
     const done = { virtualQuote: lamports(30n * SOL), virtualToken: tokenUnits(1_073_000_000_000_000n), realToken: tokenUnits(0n), complete: true };
     curve.fake.read = (m) => ({ ...READ, venue: 'pump-curve', contextSlot: slot(m), curve: done });
-    const c = createPaperExecutor; // the reader asserts the venue: build a curve plan's run through the same world
-    void c;
-    const r = await curve.ex.run({ ...RUN, plan: plan({ attempts: 1, venue: 'pump-curve' }) }).catch((e: unknown) => e);
-    assert.ok(typeof r === 'object' && r !== null && 'fill' in r);
+    const r = await curve.ex.run({ ...RUN, plan: plan({ attempts: 1, venue: 'pump-curve' }) });
+    assert.deepEqual(outcomes(r.fill), ['curve-complete']);
+    assert.deepEqual(r.fill === null ? [] : feesOf(r.fill), [FEES]);
+    assert.equal(curve.asks[0]?.venue, 'pump-curve');
+  });
+});
+
+describe('the edges: the minimum output, the roll, the tip, the window\'s end (planted bugs)', () => {
+  it('an output exactly at the minimum is sent; one lamport more is below-min-out', async () => {
+    const q = fillQuote(PLAN, { ...READ, contextSlot: slot(1_008n) }, NO_OVERLAY, MODEL);
+    assert.ok(typeof q === 'object');
+    const at = await world().ex.run({ ...RUN, plan: plan({ attempts: 1, minOut: q.out }) });
+    assert.deepEqual(outcomes(at.fill), ['rolled-fail']);
+    const over = await world().ex.run({ ...RUN, plan: plan({ attempts: 1, minOut: q.out + 1n }) });
+    assert.deepEqual(outcomes(over.fill), ['below-min-out']);
+  });
+
+  it('a roll exactly at p lands (8,105 at p = 8,105); one bps more fails all three', async () => {
+    const at = await world().ex.run({ ...RUN, model: paperModel({ pFailBps: 8_105, extraLatencyMs: 2_000, competitionBpsPerLeg: 50 }, 1).model });
+    assert.deepEqual(outcomes(at.fill), ['rolled-fail', 'landed']);
+    const over = await world().ex.run({ ...RUN, model: paperModel({ pFailBps: 8_106, extraLatencyMs: 2_000, competitionBpsPerLeg: 50 }, 1).model });
+    assert.deepEqual(outcomes(over.fill), ['rolled-fail', 'rolled-fail', 'rolled-fail']);
+  });
+
+  it('the tip is charged once, only when the order lands', async () => {
+    const tipped = plan({ tip: Object.freeze({ path: 'none' as const, lamports: lamports(5_000n) }) });
+    const landed = await world().ex.run({ ...RUN, plan: tipped });
+    assert.deepEqual([landed.fill?.status, landed.fill?.tip], ['landed', 5_000n]);
+    const failed = await world().ex.run({ ...RUN, plan: { ...tipped, attempts: 1 } });
+    assert.deepEqual([failed.fill?.status, failed.fill?.tip], ['failed', 0n]);
+  });
+
+  it('past the window\'s end nothing is priced: a read at 1,151 is read-failed and expired even when its output is under the minimum', async () => {
+    const { ex, fake } = world();
+    fake.read = () => ({ ...READ, contextSlot: slot(1_151n) });
+    const { fill } = await ex.run({ ...RUN, plan: plan({ minOut: 10n ** 15n }) });
+    assert.deepEqual([outcomes(fill), fill?.status, fill?.attempts[0]?.quotedOut], [['read-failed'], 'expired', 0n]);
+  });
+
+  it('a part that throws a PaperModelError gives its code; a forged code, or any other throw, is unexpected', async () => {
+    const throwing = (e: unknown): execFile.PaperExecutor =>
+      createPaperExecutor({
+        pools: { read: () => Promise.resolve(READ) },
+        fees: { p75: () => null },
+        gate: { open: () => true },
+        timers: {
+          after: () => {
+            throw e;
+          },
+          timeoutSignal: () => new AbortController().signal,
+        },
+        mono: { nowMs: () => 0 },
+        clock: { now: () => T0 },
+        slots: { currentSlot: () => 1_005n },
+      });
+    const { PaperModelError } = await import('../../../src/execution/paper-model.ts');
+    assert.deepEqual(await throwing(new PaperModelError('bad-slot', 'x')).run(RUN), { fill: null, fault: 'bad-slot' });
+    const forged = new PaperModelError('bad-slot', 'x');
+    Object.defineProperty(forged, 'code', { value: 'made-up' });
+    assert.deepEqual(await throwing(forged).run(RUN), { fill: null, fault: 'unexpected' });
+    const getter = new PaperModelError('bad-slot', 'x');
+    Object.defineProperty(getter, 'code', { get: () => 'bad-slot' });
+    assert.deepEqual(await throwing(getter).run(RUN), { fill: null, fault: 'unexpected' });
+    assert.deepEqual(await throwing(new Error('x')).run(RUN), { fill: null, fault: 'unexpected' });
   });
 });
 
