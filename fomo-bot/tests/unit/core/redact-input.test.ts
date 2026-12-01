@@ -70,6 +70,8 @@ describe('the BIP39 check: twelve list words in a row, in any case and with any 
     ['a JSON array', JSON.stringify(twelve)],
     ['inside other text', `note: ${twelve.join(' ')} end`],
     ['24 words', words(1_000, 24).join(' ')],
+    ['letter labels', twelve.map((w, i) => `${String.fromCharCode(97 + i)}) ${w}`).join(' ')],
+    ['two-letter labels', twelve.map((w, i) => `No${i + 1} ${w}`).join(' ')],
     ['mixed case and separators', twelve.map((w, i) => (i % 2 === 0 ? w.toUpperCase() : cap(w))).join(' ; ')],
   ];
   for (const [name, text] of forms) {
@@ -87,7 +89,7 @@ describe('the BIP39 check: twelve list words in a row, in any case and with any 
   it('eleven list words pass, and so do twelve broken by a word not in the list', () => {
     assert.ok(!seed(secretKinds(words(700, 11).join(','))));
     assert.ok(!seed(secretKinds(words(700, 11).map((w) => w.toUpperCase()).join(' '))));
-    const broken = [...words(700, 6), 'zz', ...words(706, 6)];
+    const broken = [...words(700, 6), 'zzz', ...words(706, 6)];
     assert.ok(!seed(secretKinds(broken.join(','))));
     assert.ok(!seed(secretKinds([...words(700, 6), 'Qwerty', ...words(706, 6)].join(' ').toUpperCase())));
     // a run of letters only counts whole: "abandonx" is not "abandon"
@@ -132,6 +134,11 @@ describe('addressLike: a base58 run of at least 32 characters (D13)', () => {
     }
     assert.equal(addressLike(''), false);
     assert.equal(addressLike('entry:approved'), false);
+  });
+
+  it('text over the cap is address-like, unread (fail closed)', () => {
+    assert.equal(addressLike('a '.repeat(32_768)), false);
+    assert.equal(addressLike(`${'a '.repeat(32_768)}a`), true);
   });
 
   it('reads text only', () => {

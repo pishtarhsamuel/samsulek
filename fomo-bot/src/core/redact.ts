@@ -14,7 +14,8 @@
 //   without being read, so every check is bounded work;
 // - the BIP39 word check: twelve words of the official English list in a row, in any case and with any
 //   separator (a word is a run of letters, also split at a capital: camel case), is a 'seed-phrase';
-// - addressLike, the address scan (D13): a run of 32 or more base58 characters.
+// - addressLike, the address scan (D13): a run of 32 or more base58 characters, or text over the cap.
+// Words of one or two letters (list labels) neither count nor break a run (review AG, security 12).
 import { BIP39_ENGLISH } from './bip39-english.ts';
 import { base58Of, base64Of, base64UrlOf, hexOf } from './encode.ts';
 
@@ -65,6 +66,9 @@ const WORD = /[A-Z]?[a-z]+|[A-Z]+(?![a-z])/g;
 function bip39Run(text: string): boolean {
   let run = 0;
   for (const m of text.matchAll(WORD)) {
+    if (m[0].length <= 2) {
+      continue; // list words have 3 to 8 letters: a list label ("a)", "No") neither counts nor breaks a run (review AG, security 12)
+    }
     run = BIP39.has(m[0].toLowerCase()) ? run + 1 : 0;
     if (run >= SEED_WORDS) {
       return true;
@@ -170,5 +174,6 @@ export function addressLike(text: string): boolean {
   if (typeof text !== 'string') {
     throw new TypeError('the address scan reads text only');
   }
-  return BASE58_RUN.test(text);
+  // longer than the secret filter reads: address-like, unread (fail closed; review AG, security 11)
+  return text.length > MAX_SCAN_CHARS || BASE58_RUN.test(text);
 }

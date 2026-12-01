@@ -12,7 +12,7 @@
 // The version table belongs to the runner (it is created with migration 1, in its transaction) and
 // never changes once released: its SQL is pinned by sha256 in a test.
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { isTimestamp } from '../core/time.ts';
 import { code, codeCell, codeParam, hex64, hex64Cell, hex64Param, intCell, intParam, isCodeText, ms, msParam } from './codec.ts';
@@ -157,6 +157,14 @@ function checkCopy(file: string, from: number): void {
     copy?.close();
   }
   if (!sound) {
+    // never left under a name a restore would pick (review AG, security 10)
+    try {
+      if (existsSync(file)) {
+        renameSync(file, file.replace(/\.sqlite$/, '.unsound.sqlite'));
+      }
+    } catch {
+      // the refusal stands either way
+    }
     throw new StorageError('corrupt', 'the pre-migration copy is not sound: no migration ran, and the database stays as it was');
   }
 }

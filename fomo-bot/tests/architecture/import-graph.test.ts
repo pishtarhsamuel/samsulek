@@ -147,7 +147,8 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   'storage/repo-settle.ts': { allows: (rel) => rel === 'app/settle-tx.ts', who: 'app/settle-tx.ts (T3, step 8e)' },
   // the decision log (step 8b, ENGINE_DESIGN s.1.1): app/ alone writes lines, after its own commits, and
   // turns the log's outcomes into alerts and the entry latch (ops/ cannot reach app/'s alert sink)
-  'ops/decision-log.ts': { allows: (rel) => rel.startsWith('app/'), who: 'app/ (the decision lines, step 8b)' },
+  // only through the builders (review AG, security 3): 8e adds the one wiring file by name
+  'ops/decision-log.ts': { allows: (rel) => rel === 'app/decisions.ts', who: 'app/decisions.ts (the decision lines, step 8b)' },
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
   'core/clock.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry hands the clocks in)' },
@@ -2518,8 +2519,9 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['execution/x.ts', "import { readFill } from '../storage/repo-settle.ts'; export function f(): void { readFill(); }", `${only} app/settle-tx.ts`],
       ['app/settle-tx.ts', "export { settleOrder } from '../storage/repo-settle.ts';", only],
       // the decision log only from app/ (step 8b)
-      ['cli/x.ts', "import { createDecisionLog } from '../ops/decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/`],
-      ['ops/x.ts', "import { createDecisionLog } from './decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/`],
+      ['cli/x.ts', "import { createDecisionLog } from '../ops/decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/decisions.ts`],
+      ['ops/x.ts', "import { createDecisionLog } from './decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/decisions.ts`],
+      ['app/engine.ts', "import { createDecisionLog } from '../ops/decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/decisions.ts`],
       ['app/decisions.ts', "export { createDecisionLog } from '../ops/decision-log.ts';", only],
       ['app/engine.ts', "import { createSqliteTokenStore } from './token-store.ts'; export function f(): void { createSqliteTokenStore(); }", `${only} app/authority.ts`],
       ['cli/x.ts', "import { createSqliteTokenStore } from '../app/token-store.ts'; export function f(): void { createSqliteTokenStore(); }", `${only} app/authority.ts`],

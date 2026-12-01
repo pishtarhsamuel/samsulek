@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { readdirSync, writeFileSync } from 'node:fs';
 import { MIGRATIONS, migrate, migrateWith } from '../../../src/storage/migrations.ts';
 import { SCHEMA_V1 } from '../../../src/storage/schema-v1.ts';
 import { SCHEMA_V2, SCHEMA_V2_COPIES } from '../../../src/storage/schema-v2.ts';
@@ -258,6 +258,10 @@ describe('migration 2: what it creates', () => {
       });
       const e = storageError(() => migrate(broken, { now: () => NOW + 2, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: false }), 'corrupt');
       assert.match(e.detail, /pre-migration copy/);
+      // the unsound copy is renamed, so a restore never picks it (review AG, security 10)
+      const copies = readdirSync(dir).filter((n) => n.startsWith('pre-migration-'));
+      assert.ok(copies.some((n) => n.endsWith('.unsound.sqlite')), copies.join());
+
       assert.equal(db2.get('SELECT max(version) AS v FROM schema_migrations')?.['v'], 1n, 'still at version 1');
       db2.close();
     } finally {

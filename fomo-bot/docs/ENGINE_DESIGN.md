@@ -711,3 +711,40 @@ Conditions on later steps:
   dropped and counted (S5). Phase 8: the log's synchronous writes re-checked so no exit send queues behind them (R7);
   an owner-id binding cannot detect a hijacked Telegram account: commands that raise risk or move funds need a factor
   at the server (S). gitleaks, when approved: allowlist bip39-english.ts by path and its sha256 (S14).
+
+The review AG fix, as built (UNREVIEWED until both reviewers re-check it):
+- R1: `settleOrder` reads the order's `in_amount`, `min_out`, `max_spend` and the attempts of its stored plan text
+  (the plan's canonical JSON; anything unreadable refuses, so `markSubmitted` refuses such an order too, before any
+  write) and refuses, before its first write: more attempts than the plan's; a landed fill whose input is not the
+  order's, or whose output is under its minimum; a buy whose input, network fee, tip and rent pass its cap. A failed
+  buy's fees alone can never pass the cap: the schema keeps a buy's cap at or above its input. 8f's reconciler still
+  owes the same checks.
+- R3 = S1: a line more than one day after the open file's day is refused ('failed'; the log goes on, so entries latch
+  and an alert goes out through the writer); a line one day before it goes into the open file, an older one into its
+  own day's file. A newer day deletes at most one file, the oldest regular day file 14 or more days before the newer
+  day, that day never taken later than one day after the newest day file already there; a folder or link under a day
+  name is passed over. Reproduced first as a test: one 2199 line in a running log is refused and deletes nothing; a
+  process whose first line is in 2199 makes its file, deletes nothing it should not, and the next correct line goes
+  into its own day's file. Residual, written down: the far-future file of such a start stays until deleted by hand
+  (it is never old enough), and a running log that writes nothing for a whole day refuses the next day's lines until
+  a restart (8f's reconcile lines every 5 minutes keep that from happening).
+- S3: ops/decision-log.ts at runtime only from app/decisions.ts (8e names its wiring file); a canary for another
+  app/ file.
+- S4: refs only in their field's grammar (`or`/`ps` + 32 hex, `en_`/`ex_` + 40 hex); ten wrong shapes tested.
+- S6: no `mint` (or pool) on any refusal.
+- S7 to S9a: the open is non-blocking on POSIX (a FIFO swapped in after the lstat fails at once: tested with a
+  real FIFO); the mode is narrowed only after the opened file is found to be a regular file of one name and the very
+  file the lstat saw (dev and ino; for a new file, an lstat after the open), so a hard link's other name keeps its
+  mode (tested), and a swapped file is refused (tested with an lstat that reports another inode).
+- S10: a copy that fails C16 is renamed `...unsound.sqlite` (tested).
+- S11: `addressLike` is true for text over 65,536 characters, unread.
+- S12: tokens of one or two letters neither count nor break a run (letter and `No1` labels tested; a three-letter
+  non-word still breaks one).
+- R4: not built here: 8e's T3 reads the stored position with readBook inside its BEGIN IMMEDIATE (an 8e condition
+  above, with a planted bug), which makes a compare-and-set on the amounts redundant.
+- R5: no version 1 database has ever been deployed: the bot has never run outside tests, so no database can have been
+  upgraded while paused.
+- Carried as conditions, not fixed here: S2 (8g), S5 (Phase 4), S13 and R6 (8h), R7 (Phase 8), R8 (8d), S14 (gitleaks).
+- Planted bugs: 21, 19 caught. A stored plan of 0 or 4 attempts was taken as the limit: now refused as unreadable
+  (tested; re-run 3 of 3 caught). Rotation guarded to newer days only: the guard could change nothing (an older
+  day's cutoff only deletes what is past keeping), so it was removed, and rotation runs whenever a day file opens.

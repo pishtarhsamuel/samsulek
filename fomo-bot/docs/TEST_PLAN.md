@@ -1108,6 +1108,22 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: 49, 42 caught; five survivors got tests and two showed a repeated check (now one link check
      before the open and one second-name check after it); re-run, 7 of 7 caught.
 
+   Done in the review AG fix (ENGINE_DESIGN.md s.17; to be re-checked by both reviewers):
+   - Settlement against the approved order: an input one lamport over or under, an output one under the minimum, a
+     spend one over the cap refused and at the cap settled, more attempts than the plan's, a plan whose attempts
+     cannot be read (refused at markSubmitted, nothing written); the fixtures now store the plan's attempts and a
+     close's minimum output of 0.
+   - The decision log: a 2199 line and one two days ahead refused in a running log, nothing deleted, the next lines
+     written; a process starting with a 2199 line deletes nothing it should not and a correct line goes into its own
+     day; one deletion a new day, a folder or link under a day name passed over; ten refs of the wrong shape
+     refused; a hard link's other name keeps its mode; a file swapped between the lstat and the open refused; a FIFO
+     swapped in fails at once.
+   - The filter: letter and two-letter labels between list words found; a three-letter non-word breaks a run; text
+     over the cap is address-like. C16: an unsound copy is renamed `.unsound.sqlite`. A refusal names no mint. The
+     log at runtime only from app/decisions.ts (a canary for app/engine.ts).
+   - Planted bugs: 21, 19 caught; a plan of 0 or 4 attempts got a test (re-run, 3 of 3 caught); the other survivor
+     was a guard that could change nothing, removed.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

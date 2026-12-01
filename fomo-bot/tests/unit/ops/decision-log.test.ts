@@ -5,6 +5,7 @@
 // never throws. Written before src/ops/decision-log.ts. Every address and id below is fake.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { base58Of } from '../../../src/core/encode.ts';
@@ -119,8 +120,7 @@ describe('the decision log: its file and its limits', () => {
       const longest = line({
         at: 7_258_118_400_000 - 1,
         kind: 'reconcile',
-        // the longest refs the secret filter lets through (63 id characters; 64 is a key-like run), in runs of 31
-        ref: { intentId: `${'i'.repeat(31)}_${'i'.repeat(31)}`, orderId: `${'o'.repeat(31)}_${'o'.repeat(31)}`, positionId: `${'p'.repeat(31)}_${'p'.repeat(31)}` },
+        ref: { intentId: `ex_${'0'.repeat(40)}`, orderId: `or${'0'.repeat(32)}`, positionId: `ps${'0'.repeat(32)}` },
         codes: Array.from({ length: 16 }, (_v, i) => `${'c'.repeat(15)}:${'d'.repeat(15)}:${'e'.repeat(15)}:${'f'.repeat(15)}${i.toString(16)}`),
         nums: Object.fromEntries(Array.from({ length: 32 }, (_v, i) => [`n${'x'.repeat(14)}0${'x'.repeat(14)}${String(i).padStart(2, '0')}`, -((1n << 64n) - 1n)])),
       });
@@ -195,22 +195,33 @@ describe('the decision log: what a line may hold (D13, the secret filter)', () =
     });
   }
 
-  it('a ref that is not an own id is scanned: an address-like one, or one that is no id, leaves the stub without refs', () => {
+  it('a ref has exactly its field\'s own-id grammar; anything else leaves a stub with the refs that passed (review AG, security 4)', () => {
     withDir((dir) => {
       const log = createDecisionLog({ dir });
-      assert.equal(log.write(line({ ref: { orderId: base58(44), positionId: 'ps1' } })), 'stub');
-      assert.equal(log.write(line({ ref: { intentId: 'not an id', orderId: OWN_ORDER } })), 'stub');
-      assert.equal(log.write(line({ ref: { orderId: `or${'f'.repeat(33)}` } })), 'stub'); // 33 hex: not the own shape, and address-like
-      assert.equal(log.write(line({ ref: { orderId: `or${'g'.repeat(32)}` } })), 'stub'); // not hex: not the own shape
-      assert.equal(log.write(line({ ref: { walletId: 'x', orderId: OWN_ORDER } as unknown as DecisionInput['ref'] })), 'stub');
-      assert.equal(log.write(line({ ref: { orderId: 'o1', positionId: 'p1', intentId: `ex_${'b'.repeat(40)}` } })), 'ok');
+      const pos = `ps${'1'.repeat(32)}`;
+      const refused: readonly DecisionInput['ref'][] = [
+        { orderId: base58(44), positionId: pos },
+        { orderId: `or${'f'.repeat(33)}`, positionId: pos }, // one hex too many
+        { orderId: `or${'g'.repeat(32)}`, positionId: pos }, // not hex
+        { orderId: `zz${'f'.repeat(32)}`, positionId: pos }, // another prefix
+        { orderId: `ps${'f'.repeat(32)}`, positionId: pos }, // a position id as an order id
+        { orderId: 'o1', positionId: pos },
+        { orderId: `x_${base58(28)}_${base58(16)}`, positionId: pos }, // a split address
+        { intentId: `en_${'a'.repeat(39)}`, positionId: pos },
+        { intentId: `ex-${'a'.repeat(40)}`, positionId: pos },
+        { walletId: 'x', positionId: pos } as unknown as DecisionInput['ref'],
+      ];
+      for (const ref of refused) {
+        assert.equal(log.write(line({ ref })), 'stub', JSON.stringify(ref));
+      }
+      assert.equal(log.write(line({ ref: { orderId: OWN_ORDER, positionId: pos, intentId: `ex_${'b'.repeat(40)}` } })), 'ok');
       log.close();
-      const [a, b, c, g, d] = linesOf(fileOf(dir, D0));
-      assert.deepEqual(a?.['ref'], { positionId: 'ps1' });
-      assert.deepEqual(b?.['ref'], { orderId: OWN_ORDER });
-      assert.deepEqual(c?.['ref'], {});
-      assert.deepEqual(g?.['ref'], {});
-      assert.deepEqual(d?.['ref'], { orderId: OWN_ORDER });
+      const lines = linesOf(fileOf(dir, D0));
+      for (const l of lines.slice(0, refused.length)) {
+        assert.deepEqual(l['ref'], { positionId: pos });
+        assert.deepEqual(l['codes'], ['line-refused']);
+      }
+      assert.deepEqual(lines.at(-1)?.['codes'], ['order:submitted']);
     });
   });
 
@@ -247,7 +258,7 @@ describe('the decision log: days, rotation, the daily cap, fsync and failures', 
     });
   });
 
-  it('on the first line of a day it deletes only regular files of the exact name more than 13 days older', () => {
+  it('on the first line of a day it deletes the oldest regular file of the exact name 14 or more days older, one at most', () => {
     withDir((dir) => {
       mkdirSync(dir, { recursive: true });
       const name = (daysBack: number): string => path.basename(fileOf(dir, D0 - daysBack * DAY_MS));
@@ -269,16 +280,43 @@ describe('the decision log: days, rotation, the daily cap, fsync and failures', 
       assert.equal(log.write(line()), 'ok');
       log.close();
       const left = readdirSync(dir).sort();
-      const want = [name(0), name(1), name(13), `${name(40)}.bak`, 'notes.txt', 'decisions-2025-13-01.jsonl', 'decisions-2025-02-30.jsonl', 'Decisions-2026-01-01.jsonl', name(20), ...(POSIX ? [name(21)] : [])].sort();
+      const want = [name(0), name(1), name(13), name(14), `${name(40)}.bak`, 'notes.txt', 'decisions-2025-13-01.jsonl', 'decisions-2025-02-30.jsonl', 'Decisions-2026-01-01.jsonl', name(20), ...(POSIX ? [name(21)] : [])].sort();
       assert.deepEqual(left, want);
       assert.equal(readFileSync(outside, 'utf8'), 'keep');
-      // a new process rotates on its first line again
-      writeFileSync(path.join(dir, name(14)), '{}\n');
+      // at most one file a new day (the oldest, 30 days back, went first); a new process rotates on its first line again
       const again = createDecisionLog({ dir });
       assert.equal(again.write(line()), 'ok');
       again.close();
       assert.ok(!readdirSync(dir).includes(name(14)));
       assert.ok(readdirSync(dir).includes(name(13)));
+    });
+  });
+
+  it('a line more than a day ahead of the open file is refused and deletes nothing; a far-future first line deletes nothing it should not (review AG)', () => {
+    withDir((dir) => {
+      mkdirSync(dir, { recursive: true });
+      for (let back = 1; back <= 5; back += 1) {
+        writeFileSync(fileOf(dir, D0 - back * DAY_MS), '{}\n');
+      }
+      const all = (): string[] => readdirSync(dir).sort();
+      const FAR = Date.UTC(2199, 0, 1);
+      const log = createDecisionLog({ dir });
+      assert.equal(log.write(line()), 'ok');
+      const six = all();
+      assert.equal(log.write(line({ at: FAR })), 'failed');
+      assert.equal(log.write(line({ at: D0 + 2 * DAY_MS })), 'failed'); // two days ahead: refused as well
+      assert.equal(log.write(line()), 'ok'); // the log goes on
+      assert.equal(log.write(line({ at: D0 + DAY_MS })), 'ok'); // the next day is fine
+      log.close();
+      assert.deepEqual(all(), [...six, path.basename(fileOf(dir, D0 + DAY_MS))].sort());
+      // a new process whose very first line is far in the future: its file is made, nothing old is deleted,
+      // and a correct line after it goes into its own day's file
+      const later = createDecisionLog({ dir });
+      assert.equal(later.write(line({ at: FAR })), 'ok');
+      assert.equal(later.write(line()), 'ok');
+      later.close();
+      assert.deepEqual(all(), [...six, path.basename(fileOf(dir, D0 + DAY_MS)), path.basename(fileOf(dir, FAR))].sort());
+      assert.equal(linesOf(fileOf(dir, D0)).length, 3);
     });
   });
 
@@ -357,11 +395,27 @@ describe('the decision log: days, rotation, the daily cap, fsync and failures', 
       mkdirSync(other);
       const hard = fileOf(other, D0);
       writeFileSync(path.join(other, 'x'), 'keep\n');
+      chmodSync(path.join(other, 'x'), 0o644);
       linkSync(path.join(other, 'x'), hard);
       const b = createDecisionLog({ dir: other });
       assert.equal(b.write(line()), 'failed');
       b.close();
       assert.equal(readFileSync(path.join(other, 'x'), 'utf8'), 'keep\n');
+      assert.equal(statSync(path.join(other, 'x')).mode & 0o777, 0o644, 'its mode untouched: narrowed only after the check');
+      // the file opened is not the one the lstat saw (a swap between the two): refused
+      const third = path.join(dir, 'third');
+      const swapped: LogFs = { ...nodeLogFs, lstat: (p) => { const s = nodeLogFs.lstat(p); return s === null ? null : { ...s, ino: s.ino + 1 }; } };
+      const c0 = createDecisionLog({ dir: third, fs: swapped });
+      assert.equal(c0.write(line()), 'failed');
+      c0.close();
+      // a FIFO swapped in after the lstat: the non-blocking open fails at once instead of hanging the bot
+      const fifoDir = path.join(dir, 'fifo');
+      mkdirSync(fifoDir);
+      execFileSync('mkfifo', [fileOf(fifoDir, D0)]);
+      const blind: LogFs = { ...nodeLogFs, lstat: (p) => (p === fileOf(fifoDir, D0) ? null : nodeLogFs.lstat(p)) };
+      const f0 = createDecisionLog({ dir: fifoDir, fs: blind });
+      assert.equal(f0.write(line()), 'failed');
+      f0.close();
       // where the open would follow a link (Windows has no O_NOFOLLOW), the lstat before it refuses one
       const follows: LogFs = { ...nodeLogFs, openAppend: (p) => openSync(p, 'a', 0o600) };
       const w = createDecisionLog({ dir, fs: follows });

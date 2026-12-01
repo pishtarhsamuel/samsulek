@@ -5,26 +5,32 @@
 //   `^[a-z][A-Za-z0-9]{0,31}$` (at most 32) as safe integers, bigints within +-(2^64 - 1) or booleans; no
 //   float, no free text, no message;
 // - the only address fields are `mint` and `pool`, each a canonical 32-byte address the caller takes from
-//   the plan or the position (app/decisions.ts); every code and number key passes the address scan, and a
-//   ref passes it unless it has the bot's own id shape (a lower-case prefix and lower-case hex: ENGINE_DESIGN
-//   s.15 item 4), and the whole line passes the secret filter.
+//   the plan or the position (app/decisions.ts); every code and number key passes the address scan; a ref
+//   has exactly its field's own-id grammar (orderId `or` + 32 hex, positionId `ps` + 32 hex, intentId
+//   `en_`/`ex_` + 40 hex: review AG, security 4), and the whole line passes the secret filter.
 // A line that breaks a rule, or is longer than 4,096 bytes with its LF, becomes a stub (its kind, the refs
 // that passed, the code `line-refused` or `line-too-long`): write() says 'stub' and app/ alerts. A line with
 // no valid time or kind is not written ('failed'). The bounds keep every valid line under 4,096 bytes: the
 // size cap is a backstop.
-// Files: the folder 0700 and each file 0600 on POSIX; opened for append, never through a link (O_NOFOLLOW
-// where it exists, and lstat first on every platform) and never a file with a second name; the size read
-// at open. A day stops at 32 MiB ('failed' for the rest of it). The day of the open file never goes back: a
-// line stamped earlier (a clock step back) goes into the open file. The first line of a day (and of a
-// process) deletes the regular files named exactly `decisions-YYYY-MM-DD.jsonl` dated 14 or more days
-// before it, and nothing else. fsync after fill, settle, flag and owner lines. Any failure to open, write
+// Files: the folder 0700 and each file 0600 on POSIX; opened for append and non-blocking (a FIFO swapped in
+// cannot hang the open), never through a link (O_NOFOLLOW where it exists, and lstat first on every
+// platform), and only kept when the opened file is a regular file of one name and the very file the lstat
+// saw (dev and ino); its mode is narrowed only then (review AG, security 7 to 9). The size is read at open.
+// A day stops at 32 MiB ('failed' for the rest of it). Days (review AG, risk 3 and security 1): a line
+// stamped one day before the open file's day (a small clock step back) goes into the open file, an older
+// one into its own day's file; a line more than one day after the open file's day is refused ('failed',
+// the log goes on): a clock that jumps forward cannot open a far-future file in a running process. When a
+// line opens a newer day, at most one file is deleted: the oldest regular file named exactly
+// `decisions-YYYY-MM-DD.jsonl` dated 14 or more days before the newer day, where that day is never taken
+// later than one day after the newest day file already there (so one far-future line at a start deletes
+// nothing it should not); nothing else is ever deleted. fsync after fill, settle, flag and owner lines. Any failure to open, write
 // or sync stops the log for the process ('failed' from then on; app/ latches entries and alerts): a half
 // written line is never followed by more. write() never throws. `seq` is the log's own, one per call
 // from 1 in each process, so a gap shows; `v` is 1.
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, chmodSync, unlinkSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { isDay } from '../core/day.ts';
-import { isStrategyId, isIdText, type StrategyId } from '../core/ids.ts';
+import { isStrategyId, type StrategyId } from '../core/ids.ts';
 import { stringifyLossless, type Json } from '../core/json.ts';
 import { addressLike, secretKinds } from '../core/redact.ts';
 import { address } from '../core/solana.ts';
@@ -80,10 +86,12 @@ export interface LogFs {
   /** Creates the folder (0700) if needed; it must then be a directory, not a link. */
   mkdirOwner(dir: string): void;
   /** null when nothing is there. */
-  lstat(p: string): { readonly kind: 'file' | 'dir' | 'link' | 'other'; readonly nlink: number } | null;
-  /** Append, create (0600), write-only; never through a link where the platform can refuse one. */
+  lstat(p: string): { readonly kind: 'file' | 'dir' | 'link' | 'other'; readonly dev: number; readonly ino: number } | null;
+  /** Append, create (0600), write-only, non-blocking; never through a link where the platform can refuse one. */
   openAppend(p: string): number;
-  fstat(fd: number): { readonly isFile: boolean; readonly nlink: number; readonly size: number };
+  fstat(fd: number): { readonly isFile: boolean; readonly nlink: number; readonly size: number; readonly dev: number; readonly ino: number };
+  /** 0600 on POSIX; nothing on Windows (files take the folder's ACL). */
+  narrow(fd: number): void;
   /** The number of bytes written. */
   write(fd: number, bytes: Uint8Array): number;
   fsync(fd: number): void;
@@ -105,10 +113,10 @@ export const nodeLogFs: LogFs = Object.freeze({
       chmodSync(dir, 0o700);
     }
   },
-  lstat: (p: string): { readonly kind: 'file' | 'dir' | 'link' | 'other'; readonly nlink: number } | null => {
+  lstat: (p: string): { readonly kind: 'file' | 'dir' | 'link' | 'other'; readonly dev: number; readonly ino: number } | null => {
     try {
       const s = lstatSync(p);
-      return { kind: s.isSymbolicLink() ? 'link' : s.isFile() ? 'file' : s.isDirectory() ? 'dir' : 'other', nlink: s.nlink };
+      return { kind: s.isSymbolicLink() ? 'link' : s.isFile() ? 'file' : s.isDirectory() ? 'dir' : 'other', dev: s.dev, ino: s.ino };
     } catch (e) {
       if ((Object(e) as { readonly code?: unknown }).code === 'ENOENT') {
         return null;
@@ -116,17 +124,17 @@ export const nodeLogFs: LogFs = Object.freeze({
       throw e;
     }
   },
-  openAppend: (p: string): number => {
-    // O_NOFOLLOW is undefined on Windows: there the lstat before the open is the check
-    const fd = openSync(p, constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600);
+  // O_NOFOLLOW and O_NONBLOCK are undefined on Windows: there the lstat before the open and the dev and ino
+  // check after it are the link checks
+  openAppend: (p: string): number => openSync(p, constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), 0o600),
+  fstat: (fd: number) => {
+    const s = fstatSync(fd);
+    return { isFile: s.isFile(), nlink: s.nlink, size: s.size, dev: s.dev, ino: s.ino };
+  },
+  narrow: (fd: number): void => {
     if (POSIX) {
       fchmodSync(fd, 0o600);
     }
-    return fd;
-  },
-  fstat: (fd: number) => {
-    const s = fstatSync(fd);
-    return { isFile: s.isFile(), nlink: s.nlink, size: s.size };
   },
   write: (fd: number, bytes: Uint8Array): number => writeSync(fd, bytes),
   fsync: (fd: number): void => fsyncSync(fd),
@@ -136,15 +144,19 @@ export const nodeLogFs: LogFs = Object.freeze({
 });
 
 const CODE = /^[a-z0-9:._-]{1,64}$/;
+const REF_KEYS = ['intentId', 'orderId', 'positionId'] as const; // sorted
 const NUM_KEY = /^[a-z][A-Za-z0-9]{0,31}$/;
-/** The bot's own ids: tokens, positions, orders and later seeds and nonces; entry and exit intents. */
-const OWN_ID = /^(?:[a-z]{2}[0-9a-f]{32}|e[nx]_[0-9a-f]{40})$/;
+/** Each ref's own-id grammar (review AG, security 4): nothing else is a ref. */
+const REF_GRAMMAR: Readonly<Record<(typeof REF_KEYS)[number], RegExp>> = Object.freeze({
+  intentId: /^e[nx]_[0-9a-f]{40}$/,
+  orderId: /^or[0-9a-f]{32}$/,
+  positionId: /^ps[0-9a-f]{32}$/,
+});
 const FILE_NAME = /^decisions-(\d{4}-\d{2}-\d{2})\.jsonl$/;
 const U64_MAX = (1n << 64n) - 1n;
 const DAY_MS = 86_400_000;
 const SYNCED: ReadonlySet<DecisionKind> = new Set(['fill', 'settle', 'flag', 'owner']);
 const TOP_KEYS = new Set(['at', 'kind', 'mode', 'ref', 'codes', 'nums', 'mint', 'pool', 'strategy']);
-const REF_KEYS = ['intentId', 'orderId', 'positionId'] as const; // sorted
 
 class Refused extends Error {}
 
@@ -165,7 +177,7 @@ function refsOf(ref: unknown): { readonly refs: Record<string, string>; readonly
     if (v === undefined) {
       continue;
     }
-    if (isIdText(v) && clean(v) && (OWN_ID.test(v) || !addressLike(v))) {
+    if (typeof v === 'string' && REF_GRAMMAR[k].test(v) && clean(v)) {
       refs[k] = v;
     } else {
       bad = true;
@@ -242,6 +254,7 @@ const stubText = (at: number, kind: DecisionKind, refs: Record<string, string>, 
   stringifyLossless({ at, codes: [code], kind, mode: 'paper', nums: {}, ref: refs, seq, v: 1 });
 
 const utcDay = (at: number): string => new Date(at).toISOString().slice(0, 10);
+const dayAfter = (day: string): string => utcDay(Date.parse(`${day}T00:00:00Z`) + DAY_MS);
 
 function limitOf(name: string, v: unknown, max: number): number {
   if (v === undefined) {
@@ -279,44 +292,61 @@ export function createDecisionLog(o: {
     }
   };
 
+  /** The exactly named day files there, by date (non-days and other names left out). */
+  const dayFiles = (): { readonly date: string; readonly name: string }[] =>
+    fs
+      .list(dir)
+      .map((name) => ({ name, date: FILE_NAME.exec(name)?.[1] }))
+      .filter((f): f is { readonly date: string; readonly name: string } => f.date !== undefined && isDay(f.date))
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+
+  /** At most one deletion: the oldest regular day file 14 or more days before `day`, `day` never past the newest there + 1. */
   const rotate = (day: string): void => {
-    const cutoff = utcDay(Date.parse(`${day}T00:00:00Z`) - (LOG_RULES.keepDays - 1) * DAY_MS);
-    for (const name of fs.list(dir)) {
-      const m = FILE_NAME.exec(name);
-      const date = m?.[1];
-      if (date === undefined || !isDay(date) || date >= cutoff) {
-        continue;
-      }
-      const p = path.join(dir, name);
+    const files = dayFiles();
+    const newest = files.at(-1)?.date;
+    const ref = newest !== undefined && dayAfter(newest) < day ? dayAfter(newest) : day;
+    const cutoff = utcDay(Date.parse(`${ref}T00:00:00Z`) - (LOG_RULES.keepDays - 1) * DAY_MS);
+    // a folder or a link under a day name is passed over, never deleted, and never stops the rotation
+    for (const f of files.filter((x) => x.date < cutoff)) {
+      const p = path.join(dir, f.name);
       try {
         if (fs.lstat(p)?.kind === 'file') {
           fs.unlink(p);
+          return;
         }
       } catch {
-        // a file that cannot be deleted only uses disk; the disk check (DISK_DB) still applies
+        return; // a file that cannot be deleted only uses disk; the disk check (DISK_DB) still applies
       }
     }
   };
 
-  const fileFor = (day: string): { day: string; fd: number; size: number } => {
-    if (open !== null && open.day >= day) {
-      return open; // the open file's day never goes back
+  /** The open file for a line of `day`; null when the line is more than a day ahead of the open file (refused). */
+  const fileFor = (day: string): { day: string; fd: number; size: number } | null => {
+    if (open !== null && (day === open.day || dayAfter(day) === open.day)) {
+      return open; // its own day, or a small step back
+    }
+    if (open !== null && day > dayAfter(open.day)) {
+      return null; // a forward jump of more than a day inside a running process
     }
     closeOpen();
     fs.mkdirOwner(dir);
+    // also when an older day's file opens: its cutoff is earlier, so it can only delete what is past keeping anyway
     rotate(day);
     const p = path.join(dir, `decisions-${day}.jsonl`);
-    // a link is refused before the open (where O_NOFOLLOW does not exist, Windows, this is the only check);
-    // a second name only after it, on the file actually opened
-    if ((fs.lstat(p)?.kind ?? 'file') !== 'file') {
+    // a link is refused before the open (where O_NOFOLLOW does not exist, Windows, this is the only refusal);
+    // after it, the opened file must be a regular file of one name and the file the lstat saw
+    const before = fs.lstat(p);
+    if (before !== null && before.kind !== 'file') {
       throw new Error('the day file is not a plain file');
     }
     const fd = fs.openAppend(p);
     try {
       const s = fs.fstat(fd);
-      if (!s.isFile || s.nlink !== 1) {
-        throw new Error('the day file is not a plain file of one name');
+      const seen = before ?? fs.lstat(p);
+      if (!s.isFile || s.nlink !== 1 || seen === null || seen.kind !== 'file' || seen.dev !== s.dev || seen.ino !== s.ino) {
+        throw new Error('the day file is not a plain file of one name, or not the one looked at');
       }
+      fs.narrow(fd);
       open = { day, fd, size: s.size };
       return open;
     } catch (e) {
@@ -327,7 +357,7 @@ export function createDecisionLog(o: {
 
   const append = (at: number, kind: DecisionKind, text: string): boolean => {
     const f = fileFor(utcDay(at));
-    if (fullDay === f.day) {
+    if (f === null || fullDay === f.day) {
       return false;
     }
     const bytes = new TextEncoder().encode(`${text}\n`);

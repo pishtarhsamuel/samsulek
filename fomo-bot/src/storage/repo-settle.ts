@@ -12,6 +12,7 @@
 // value is converted to its parameter first, and the rules the schema would refuse at a write are checked in
 // code too. The ledger's math is not repeated here: T3 re-reads the book and runs checkConservation after
 // these writes.
+import { parseLossless } from '../core/json.ts';
 import type { Lamports } from '../core/units.ts';
 import type { Position } from '../portfolio/ledger.ts';
 import {
@@ -113,7 +114,7 @@ const MOVES: Readonly<Record<FillKind, { readonly landed: readonly Move[]; reado
   'close-account': Object.freeze({ landed: Object.freeze(['exiting>closed'] as const), not: Object.freeze(['exiting>exiting'] as const) }),
 });
 
-const ORDER = 'SELECT id, position_id, mode, kind, status FROM orders WHERE id = ?';
+const ORDER = 'SELECT id, position_id, mode, kind, status, in_amount, min_out, max_spend, plan_json FROM orders WHERE id = ?';
 const SUBMIT = "UPDATE orders SET status = 'submitted', updated_at = ? WHERE id = ? AND status = 'approved'";
 const LAND = "UPDATE orders SET status = 'landed', updated_at = ? WHERE id = ? AND status = 'submitted'";
 const FAIL = "UPDATE orders SET status = 'failed', updated_at = ? WHERE id = ? AND status = 'submitted'";
@@ -168,6 +169,23 @@ interface OrderRow {
   readonly mode: 'paper' | 'live';
   readonly kind: FillKind;
   readonly status: 'approved' | 'submitted' | 'landed' | 'failed' | 'expired';
+  /** What risk approved (review AG, risk 1): the swap's input, its minimum output, the buy's spend cap, the plan's attempts. */
+  readonly inAmount: bigint;
+  readonly minOut: bigint;
+  readonly maxSpend: Lamports;
+  readonly planAttempts: number;
+}
+
+/** The approved plan's attempts, from the order's stored plan text; anything unreadable refuses. */
+function planAttemptsOf(row: Row): number {
+  const text = row['plan_json'];
+  const plan: unknown = typeof text === 'string' ? parseLossless(text) : null;
+  const a = typeof plan === 'object' && plan !== null && !Array.isArray(plan) ? (plan as Readonly<Record<string, unknown>>)['attempts'] : undefined;
+  const n = typeof a === 'bigint' && a >= 1n && a <= BigInt(MAX_ATTEMPTS) ? Number(a) : null;
+  if (n === null) {
+    throw bad("the approved plan's attempts (1 to 3) cannot be read from the order");
+  }
+  return n;
 }
 
 function readOrderRow(r: Reader, orderId: string): OrderRow {
@@ -177,7 +195,31 @@ function readOrderRow(r: Reader, orderId: string): OrderRow {
     mode: cellOneOf(row, 'mode', ['paper', 'live'] as const),
     kind: cellOneOf(row, 'kind', KINDS),
     status: cellOneOf(row, 'status', ['approved', 'submitted', 'landed', 'failed', 'expired'] as const),
+    inAmount: tokenUnitsCell(row, 'in_amount'),
+    minOut: tokenUnitsCell(row, 'min_out'),
+    maxSpend: lamportsCell(row, 'max_spend'),
+    planAttempts: planAttemptsOf(row),
   };
+}
+
+/**
+ * The fill is what risk approved (review AG, risk 1): no more attempts than the plan allowed; a landed swap
+ * moved exactly the approved input (swaps land whole) for at least the approved minimum; a buy spent at most
+ * the approved cap, fees and rent included.
+ */
+function checkApproved(fill: FillRecord, attempts: readonly AttemptRecord[], order: OrderRow): void {
+  if (attempts.length > order.planAttempts) {
+    throw bad('more attempts than the approved plan allows');
+  }
+  if (fill.status === 'landed' && fill.inAmount !== order.inAmount) {
+    throw bad("a landed fill moves exactly the approved order's input");
+  }
+  if (fill.status === 'landed' && fill.outAmount < order.minOut) {
+    throw bad("a landed fill gives at least the approved order's minimum output");
+  }
+  if (fill.kind === 'buy' && fill.inAmount + fill.networkFee + fill.tip + fill.rentPaid > order.maxSpend) {
+    throw bad("a buy spends at most the approved order's max spend, fees and rent included");
+  }
 }
 
 /** The executor's run starts: an approved paper order becomes submitted; false, and nothing written, when it is not approved. */
@@ -342,6 +384,7 @@ export function settleOrder(tx: Tx, s: Settlement): void {
   const move = checkMove(s, stored);
   checkLines(fill, attempts, costLines);
   checkRecord(fill, attempts, costLines);
+  checkApproved(fill, attempts, order);
   if (readAccount(tx, 'paper').sol !== s.solBefore) {
     throw new StorageError('row-count', 'the paper SOL changed since T3 read it');
   }

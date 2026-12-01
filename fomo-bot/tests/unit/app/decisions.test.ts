@@ -144,11 +144,9 @@ describe('the decision builders (step 8b)', () => {
       assert.ok(l !== undefined && !('mint' in l) && !('pool' in l));
     }
     const refused: EntryOutcome = { kind: 'refused', intentId: INTENT, stage: 'sizing', reasons: ['sizing:below-min'] };
+    // a refusal names neither, even when its unchecked plan agrees (review AG, security 6)
     const [ri, rd] = entryLines(entry(), refused, AT);
-    assert.equal(ri?.mint, MINT); // the request's mint is its plan's
-    assert.ok(ri !== undefined && !('pool' in ri) && rd !== undefined && !('pool' in rd)); // no checked plan: no pool
-    const [oi, od] = entryLines(entry({ plan: { ...PLAN, mint: OTHER_MINT } }), refused, AT);
-    assert.ok(oi !== undefined && !('mint' in oi) && od !== undefined && !('mint' in od));
+    assert.ok(ri !== undefined && !('mint' in ri) && !('pool' in ri) && rd !== undefined && !('mint' in rd) && !('pool' in rd));
     // nothing names the creator
     for (const l of [...entryLines(entry(), approved, AT), ...entryLines(entry(), refused, AT)]) {
       assert.ok(!JSON.stringify(l, (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v)).includes(base58Of(new Uint8Array(32).fill(5))));

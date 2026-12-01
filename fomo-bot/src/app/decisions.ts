@@ -1,8 +1,8 @@
 // The decision lines of the money path (docs/ENGINE_DESIGN.md s.6; step 8b): pure builders from what T1
 // (app/approve-tx.ts) was asked and answered, and from a frozen plan, to the log's input; and the writer
 // that turns the log's outcomes into alerts and the entry latch (ops/ cannot reach app/'s sinks).
-// - D13: `mint` and `pool` come only from the plan T1 checked (an approved outcome's plan); a request's
-//   own mint is named only when it equals its plan's, and a pool only from a checked plan. Every other
+// - D13: `mint` and `pool` come only from the plan T1 checked (an approved outcome's plan), and only when
+//   its mint is the request's; a refusal names neither (its plan was never checked: review AG, security 6). Every other
 //   field is a code or a number: intent inputs that are text, null or not whole numbers are left out and
 //   counted (`inputsLeftOut`), never written.
 // - At most 16 codes a line: beyond, the first 15 and `more-codes`; an input under a key that is not a
@@ -96,11 +96,10 @@ export function entryLines(req: EntryRequest, out: EntryOutcome, at: number): re
       ];
     }
     case 'refused': {
-      const mint = req.plan.mint === req.mint ? { mint: req.mint } : {};
       const ref = { intentId: out.intentId, positionId: req.positionId };
       return [
-        { at, kind: 'intent', mode: 'paper', ref, codes: codesOf(req.reasons), nums: { ...inputNums(req.inputs), ...time(req.inputsAsOf) }, strategy, ...mint },
-        { at, kind: 'decision', mode: 'paper', ref, codes: codesOf(['entry:refused', `stage:${out.stage}`, ...out.reasons]), nums: {}, strategy, ...mint },
+        { at, kind: 'intent', mode: 'paper', ref, codes: codesOf(req.reasons), nums: { ...inputNums(req.inputs), ...time(req.inputsAsOf) }, strategy },
+        { at, kind: 'decision', mode: 'paper', ref, codes: codesOf(['entry:refused', `stage:${out.stage}`, ...out.reasons]), nums: {}, strategy },
       ];
     }
     case 'duplicate':

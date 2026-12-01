@@ -50,9 +50,11 @@ const INSERT_INTENT =
 const INSERT_DECISION =
   "INSERT INTO risk_decisions (intent_id, at, approved, stage, reasons_json, size, limited_by, binding, slot, config_version) VALUES (?, ?, 1, NULL, '[]', '50000000', NULL, NULL, 1000, 1)";
 const INSERT_TOKEN =
-  "INSERT INTO approvals (token_id, intent_id, position_id, mode, kind, reduce_only, plan_hash, max_spend, min_out, quote_slot, expires_at_slot, issued_at, consumed_at, consumed_slot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '1000', 1000, 1025, ?, ?, 1010)";
+  "INSERT INTO approvals (token_id, intent_id, position_id, mode, kind, reduce_only, plan_hash, max_spend, min_out, quote_slot, expires_at_slot, issued_at, consumed_at, consumed_slot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000, 1025, ?, ?, 1010)";
 const INSERT_ORDER =
-  "INSERT INTO orders (id, intent_id, token_id, position_id, mode, kind, status, plan_hash, plan_json, in_amount, min_out, max_spend, quote_slot, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, '{}', ?, '1000', ?, 1000, ?, ?)";
+  "INSERT INTO orders (id, intent_id, token_id, position_id, mode, kind, status, plan_hash, plan_json, in_amount, min_out, max_spend, quote_slot, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, 1000, ?, ?)";
+/** The stored plan text: only its attempts are read back here. */
+const planText = (attempts: number | null): string => (attempts === null ? '{}' : `{"attempts":${attempts}}`);
 const ORDER_STATUS = 'SELECT status, updated_at FROM orders WHERE id = ?';
 const ACCOUNT = 'SELECT sol, updated_at FROM ledger_accounts WHERE mode = ?';
 const MAX_SPEND = 'SELECT max_spend FROM positions WHERE id = ?';
@@ -64,13 +66,14 @@ function setUp(db: Db): void {
   write(db, INSERT_ACCOUNT, 'live', '0', '0', BigInt(T));
 }
 
-/** Position p<n>, opening, with its approved buy order o<n>. */
-function buyOrder(db: Db, n: number, mode: 'paper' | 'live' = 'paper'): void {
+/** Position p<n>, opening, with its approved buy order o<n> (50,000,000 in, a spend cap of 53,000,000, `attempts` attempts). */
+function buyOrder(db: Db, n: number, mode: 'paper' | 'live' = 'paper', o: { readonly maxSpend?: string; readonly attempts?: number | null } = {}): void {
+  const maxSpend = o.maxSpend ?? '53000000';
   write(db, INSERT_POSITION, `p${n}`, `Mint${n}`, mode, BigInt(T), BigInt(T));
   write(db, INSERT_INTENT, `i${n}`, 'entry', mode, 'crowdflow', `Mint${n}`, `p${n}`, 'normal', 7_000n, null, null, null, BigInt(T), BigInt(T));
   write(db, INSERT_DECISION, `i${n}`, BigInt(T));
-  write(db, INSERT_TOKEN, `t${n}`, `i${n}`, `p${n}`, mode, 'buy', 0n, HEX(1), '50000000', BigInt(T), BigInt(T));
-  write(db, INSERT_ORDER, `o${n}`, `i${n}`, `t${n}`, `p${n}`, mode, 'buy', HEX(1), '50000000', '50000000', BigInt(T), BigInt(T));
+  write(db, INSERT_TOKEN, `t${n}`, `i${n}`, `p${n}`, mode, 'buy', 0n, HEX(1), maxSpend, '1000', BigInt(T), BigInt(T));
+  write(db, INSERT_ORDER, `o${n}`, `i${n}`, `t${n}`, `p${n}`, mode, 'buy', HEX(1), planText(o.attempts === undefined ? 3 : o.attempts), '50000000', '1000', maxSpend, BigInt(T), BigInt(T));
 }
 
 /** An approved exit order (`kind`) x<n>-<k> of position p<n>, which must be open or exiting. */
@@ -78,8 +81,8 @@ function exitOrder(db: Db, n: number, k: number, kind: 'sell' | 'close-account',
   const id = `${n}-${k}`;
   write(db, INSERT_INTENT, `ix${id}`, 'exit', 'paper', null, `Mint${n}`, `p${n}`, null, null, BigInt(k), 10_000n, 'protective', BigInt(T), BigInt(T));
   write(db, INSERT_DECISION, `ix${id}`, BigInt(T));
-  write(db, INSERT_TOKEN, `tx${id}`, `ix${id}`, `p${n}`, 'paper', kind, 1n, HEX(2), '200000', BigInt(T), BigInt(T));
-  write(db, INSERT_ORDER, `x${id}`, `ix${id}`, `tx${id}`, `p${n}`, 'paper', kind, HEX(2), kind === 'sell' ? tokens : '0', '200000', BigInt(T), BigInt(T));
+  write(db, INSERT_TOKEN, `tx${id}`, `ix${id}`, `p${n}`, 'paper', kind, 1n, HEX(2), '200000', kind === 'sell' ? '1000' : '0', BigInt(T), BigInt(T));
+  write(db, INSERT_ORDER, `x${id}`, `ix${id}`, `tx${id}`, `p${n}`, 'paper', kind, HEX(2), planText(3), kind === 'sell' ? tokens : '0', kind === 'sell' ? '1000' : '0', '200000', BigInt(T), BigInt(T));
   return `x${id}`;
 }
 
@@ -619,6 +622,41 @@ describe('repo-settle: the order moves and T3 settles it once (step 8a)', () => 
       });
       assert.equal(count(db, 'fills'), 1n);
     });
+  });
+
+  it('the fill is what risk approved: the input, the minimum output, the spend cap and the plan\'s attempts (review AG, risk 1)', () => {
+    withDb((db) => {
+      setUp(db);
+      buyOrder(db, 1);
+      submit(db, 'o1');
+      const s = landedBuy(1);
+      refusedSettle(db, { ...s, fill: { ...s.fill, inAmount: 50_000_001n } }, 'bad-param', /exactly the approved/);
+      refusedSettle(db, { ...s, fill: { ...s.fill, inAmount: 49_999_999n } }, 'bad-param', /exactly the approved/);
+      refusedSettle(db, { ...s, fill: { ...s.fill, outAmount: 999n } }, 'bad-param', /minimum output/);
+    });
+    // the spend: 50,000,000 + 65,000 + 2,039,280 = 52,104,280, under a cap one lamport less, and at the cap
+    const one = (o: Parameters<typeof buyOrder>[3], run: (db: Db) => void): void =>
+      withDb((db) => {
+        setUp(db);
+        buyOrder(db, 1, 'paper', o);
+        submit(db, 'o1');
+        run(db);
+      });
+    one({ maxSpend: '52104279' }, (db) => refusedSettle(db, landedBuy(1), 'bad-param', /max spend/));
+    one({ maxSpend: '52104280' }, (db) => settle(db, landedBuy(1)));
+    // (a failed buy's fees alone can never pass the cap: the schema keeps a buy's cap at or above its input)
+    // the plan's attempts; a plan whose attempts cannot be read refuses
+    one({ attempts: 2 }, (db) => refusedSettle(db, failedBuy(1), 'bad-param', /approved plan allows/));
+    // a plan whose attempts cannot be read, or are not 1 to 3: the run never starts (markSubmitted reads the order too)
+    for (const attempts of [null, 0, 4]) {
+      withDb((db) => {
+        setUp(db);
+        buyOrder(db, 1, 'paper', { attempts });
+        const before = dump(db);
+        assert.match(storageError(() => submit(db, 'o1'), 'bad-param').detail, /cannot be read/);
+        assert.equal(dump(db), before);
+      });
+    }
   });
 
   it('a venue\'s rent is a network cost line: it settles when the lines add up', () => {
