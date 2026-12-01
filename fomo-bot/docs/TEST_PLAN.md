@@ -1182,6 +1182,31 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Blocks: every breaker's reason and every fixed reason is a stored code; T1 records a breaker refusal.
    - Planted bugs: 30, 25 caught; four got tests, one repeated check removed; re-run, 5 of 5.
 
+   Done in the review AH fix (ENGINE_DESIGN.md s.22; UNREVIEWED until both reviewers re-check):
+   - checkedRead: a good read comes back as a frozen copy (curve and complete curve too, the slot and reserve
+     edges); every venue of risk/plan.ts known; another venue, pool or mint and an unknown venue (even when
+     named as the target) are wrong-read; 19 hostile shapes are bad-read; not an object, a throwing getter, a
+     Proxy are bad-read; a getter that changes its answer is read once (reserves and fees).
+   - overlayOf per pool: only the asked pool's landed fills count; pool A's fills never move a quote or a fill of
+     pool B; a fill without a pool, an empty or non-string pool are bad-overlay.
+   - classify: PlannerError is error:planner, each PaperModelError code error:paper-<code>, both a bug of the
+     intent; a forged code or a getter code is unexpected.
+   - The decision log refuses 32 seeds and 32 nonces made by idFromBytes as codes, whole or inside one; four
+     named cases as stubs; near-misses pass.
+   - Both steps: hostile reads are bad-read (nine and five shapes); a throwing planner, fee source and id source
+     are step-error with their bug alert at t1-buy or t1-exit; a fault sink (and exit watch) that throws still
+     leaves the not-run; a null or throwing signal, verdict or pool is a not-run. The exit step: a spy exit watch
+     hears failed on each not-run after the position read and nothing on the others; five overlay errors raise
+     exit-blocked; an overlay fault is alerted (error:unexpected, error:paper-bad-overlay); the overlay is asked
+     for the read's pool; six wrong id shapes are bad-request; real-shaped ids throughout.
+   - Property (tests/property/app/steps.property.test.ts, 1,000 cases each, a fresh world a case): neither step
+     ever throws for any read, fee source, rent cache, overlay source, id source, signal, verdict or pool; an exit
+     not-run after the position read is told to the exit watch.
+   - Architecture: chain/http.ts and chain/ws-socket.ts only from cli/; chain/ out of execution/; eight canaries
+     and one for the folder rule (MAX_REQUEST_BYTES moved to chain/limits.ts so nothing imports the doors).
+   - Planted bugs: 49, 48 caught (45 over the source with the unit tests, 4 over the architecture rules); the
+     survivor was a repeated null check: removed.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

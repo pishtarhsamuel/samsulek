@@ -10,6 +10,12 @@ export type ProviderId = 'public-mainnet';
 /** P0: exits, position prices, confirmations, reconciliation (never shed); P1: the safety checks of a buy under way (never shed, no reserve); P2 to P4: shed in that order. */
 export type Priority = 'P0' | 'P1' | 'P2' | 'P3' | 'P4';
 
+/**
+ * Under the public endpoint's 50 KiB request cap (VERIFIED_FACTS s.9). Here, not in chain/http.ts, so the client
+ * checks a request's size without importing the transport (review AH, security F2: only cli/ imports it).
+ */
+export const MAX_REQUEST_BYTES = 49_152;
+
 export const PRIORITIES: readonly Priority[] = Object.freeze(['P0', 'P1', 'P2', 'P3', 'P4'] as const);
 
 /** The read methods chain/ knows; none of them sends (the last four arrive in 7h). */

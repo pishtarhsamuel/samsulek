@@ -16,10 +16,9 @@
 import type { Timers } from '../core/clock.ts';
 import { registerOwnSecret } from '../core/redact.ts';
 import type { RateHeaders } from './budget.ts';
+import { MAX_REQUEST_BYTES } from './limits.ts';
 import type { ProviderEndpoint } from './providers.ts';
 
-/** Under the public endpoint's 50 KiB request cap (VERIFIED_FACTS s.9). */
-export const MAX_REQUEST_BYTES = 49_152;
 /** The most of an error body ever read (it is dropped). */
 const ERROR_BODY_MAX_BYTES = 4_096;
 /** The longest timeout the timers take (Node fires a longer one at once; core/clock.ts refuses it). */

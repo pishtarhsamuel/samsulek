@@ -55,11 +55,13 @@ interface Probe {
   readonly reads: { pool: string; minSlot: Slot; priority: string }[];
   read: PoolRead | null | 'throw';
   rent: Lamports | null;
-  p75: bigint | null;
+  /** A number is malformed (the planner refuses it); 'throw' is a fee source that throws. */
+  p75: bigint | null | number | 'throw';
+  ids: 'ok' | 'throw-position' | 'throw-order';
 }
 
 function stepWorld(w: TxWorld = txWorld()): { w: TxWorld; deps: EntryStepDeps; probe: Probe } {
-  const probe: Probe = { reads: [], read: READ, rent: lamports(2_074_080n), p75: 100_000n }; // not the wSOL helper's 2,039,280
+  const probe: Probe = { reads: [], read: READ, rent: lamports(2_074_080n), p75: 100_000n, ids: 'ok' }; // not the wSOL helper's 2,039,280
   let n = 0;
   const deps: EntryStepDeps = {
     engine: w.deps,
@@ -72,9 +74,29 @@ function stepWorld(w: TxWorld = txWorld()): { w: TxWorld; deps: EntryStepDeps; p
         return Promise.resolve(probe.read);
       },
     },
-    fees: { p75: () => (probe.p75 === null ? null : microLamportsPerCu(probe.p75)) },
+    fees: {
+      p75: () => {
+        if (probe.p75 === 'throw') {
+          throw new Error('fee cache broken');
+        }
+        return typeof probe.p75 === 'bigint' ? microLamportsPerCu(probe.p75) : (probe.p75 as null);
+      },
+    },
     accountRent: { rentFor: (bytes) => (bytes === 165 ? probe.rent : null) },
-    ids: { positionId: () => `ps_${(n += 1).toString(16).padStart(32, '0')}`, orderId: () => `or_${(n += 1).toString(16).padStart(32, '0')}` },
+    ids: {
+      positionId: () => {
+        if (probe.ids === 'throw-position') {
+          throw new Error('rng broken');
+        }
+        return `ps_${(n += 1).toString(16).padStart(32, '0')}`;
+      },
+      orderId: () => {
+        if (probe.ids === 'throw-order') {
+          throw new Error('rng broken');
+        }
+        return `or_${(n += 1).toString(16).padStart(32, '0')}`;
+      },
+    },
   };
   return { w, deps, probe };
 }
@@ -170,7 +192,7 @@ describe('entryStep: the pool read, the market, the preview, the plan, T1', () =
     assert.equal(bad.w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'], 0n);
   });
 
-  it('a failed or wrong read, an unknown rent, a stale read or fee config, no quote: not run, nothing recorded', async () => {
+  it('a failed, wrong or malformed read, an unknown rent, a stale read or fee config, no quote: not run, nothing recorded', async () => {
     const cases: readonly [string, (p: Probe, w: TxWorld) => void][] = [
       ['pool-read-failed', (p) => void (p.read = null)],
       ['pool-read-failed', (p) => void (p.read = 'throw')],
@@ -183,7 +205,7 @@ describe('entryStep: the pool read, the market, the preview, the plan, T1', () =
       ['stale-read', (p) => void (p.read = { ...READ, contextSlot: slot(SLOT + 1n) })],
       ['stale-read', (p) => void (p.read = { ...READ, feeConfigSlot: slot(SLOT - 24n) })],
       ['no-quote', (p) => void (p.read = { ...READ, quoteReserve: lamports(0n) })],
-      ['no-quote', (p) => void (p.read = { ...READ, curve: { virtualQuote: lamports(1n), virtualToken: tokenUnits(1n), realToken: tokenUnits(0n), complete: false } })],
+      ['bad-read', (p) => void (p.read = { ...READ, curve: { virtualQuote: lamports(1n), virtualToken: tokenUnits(1n), realToken: tokenUnits(0n), complete: false } })],
     ];
     for (const [code, set] of cases) {
       const { w, deps, probe } = stepWorld();
@@ -217,5 +239,59 @@ describe('entryStep: the pool read, the market, the preview, the plan, T1', () =
     assert.ok(out.kind === 'sent');
     assert.equal(out.request.plan.venue, 'pump-curve');
     assert.ok(out.request.market.quotedOut > 0n);
+  });
+});
+
+describe('entryStep: a hostile read or a throwing part is a not-run, never a throw (review AH, security F1 and risk 3)', () => {
+  it('a read of a malformed shape is bad-read: a fee of 10,000 or -1, no fee, a slot as a number; nothing recorded', async () => {
+    const shapes: readonly unknown[] = [
+      { ...READ, feeBps: { buy: 10_000, sell: 100 } },
+      { ...READ, feeBps: { buy: -1, sell: 100 } },
+      { ...READ, feeBps: { buy: 125 } },
+      { ...READ, feeBps: undefined },
+      { ...READ, contextSlot: 1_000 },
+      { ...READ, feeConfigSlot: 995 },
+      { ...READ, quoteReserve: -1n },
+      { ...READ, curve: { virtualQuote: 1n, virtualToken: 1n, realToken: 0n, complete: false } }, // a curve on a pool
+      7,
+    ];
+    for (const shape of shapes) {
+      const { w, deps, probe } = stepWorld();
+      probe.read = shape as PoolRead;
+      assert.deepEqual(await entryStep(deps, SIGNAL, VERDICT), { kind: 'not-run', code: 'bad-read' }, show(shape));
+      assert.equal(w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'], 0n);
+    }
+  });
+
+  it('a planner that refuses its inputs, a fee source or an id source that throws: step-error, a bug fault at t1-buy, nothing recorded', async () => {
+    const cases: readonly [string, (p: Probe) => void, string][] = [
+      ['planner', (p) => void (p.p75 = 100_000), 'error:planner'], // a number, not a bigint: the planner refuses it
+      ['fee source', (p) => void (p.p75 = 'throw'), 'error:unexpected'],
+      ['position id', (p) => void (p.ids = 'throw-position'), 'error:unexpected'],
+      ['order id', (p) => void (p.ids = 'throw-order'), 'error:unexpected'],
+    ];
+    for (const [name, set, code] of cases) {
+      const { w, deps, probe } = stepWorld();
+      set(probe);
+      assert.deepEqual(await entryStep(deps, SIGNAL, VERDICT), { kind: 'not-run', code: 'step-error' }, name);
+      assert.deepEqual(w.alerts.seen.map((a) => [a.code, a.severity, a.codes]), [[code, 'bug', ['t1-buy']]], name);
+      assert.equal(w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'], 0n, name);
+    }
+  });
+
+  it('a fault sink that throws against its contract still leaves the not-run', async () => {
+    const { w, deps, probe } = stepWorld();
+    probe.p75 = 'throw';
+    const broken = { ...deps, engine: { ...w.deps, faults: { report: (): void => { throw new Error('sink down'); } } } };
+    assert.deepEqual(await entryStep(broken, SIGNAL, VERDICT), { kind: 'not-run', code: 'step-error' });
+  });
+
+  it('a signal or verdict that is not an object, or throws when read: not-run, never a throw', async () => {
+    const getter = Object.defineProperty({ ...SIGNAL }, 'mint', { get: () => { throw new Error('boom'); } });
+    for (const [signal, verdict] of [[null, VERDICT], [SIGNAL, null], [getter, VERDICT]] as const) {
+      const { deps } = stepWorld();
+      const out = await entryStep(deps, signal as unknown as EntrySignal, verdict as unknown as SafetyVerdict);
+      assert.equal(out.kind, 'not-run');
+    }
   });
 });

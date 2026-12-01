@@ -20,6 +20,7 @@ import {
   attemptFees,
   attemptWindow,
   bidClamped,
+  checkedRead,
   exactOut,
   fillQuote,
   landedTip,
@@ -34,7 +35,7 @@ import {
   type PoolRead,
 } from '../../../src/execution/paper-model.ts';
 import { BASE_FEE_PER_SIGNATURE } from '../../../src/risk/reserve.ts';
-import type { OrderPlan } from '../../../src/risk/plan.ts';
+import { VENUES, type OrderPlan } from '../../../src/risk/plan.ts';
 import { cpAmountOut, curveBuy, curveSell, curveState } from '../../../src/venues/math.ts';
 
 const MINT = base58Of(new Uint8Array(32).fill(7));
@@ -121,11 +122,13 @@ describe('the paper model file: exactly what it exports', () => {
   it('exports the rules, the model, the pure functions and the error, and nothing else', () => {
     assert.deepEqual(Object.keys(modelFile).sort(), [
       'NO_OVERLAY',
+      'PAPER_MODEL_ERROR_CODES',
       'PAPER_RULES',
       'PaperModelError',
       'attemptFees',
       'attemptWindow',
       'bidClamped',
+      'checkedRead',
       'exactOut',
       'fillQuote',
       'landedTip',
@@ -500,20 +503,36 @@ describe('exactOut: the engine\'s own quote on the same math as the fill (step 8
 describe('overlayOf: our own landed paper trades in this pool, which the chain never saw (s.4, Own impact)', () => {
   it('buys add their input less the venue fee and remove their tokens; sells the reverse; nothing else counts', () => {
     const ov = overlayOf([
-      { kind: 'buy', status: 'landed', inAmount: 50_000_000n, outAmount: 1_000n, venueFee: lamports(150_000n) },
-      { kind: 'sell', status: 'landed', inAmount: 400n, outAmount: 19_000_000n, venueFee: lamports(60_000n) },
-      { kind: 'sell', status: 'failed', inAmount: 600n, outAmount: 0n, venueFee: lamports(0n) },
-      { kind: 'buy', status: 'expired', inAmount: 50_000_000n, outAmount: 0n, venueFee: lamports(0n) },
-      { kind: 'close-account', status: 'landed', inAmount: 0n, outAmount: 0n, venueFee: lamports(0n) },
-    ]);
+      { pool: POOL, kind: 'buy', status: 'landed', inAmount: 50_000_000n, outAmount: 1_000n, venueFee: lamports(150_000n) },
+      { pool: POOL, kind: 'sell', status: 'landed', inAmount: 400n, outAmount: 19_000_000n, venueFee: lamports(60_000n) },
+      { pool: POOL, kind: 'sell', status: 'failed', inAmount: 600n, outAmount: 0n, venueFee: lamports(0n) },
+      { pool: POOL, kind: 'buy', status: 'expired', inAmount: 50_000_000n, outAmount: 0n, venueFee: lamports(0n) },
+      { pool: POOL, kind: 'close-account', status: 'landed', inAmount: 0n, outAmount: 0n, venueFee: lamports(0n) },
+    ], POOL);
     assert.deepEqual({ ...ov }, { quoteAdded: 49_850_000n, quoteRemoved: 19_060_000n, tokensRemoved: 1_000n, tokensAdded: 400n });
     assert.ok(Object.isFrozen(ov));
-    assert.deepEqual({ ...overlayOf([]) }, { ...NO_OVERLAY });
+    assert.deepEqual({ ...overlayOf([], POOL) }, { ...NO_OVERLAY });
+  });
+
+  it('only the fills of the pool asked for count: a buy on pool A never moves a quote on pool B (review AH, risk 1)', () => {
+    const other = base58Of(new Uint8Array(32).fill(5));
+    const onA = { pool: other, kind: 'buy', status: 'landed', inAmount: 50_000_000n, outAmount: 1_000n, venueFee: lamports(150_000n) } as const;
+    const onB = { pool: POOL, kind: 'sell', status: 'landed', inAmount: 400n, outAmount: 19_000_000n, venueFee: lamports(60_000n) } as const;
+    // a mixed set is filtered, not refused: after a migration the old pool's fills must not block an exit
+    assert.deepEqual({ ...overlayOf([onA, onB], POOL) }, { quoteAdded: 0n, quoteRemoved: 19_060_000n, tokensRemoved: 0n, tokensAdded: 400n });
+    assert.deepEqual({ ...overlayOf([onA], POOL) }, { ...NO_OVERLAY });
+    assert.deepEqual({ ...overlayOf([onA, onB], other) }, { quoteAdded: 49_850_000n, quoteRemoved: 0n, tokensRemoved: 1_000n, tokensAdded: 0n });
+    // the quote and the fill on pool B are those of pool B alone
+    const sell = plan({ kind: 'sell', inAmount: 10n ** 12n });
+    assert.equal(exactOut('sell', 10n ** 12n, READ, overlayOf([onA], POOL), 30 as Bps), exactOut('sell', 10n ** 12n, READ, NO_OVERLAY, 30 as Bps));
+    assert.deepEqual(fillQuote(sell, READ, overlayOf([onA], POOL), AT_FLOORS), fillQuote(sell, READ, NO_OVERLAY, AT_FLOORS));
   });
 
   it('a malformed fill throws bad-overlay (fail closed: no fill priced on a guess)', () => {
-    const ok = { kind: 'buy', status: 'landed', inAmount: 1n, outAmount: 1n, venueFee: lamports(0n) } as const;
+    const ok = { pool: POOL, kind: 'buy', status: 'landed', inAmount: 1n, outAmount: 1n, venueFee: lamports(0n) } as const;
     for (const bad of [
+      { ...ok, pool: 7 },
+      { ...ok, pool: undefined },
       { ...ok, inAmount: -1n },
       { ...ok, outAmount: 1 },
       { ...ok, venueFee: 2n },
@@ -521,8 +540,96 @@ describe('overlayOf: our own landed paper trades in this pool, which the chain n
       { ...ok, status: 'stuck' },
       null,
     ]) {
-      modelError(() => overlayOf([bad as unknown as typeof ok]), 'bad-overlay');
+      modelError(() => overlayOf([bad as unknown as typeof ok], POOL), 'bad-overlay');
     }
-    modelError(() => overlayOf('fills' as unknown as []), 'bad-overlay');
+    modelError(() => overlayOf('fills' as unknown as [], POOL), 'bad-overlay');
+    for (const pool of ['', 7, null, undefined]) {
+      modelError(() => overlayOf([ok], pool as string), 'bad-overlay');
+    }
+  });
+});
+
+describe('checkedRead: one checker right after every pool read (review AH, security F1 and risk 3)', () => {
+  const want = Object.freeze({ venue: 'pumpswap' as const, pool: POOL, mint: MINT });
+  const curveWant = Object.freeze({ ...want, venue: 'pump-curve' as const });
+
+  it('a well-formed read of the wanted pool, mint and venue comes back as a frozen copy of the values read once', () => {
+    const r = checkedRead(READ, want);
+    assert.deepEqual(r, READ);
+    assert.notEqual(r, READ);
+    assert.ok(typeof r === 'object' && Object.isFrozen(r) && Object.isFrozen(r.feeBps));
+    const c = checkedRead(CURVE_READ, curveWant);
+    assert.ok(typeof c === 'object' && c.curve !== null && Object.isFrozen(c.curve));
+    assert.deepEqual(c, CURVE_READ);
+    // a complete curve is a true read (the fill says curve-complete); the bounds themselves pass
+    assert.equal(typeof checkedRead(read({ ...CURVE_READ, curve: { ...CURVE, complete: true } }), curveWant), 'object');
+    const edge = read({ contextSlot: slot((1n << 63n) - 1n), feeConfigSlot: slot(0n), quoteReserve: lamports(0n), tokenReserve: tokenUnits((1n << 64n) - 1n), feeBps: { buy: 0 as Bps, sell: 9_999 as Bps } });
+    assert.deepEqual(checkedRead(edge, want), edge);
+  });
+
+  it('another venue, pool or mint, or a venue nobody knows: wrong-read', () => {
+    // every venue risk/plan.ts knows is one the checker knows (its own copy of the list, pinned here)
+    for (const venue of VENUES) {
+      const r = venue === 'pump-curve' ? CURVE_READ : read({ venue });
+      assert.equal(typeof checkedRead(r, { ...want, venue }), 'object', venue);
+    }
+    for (const r of [read({ pool: MINT }), read({ mint: POOL }), read({ venue: 'raydium-cpmm' }), read({ venue: 'orca' as PoolRead['venue'] })]) {
+      assert.equal(checkedRead(r, want), 'wrong-read');
+    }
+    assert.equal(checkedRead(CURVE_READ, want), 'wrong-read');
+    // a venue nobody knows is wrong even when the target names it (a malformed verdict cannot pass it on)
+    assert.equal(checkedRead(read({ venue: 'orca' as PoolRead['venue'] }), { ...want, venue: 'orca' as PoolRead['venue'] }), 'wrong-read');
+  });
+
+  it('the hostile shapes: a fee of 10,000 or -1, no fee, a slot as a number, bad reserves, a curve where none belongs: bad-read', () => {
+    const bad: readonly unknown[] = [
+      read({ feeBps: { buy: 10_000 as Bps, sell: 30 as Bps } }),
+      read({ feeBps: { buy: 30 as Bps, sell: 10_000 as Bps } }),
+      read({ feeBps: { buy: -1 as Bps, sell: 30 as Bps } }),
+      read({ feeBps: { buy: 30.5 as Bps, sell: 30 as Bps } }),
+      read({ feeBps: { buy: 30 as Bps } as PoolRead['feeBps'] }),
+      read({ feeBps: undefined as unknown as PoolRead['feeBps'] }),
+      read({ feeBps: null as unknown as PoolRead['feeBps'] }),
+      read({ contextSlot: 1_010 as unknown as PoolRead['contextSlot'] }),
+      read({ feeConfigSlot: 1_000 as unknown as PoolRead['feeConfigSlot'] }),
+      read({ contextSlot: -1n as PoolRead['contextSlot'] }),
+      read({ feeConfigSlot: (1n << 63n) as PoolRead['feeConfigSlot'] }),
+      read({ quoteReserve: -1n as Lamports }),
+      read({ tokenReserve: (1n << 64n) as PoolRead['tokenReserve'] }),
+      read({ quoteReserve: 5 as unknown as Lamports }),
+      read({ curve: CURVE }),
+      read({ ...CURVE_READ, curve: null }),
+      read({ ...CURVE_READ, curve: { ...CURVE, realToken: tokenUnits(CURVE.virtualToken + 1n) } }),
+      read({ ...CURVE_READ, curve: { ...CURVE, complete: 'no' as unknown as boolean } }),
+      read({ ...CURVE_READ, curve: { ...CURVE, virtualQuote: lamports(0n) } }),
+    ];
+    for (const [i, r] of bad.entries()) {
+      const w = typeof r === 'object' && r !== null && (r as PoolRead).venue === 'pump-curve' ? curveWant : want;
+      assert.equal(checkedRead(r, w), 'bad-read', `case ${i}`);
+    }
+  });
+
+  it('never throws: not an object, a throwing getter or a proxy is bad-read; each field is read once', () => {
+    for (const r of [null, undefined, 7, 'read', [], () => READ]) {
+      assert.equal(checkedRead(r, want), 'bad-read');
+    }
+    const throwing = { ...READ };
+    Object.defineProperty(throwing, 'feeBps', { get: () => { throw new Error('boom'); } });
+    assert.equal(checkedRead(throwing, want), 'bad-read');
+    assert.equal(checkedRead(new Proxy({}, { get: () => { throw new Error('boom'); } }), want), 'bad-read');
+    // a getter that changes its answer: the copy holds what was checked
+    let n = 0;
+    const changing = { ...READ };
+    Object.defineProperty(changing, 'tokenReserve', { get: () => ((n += 1) === 1 ? 10n ** 15n : -1n), enumerable: true });
+    const r = checkedRead(changing, want);
+    assert.ok(typeof r === 'object');
+    assert.equal(r.tokenReserve, 10n ** 15n);
+    assert.equal(n, 1);
+    // and the fees: the copy's are those checked, whatever the getter says later
+    let m = 0;
+    const fees = Object.defineProperty({ buy: 30 }, 'sell', { get: () => ((m += 1) === 1 ? 30 : 10_000), enumerable: true });
+    const f = checkedRead(read({ feeBps: fees as PoolRead['feeBps'] }), want);
+    assert.ok(typeof f === 'object');
+    assert.deepEqual([f.feeBps.sell, f.feeBps.sell, m], [30, 30, 1]);
   });
 });

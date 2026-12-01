@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 46%; Phase 2 left: the review AH fixes, then step 8 from 8e). The plain-English
+percentage with every report (now: the whole build about 47%; Phase 2 left: the re-check of the review AH fix, then step 8 from 8e). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -56,13 +56,13 @@ Step 8, where it stands (2026-12-01):
   hex, but the bot's ids are `or_`/`ps_` + 32 hex, so every real order line would have been a stub. One grammar
   now in core/ids.ts (`isOwnId`), shared by the log and held to every id the bot makes by the tests
   (ENGINE_DESIGN s.18).
-- 8c is built and committed, UNREVIEWED (6495292): execution/paper-model.ts, pure (the model clamped to its
+- 8c is built and committed, reviewed in review AH (6495292): execution/paper-model.ts, pure (the model clamped to its
   floors, latency and window, fees, tip, p and the seeded roll, the overlay, the fill; the 2x shadow never
   better); `sd_` and `cf_` ids, `Rng.seedId()`; execution/ pure in the architecture test (createHmac only, no
   storage) and under the 90% coverage gate. ENGINE_DESIGN s.19 (eight differences for the reviewers), TEST_PLAN
   s.3 "Done in step 8c". Planted bugs 73, 68 caught; four got tests, one repeated check removed; re-run 6 of 6.
   Checks: typecheck, lockfile, 1,875 of 1,875 tests, the coverage gate; root pytest, ruff, mypy.
-- 8d is built and committed, UNREVIEWED: 2b550c7 (part 1: execution/planner.ts; risk/approve.ts previewBuy, the
+- 8d is built and committed, reviewed in review AH (both APPROVED WITH NOTES): 2b550c7 (part 1: execution/planner.ts; risk/approve.ts previewBuy, the
   blocks and sizing of approveBuy moved unchanged into one function both use, so the preview sizes as T1) and
   58e821a (part 2: app/entry-step.ts and app/exit-step.ts, a signal up to T1; paper-model's exactOut, the math the
   fill uses; and a fix in reviewed risk/blocks.ts: breaker reasons were upper case, which storage refuses, so T1
@@ -74,48 +74,18 @@ Step 8, where it stands (2026-12-01):
   once in a full coverage run (the heap grew 151 MiB against its 128 MiB bound; coverage keeps more on the heap),
   passed alone 3 of 3 and in every full run since. If it fails again, make its heap check robust (not looser).
 - Next, in order:
-  1. Review AH is done (REVIEWS.md, two rows of 2026-12-01): risk-guardian and security-auditor both APPROVED WITH
-     NOTES; AG's N3 confirmed. Due BEFORE 8e (no code changed yet; build each with a test and a planted bug, then
-     both reviewers re-check, the same scope):
-     a. (security F1, risk 3) one read checker in execution/paper-model.ts (`checkedRead`: venue known and equal,
-        pool and mint equal ('wrong-read'), both slots bigint 0 to 2^63-1, reserves u64, both fees whole bps at most
-        9,999, curve null for pools and valid for pump-curve, else 'bad-read'), used right after every read in
-        both steps; and each step wrapped so any throw (planner, p75, id draws, exactOut) becomes a not-run
-        'step-error' reported through faults (t1-buy, t1-exit); tests of the six hostile shapes (a fee of 10,000
-        or -1, no fee, a slot as a number, a throwing planner, p75 or id source) and a property that neither step
-        ever throws.
-     b. (risk 1) the overlay per pool: `OverlaySource.overlayOf(positionId, pool)`; paper-model's `OverlayFill`
-        gains `pool` and `overlayOf(fills, pool)` counts only that pool's landed fills (filtering, not refusing a
-        mixed set: refusing would block exits after a migration; say so to the reviewers); a test that pool A's
-        overlay never moves a read of pool B.
-     c. (risk 2) app/exit-step.ts: `exitWatch.failed(positionId)` on every not-run after the position read (pool
-        read failed, wrong or bad read, stale read, overlay error, no quote, step error), plus a fault for
-        overlay-error; tests with a spy exit watch.
-     d. (security F2) tests/architecture/import-graph.test.ts: chain/http.ts and chain/ws-socket.ts in
-        RESTRICTED_FILES from cli/ only (nothing imports them today); 'chain' out of execution's ALLOWED; canaries
-        for execution/x.ts importing and re-exporting both.
-     e. (security F3) ops/decision-log.ts refuses a code that is an own seed or nonce id (isOwnId 'seed' or
-        'nonce'): a stub, tested through the real log.
-     f. (security F4) the exit step checks the position id with isOwnId('position'); the step tests use
-        real-shaped ids (ps_ + 32 hex).
-     Then write ENGINE_DESIGN s.22 (review AH: the fixes as built, and every condition the two reports set for 8e,
-     8f, 8g, 8h, 8i and Phase 3; the reports' text is in REVIEWS.md's two AH rows only in short, so list them from
-     there and from this item: risk's 8e conditions (the roll only through pFailFor(model, bidClamped(plan.cuPrice,
-     the executor's own p75)), with a planted bug; no read before minReadSlot or after endSlot; attempts at most
-     min(plan.attempts, 3); one seedId per order, stored, never in a Telegram text; belowFloor alerts as a bug; the
-     main ledger only at costMultiplier 1), 8i (each shadow fill clamped to at most its 1x fill; invariant 9 per
-     trade as a property), Phase 3 (the curve decoder fills quoteReserve with the REAL SOL reserve, pinned by a
-     test; tokenAccountBytes from the mint's real Token-2022 extensions; the exit pool from the position's own
-     record; a close without a pool quote decided, alert meanwhile); security's 8e (every step call wrapped, an
-     exit throw alerts and the loop goes on; a PaperModelError, look-ahead included, is a failed attempt with a bug
-     alert carrying the code; seeds only in attempt or fill rows; the executor takes readers and timers as
-     interfaces, with a canary; the returned entry request never logged beyond T1), 8f (the same read checker;
-     counts and codes only), 8g (nonceId through the filter; a nonce single-use, bound to the owner's chat and one
-     action, 60 s, constant-time, only in the button, never the only factor for anything that raises risk), 8h
-     (no seed or nonce in any text), 8i (shadow reads through the checker; shadow faults never delay a main exit;
-     the shadow never writes the main ledger)).
+  1. The review AH fix is built and committed, UNREVIEWED (ENGINE_DESIGN s.22, TEST_PLAN s.3 "Done in the review
+     AH fix"): a to f of the reviewers' list, all six: one read checker `checkedRead` after every pool read and
+     both steps total (`step-error`, faults named `error:planner` and `error:paper-<code>`); the overlay per pool;
+     the exit watch told of every blocked exit; chain/http.ts and chain/ws-socket.ts only from cli/
+     (`MAX_REQUEST_BYTES` moved to chain/limits.ts); the log refuses seeds and nonces in codes; the exit step's
+     id by `isOwnId('position')`. Planted bugs 49, 48 caught (the survivor a repeated null check, removed).
+     Checks: typecheck, lockfile, 1,946 of 1,946 tests with the coverage gate; root pytest, ruff, mypy.
+     The re-check by both reviewers (fresh risk-guardian and security-auditor, the same scope: the fix commit's
+     diff and s.22) was sent at the end of the session of 2026-12-01: if REVIEWS.md has no "AH re-check" rows,
+     send it again (agents do not survive a session). s.22.2 lists every condition for 8e to 8i and Phase 3.
   2. Then 8e (paper-exec.ts, app/settle-tx.ts T3, app/paper-step.ts; ENGINE_DESIGN s.10 row 8e and every 8e
-     condition in s.17, among them: the BuyGate uses the engine's one EntryLatch; a buy stopped by the gate
+     condition in s.17 and s.22.2, among them: the BuyGate uses the engine's one EntryLatch; a buy stopped by the gate
      before attempt 1 is stored as attempt 1, gate-closed, fees 0; window-passed charges nothing; venue rent
      booked only on the buy; the engine's check of its inputs asks for Rng.seedId; an OverlaySource from the
      position's fills for app/exit-step.ts), then 8f; review both together; then 8g to 8i in pairs. The

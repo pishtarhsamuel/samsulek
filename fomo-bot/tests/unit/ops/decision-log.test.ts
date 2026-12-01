@@ -176,6 +176,11 @@ describe('the decision log: what a line may hold (D13, the secret filter)', () =
     ['a code holding a credential word', { codes: ['api-key:abc'] }],
     ['a code holding a URL', { codes: ['https://x'] }],
     ['a seed phrase as codes', { codes: [BIP39_ENGLISH.slice(0, 12).join(':')] }],
+    // a paper seed or a confirmation nonce never reaches a line (review AH, security F3): whole, or inside a code
+    ['a paper seed as a code', { codes: [`sd_${'0123456789abcdef'.repeat(2)}`] }],
+    ['a confirmation nonce as a code', { codes: [`cf_${'fedcba9876543210'.repeat(2)}`] }],
+    ['a paper seed inside a code', { codes: [`seed:sd_${'a'.repeat(32)}:x`] }],
+    ['a nonce at the end of a code', { codes: [`tap:cf_${'0'.repeat(32)}`] }],
     ['a mint that is not an address', { mint: `${MINT}x` }],
     ['a pool of 31 bytes', { pool: base58Of(new Uint8Array(31).fill(9)) }],
     ['an unknown strategy', { strategy: 'copy' as 'crowdflow' }],
@@ -243,6 +248,25 @@ describe('the decision log: what a line may hold (D13, the secret filter)', () =
       }
       log.close();
       assert.deepEqual(linesOf(fileOf(dir, D0)).map((l) => l['ref']), refs);
+    });
+  });
+
+  it('every seed and nonce core/rng.ts makes is refused as a code, whole or inside one; near-misses and the outcome codes pass (review AH, security F3)', () => {
+    withDir((dir) => {
+      const log = createDecisionLog({ dir });
+      for (let i = 0; i < 32; i += 1) {
+        const bytes = Uint8Array.from({ length: 16 }, (_v, j) => (i * 13 + j * 29) % 256);
+        for (const kind of ['seed', 'nonce'] as const) {
+          const id = idFromBytes(kind, bytes);
+          assert.ok(id !== null);
+          assert.equal(log.write(line({ codes: [id] })), 'stub', id);
+          assert.equal(log.write(line({ codes: ['ok', `a:${id}:b`] })), 'stub', id);
+        }
+      }
+      // one hex short, another separator, another prefix: none is a seed or a nonce
+      const fine = ['gate-closed', 'seed:missing', `sd_${'a'.repeat(31)}`, `cf-${'0'.repeat(32)}`, `sx_${'0'.repeat(32)}`];
+      assert.equal(log.write(line({ codes: fine })), 'ok');
+      log.close();
     });
   });
 

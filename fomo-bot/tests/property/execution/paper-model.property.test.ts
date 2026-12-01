@@ -304,7 +304,7 @@ describe('own impact: a round trip through our overlay loses at least both venue
         if (!isQuote(bought)) {
           return; // a pool the shadow halved to nothing: no fill, nothing to sell
         }
-        const ov = overlayOf([{ kind: 'buy', status: 'landed', inAmount: a, outAmount: bought.out, venueFee: lamports(bought.venueFee) }]);
+        const ov = overlayOf([{ pool: r.pool, kind: 'buy', status: 'landed', inAmount: a, outAmount: bought.out, venueFee: lamports(bought.venueFee) }], r.pool);
         const sold = fillQuote(plan({ venue, kind: 'sell', inAmount: bought.out, feeBps: f as Bps }), r, ov, m);
         if (!isQuote(sold)) {
           assert.equal(sold, 'bad-reserves');

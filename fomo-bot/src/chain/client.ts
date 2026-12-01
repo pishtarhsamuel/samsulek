@@ -57,8 +57,8 @@ import {
   type TxLookup,
 } from './decode.ts';
 import type { ChainEvent, ChainEventCode, ChainEvents } from './events.ts';
-import { MAX_REQUEST_BYTES, type HttpOutcome, type HttpTransport } from './http.ts';
-import { METHOD_TABLE, PRIORITIES, type Priority, type ProviderId, type ReadMethod } from './limits.ts';
+import type { HttpOutcome, HttpTransport } from './http.ts';
+import { MAX_REQUEST_BYTES, METHOD_TABLE, PRIORITIES, type Priority, type ProviderId, type ReadMethod } from './limits.ts';
 import { MAINNET_GENESIS_HASH, type ProviderEndpoint } from './providers.ts';
 import { calls, checkProgramQuery, checkSignaturesQuery, encodeRequest, readEnvelope, type ChainFailure, type ChainResult, type DataSlice, type Envelope, type ProgramQuery, type RpcCall, type SignaturesQuery } from './rpc.ts';
 import { toChainTime, type ChainTimeReading } from './time.ts';

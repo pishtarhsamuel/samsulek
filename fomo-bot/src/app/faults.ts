@@ -10,6 +10,8 @@
 import { ConfigError } from '../config/tunables.ts';
 import { AmountError } from '../core/units.ts';
 import { RngError } from '../core/rng.ts';
+import { PAPER_MODEL_ERROR_CODES, PaperModelError } from '../execution/paper-model.ts';
+import { PlannerError } from '../execution/planner.ts';
 import { LedgerError } from '../portfolio/ledger.ts';
 import { RiskError } from '../risk/reserve.ts';
 import { StorageError, type StorageErrorCode } from '../storage/sqlite.ts';
@@ -221,6 +223,15 @@ function classifyKnown(e: unknown): Fault {
   if (e instanceof ConfigError) {
     // a stored config that does not decode cannot be trusted for any intent (6e names it)
     return fault('error:config', 'latch', { bug: true });
+  }
+  if (e instanceof PlannerError) {
+    // the planner refused its inputs (the read and the market are checked before it): a bug of this intent
+    return fault('error:planner', 'intent', { bug: true });
+  }
+  if (e instanceof PaperModelError) {
+    // a bug of this intent or attempt, named by its code (review AH: the 8e alert carries it); look-ahead included
+    const code = ownValue(e, 'code');
+    return typeof code === 'string' && (PAPER_MODEL_ERROR_CODES as readonly string[]).includes(code) ? fault(`error:paper-${code}`, 'intent', { bug: true }) : UNEXPECTED;
   }
   if (e instanceof RngError) {
     const code = ownValue(e, 'code');

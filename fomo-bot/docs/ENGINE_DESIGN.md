@@ -943,3 +943,97 @@ buy and sell fee, the same account and helper rent: now different), a quote one 
 the tested size (a test on a fee-free pool now), the sells in flight (a test with a real order in flight: the
 next plan sells the rest and T1 refuses it), and an early "nothing to sell" in the exit step that repeated the
 planner's null: removed. Re-run: 5 of 5 caught.
+
+## 22. Review AH (the own-id grammar, 8c, 8d): the fixes, and the conditions for later steps
+
+Both reviewers: APPROVED WITH NOTES (REVIEWS.md, the two AH rows of 2026-12-01); AG's N3 confirmed. Nothing runs a
+step on live data yet (no loop calls them), so no finding could lose money today.
+
+### 22.1 The fixes, as built (UNREVIEWED until both reviewers re-check, the same scope)
+
+Each with tests first and a planted bug; the set is in s.22.3.
+- a. (security F1, risk 3) One read checker, `checkedRead(read, { venue, pool, mint })` in
+  execution/paper-model.ts, called right after every pool read in both steps (and owed by 8e, 8f and 8i after
+  theirs). `'wrong-read'`: a venue nobody knows (even when the target names it), or another venue, pool or mint.
+  `'bad-read'`: not an object; a slot that is not a bigint from 0 to 2^63 - 1 (both slots); a reserve that is not
+  a u64 (both); a fee that is not a whole number of bps from 0 to 9,999 (both sides, `feeBps` an object); a curve
+  on a pool, or a pump-curve read without a valid curve (venues/math.ts `curveState`; a complete curve is valid,
+  the fill says `curve-complete`). Each field is read once; the result is a frozen copy of what was checked (a
+  getter cannot answer one thing to the check and another to the math: tested); it never throws (a throwing
+  getter or a Proxy is `'bad-read'`). Both steps are now total: the exported step wraps the body, and anything
+  thrown (the planner, the fee source, the id draws, the quote, a signal that throws when read) is the not-run
+  `'step-error'`, reported through the fault sink at `t1-buy` or `t1-exit`. `app/faults.ts` `classify` names the
+  two execution errors: `PlannerError` is `error:planner`, a `PaperModelError` `error:paper-<code>` (its code
+  checked against the new `PAPER_MODEL_ERROR_CODES`; anything else is `error:unexpected`), both a bug of this
+  intent (scope `intent`: alerted as a bug every time; five in ten minutes latch entries, the existing bug storm).
+  A plain `Error` stays `error:unexpected` (a latch and a bug). Tests: the hostile shapes (a fee of 10,000 or
+  -1, a fractional fee, no fee or no `feeBps`, a slot as a number, a negative or 2^63 slot, a negative or 2^64
+  reserve, a curve on a pool, a pump-curve read without one or with an inconsistent one) in the checker and in
+  both steps; a throwing planner (a p75 that is a number), fee source and id source in both steps, each a
+  not-run with its alert; a fault sink and an exit watch that break their contracts; and a property
+  (tests/property/app/steps.property.test.ts, 1,000 cases each, a fresh world a case) that neither step ever
+  throws, whatever the read, fee source, rent cache, overlay source, id source, signal, verdict or pool.
+- b. (risk 1) The overlay per pool: `OverlaySource.overlayOf(positionId, pool)`; paper-model's `OverlayFill`
+  gains `pool` (its order's, the plan's) and `overlayOf(fills, pool)` counts only that pool's landed fills. It
+  filters a mixed set rather than refusing it, on purpose: refusing would block every exit after a migration
+  (the curve buy and the pumpswap sell are two pools). Residual, for the reviewers: after a migration the new
+  pool's reserves never held our paper buy (the chain never saw it), so paper is a little better than reality
+  there; small (the migrated reserves are the curve's at migration), and the alternative blocks exits. The exit
+  step asks for the pool of the checked read. Tests: pool A's fills never move a quote or a fill on pool B; a
+  fill without a pool and an empty pool are `bad-overlay`.
+- c. (risk 2) app/exit-step.ts tells the exit watch `failed(positionId)` on every not-run after the position read
+  that leaves a sellable position unsold: `pool-read-failed`, `wrong-read`, `bad-read`, `stale-read`,
+  `overlay-error`, `no-quote`, `step-error` (so five in a row raise `exit-blocked`). Not for `slot-unknown`,
+  `bad-request`, `read-error` (the position read itself: a t1-exit fault, which always alerts at an exit site),
+  `position-not-sellable` or `nothing-to-sell`. An unreadable overlay (the source throws, or exactOut refuses it)
+  is also a t1-exit fault. Tests with a spy exit watch: each case, five overlay errors raising `exit-blocked`.
+- d. (security F2) tests/architecture/import-graph.test.ts: chain/http.ts and chain/ws-socket.ts are in
+  RESTRICTED_FILES, importable at runtime only from cli/ (the process entry wires them) and re-exported by none;
+  `'chain'` is out of execution/'s ALLOWED. chain/client.ts imported one constant from chain/http.ts
+  (`MAX_REQUEST_BYTES`): it moved, unchanged, to chain/limits.ts (http.ts imports it from there), so nothing
+  imports the two doors. Canaries: execution/x.ts importing and re-exporting each, app/engine.ts, chain/client.ts
+  and chain/ws.ts importing them, cli/ re-exporting, and execution/x.ts importing chain/limits.ts (the folder rule).
+- e. (security F3) ops/decision-log.ts refuses a code that holds a paper seed or a confirmation nonce anywhere
+  in it (each 35-character window checked by core/ids.ts `isOwnId('seed' | 'nonce')`, the one grammar): a
+  `line-refused` stub. Tested through the real log with 32 seeds and 32 nonces made by `idFromBytes`, whole and
+  inside a code; near-misses pass. The number keys cannot hold one (no underscore), the refs are their own kinds.
+- f. (security F4) The exit step checks the position id with `isOwnId('position')`; the step tests use
+  real-shaped ids (`ps_` + 32 hex), and six wrong shapes (`ps_open1` among them) are `bad-request`.
+- Also fixed: ops/decision-log.ts's header still named the old ref grammar (`or`/`ps` + 32 hex): now `or_`/`ps_`.
+
+### 22.2 Conditions for later steps (from the two AH reports and this fix)
+
+- 8e (risk): the landing roll only through `pFailFor(model, bidClamped(plan.cuPrice, the executor's own p75))`,
+  never the planner's word, with a planted bug; no read used before its attempt's `minReadSlot` (`read-early`)
+  or after `endSlot` (failed, fees charged, the order expired); attempts at most min(plan.attempts, 3); one
+  `seedId()` per order, stored in the fill, never in a Telegram text; a model value below its floor
+  (`paperModel(...).belowFloor`) alerts as a bug; the main ledger only ever gets fills of costMultiplier 1.
+- 8e (security): every step call wrapped (as the steps now are); an exit's throw alerts and the loop goes on; a
+  `PaperModelError`, look-ahead included, is a failed attempt with a bug alert carrying its code
+  (`error:paper-<code>`, s.22.1 a); seeds only in attempt and fill rows (never a log code: s.22.1 e); the executor
+  takes the pool reader, fee source, gate and timers as interfaces, with a canary that it imports no storage/ and
+  no chain/; the entry step's returned request (it holds the creator) is never logged beyond T1's own rows.
+- 8e (from this fix): the executor calls `checkedRead` after every read with the plan's venue, pool and mint (a
+  `wrong-read` or `bad-read` is `read-failed`, a failed attempt with fees); the `OverlaySource` it wires reads the
+  position's fills with each order's pool and calls `overlayOf(fills, pool)`.
+- 8f: the reconciler reads pools (when it does) through the same checker; its lines hold counts and codes only.
+- 8g: a nonce comes only from `nonceId()` through the secret filter; single use, bound to the owner's chat and
+  one action, 60 s, compared in constant time, carried only in the button's data, and never the only factor for
+  anything that raises risk.
+- 8h: no seed and no nonce in any text (the log refuses them in codes already).
+- 8i: each shadow fill clamped to at most its 1x fill (field by field: out no higher, every cost no lower);
+  invariant 9 per trade as a property; the shadow's reads through the checker; a shadow fault never delays a main
+  exit; the shadow never writes the main ledger.
+- Phase 3: the curve decoder fills `quoteReserve` with the REAL SOL reserve (the steps take it as the pool's real
+  reserve for the cost rule), pinned by a test; `tokenAccountBytes` from the mint's real Token-2022 extensions;
+  the exit pool from the position's own record (the pool its last order used, or the migration's), never the
+  exit loop's guess; an account close needs a fresh pool read, so a close without a pool quote (the pool gone) is
+  decided then (rent stays locked and the position counts until then), with an alert meanwhile (risk 4).
+
+### 22.3 Planted bugs
+
+49 over paper-model.ts (the checker, the per-pool overlay), faults.ts (the two new classes), decision-log.ts
+(the seed and nonce rule), both steps (the checker's target, the wrappers, the blocked set, the exit watch, the
+id grammar, the overlay faults) and the architecture test's new rules (run with the architecture test alone):
+48 caught. The survivor: the checker's `read === null` test, which the destructuring repeated (null throws there
+and the catch makes it `bad-read`): removed, with a comment.

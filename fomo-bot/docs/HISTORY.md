@@ -508,3 +508,19 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Nov 30 night: 8b finished. Every decision now has its own line in a daily log file (numbers and short
   codes only, never someone else's address); a line that breaks a rule is replaced by a short marker, and if
   the log cannot be written, new buys stop until a restart. Next: both reviewers check 8a and 8b.
+- Dec 1: the reviewers approved 8a and 8b with notes, and their fixes went in. A small mistake in the log
+  was found and fixed (it expected the bot's ids in a slightly wrong shape, so it would have written blank
+  markers instead of real lines).
+- Dec 1: 8c, the paper model: the exact rules for how a pretend trade is priced, how long it waits, what it
+  costs and how often it fails (at least one time in five). It can never be made more generous than its
+  minimums.
+- Dec 1: 8d, the planner and the entry and exit steps: the bot reads the pool itself, sizes the trade with
+  the same rules the risk engine uses, writes the order plan and asks the risk engine for permission. It
+  also found a bug in older, reviewed code (a safety-stop reason in capital letters that the database would
+  refuse) and fixed it.
+- Dec 1: both reviewers checked 8c and 8d (review AH) and approved with notes. Their fixes are in: one
+  checker now looks at every pool reading before it is used (a broken or tampered reading is refused instead
+  of crashing anything); a sell's price only counts our own earlier trades in that same pool; a sell that
+  cannot run is always reported, and five in a row raise an alarm; only the program's start-up file may open
+  network connections; the log refuses the bot's private dice seeds. Next: both reviewers re-check these
+  fixes, then 8e (the pretend sending and the booking of each trade).

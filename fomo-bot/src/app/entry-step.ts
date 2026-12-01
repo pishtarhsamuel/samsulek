@@ -10,13 +10,16 @@
 // 5. the plan (execution/planner.ts) for the preview's size, or, when the preview refused, for the pool's minimum,
 //    so T1 records the refusal once and spends the window;
 // 6. T1, which re-reads, sizes again and re-checks on its own snapshot, and refuses a plan the world moved past.
-// A failed or wrong read, an unknown rent, a read or fee config too old for T1, no quote, or a preview that
-// failed runs nothing and records nothing: the strategy may ask again. Paper only.
+// A failed, wrong or malformed read (execution/paper-model.ts checkedRead, right after the read), an unknown rent,
+// a read or fee config too old for T1, no quote, or a preview that failed runs nothing and records nothing: the
+// strategy may ask again. The step never throws (review AH, security F1 and risk 3): anything that throws outside
+// those checks (the planner, the fee source, the id draws, the quote) is the not-run 'step-error', reported as a
+// t1-buy fault. Paper only.
 import { HARD_CAPS } from '../config/caps.ts';
 import { isStrategyId, type StrategyId } from '../core/ids.ts';
 import { slot as slotOf } from '../core/solana.ts';
 import type { Lamports } from '../core/units.ts';
-import { PAPER_RULES, exactOut, type FeeSource, type PoolRead, type PoolReader, NO_OVERLAY } from '../execution/paper-model.ts';
+import { PAPER_RULES, checkedRead, exactOut, type FeeSource, type PoolRead, type PoolReader, NO_OVERLAY } from '../execution/paper-model.ts';
 import { planBuy } from '../execution/planner.ts';
 import { previewBuy, type BuyPreview } from '../risk/approve.ts';
 import type { PlanCaps } from '../risk/recheck.ts';
@@ -71,10 +74,12 @@ export type EntryNotRun =
   | 'bad-request'
   | 'pool-read-failed'
   | 'wrong-read'
+  | 'bad-read'
   | 'rent-unknown'
   | 'stale-read'
   | 'no-quote'
-  | 'preview-error';
+  | 'preview-error'
+  | 'step-error';
 
 export type EntryStepOutcome =
   | { readonly kind: 'not-run'; readonly code: EntryNotRun }
@@ -87,11 +92,6 @@ const SLOT_MARGIN = 2;
 
 const notRun = (code: EntryNotRun): EntryStepOutcome => Object.freeze({ kind: 'not-run', code });
 
-/** The plan's facts T1 checks it against are read inside the read: a read from another pool, mint or venue is wrong. */
-function matches(read: PoolRead, pool: ApprovedPool, mint: string): boolean {
-  return typeof read === 'object' && read !== null && read.pool === pool.id && read.mint === mint && read.venue === pool.venue;
-}
-
 /** The read and its fee config are fresh enough for T1, with a margin, and not ahead of our slot. */
 function fresh(read: PoolRead, current: bigint, caps: PlanCaps): boolean {
   const window = BigInt(Math.max(0, Math.min(caps.planFreshSlots, HARD_CAPS.planFreshSlots) - SLOT_MARGIN));
@@ -99,7 +99,21 @@ function fresh(read: PoolRead, current: bigint, caps: PlanCaps): boolean {
   return ok(read.contextSlot) && ok(read.feeConfigSlot);
 }
 
+/** The entry step; never throws (anything thrown is 'step-error' and a t1-buy fault). */
 export async function entryStep(deps: EntryStepDeps, signal: EntrySignal, verdict: SafetyVerdict): Promise<EntryStepOutcome> {
+  try {
+    return await entryOnce(deps, signal, verdict);
+  } catch (err) {
+    try {
+      deps.engine.faults.report('t1-buy', classify(err));
+    } catch {
+      // the fault sink never throws by its contract; entries stay as they are
+    }
+    return notRun('step-error');
+  }
+}
+
+async function entryOnce(deps: EntryStepDeps, signal: EntrySignal, verdict: SafetyVerdict): Promise<EntryStepOutcome> {
   const e = deps.engine;
   if (e.latch.blocked().length > 0) {
     return notRun('latched');
@@ -133,18 +147,20 @@ export async function entryStep(deps: EntryStepDeps, signal: EntrySignal, verdic
   }
 
   // 3. the engine's own read and the market facts from it
-  let read: PoolRead | null;
+  let raw: unknown;
   const back = BigInt(HARD_CAPS.planFreshSlots - SLOT_MARGIN); // older is never fresh enough for T1
   try {
-    read = await deps.pools.read(pool.id, pool.venue, slotOf(current > back ? current - back : 0n), 'P1');
+    raw = await deps.pools.read(pool.id, pool.venue, slotOf(current > back ? current - back : 0n), 'P1');
   } catch {
-    read = null;
+    raw = null;
   }
-  if (read === null) {
+  if (raw === null) {
     return notRun('pool-read-failed');
   }
-  if (!matches(read, pool, mint)) {
-    return notRun('wrong-read');
+  // the plan's facts T1 checks it against come from the read: of the verdict's pool, mint and venue, well formed
+  const read: PoolRead | 'wrong-read' | 'bad-read' = checkedRead(raw, { venue: pool.venue, pool: pool.id, mint });
+  if (typeof read === 'string') {
+    return notRun(read);
   }
   const rent = deps.accountRent.rentFor(tokenAccountBytes);
   const wsolRent = e.rent.wsolHelperRent();

@@ -10,6 +10,8 @@ import { AppError, classify, createEntryLatch, createFaultSink, isSecretRefusal,
 import { ConfigError } from '../../../src/config/tunables.ts';
 import { AmountError } from '../../../src/core/units.ts';
 import { RngError } from '../../../src/core/rng.ts';
+import { PAPER_MODEL_ERROR_CODES, PaperModelError } from '../../../src/execution/paper-model.ts';
+import { PlannerError } from '../../../src/execution/planner.ts';
 import { LedgerError } from '../../../src/portfolio/ledger.ts';
 import { RiskError } from '../../../src/risk/reserve.ts';
 import { StorageError, type StorageErrorCode } from '../../../src/storage/sqlite.ts';
@@ -118,6 +120,14 @@ describe('classify: each throw to its code, scope and alerts', () => {
     assert.deepEqual(classify(new RngError('rng-bad-bytes', 'x')), fault('error:rng-bad-bytes', 'intent', { bug: true }));
   });
 
+  it('a planner or paper-model refusal is a bug of this intent, named by its code: alerted, and five in ten minutes latch (review AH)', () => {
+    assert.deepEqual(classify(new PlannerError('planner input p75')), fault('error:planner', 'intent', { bug: true }));
+    assert.equal(PAPER_MODEL_ERROR_CODES.length, 11);
+    for (const code of PAPER_MODEL_ERROR_CODES) {
+      assert.deepEqual(classify(new PaperModelError(code, 'x')), fault(`error:paper-${code}`, 'intent', { bug: true }), code);
+    }
+  });
+
   it('a stored config that does not decode is named error:config: entries latch, as a bug (6e, s.17.3)', () => {
     assert.deepEqual(classify(new ConfigError('versions must come in order of their ids, without gaps')), fault('error:config', 'latch', { bug: true }));
   });
@@ -140,7 +150,11 @@ describe('classify: each throw to its code, scope and alerts', () => {
     Object.defineProperty(unknownApp, 'code', { value: 'made-up' });
     const unknownRng = new RngError('rng-filter', 'x');
     Object.defineProperty(unknownRng, 'code', { value: 'made-up' });
-    for (const e of [new Error('x'), new TypeError('y'), 'a string', 42, null, undefined, { code: 'busy' }, forged, hostile, unknownCode, unknownApp, unknownRng]) {
+    const unknownModel = new PaperModelError('bad-model', 'x');
+    Object.defineProperty(unknownModel, 'code', { value: 'Bad Model' });
+    const gotModel = new PaperModelError('bad-model', 'x');
+    Object.defineProperty(gotModel, 'code', { get: () => 'bad-model' });
+    for (const e of [new Error('x'), new TypeError('y'), 'a string', 42, null, undefined, { code: 'busy' }, forged, hostile, unknownCode, unknownApp, unknownRng, unknownModel, gotModel]) {
       assert.deepEqual(classify(e), unexpected);
     }
     assert.ok(Object.isFrozen(classify(new Error('z'))));

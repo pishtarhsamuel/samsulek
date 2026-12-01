@@ -97,8 +97,9 @@ export interface Overlay {
 
 export const NO_OVERLAY: Overlay = Object.freeze({ quoteAdded: 0n, quoteRemoved: 0n, tokensRemoved: 0n, tokensAdded: 0n });
 
-/** What overlayOf reads of a stored fill. */
+/** What overlayOf reads of a stored fill: its order's pool (the plan's), and the fill. */
 export interface OverlayFill {
+  readonly pool: string;
   readonly kind: 'buy' | 'sell' | 'close-account';
   readonly status: 'landed' | 'failed' | 'expired';
   readonly inAmount: bigint;
@@ -167,18 +168,21 @@ export interface Quote {
   readonly venueFee: Lamports;
 }
 
-export type PaperModelErrorCode =
-  | 'bad-model'
-  | 'bad-plan'
-  | 'bad-time'
-  | 'bad-slot'
-  | 'bad-attempt'
-  | 'bad-seed'
-  | 'bad-overlay'
-  | 'look-ahead'
-  | 'wrong-read'
-  | 'not-paper'
-  | 'not-a-swap';
+/** Every code a PaperModelError carries (app/faults.ts names the fault by it). */
+export const PAPER_MODEL_ERROR_CODES = Object.freeze([
+  'bad-model',
+  'bad-plan',
+  'bad-time',
+  'bad-slot',
+  'bad-attempt',
+  'bad-seed',
+  'bad-overlay',
+  'look-ahead',
+  'wrong-read',
+  'not-paper',
+  'not-a-swap',
+] as const);
+export type PaperModelErrorCode = (typeof PAPER_MODEL_ERROR_CODES)[number];
 
 export class PaperModelError extends Error {
   readonly code: PaperModelErrorCode;
@@ -199,6 +203,8 @@ const I63_MAX = (1n << 63n) - 1n;
 const MAX_CU_LIMIT = 4_294_967_295;
 /** A venue fee must stay below 100% (venues/math.ts); a doubled fee is capped here. */
 const MAX_FEE_BPS = 9_999;
+/** risk/plan.ts's VENUES (a type-only import here: execution/ takes no runtime value from risk/; a test pins them equal). */
+const VENUES: readonly Venue[] = Object.freeze(['pump-curve', 'pumpswap', 'raydium-cpmm']);
 
 const isU64 = (v: unknown): v is bigint => typeof v === 'bigint' && v >= 0n && v <= U64_MAX;
 const isBps = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 10_000;
@@ -394,13 +400,18 @@ function checkedOverlay(ov: Overlay): Overlay {
 }
 
 /**
- * Our landed buys and sells in this pool (s.4, Own impact): a buy adds its input less the venue fee and removes the
- * tokens it got; a sell adds its tokens and removes its output plus the venue fee. Failed and expired fills and
- * closes move nothing. A malformed fill throws bad-overlay.
+ * Our landed buys and sells in `pool` (s.4, Own impact): a buy adds its input less the venue fee and removes the
+ * tokens it got; a sell adds its tokens and removes its output plus the venue fee. Failed and expired fills,
+ * closes and the fills of any other pool move nothing (review AH, risk 1: a buy on the curve never moves the
+ * quote of the pool it migrated to; a mixed set is filtered, not refused, so an exit after a migration still
+ * runs). A malformed fill, or a pool that is not a non-empty string, throws bad-overlay.
  */
-export function overlayOf(fills: readonly OverlayFill[]): Overlay {
+export function overlayOf(fills: readonly OverlayFill[], pool: string): Overlay {
   if (!Array.isArray(fills)) {
     throw new PaperModelError('bad-overlay', 'the fills must be a list');
+  }
+  if (typeof pool !== 'string' || pool.length === 0) {
+    throw new PaperModelError('bad-overlay', 'the overlay is of one pool');
   }
   let quoteAdded = 0n;
   let quoteRemoved = 0n;
@@ -410,7 +421,10 @@ export function overlayOf(fills: readonly OverlayFill[]): Overlay {
     if (typeof fill !== 'object' || fill === null) {
       throw new PaperModelError('bad-overlay', 'a fill must be an object');
     }
-    const { kind, status, inAmount, outAmount, venueFee } = fill as Record<string, unknown>;
+    const { pool: fillPool, kind, status, inAmount, outAmount, venueFee } = fill as Record<string, unknown>;
+    if (typeof fillPool !== 'string') {
+      throw new PaperModelError('bad-overlay', 'a fill names its pool');
+    }
     const input = overlayAmount('inAmount', inAmount);
     const output = overlayAmount('outAmount', outAmount);
     const fee = overlayAmount('venueFee', venueFee);
@@ -423,7 +437,7 @@ export function overlayOf(fills: readonly OverlayFill[]): Overlay {
     if (kind === 'buy' && fee > input) {
       throw new PaperModelError('bad-overlay', 'a buy\'s venue fee cannot pass its input');
     }
-    if (status !== 'landed') {
+    if (status !== 'landed' || fillPool !== pool) {
       continue;
     }
     if (kind === 'buy') {
@@ -508,8 +522,65 @@ function swapOn(
     : { exact: cpAmountOut(amount, token, quote, fee), noFee: cpAmountOut(amount, token, quote, 0 as Bps) };
 }
 
+/** What a read must be of: the plan's, or the safety verdict's, venue, pool and mint. */
+export interface ReadTarget {
+  readonly venue: Venue;
+  readonly pool: string;
+  readonly mint: string;
+}
+
+const isSlot = (v: unknown): v is Slot => typeof v === 'bigint' && v >= 0n && v <= I63_MAX;
+const isFee = (v: unknown): v is Bps => isBps(v) && v <= MAX_FEE_BPS;
+
+/**
+ * The one check right after every pool read (review AH, security F1 and risk 3), for the steps, the executor, the
+ * reconciler and the shadow alike. 'wrong-read': a venue nobody knows, or another venue, pool or mint than wanted.
+ * 'bad-read': not an object, a slot that is not a bigint from 0 to 2^63 - 1, a reserve that is not a u64, a fee
+ * that is not a whole number of bps from 0 to 9,999 for each side, a curve on a pool or a pump-curve read without
+ * a valid curve (a complete one is valid: the fill says curve-complete). Each field is read once and the result is
+ * a frozen copy of what was checked, so a getter cannot answer one thing to the check and another to the math.
+ * Never throws: anything that throws while it is read is 'bad-read'.
+ */
+export function checkedRead(read: unknown, want: ReadTarget): PoolRead | 'wrong-read' | 'bad-read' {
+  try {
+    if (typeof read !== 'object' || Array.isArray(read)) {
+      return 'bad-read'; // null throws on the line below: the catch makes it bad-read too
+    }
+    const { venue, pool, mint, contextSlot, quoteReserve, tokenReserve, feeBps, feeConfigSlot, curve } = read as Record<string, unknown>; // each read once
+    if (!(VENUES as readonly unknown[]).includes(venue) || venue !== want.venue || pool !== want.pool || mint !== want.mint) {
+      return 'wrong-read';
+    }
+    if (!isSlot(contextSlot) || !isSlot(feeConfigSlot) || !isU64(quoteReserve) || !isU64(tokenReserve) || typeof feeBps !== 'object' || feeBps === null) {
+      return 'bad-read';
+    }
+    const { buy, sell } = feeBps as Record<string, unknown>; // each read once
+    if (!isFee(buy) || !isFee(sell)) {
+      return 'bad-read';
+    }
+    let checkedCurve: CurveState | null = null;
+    if (venue === 'pump-curve') {
+      checkedCurve = curveState(curve as CurveState); // a frozen copy; throws on anything inconsistent
+    } else if (curve !== null) {
+      return 'bad-read';
+    }
+    return Object.freeze({
+      venue: venue as Venue,
+      pool: want.pool,
+      mint: want.mint,
+      contextSlot,
+      quoteReserve: quoteReserve as Lamports,
+      tokenReserve: tokenReserve as TokenUnits,
+      feeBps: Object.freeze({ buy, sell }),
+      feeConfigSlot,
+      curve: checkedCurve,
+    });
+  } catch {
+    return 'bad-read';
+  }
+}
+
 function readOf(read: PoolRead): PoolRead {
-  if (typeof read !== 'object' || (read as unknown) === null || !(['pump-curve', 'pumpswap', 'raydium-cpmm'] as const).includes(read.venue)) {
+  if (typeof read !== 'object' || (read as unknown) === null || !VENUES.includes(read.venue)) {
     throw new PaperModelError('wrong-read', 'a read of a known venue');
   }
   return read;

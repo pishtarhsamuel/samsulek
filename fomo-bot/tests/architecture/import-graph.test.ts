@@ -42,8 +42,9 @@ const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   // config through types and values the composition root (app/) hands in.
   risk: ['core', 'portfolio'],
   // pure since step 8c (ENGINE_DESIGN s.1.2): the paper model, the planner and the executor take readers, timers
-  // and the gate as interfaces, so at runtime they reach only pure folders and never storage/
-  execution: ['core', 'venues', 'chain', 'risk'],
+  // and the gate as interfaces, so at runtime they reach only pure folders and never storage/; nor chain/ (review
+  // AH, security F2): the executor gets its reads through the PoolReader interface, never a transport
+  execution: ['core', 'venues', 'risk'],
   signer: [],
   portfolio: ['core'],
   research: ['core', 'storage', 'portfolio', 'exits'],
@@ -151,6 +152,10 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // turns the log's outcomes into alerts and the entry latch (ops/ cannot reach app/'s alert sink)
   // only through the builders (review AG, security 3): 8e adds the one wiring file by name
   'ops/decision-log.ts': { allows: (rel) => rel === 'app/decisions.ts', who: 'app/decisions.ts (the decision lines, step 8b)' },
+  // the network doors (review AH, security F2): only the process entry wires a transport into the chain client,
+  // so no other file can send a request or open a socket of its own choosing, past the client's budget and checks
+  'chain/http.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry wires the transport)' },
+  'chain/ws-socket.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry wires the socket)' },
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
   'core/clock.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry hands the clocks in)' },
@@ -2118,6 +2123,8 @@ describe('architecture: imports and determinism', () => {
       ['ops/x.ts', "export * from 'node:net';", door],
       // rule 3: chain/ imports core/ only
       ['chain/x.ts', "import { TUNABLES } from '../config/tunables.ts';\nexport const t = TUNABLES;", 'chain/ may not import config/'],
+      // and execution/ reaches chain/ through no runtime import, a pure file included (review AH, security F2)
+      ['execution/x.ts', "import { METHOD_TABLE } from '../chain/limits.ts';\nexport const t = METHOD_TABLE;", 'execution/ may not import chain/'],
       // rule 4: no crypto and no sending in chain/
       ['chain/x.ts', "import { createHash } from 'node:crypto';\nexport const h = createHash;", 'chain/ never imports node:crypto'],
       ['chain/x.ts', "import type { Hash } from 'node:crypto';\nexport type H = Hash;", 'chain/ never imports node:crypto'],
@@ -2557,6 +2564,15 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/paper-step.ts', "import { markSubmitted } from '../storage/repo-settle.ts'; export function f(): boolean { return markSubmitted(); }", `${only} app/settle-tx.ts`],
       ['execution/x.ts', "import { readFill } from '../storage/repo-settle.ts'; export function f(): void { readFill(); }", `${only} app/settle-tx.ts`],
       ['app/settle-tx.ts', "export { settleOrder } from '../storage/repo-settle.ts';", only],
+      // the network doors only from cli/ (review AH, security F2)
+      ['execution/x.ts', "import { createHttpTransport } from '../chain/http.ts'; export function f(): void { createHttpTransport(); }", `${only} cli/`],
+      ['execution/x.ts', "import { createWebSocketFactory } from '../chain/ws-socket.ts'; export function f(): void { createWebSocketFactory(); }", `${only} cli/`],
+      ['execution/x.ts', "export { createHttpTransport } from '../chain/http.ts';", only],
+      ['execution/x.ts', "export * from '../chain/ws-socket.ts';", only],
+      ['app/engine.ts', "import { createHttpTransport } from '../chain/http.ts'; export function f(): void { createHttpTransport(); }", `${only} cli/`],
+      ['chain/client.ts', "import { createHttpTransport } from './http.ts'; export function f(): void { createHttpTransport(); }", `${only} cli/`],
+      ['chain/ws.ts', "import { createWebSocketFactory } from './ws-socket.ts'; export function f(): void { createWebSocketFactory(); }", `${only} cli/`],
+      ['cli/x.ts', "export { createHttpTransport } from '../chain/http.ts';", only], // an allowed importer, but a re-export
       // the decision log only from app/ (step 8b)
       ['cli/x.ts', "import { createDecisionLog } from '../ops/decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/decisions.ts`],
       ['ops/x.ts', "import { createDecisionLog } from './decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/decisions.ts`],

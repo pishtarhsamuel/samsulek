@@ -4,19 +4,23 @@
 //    halt, a pause and latched entries);
 // 2. the position, its sells in flight and the exit caps, read in one transaction that writes nothing; only an
 //    open or exiting position is sold;
-// 3. the engine's own pool read (P0: exits first) and our own landed trades in the pool (the overlay), then the
-//    quote: the read's sell fee and slot, and execution/paper-model.ts's exactOut, the math the fill uses;
+// 3. the engine's own pool read (P0: exits first), checked at once (execution/paper-model.ts checkedRead), and our
+//    own landed trades in that pool alone (the overlay: review AH, risk 1), then the quote: the read's sell fee and
+//    slot, and execution/paper-model.ts's exactOut, the math the fill uses;
 // 4. the plan (execution/planner.ts): floor(sellable x fraction / 10,000) of min(ledger, chain) less the sells in
 //    flight (C8), or the account close of an exiting position;
 // 5. T1, which re-reads the position and the exit number inside its own transaction and approves a valid
 //    reduce-only exit whatever the flags.
-// A failed, wrong or stale read, an unreadable overlay, no quote or nothing to sell runs nothing and uses no exit
-// number: the exit loop asks again. Paper only (the chain's tokens are the ledger's).
+// A failed, wrong, malformed or stale read, an unreadable overlay, no quote or nothing to sell runs nothing and uses
+// no exit number: the exit loop asks again. Every such not-run after the position read, and any throw there (the
+// planner, the fee source, the id draw), is told to the exit watch, so five in a row raise exit-blocked (review AH,
+// risk 2); an unreadable overlay and a throw are also t1-exit faults. The step never throws (review AH, security F1
+// and risk 3): anything thrown is the not-run 'step-error'. Paper only (the chain's tokens are the ledger's).
 import { HARD_CAPS } from '../config/caps.ts';
-import { isIdText } from '../core/ids.ts';
+import { isOwnId } from '../core/ids.ts';
 import { slot as slotOf } from '../core/solana.ts';
 import type { Bps, TokenUnits } from '../core/units.ts';
-import { PAPER_RULES, exactOut, type FeeSource, type Overlay, type PoolRead, type PoolReader } from '../execution/paper-model.ts';
+import { PAPER_RULES, checkedRead, exactOut, type FeeSource, type Overlay, type PoolRead, type PoolReader } from '../execution/paper-model.ts';
 import { exitSize, planExit } from '../execution/planner.ts';
 import type { PlanUrgency } from '../risk/plan.ts';
 import type { ApprovedPool, PlanCaps } from '../risk/recheck.ts';
@@ -38,9 +42,9 @@ export interface ExitSignal {
   readonly origin: ExitOrigin6d;
 }
 
-/** Our own landed paper trades in a position's pool, from its fills (step 8e wires it). */
+/** Our own landed paper trades of a position in one pool, from its fills in that pool only (step 8e wires it). */
 export interface OverlaySource {
-  overlayOf(positionId: string): Overlay;
+  overlayOf(positionId: string, pool: string): Overlay;
 }
 
 export interface ExitStepDeps {
@@ -59,10 +63,12 @@ export type ExitNotRun =
   | 'position-not-sellable'
   | 'pool-read-failed'
   | 'wrong-read'
+  | 'bad-read'
   | 'stale-read'
   | 'overlay-error'
   | 'no-quote'
-  | 'nothing-to-sell';
+  | 'nothing-to-sell'
+  | 'step-error';
 
 export type ExitStepOutcome =
   | { readonly kind: 'not-run'; readonly code: ExitNotRun }
@@ -79,14 +85,48 @@ function fresh(read: PoolRead, current: bigint, caps: PlanCaps): boolean {
   return ok(read.contextSlot) && ok(read.feeConfigSlot);
 }
 
+/** The position the step read, once it has: a not-run or a throw after it is told to the exit watch. */
+interface Seen {
+  positionId: string | null;
+}
+
+/** Runs an outside call that must not throw (the fault sink and the exit watch, by their contracts). */
+function contained(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // both never throw by contract and contain their own sinks; nothing more can be done here
+  }
+}
+
+/** The exit step; never throws (anything thrown is 'step-error', a t1-exit fault and, after the position read, a failed exit). */
 export async function exitStep(deps: ExitStepDeps, signal: ExitSignal, pool: ApprovedPool): Promise<ExitStepOutcome> {
+  const seen: Seen = { positionId: null };
+  let out: ExitStepOutcome;
+  try {
+    out = await exitOnce(deps, signal, pool, seen);
+  } catch (err) {
+    contained(() => deps.engine.faults.report('t1-exit', classify(err)));
+    out = notRun('step-error');
+  }
+  const id = seen.positionId;
+  if (id !== null && out.kind === 'not-run' && BLOCKED.has(out.code)) {
+    contained(() => deps.engine.exitWatch.failed(id));
+  }
+  return out;
+}
+
+/** The not-runs after the position read that leave a sellable position unsold: each counts toward exit-blocked. */
+const BLOCKED: ReadonlySet<ExitNotRun> = new Set<ExitNotRun>(['pool-read-failed', 'wrong-read', 'bad-read', 'stale-read', 'overlay-error', 'no-quote', 'step-error']);
+
+async function exitOnce(deps: ExitStepDeps, signal: ExitSignal, pool: ApprovedPool, seen: Seen): Promise<ExitStepOutcome> {
   const e = deps.engine;
   const current = e.slots.currentSlot();
   if (current === null) {
     return notRun('slot-unknown');
   }
   const { positionId, fractionBps, urgency, reasons, inputs, inputsAsOf, origin } = signal; // each read once
-  if (!isIdText(positionId) || !Number.isInteger(fractionBps) || fractionBps < 1 || fractionBps > 10_000) {
+  if (!isOwnId('position', positionId) || !Number.isInteger(fractionBps) || fractionBps < 1 || fractionBps > 10_000) {
     return notRun('bad-request');
   }
 
@@ -109,28 +149,31 @@ export async function exitStep(deps: ExitStepDeps, signal: ExitSignal, pool: App
   if ((p.status !== 'open' && p.status !== 'exiting') || p.mode !== 'paper') {
     return notRun('position-not-sellable');
   }
+  seen.positionId = p.id;
 
   // 3. the engine's own read, our overlay, the quote
   const back = BigInt(HARD_CAPS.planFreshSlots - SLOT_MARGIN);
-  let read: PoolRead | null;
+  let raw: unknown;
   try {
-    read = await deps.pools.read(pool.id, pool.venue, slotOf(current > back ? current - back : 0n), 'P0');
+    raw = await deps.pools.read(pool.id, pool.venue, slotOf(current > back ? current - back : 0n), 'P0');
   } catch {
-    read = null;
+    raw = null;
   }
-  if (read === null) {
+  if (raw === null) {
     return notRun('pool-read-failed');
   }
-  if (typeof read !== 'object' || read.pool !== pool.id || read.mint !== p.mint || read.venue !== pool.venue) {
-    return notRun('wrong-read');
+  const read: PoolRead | 'wrong-read' | 'bad-read' = checkedRead(raw, { venue: pool.venue, pool: pool.id, mint: p.mint });
+  if (typeof read === 'string') {
+    return notRun(read);
   }
   if (!fresh(read, current, caps)) {
     return notRun('stale-read');
   }
   let overlay: Overlay;
   try {
-    overlay = deps.overlays.overlayOf(p.id);
-  } catch {
+    overlay = deps.overlays.overlayOf(p.id, read.pool); // the fills of this pool only (review AH, risk 1)
+  } catch (err) {
+    e.faults.report('t1-exit', classify(err));
     return notRun('overlay-error');
   }
   const held = p.tokenUnits; // paper: the chain's tokens are the ledger's (Phase 8 reads the reconciler)
@@ -143,7 +186,8 @@ export async function exitStep(deps: ExitStepDeps, signal: ExitSignal, pool: App
     let q: ReturnType<typeof exactOut>;
     try {
       q = exactOut('sell', size, read, overlay, feeBps);
-    } catch {
+    } catch (err) {
+      e.faults.report('t1-exit', classify(err));
       return notRun('overlay-error');
     }
     if (typeof q !== 'bigint') {
