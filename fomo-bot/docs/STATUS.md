@@ -124,8 +124,12 @@ Step 8, where it stands (2026-12-01):
      s.28.2). The research is done (2026-12-01: docs/research/telegram-8g.md, VERIFIED_FACTS s.12, Bot API 10.5; the
      sandbox cannot reach api.telegram.org, so tests use a local server only) and ENGINE_DESIGN s.29 records the
      eight design changes it brings and the split: 8g part 1 (telegram/transport.ts, updates.ts, auth.ts and their
-     architecture rules), 8g part 2 (migration 3, repo-telegram.ts, repo-pairing.ts). S2 (NODE_DEBUG) waits for the
-     researcher's follow-up (section 11 of the research file). Tests first; then 8h, and review 8g and 8h together.
+     architecture rules), 8g part 2 (migration 3, repo-telegram.ts, repo-pairing.ts). S2 (NODE_DEBUG): the researcher's
+     follow-up was stopped (usage limit) before it wrote anything: ask again what Node 26.13.0's fetch (undici) prints
+     under NODE_DEBUG / NODE_DEBUG_NATIVE (docs, the v26.13.0 source, a local 127.0.0.1 canary experiment), as section
+     11 of the research file. No 8g code is written yet: start 8g part 1 with the transport's tests (the harness of
+     tests/unit/chain/http.test.ts, a local server; the plan for the three files is in s.29). Tests first; then 8h,
+     and review 8g and 8h together.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
