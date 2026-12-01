@@ -286,9 +286,14 @@ describe('the decision log: days, rotation, the daily cap, fsync and failures', 
       const want = [name(0), name(1), name(13), name(14), `${name(40)}.bak`, 'notes.txt', 'decisions-2025-13-01.jsonl', 'decisions-2025-02-30.jsonl', 'Decisions-2026-01-01.jsonl', name(20), ...(POSIX ? [name(21)] : [])].sort();
       assert.deepEqual(left, want);
       assert.equal(readFileSync(outside, 'utf8'), 'keep');
-      // at most one file a new day (the oldest, 30 days back, went first); a new process rotates on its first line again
+      // at most one file a new day file (the oldest, 30 days back, went first); a new process on the same day, its
+      // file there, deletes nothing (review AG, security N3); the next day's new file deletes the next oldest
+      const same = createDecisionLog({ dir });
+      assert.equal(same.write(line()), 'ok');
+      same.close();
+      assert.deepEqual(readdirSync(dir).sort(), want);
       const again = createDecisionLog({ dir });
-      assert.equal(again.write(line()), 'ok');
+      assert.equal(again.write(line({ at: D0 + DAY_MS })), 'ok');
       again.close();
       assert.ok(!readdirSync(dir).includes(name(14)));
       assert.ok(readdirSync(dir).includes(name(13)));
@@ -334,6 +339,29 @@ describe('the decision log: days, rotation, the daily cap, fsync and failures', 
       for (const name of kept) {
         assert.ok(all().includes(name), name);
       }
+    });
+  });
+
+  it('a start on a day whose file is there deletes nothing: a clock stuck on a wrong day cannot delete a file a start (review AG, security N3)', () => {
+    withDir((dir) => {
+      mkdirSync(dir, { recursive: true });
+      for (let back = 0; back <= 13; back += 1) {
+        writeFileSync(fileOf(dir, D0 - back * DAY_MS), '{}\n'); // 14 files, D0 - 13 to D0, all kept
+      }
+      const FAR = Date.UTC(2199, 0, 1);
+      const start = (at: number): void => {
+        const l = createDecisionLog({ dir });
+        assert.equal(l.write(line({ at })), 'ok');
+        l.close();
+      };
+      start(FAR); // a new file: deletes D0 - 13, as a real next day would
+      const after = readdirSync(dir).sort();
+      assert.ok(!after.includes(path.basename(fileOf(dir, D0 - 13 * DAY_MS))));
+      for (let i = 0; i < 3; i += 1) {
+        start(FAR); // the same wrong day again and again (a crash loop on a stuck clock): nothing more
+      }
+      start(D0); // the real day, its file there: nothing
+      assert.deepEqual(readdirSync(dir).sort(), after);
     });
   });
 

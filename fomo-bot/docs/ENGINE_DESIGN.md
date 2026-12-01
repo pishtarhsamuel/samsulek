@@ -778,3 +778,10 @@ plan passes the attempt check, a planted bug at 4 (an exit asking 4 would now be
 rent booked only on the buy, or priced into the exit plan's rent, with a test (else every such exit is refused and
 paper halts); 8e or 8h: an alert once a process when rotation skips for a future-dated file, naming the fix (the
 owner removes the file); 8e: lines stamped by the guarded clock only, which keeps all three residuals away.
+
+Second re-check, security-auditor (APPROVED WITH NOTES; N2 confirmed). Its N3 (LOW) is fixed: rotation runs only
+when a line makes a new day file, so a start on a day whose file is there deletes nothing (a crash loop on a clock
+stuck on one wrong day cannot delete a file a start; tested, planted bug caught). Accepted note: a wrong clock that
+advances a day at a time in a running process deletes one old file a wrong day (ordinary retention on the wrong
+calendar). Review AG is closed: both reviewers APPROVED WITH NOTES at every round; the last fix (N3) is small and is
+left for the 8c and 8d review round to confirm.

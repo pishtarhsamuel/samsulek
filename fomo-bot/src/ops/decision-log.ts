@@ -20,7 +20,7 @@
 // stamped before the open file's day (a clock step back) goes into the open file; a running log never reopens
 // an older day; a line more than one day after the open file's day is refused ('failed',
 // the log goes on): a clock that jumps forward cannot open a far-future file in a running process. When a
-// line opens a newer day, at most one file is deleted: the oldest regular file named exactly
+// line makes a new day file, at most one file is deleted: the oldest regular file named exactly
 // `decisions-YYYY-MM-DD.jsonl` dated 14 or more days before the newer day, where that day is never taken
 // later than one day after the newest day file there, and nothing at all while a day file dated
 // more than a day after it is there (a far-future file a wrong clock left behind stops rotation until the
@@ -337,12 +337,15 @@ export function createDecisionLog(o: {
     }
     closeOpen();
     fs.mkdirOwner(dir);
-    // also when an older day's file opens: its cutoff is earlier, so it can only delete what is past keeping anyway
-    rotate(day);
     const p = path.join(dir, `decisions-${day}.jsonl`);
     // a link is refused before the open (where O_NOFOLLOW does not exist, Windows, this is the only refusal);
     // after it, the opened file must be a regular file of one name and the file the lstat saw
     const before = fs.lstat(p);
+    if (before === null) {
+      // only when a day file is made: a restart on a day whose file is there deletes nothing, so a clock stuck
+      // on one wrong day cannot delete a file a start (review AG second re-check, security N3)
+      rotate(day);
+    }
     if (before !== null && before.kind !== 'file') {
       throw new Error('the day file is not a plain file');
     }
