@@ -357,6 +357,16 @@ describe('app/settle-tx.ts: T3, the settlement transaction (step 8e)', () => {
         const plan = submitted(w, approvedExit(w, { orderId: OR_SELL, inAmount: OUT, closeAccountAfter: false }));
         return { plan, fill: fillOf(plan, 'landed', [attempt(1, 'landed', 1n)], { rentPaid: lamports(1n) }) };
       }],
+      ['an account close that pays a tip (the ledger books none on a close: it would vanish)', (w) => {
+        openedWith(w);
+        const sell = submitted(w, approvedExit(w, { orderId: OR_SELL, inAmount: OUT, closeAccountAfter: false }));
+        assert.equal(settleTx(w.store, fillOf(sell, 'landed', [attempt(1, 'landed', 1_000_000_000n)])).kind, 'settled');
+        const plan = submitted(
+          w,
+          approvedExit(w, { orderId: OR_CLOSE, kind: 'close-account', inAmount: 0n, expectedOut: 0n, minOut: 0n, slippageBps: 0 as OrderPlan['slippageBps'], attempts: 1 }),
+        );
+        return { plan, fill: fillOf(plan, 'landed', [attempt(1, 'landed')], { tip: lamports(1_000n), rentRefunded: readPosition(w.db, PS).rentLocked }) };
+      }],
       ['a shadow fill (costMultiplier 2) for the main ledger', (w) => {
         const plan = submitted(w, approvedBuy(w));
         return { plan, fill: { ...landedBuyFill(plan), costMultiplier: 2 } };

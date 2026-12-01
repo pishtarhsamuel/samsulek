@@ -35,7 +35,7 @@ import type { OrderPlan } from '../risk/plan.ts';
 import { readPosition } from '../storage/repo-book.ts';
 import { readDayState } from '../storage/repo-day.ts';
 import { readFlags, readHalts } from '../storage/repo-flags.ts';
-import { alertSafely, type EngineDeps, type EntryOutcome, type EntryRequest, type ExitOutcome, type ExitRequest } from './approve-tx.ts';
+import { alertSafely, persistHaltTx, type EngineDeps, type EntryOutcome, type EntryRequest, type ExitOutcome, type ExitRequest } from './approve-tx.ts';
 import { entryLines, exitLines, paperRefusalLine, settleLines, type DecisionWriter } from './decisions.ts';
 import type { OverlaySource } from './exit-step.ts';
 import { AppError, classify, type FaultSite } from './faults.ts';
@@ -276,8 +276,14 @@ async function stepOnce(deps: PaperStepDeps, order: PaperOrder): Promise<PaperSt
   switch (settled.kind) {
     case 'settled':
       return Object.freeze({ kind: 'settled', orderId: plan.orderId, fill: settled.fill, status: settled.status });
-    case 'duplicate':
-      return Object.freeze({ kind: 'unsettled', orderId: plan.orderId, code: 'duplicate' });
+    case 'duplicate': {
+      // someone else settled this order while it ran (the reconciler's 120-second rule, or a second run): the books
+      // hold a fill this run did not make, so this one is lost. Never silence (s.17, 8f): the paper-ledger halt
+      persistHaltTx(e, 'paper-ledger:paper');
+      e.latch.set('bug');
+      alertSafely(e.alerts, e.latch, { code: 'settle-duplicate', severity: 'bug', codes: [plan.kind] });
+      return Object.freeze({ kind: 'halted', orderId: plan.orderId, code: 'duplicate' });
+    }
     case 'halted':
       return Object.freeze({ kind: 'halted', orderId: plan.orderId, code: settled.code });
     case 'error':

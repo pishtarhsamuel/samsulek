@@ -25,7 +25,8 @@ import type { BreakerState } from '../../../src/risk/blocks.ts';
 import type { OrderPlan } from '../../../src/risk/plan.ts';
 import { athensDay } from '../../../src/core/day.ts';
 import { readBook, readPosition } from '../../../src/storage/repo-book.ts';
-import { setEntriesStopped, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
+import { readHalts, setEntriesStopped, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
+import { settleTx } from '../../../src/app/settle-tx.ts';
 import { attemptsOf, readFill } from '../../../src/storage/repo-settle.ts';
 import { StorageError, type Db, type Tx } from '../../../src/storage/sqlite.ts';
 import { WSOL } from '../risk/fixtures.ts';
@@ -394,6 +395,40 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
     assert.equal(orderStatus(p.w, planOf(order).orderId), 'submitted');
     assert.ok(p.w.alerts.seen.some((a) => a.code === 'error:unexpected' && a.severity === 'bug'));
     assert.ok(p.lines.some((l) => l.kind === 'refusal' && l.codes.includes('run:no-fill')));
+  });
+
+  it("an order settled by someone else meanwhile (the reconciler's 120-second rule) halts, never silence", async () => {
+    const p = paperWorld();
+    const order = await approvedEntry(p);
+    const plan = planOf(order);
+    p.probe.hooks.push(() => {
+      const gateClosed = { n: 1, at: T, readSlot: null, outcome: 'gate-closed' as const, baseFee: lamports(0n), priorityFee: lamports(0n), quotedOut: 0n, rollBps: null, pFailBps: 0 };
+      const other = settleTx(p.w.store, {
+        orderId: plan.orderId,
+        positionId: plan.positionId,
+        kind: 'buy',
+        status: 'failed',
+        attempts: [gateClosed],
+        inAmount: 0n,
+        outAmount: 0n,
+        venueFee: lamports(0n),
+        networkFee: lamports(0n),
+        tip: lamports(0n),
+        rentPaid: lamports(0n),
+        rentRefunded: lamports(0n),
+        fillSlot: null,
+        latencyMs: 0,
+        seed: seedOf(424_242),
+        costMultiplier: 1,
+        at: T,
+      });
+      assert.equal(other.kind, 'settled');
+    });
+    const out = await paperStep(p.deps, order);
+    assert.deepEqual(out, { kind: 'halted', orderId: plan.orderId, code: 'duplicate' });
+    assert.deepEqual(readHalts(p.w.db).map((h) => h.reason), ['paper-ledger:paper']);
+    assert.ok(p.w.alerts.seen.some((a) => a.code === 'settle-duplicate' && a.severity === 'bug'));
+    assert.ok(p.w.latch.blocked().includes('bug'));
   });
 
   it('T3 busy: retried every 2 s, at most 5 times; then the order stays submitted, entries latch, an alert', async () => {

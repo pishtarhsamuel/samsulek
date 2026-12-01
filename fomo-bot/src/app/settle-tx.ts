@@ -173,6 +173,10 @@ function checkedFill(fill: PaperFill): CheckedFill {
   if (kind !== 'buy' && record.rentPaid !== 0n) {
     throw badFill('rent is paid only by a buy (a venue rent is booked on the buy, never on an exit)');
   }
+  if (kind === 'close-account' && record.tip !== 0n) {
+    // portfolio/ledger.ts applyClose books no tip: a tip here would leave the books without ever being charged
+    throw badFill('an account close pays no tip');
+  }
   return Object.freeze({ record, attempts: list, costLines: linesOf(record, list) });
 }
 

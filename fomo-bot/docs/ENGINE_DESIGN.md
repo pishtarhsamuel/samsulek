@@ -1229,3 +1229,12 @@ optional numbers, the error code, realized, the pool): 41 of 43 caught. Survivor
 the run fault's ternary (an 'unexpected' code classifies as error:unexpected either way; simplified away) and the
 exit gate open instead of closed (the executor never asks the gate for a sell or a close; paper-exec's tests pin
 it; kept closed as a backstop).
+
+Two findings while starting 8f, fixed (UNREVIEWED, tests first, each failing before its fix):
+- T3 took an account close that pays a tip: portfolio/ledger.ts applyClose books no tip, so the tip would have
+  been written as a cost line but never charged to the SOL (paper better than reality). T3 now refuses it
+  (`bad-fill`, the halt). The executor charges a landed tip whatever the plan's path (paper-model landedTip), so a
+  close plan carrying a tip would now halt paper loudly; the exit planner gives closes no tip.
+- A duplicate at T3 inside the paper step (the order settled by someone else while it ran: the reconciler's
+  120-second rule or a second run) was returned quietly as unsettled. It now sets the paper-ledger:paper halt with
+  a `settle-duplicate` bug alert and the latch (s.17, 8f: "never silence").
