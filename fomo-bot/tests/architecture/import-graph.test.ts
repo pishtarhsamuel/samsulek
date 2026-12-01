@@ -41,7 +41,9 @@ const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   // enforces it), so purity holds across imports and not only file by file. They reach storage and
   // config through types and values the composition root (app/) hands in.
   risk: ['core', 'portfolio'],
-  execution: ['core', 'venues', 'chain', 'storage', 'risk'],
+  // pure since step 8c (ENGINE_DESIGN s.1.2): the paper model, the planner and the executor take readers, timers
+  // and the gate as interfaces, so at runtime they reach only pure folders and never storage/
+  execution: ['core', 'venues', 'chain', 'risk'],
   signer: [],
   portfolio: ['core'],
   research: ['core', 'storage', 'portfolio', 'exits'],
@@ -204,6 +206,14 @@ const PURE: Readonly<Record<string, readonly string[]>> = {
   exits: [],
   risk: ['node:crypto'], // HMAC approval tokens and plan hashes (CRYPTO_ALLOWED only)
   chain: [], // step 7: timers, clocks and the transports are handed in; only NETWORK_FILES name their globals
+  execution: ['node:crypto'], // step 8c: the paper landing roll's HMAC (PURE_CRYPTO: createHmac only)
+};
+/**
+ * Pure folders that may import even less of node:crypto than CRYPTO_ALLOWED (step 8c, ENGINE_DESIGN s.1.2): the
+ * paper model keys its landing roll with createHmac and needs nothing else.
+ */
+const PURE_CRYPTO: Readonly<Record<string, ReadonlySet<string>>> = {
+  execution: new Set(['createHmac']),
 };
 /**
  * The only files that reach the network (step 7, CHAIN_DESIGN s.10 rules 1 and 2), each with the only
@@ -510,6 +520,8 @@ export function checkSource(rel: string, text: string): string[] {
             const imported = (element.propertyName ?? element.name).text;
             if (rel === RNG_FILE ? !RNG_CRYPTO.has(imported) : !element.isTypeOnly && !CRYPTO_ALLOWED.has(imported)) {
               problems.push(rel === RNG_FILE ? `${rel}: core/rng.ts imports randomBytes only from node:crypto (not ${imported})` : `${rel}: ${imported} from node:crypto is not allowed outside core/rng.ts`);
+            } else if (!element.isTypeOnly && Object.hasOwn(PURE_CRYPTO, folder) && PURE_CRYPTO[folder]?.has(imported) !== true) {
+              problems.push(`${rel}: ${folder}/ imports only ${[...(PURE_CRYPTO[folder] ?? [])].join(', ')} from node:crypto (not ${imported})`);
             }
           }
         }
@@ -2050,8 +2062,9 @@ describe('architecture: imports and determinism', () => {
     for (const [rel, text] of [
       ['execution/x.ts', "const s = new Intl.NumberFormat('en').format(5);"],
       ['execution/x.ts', "const d = new Intl.DateTimeFormat('en'); const s = d.format(new Date(0));"],
-      ['execution/x.ts', 'const { env, argv } = process; const home = env;'],
-      ['execution/x.ts', "import { env } from 'node:process';"],
+      // a folder that is not pure (execution/ is pure since step 8c: its canary is below)
+      ['ingest/x.ts', 'const { env, argv } = process; const home = env;'],
+      ['ingest/x.ts', "import { env } from 'node:process';"],
     ] as const) {
       assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
     }
@@ -2194,6 +2207,28 @@ describe('architecture: imports and determinism', () => {
     assert.deepEqual(checkSource('core/rng.ts', "import { randomBytes } from 'node:crypto';\nimport { hexOf } from './encode.ts';\nexport const id = (): string => hexOf(randomBytes(16));"), []);
   });
 
+  it('CANARY: execution/ is pure since step 8c: no I/O, no clock, no storage, and only createHmac from node:crypto', () => {
+    flagged([
+      ['execution/x.ts', "import { readFileSync } from 'node:fs';"],
+      ['execution/x.ts', 'const v = process.env;'],
+      ['execution/x.ts', 'const t = setTimeout(() => 1, 5);'],
+      ['execution/x.ts', "const d = Temporal.PlainDate.from('2026-11-09');"],
+      ['execution/x.ts', "const b = Buffer.from('x');"],
+      ['execution/x.ts', 'console.log(1);'],
+      ['execution/x.ts', "import { createHash } from 'node:crypto';"],
+      ['execution/x.ts', "import { timingSafeEqual } from 'node:crypto';"],
+      ['execution/x.ts', "import { createHmac, createHash } from 'node:crypto';"],
+      ['execution/x.ts', "import { createHmac as h, timingSafeEqual } from 'node:crypto';"],
+      ['execution/x.ts', "import { randomBytes } from 'node:crypto';"],
+      ['execution/x.ts', "import { readBook } from '../storage/repo-book.ts';"],
+      ['execution/x.ts', "import { openDb } from '../storage/sqlite.ts';"],
+      ['execution/x.ts', "export { readBook } from '../storage/repo-book.ts';"],
+      ['execution/x.ts', "import { createDecisionLog } from '../ops/decision-log.ts';"],
+      ['execution/x.ts', "import { now } from '../core/clock.ts';"],
+      ['execution/x.ts', "const m = await import('../venues/math.ts');"],
+    ]);
+  });
+
   it('CANARY: pure folders get no Node built-ins beyond their list and no ambient global', () => {
     flagged([
       ['core/x.ts', "import { readFileSync } from 'node:fs';"],
@@ -2268,12 +2303,16 @@ describe('architecture: imports and determinism', () => {
       ['execution/x.ts', "const s = new Intl.DateTimeFormat('en').format(0);"],
       ['portfolio/x.ts', 'export function f(Buffer: number): number { return Buffer + 1; }'], // a real local shadow
       ['portfolio/x.ts', 'interface Shape { area: number } export class Sq implements Shape { area = 1; }'],
-      ['execution/x.ts', "const v = process.env['HOME']; const a = process.argv[2];"],
-      ['execution/x.ts', 'const t = setTimeout(() => 1, 5);'],
+      ['ingest/x.ts', "const v = process.env['HOME']; const a = process.argv[2];"], // not pure (execution/ is since 8c)
+      ['ingest/x.ts', 'const t = setTimeout(() => 1, 5);'],
       ['execution/x.ts', 'const d = new Date(0); const u = Date.UTC(2026, 0, 1); const m = Math.max(1, Math.floor(2.5));'],
       ['core/x.ts', 'export function day(at: Date): number { return at.getUTCDate(); }'],
       ['execution/x.ts', "const s = new Intl.NumberFormat('en').format(5);"],
-      ['execution/x.ts', "const d = Temporal.PlainDate.from('2026-11-09');"],
+      ['ingest/x.ts', "const d = Temporal.PlainDate.from('2026-11-09');"],
+      ['execution/x.ts', "import { createHmac } from 'node:crypto'; export const h = (k: string): string => createHmac('sha256', k).digest('hex');"],
+      ['execution/x.ts', "import { type Hmac, createHmac } from 'node:crypto';"], // a type beside it is erased
+      ['execution/x.ts', "import type { StoredOrder } from '../storage/repo-orders.ts';"],
+      ['execution/x.ts', "import { HARD_CAPS } from '../config/caps.ts'; import { cpAmountOut } from '../venues/math.ts'; import { slot } from '../core/solana.ts';"],
     ];
     for (const [rel, text] of cases) {
       assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);

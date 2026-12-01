@@ -41,11 +41,13 @@ describe('the bot\'s own ids: one exact grammar per kind', () => {
     token: `tk_${'0123456789abcdef'.repeat(2)}`,
     position: `ps_${'0123456789abcdef'.repeat(2)}`,
     order: `or_${'0123456789abcdef'.repeat(2)}`,
+    seed: `sd_${'0123456789abcdef'.repeat(2)}`,
+    nonce: `cf_${'0123456789abcdef'.repeat(2)}`,
     intent: `en_${'0123456789'.repeat(4)}`,
   };
 
   it('knows exactly these kinds, frozen', () => {
-    assert.deepEqual([...OWN_ID_KINDS], ['token', 'position', 'order', 'intent']);
+    assert.deepEqual([...OWN_ID_KINDS], ['token', 'position', 'order', 'seed', 'nonce', 'intent']);
     assert.ok(Object.isFrozen(OWN_ID_KINDS));
   });
 
@@ -73,6 +75,12 @@ describe('the bot\'s own ids: one exact grammar per kind', () => {
       ['order', `ps_${hex32}`], // a position id as an order id
       ['position', `or_${hex32}`],
       ['token', `or_${hex32}`],
+      ['seed', `sd${hex32}`],
+      ['seed', `cf_${hex32}`], // a confirmation nonce as a paper seed (step 8c)
+      ['nonce', `sd_${hex32}`],
+      ['nonce', `cf_${hex32}0`],
+      ['nonce', `cf${hex32}`],
+      ['seed', `sd_${'a'.repeat(40)}`],
       ['intent', `en_${'a'.repeat(39)}`],
       ['intent', `en_${'a'.repeat(41)}`],
       ['intent', `ex-${'a'.repeat(40)}`],

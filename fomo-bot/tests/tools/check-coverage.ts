@@ -26,6 +26,8 @@ export const GATED: readonly RegExp[] = [
   /^src\/storage\//,
   // the composition root: the approval transactions, the token store and the engine's one authority (6d)
   /^src\/app\//,
+  // the paper model, the planner and the paper executor: how every paper fill is priced and charged (step 8)
+  /^src\/execution\//,
 ];
 export const GATED_PERCENT = 90;
 export const OTHER_PERCENT = 80;

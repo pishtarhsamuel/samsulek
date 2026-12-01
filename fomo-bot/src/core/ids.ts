@@ -24,10 +24,12 @@ export function isIdText(value: unknown): value is string {
 }
 
 /** The kinds of id the bot makes itself (core/rng.ts and app/approve-tx.ts). */
-export const OWN_ID_KINDS: readonly ['token', 'position', 'order', 'intent'] = Object.freeze([
+export const OWN_ID_KINDS: readonly ['token', 'position', 'order', 'seed', 'nonce', 'intent'] = Object.freeze([
   'token',
   'position',
   'order',
+  'seed', // one per paper order: the landing roll's key (step 8c)
+  'nonce', // one per owner confirmation (step 8g)
   'intent',
 ] as const);
 
@@ -41,6 +43,8 @@ const OWN_ID: Readonly<Record<OwnIdKind, RegExp>> = Object.freeze({
   token: /^tk_[0-9a-f]{32}$/,
   position: /^ps_[0-9a-f]{32}$/,
   order: /^or_[0-9a-f]{32}$/,
+  seed: /^sd_[0-9a-f]{32}$/,
+  nonce: /^cf_[0-9a-f]{32}$/,
   intent: /^e[nx]_[0-9a-f]{40}$/,
 });
 

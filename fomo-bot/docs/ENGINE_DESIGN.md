@@ -516,7 +516,7 @@ None. Nothing here loosens a rule. Trade-offs to know, not to decide:
    `readBuySnapshot` takes a `Tx`. 8d needs it to accept a read-only `Reader` (a type change) or a read transaction.
 5. STORAGE_DESIGN s.15.11 planned T3's writes in repo-book.ts; this design puts them in a new restricted
    repo-settle.ts (one importer, stricter). The reviewers should confirm the change.
-6. core/rng.ts has no seed or nonce id kinds (s.1.1).
+6. core/rng.ts has no seed or nonce id kinds (s.1.1). Done in 8c (s.19).
 7. ARCHITECTURE s.2 lists telegram/ as importing "app services"; ALLOWED gives it core/ only, which this design keeps
    (app/ wires it). ARCHITECTURE's line should say so.
 
@@ -804,3 +804,56 @@ Planted bugs: 15, 13 caught on the first run; the token grammar got a test; the 
 added inside core/rng.ts that only repeated how the id is built: removed, with the `isIdText` check it replaced,
 which repeated it too (the tests hold the tie instead). Re-run:
 15 of 15 caught.
+
+## 19. As built in step 8c (the paper model), and what changed
+
+Status: UNREVIEWED, on `ccr-e312f94e-wkz3oy`; reviewed with 8d (and s.18) in one round.
+
+Built, tests first (tests/unit/execution/paper-model.test.ts, tests/property/execution/paper-model.property.test.ts,
+1,000 cases a property): execution/paper-model.ts, pure. `paperModel` (the config's three values clamped up to their
+HARD_CAPS floors, the raised ones named for app/'s bug alert), `latencyMs`, `attemptWindow` (the read floor, the
+last feed slot for attempt 2 and 3, the window's end), `attemptFees`, `landedTip`, `bidClamped`, `pFailFor`,
+`rollBps`, `rollLands`, `overlayOf`, `fillQuote`, the types of s.2 and `PaperModelError`. core/ids.ts gains the
+own-id kinds `seed` (`sd_` + 32 hex) and `nonce` (`cf_` + 32 hex); core/rng.ts draws both (until the secret filter
+passes them, as every id) and the `Rng` gains `seedId()`. The architecture test: `execution/` is pure (no I/O, no
+clock, no storage at runtime; ALLOWED loses storage), and of node:crypto it may import `createHmac` only (a new
+`PURE_CRYPTO` rule), with canaries; the coverage gate holds execution/ to 90% (money code).
+
+Hand-worked numbers the tests pin (Q = 100 SOL, T = 10^15 tokens, a buy of 0.05 SOL at the read's 30 bps):
+venue fee 150,000; exact out 498,251,621,566; after 50 bps competition 495,760,363,458; in the shadow (reserves
+halved, 60 bps, 100 bps competition) 491,541,407,840 with a fee of 300,000. The roll of seed `sd_0123...cdef`
+(twice): 1,755, 8,105 and 5,579 for attempts 1 to 3.
+
+Differences from s.1.1, s.2 and s.4, for the reviewers:
+1. The floors hold everywhere: `paperModel` clamps, and every function that takes a model checks and clamps it
+   again, so a model made anywhere else can never run below a floor; anything not a whole number in range
+   (NaN, a fraction, a negative, a fee over 10,000, a multiplier other than 1 or 2, an extra latency over an hour)
+   throws `bad-model`. PAPER_RULES gains `baseFeePerSignature` (5,000, pinned to risk/reserve.ts's) and
+   `maxExtraLatencyMs`.
+2. Look-ahead: inputs stamped after the decision are refused (`look-ahead`), stricter than s.4's max(0, ...).
+3. The shadow: besides s.4's list (fees, priority, tip, p, latency x2, halved reserves), the venue fee rate (at most
+   9,999 bps) and the competition are doubled too (the root rule's "2x costs"); the reserves are halved after the
+   overlay, the more pessimistic order (a round trip through our own impact can only lose: proven in the notes of
+   the property test, tested with 1,000 cases at 1x and 2x).
+4. A sell's venue fee is in lamports: the output at fee 0 less the output (on the curve, exactly the fee on the gross;
+   on a pool, the SOL the token fee cost). The overlay takes a sell's output plus that fee out of the pool: on a pool
+   a little more than really left it, pessimistic for any later sell of the position. The competition comes off
+   the output after the venue math; the fee is the venue math's.
+5. What throws and what is no fill: a read of another venue, pool or mint, a plan that is not paper or not a buy or
+   a sell, a malformed plan, overlay, seed, slot, time or attempt number throw a `PaperModelError` (a bug: 8e turns
+   it into a failed attempt with a bug alert); a reserve that does not decode, an empty side after the overlay
+   (or after halving), a fee of 100% or a curve given for a pool is `bad-reserves`, a complete curve
+   `curve-complete`: no fill either way.
+6. Extra exports, all pure: `NO_OVERLAY`, `overlayOf` (the overlay from a position's fills: landed buys and sells
+   only), `attemptWindow`, `landedTip`, `bidClamped`, `rollLands`, `paperModel`, `PaperModelError`.
+7. `Rng.nonceId()` waits for 8g, its first user; the engine's check of its inputs asks for `seedId` from 8e, when
+   app/paper-step.ts draws seeds.
+8. Review AG's 8c conditions: the `sd` and `cf` grammar and the filter, done; "a buy stopped by the gate before
+   attempt 1 is stored as attempt 1, `gate-closed`, fees 0" and "`window-passed` charges nothing" are the
+   executor's, carried to 8e (the outcome is in the type); "a seed never in a Telegram text" stays with 8h.
+
+Planted bugs: 73 over paper-model.ts, rng.ts and ids.ts, 68 caught on the first run. Survivors: the curve's
+overlay (two: a property only showed that a round trip loses; an exact vector of a sell and a buy on the moved
+curve now pins it), a buy's fee rounded down (every vector divided exactly; one that rounds now), a looser nonce
+grammar (a test); and "real tokens above the virtual ones after the overlay", a check that could change nothing
+(both move by the same amounts from real <= virtual, and halving keeps the order): removed. Re-run: 6 of 6 caught.

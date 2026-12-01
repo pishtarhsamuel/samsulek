@@ -1,5 +1,6 @@
 // Randomness, in one audited place (ARCHITECTURE.md s.2; STORAGE_DESIGN.md s.16.7.1): the per-boot
-// approval key, the random ids of tokens, positions and orders, and the stream's reconnect jitter
+// approval key, the random ids of tokens, positions, orders, paper seeds (step 8c) and confirmation nonces
+// (step 8g), and the stream's reconnect jitter
 // (unitInterval, CHAIN_DESIGN R14: chain/ cannot import this file, so cli/ hands it in). Only
 // randomBytes is used. Ids
 // come from their own random bytes, so they are independent of the key and of every MAC; each is a
@@ -19,11 +20,13 @@ export interface Rng {
   tokenId(): string;
   positionId(): string;
   orderId(): string;
+  /** One per paper order: the key of its landing roll (execution/paper-model.ts). */
+  seedId(): string;
 }
 
-export type IdKind = 'token' | 'position' | 'order';
+export type IdKind = 'token' | 'position' | 'order' | 'seed' | 'nonce';
 
-const PREFIX: Readonly<Record<IdKind, string>> = Object.freeze({ token: 'tk', position: 'ps', order: 'or' });
+const PREFIX: Readonly<Record<IdKind, string>> = Object.freeze({ token: 'tk', position: 'ps', order: 'or', seed: 'sd', nonce: 'cf' });
 const KEY_BYTES = 32;
 const ID_BYTES = 16;
 const KEY_DRAWS = 2;
@@ -75,7 +78,7 @@ export function newApprovalKey(): Uint8Array {
 /** The id of these 16 bytes, or null when the secret filter refuses it. */
 export function idFromBytes(kind: IdKind, bytes: Uint8Array): string | null {
   if (!Object.hasOwn(PREFIX, kind) || !(bytes instanceof Uint8Array) || bytes.length !== ID_BYTES) {
-    throw new RngError('rng-bad-bytes', 'an id kind (token, position or order) and exactly 16 bytes');
+    throw new RngError('rng-bad-bytes', 'an id kind (token, position, order, seed or nonce) and exactly 16 bytes');
   }
   const id = `${PREFIX[kind]}_${hexOf(bytes)}`;
   // its shape is core/ids.ts's own-id grammar by construction (the tests hold every kind to it)
@@ -124,4 +127,5 @@ export const systemRng: Rng = Object.freeze({
   tokenId: () => newId('token'),
   positionId: () => newId('position'),
   orderId: () => newId('order'),
+  seedId: () => newId('seed'),
 });

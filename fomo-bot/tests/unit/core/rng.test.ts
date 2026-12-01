@@ -12,7 +12,13 @@ import { registerOwnSecret } from '../../../src/core/redact.ts';
 import * as rngFile from '../../../src/core/rng.ts';
 import { RngError, drawId, drawKey, idFromBytes, keyFromBytes, newApprovalKey, newId, systemRng, unitFromBytes, unitInterval, type IdKind } from '../../../src/core/rng.ts';
 
-const SHAPE: Readonly<Record<IdKind, RegExp>> = { token: /^tk_[0-9a-f]{32}$/, position: /^ps_[0-9a-f]{32}$/, order: /^or_[0-9a-f]{32}$/ };
+const SHAPE: Readonly<Record<IdKind, RegExp>> = {
+  token: /^tk_[0-9a-f]{32}$/,
+  position: /^ps_[0-9a-f]{32}$/,
+  order: /^or_[0-9a-f]{32}$/,
+  seed: /^sd_[0-9a-f]{32}$/, // one per paper order (step 8c)
+  nonce: /^cf_[0-9a-f]{32}$/, // one per owner confirmation (step 8g)
+};
 
 function rngError(fn: () => unknown, code: RngError['code']): void {
   let caught: unknown = null;
@@ -102,7 +108,7 @@ describe('the approval key', () => {
 
 describe('ids: a prefix and 32 hex characters, independent of the key', () => {
   it('each kind has its shape, 35 characters, passes isIdText and core/ids.ts\'s own-id grammar, and 1,000 draws are all different', () => {
-    for (const kind of ['token', 'position', 'order'] as const) {
+    for (const kind of ['token', 'position', 'order', 'seed', 'nonce'] as const) {
       const seen = new Set<string>();
       for (let i = 0; i < 1_000; i += 1) {
         const id = newId(kind);
@@ -117,7 +123,8 @@ describe('ids: a prefix and 32 hex characters, independent of the key', () => {
     assert.match(systemRng.tokenId(), SHAPE.token);
     assert.match(systemRng.positionId(), SHAPE.position);
     assert.match(systemRng.orderId(), SHAPE.order);
-    assert.ok(isOwnId('token', systemRng.tokenId()) && isOwnId('position', systemRng.positionId()) && isOwnId('order', systemRng.orderId()));
+    assert.match(systemRng.seedId(), SHAPE.seed);
+    assert.ok(isOwnId('token', systemRng.tokenId()) && isOwnId('position', systemRng.positionId()) && isOwnId('order', systemRng.orderId()) && isOwnId('seed', systemRng.seedId()));
     assert.ok(Object.isFrozen(systemRng));
   });
 
@@ -141,6 +148,8 @@ describe('ids: a prefix and 32 hex characters, independent of the key', () => {
       rngError(() => idFromBytes('token', bad as unknown as Uint8Array), 'rng-bad-bytes');
     }
     rngError(() => idFromBytes('wallet' as IdKind, plain), 'rng-bad-bytes');
+    assert.equal(idFromBytes('seed', plain), `sd_${hexOf(plain)}`);
+    assert.equal(idFromBytes('nonce', plain), `cf_${hexOf(plain)}`);
   });
 
   it('drawId: the first draw the filter passes; 8 refused draws throw rng-filter (fail closed)', () => {

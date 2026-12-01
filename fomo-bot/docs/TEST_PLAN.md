@@ -1131,6 +1131,27 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      `idFromBytes` written through the real log keep their refs; `or` + 32 hex (the old wrong shape) is a stub.
    - Planted bugs: 15, 13 caught; one got a test, one was a repeated check (removed); re-run, 15 of 15 caught.
 
+   Done in step 8c (the paper model; ENGINE_DESIGN.md s.19; UNREVIEWED):
+   - Units, worked out by hand: the rules pinned (the attempt cap is the reserve's, the base fee the protocol's); the
+     model clamped up to its floors with the raised values named, thirteen malformed values refused, and every
+     function clamping a hand-made model again; L(n) with and without the inputs' time, x2 in the shadow, look-ahead
+     refused; the window's slots at 0, 1, 400, 401, 2,700, 60,000 and 80,000 ms; fees on the requested CU limit
+     rounded up, x2 in the shadow, a tip only through `landedTip`; the clamp rule at p75 - 1, p75 and p75 + 1, p
+     with and without the clamp, capped, x2; the roll against an HMAC computed apart and three fixed values, landing
+     at the roll and refused one above it, other seed grammars refused; fills on a pool and on the curve, buy and
+     sell, with the fee max and the side's fee, the overlay (both venues, an exact vector each), the shadow, the fee
+     cap and every refusal (wrong read, not paper, not a swap, bad reserves, a complete or inconsistent curve).
+   - Properties (1,000 cases each): a fill is exactly the venue math at the higher fee minus the competition, and
+     never above the decision's own math; more competition never gives more; the shadow never better in out, fee,
+     priority, base, tip, p, latency or landing; the floors and the names of the raised values; priority on the
+     requested limit; p's rule; the clamp rule; the roll fixed by seed and attempt, landing exactly at roll >= p;
+     a round trip through our overlay loses at least both venue fees, at 1x and 2x, on both venues; an empty side
+     gives no fill; and 10,000 seeds spread the roll evenly (a fifth below 2,000, mean near 5,000).
+   - The architecture: execution/ pure, storage unreachable at runtime, only createHmac from node:crypto (17
+     canaries); the examples that used execution/ as an impure folder now use ingest/.
+   - Planted bugs: 73, 68 caught; four got tests, one was a check that could change nothing (removed); re-run, 6 of
+     6 caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |
