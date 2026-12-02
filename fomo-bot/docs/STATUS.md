@@ -16,12 +16,12 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## Handoff for the next session (written 2026-12-01)
+## Handoff for the next session (written 2026-12-02)
 
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 58%; Phase 2 left: 8h, 8i and the 8g-8h review (basic Telegram and the rest of step 8)). The plain-English
+percentage with every report (now: the whole build about 59%; Phase 2 left: 8h parts 2 and 3, 8i and the 8g-8h review (basic Telegram and the rest of step 8)). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -142,13 +142,22 @@ Step 8, where it stands (2026-12-01):
      entry), TEST_PLAN s.3 "Done in step 8g, part 2"; planted bugs 94, 80 caught, three repeats removed, ten got
      tests or canaries, one equivalent, re-runs 12 of 12. Checks: typecheck, lockfile, 2,213 of 2,213 with the coverage gate; root
      pytest, ruff, mypy.
-     Next: 8h (ENGINE_DESIGN s.7, s.10 row 8h, and every 8h condition in s.17, s.22.2, s.22.4, s.28.2, s.30, s.31;
-     tests first), in three parts: (1) storage/repo-explain.ts (readOrder with its plan, readDecision, readTrades;
-     deferred from 8a), telegram/commands.ts (parseCommand), telegram/format.ts (the templates); (2) app/owner.ts
-     (handleOwnerUpdate: the read-only commands, /why, /set, /rollback, /cancel, /resume with confirmations, the actor
-     literal 'owner-telegram'); (3) app/telegram-loop.ts (poller, pairing, dispatcher, outbox mover and sender, alert
-     sink, rate limits, TELEGRAM_DOWN, 409/401/403/429/400). Then review 8g and 8h together (D14: both reviewers,
-     fresh, given the diff from 1ee6a5a and the open conditions; the N1 fix after a1e5fa6 goes to that round too).
+     8h is split in three (ENGINE_DESIGN s.32). Part 1 is built and committed, UNREVIEWED: telegram/commands.ts
+     (parseCommand, s.7's commands only, strict) and storage/repo-explain.ts (readOrderExplanation, readPositionOrders,
+     readTrades); s.32 (three differences), TEST_PLAN s.3 "Done in step 8h, part 1"; planted bugs 26, 23 caught, one
+     equivalent, two got tests, re-run 2 of 2. Checks: typecheck, lockfile, 2,226 of 2,226 with the coverage gate; root
+     pytest, ruff, mypy.
+     Next (ENGINE_DESIGN s.7, s.10 row 8h, and every 8h condition in s.17, s.22.2, s.22.4, s.28.2, s.30, s.31, s.32;
+     tests first): part 2, telegram/format.ts (the templates: ASCII, SOL display, a short mint 4 + 4, ids only through
+     typed slots, /why in one message for the largest trade, stub counts per kind in /status (S13),
+     decision-log-failed says buys stop until a restart (R6)) and app/owner.ts (handleOwnerUpdate only: the read-only
+     commands, /why, /trades, and /set, /rollback, /resume through a confirmation (openConfirmation with Rng nonceId,
+     useConfirmation in its own transaction first), /cancel at once; app/owner-tx.ts with the literal 'owner-telegram';
+     the reply from each outcome, s.17.15; RESTRICTED_FILES names app/telegram-loop.ts as its one importer, with the
+     canaries of s.1.2 and s.7's never-possible list); part 3, app/telegram-loop.ts (poller, pairing, dispatcher,
+     outbox mover and sender, alert sink, rate limits, TELEGRAM_DOWN, 409/401/403/429/400; s.30 and s.31's loop
+     conditions). Then review 8g and 8h together (D14: both reviewers, fresh, given the diff from 1ee6a5a and the open
+     conditions; the N1 fix after a1e5fa6 goes to that round too).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

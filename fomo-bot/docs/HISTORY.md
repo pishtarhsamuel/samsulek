@@ -575,3 +575,7 @@ blocks; nothing can trade, and no key or account exists anywhere.
   changes: only the server can issue a code, only a matching code can change who the owner is, and nothing can
   unpair. Every message text is checked again for secrets and addresses before it is stored. Next: 8h (the commands
   and the Telegram loop), then the reviewers look at 8g and 8h together.
+- 2026-12-02, step 8h part 1: the bot can now read your commands (only the exact forms of the commands planned for
+  now; anything else, /kill or /withdraw included, is simply unknown to it) and can gather everything that explains
+  one trade for /why, or the last few for /trades, straight from its records. Next: the message texts and the
+  handler that answers your commands (part 2), then the Telegram loop itself (part 3).

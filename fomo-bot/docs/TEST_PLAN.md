@@ -1376,6 +1376,16 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Coverage: repo-pairing.ts and schema-v3.ts 100%, repo-telegram.ts 100% of lines.
    - Planted bugs: 94, 80 caught; three repeats removed, five survivors got tests and five canaries, one equivalent
      (written down); re-runs 12 of 12 (s.31).
+   Done in step 8h, part 1 (the command parser and the explain readers; ENGINE_DESIGN.md s.32; UNREVIEWED):
+   - telegram/commands.ts: every command of s.7 with its arguments and the refusals of each (trades 8, why 8 ids, set
+     11 values and 10 names, resume 5), sixteen later or other names unknown, 14 near misses of the exact form (case,
+     @suffix, spaces, tab, NUL, no-break space), the length cap, and a property (2,000 runs) that no refusal carries
+     the text; non-strings refused.
+   - storage/repo-explain.ts: a landed buy explained field by field (intent codes and plain values, decision, fill
+     without its seed, two attempts, six cost lines, the position), frozen; a failed buy; a waiting exit (no fill);
+     unknown ids null, other id kinds refused; a tampered reason a bad cell; a position's two orders in order; the
+     last n trades newest first with fees (rent apart) and out only when landed; counts outside 1 to 10 refused.
+   - Planted bugs: 26, 23 caught; one equivalent (written down), two got tests; re-run 2 of 2 (s.32).
 
 ## 4. Property-based tests (fast-check)
 

@@ -1640,3 +1640,34 @@ Conditions for 8h, the ops step and the process entry (with s.17, s.22.2, s.22.4
 - `fomo pair` (cli/): `runtimeRefusals` first; 8 bytes of the Rng; `pairCodeFrom`; the code on the TTY only, never in
   a log or a file; `newPairingCode(tx, now, pairCodeHash(code))`; telegram/auth.ts's importers gain that one cli file
   by name (a reviewed change of RESTRICTED_FILES).
+
+## 32. As built in step 8h, part 1 (the command parser, the explain readers), and what changed
+
+The split of 8h (s.10): part 1, `telegram/commands.ts` and `storage/repo-explain.ts` (deferred from 8a, s.14 item 6);
+part 2, `telegram/format.ts` and `app/owner.ts`; part 3, `app/telegram-loop.ts`. Built tests first (UNREVIEWED;
+reviewed with 8g, D14). TEST_PLAN s.3 "Done in step 8h, part 1".
+
+- telegram/commands.ts (pure, core/ids only): `parseCommand(text)`: `/name` in lower case, then arguments separated by
+  single spaces, nothing before or after, no `@bot` suffix, at most 128 characters (a longer text is not read). Only
+  s.7's commands: help (and /start), status, positions, pnl, limits, strategies, trades [1 to 10, 5 without one], why
+  (an own order or position id by its exact grammar), set (a tunable's name in its shape, `group.name` of 3 to 64
+  characters, and 1 to 20 digits within u64), rollback, cancel (a tunable's name), resume (peak or streak). Every
+  other name is `unknown` (the commands of later phases among them); a refusal carries a code and the known name only.
+- storage/repo-explain.ts (reads only, any importer): `readOrderExplanation(r, orderId)` (an own order id only): the
+  order, its intent (codes and plain values), the decision, the fill (null until settled; never its seed), the
+  attempts, the cost lines and the position as stored now; `readPositionOrders(r, positionId)` (an own position id
+  only; null for none) in the order they were made; `readTrades(r, n)` (1 to 10), newest first (by row order, not a
+  clock), each with its fees (venue, base, priority, tip; rent apart) and, when it landed, what it received.
+
+Differences from s.1.1 and s.7, for the reviewers:
+1. s.1.1 named the readers `readOrder`, `readDecision`, `readTrades`; built as one explanation per order (what /why
+   needs in one read) plus the position's order list.
+2. The parser checks a tunable's name by its shape only: telegram/ may import core/ alone, and the planner of
+   config/changes.ts refuses an unknown tunable (setTx's refusal is the answer). Leading zeros in a /set value are
+   accepted (`^[0-9]{1,20}$`, s.7) and read as the number.
+3. A mint leaves the reader whole (an id in the database); s.7's short form (4 + 4) is the formatter's (part 2), and
+   the outbox's address scan refuses a whole one in any text (s.31).
+
+Planted bugs: 26, 23 caught. One survivor is equivalent and written down: a case-insensitive command pattern is
+refused all the same, because the names are matched against a lower-case list; two got tests (a 21-digit value with
+leading zeros; a position with two orders, in order). Re-run 2 of 2.
