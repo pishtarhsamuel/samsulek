@@ -11,7 +11,8 @@
 //   shadow (an architecture rule, invariant 23), and writes one shadow_fills row (storage/repo-shadow.ts), clamped to
 //   the real fill field by field (portfolio/shadow.ts clampShadow, s.22.2), only once T3 booked the real fill; else
 //   nothing (the 2x ledger counts a missing shadow at twice the real fees);
-// - retries a busy database every 2 s, at most 5 times, as T3 does;
+// - tries its one write once: a busy database is not tried again (each BEGIN IMMEDIATE can block the event loop the
+//   exits share for the busy timeout; review AK, risk 1), the row is then missing and the busy reported once;
 // - never throws and never rejects: a fault is reported at the 'shadow' site (the fault sink's rules: a bug alerts),
 //   never at an exit site, so it never stops or delays a trade.
 // Only the process entry (cli/) makes the runner and hands it to the paper step (RESTRICTED_FILES).
@@ -58,10 +59,6 @@ export interface ShadowRunner {
   idle(): Promise<void>;
 }
 
-/** A busy database: every 2 s, at most 5 more tries (T3's rule). */
-const STORE_RETRIES = 5;
-const STORE_RETRY_MS = 2_000;
-
 /** The pool reader at P3, whatever the executor asks (P0 for exits, P1 for buys): the shadow is shed first. */
 const atP3 = (pools: PoolReader): PoolReader => Object.freeze({ read: (pool: string, venue: Parameters<PoolReader['read']>[1], minSlot: Parameters<PoolReader['read']>[2]) => pools.read(pool, venue, minSlot, 'P3') });
 
@@ -84,25 +81,16 @@ export function createShadowRunner(deps: ShadowRunnerDeps): ShadowRunner {
       // the fault sink never throws by its contract
     }
   };
-  const sleep = (ms: number): Promise<void> =>
-    new Promise((resolve) => {
-      exec.timers.after(ms, resolve);
-    });
-
-  /** The clamped shadow, stored; a busy database is tried again (T3's rule). */
-  const store = async (row: ShadowRecord): Promise<void> => {
-    for (let tries = 0; ; tries += 1) {
-      try {
-        db.transaction((tx) => addShadowFill(tx, row));
-        return;
-      } catch (e) {
-        const f = classify(e);
-        report(e);
-        if (!f.busy || tries >= STORE_RETRIES) {
-          return;
-        }
-      }
-      await sleep(STORE_RETRY_MS);
+  /**
+   * The clamped shadow, stored in one try: a shadow is an optional record, and every try is a synchronous BEGIN
+   * IMMEDIATE that can block the event loop the exits share for the busy timeout; so a busy database is reported once
+   * and the row is missing (the 2x ledger counts it at twice the real fees). Review AK, risk 1.
+   */
+  const store = (row: ShadowRecord): void => {
+    try {
+      db.transaction((tx) => addShadowFill(tx, row));
+    } catch (e) {
+      report(e);
     }
   };
 
@@ -120,7 +108,7 @@ export function createShadowRunner(deps: ShadowRunnerDeps): ShadowRunner {
     // a ShadowError (two kinds, two inputs, a malformed fill) is reported by the job; the stored row names the real
     // order and the shadow's seed, which repo-shadow.ts holds to the stored real fill's
     const c = clampShadow(real, s);
-    await store(
+    store(
       Object.freeze({
         orderId: real.orderId,
         kind: c.kind,

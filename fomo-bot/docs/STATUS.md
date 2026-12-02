@@ -186,10 +186,28 @@ Step 8, where it stands (2026-12-01):
      waited for), the 'shadow' fault site, the shadow step's runtime-import allow-list (invariant 23). TEST_PLAN s.3
      "Done in step 8i"; planted bugs 61, 56 caught, three got tests, one repeated guard removed, one written reason.
      Checks: typecheck, lockfile, 2,377 of 2,377 with the coverage gate; root pytest, ruff, mypy, the guard-hook tests.
-     Next: review AK with fresh risk-guardian and security-auditor agents, in the background, given
-     `git diff 0f054c3..HEAD -- fomo-bot/src fomo-bot/tests`, ENGINE_DESIGN s.35.1 and s.36 and REVIEWS.md "AJ
-     re-check"; record it as "AK"; fix and re-check as before. Then step 8 is done: stop with a short Greek summary
-     and wait for the owner's OK before Phase 3.
+     Review AK (the AJ re-check fixes dde1248 and 8i ce0e9fd, fresh agents, 2026-12-02): both APPROVED WITH NOTES
+     (REVIEWS.md "AK"; risk: 300,000 fuzzed trades, the shadow never above the real PnL; difference 2, the slippage
+     limit at the real price, accepted; risk 4 MEDIUM is a Phase 5 condition, the rest LOW). The fixes, in progress
+     (UNREVIEWED; the session stopped part way, 2026-12-02):
+     - done (committed with this handoff, typecheck and the three affected test files only, 57 of 57; the full suite
+       not run on it yet): risk 1, the shadow's store is one try (app/shadow-step.ts `store`: a busy database is not
+       tried again, the row is missing, the busy reported once), its test rewritten (paper-step.test.ts "a busy
+       database: one try only").
+     - still to do, tests first: security 1, ban `eval`, `Function` and `new Function` in all of src/ (the architecture
+       test, with a canary) and make core/runtime-check.ts require `--disallow-code-generation-from-strings` (refuse
+       to start without it; update its unit and child-process tests); security 2, the brand rule also flags type
+       predicates and `asserts` signatures, overload or `declare` signatures, type-parameter defaults and
+       `declare global` augmentations that carry the brand (one canary each; the runtime WeakSet brand in
+       telegram/auth.ts and app/owner.ts stays a condition before the Phase 3 commands); security 4, a per-file write
+       rule that storage/repo-shadow.ts only inserts into shadow_fills (a canary); security 5, the virtual canary
+       programs get a virtual package.json `{"type":"module"}` and the passing ("ok") files are held to no
+       diagnostics (drop it with a written reason if it turns out impractical).
+     - then: a planted-bug run over these fixes (the busy one-try rule included); full checks; ENGINE_DESIGN s.36.1
+       ("the review AK fixes and the conditions"), with every condition from both AK rows (security a to g, risk a to
+       g; risk 4 as Phase 5's mark-to-zero condition); TEST_PLAN s.3; HISTORY.md; commit; the AK re-check with the
+       same two agents if they can be resumed, else fresh ones, given the fix diff, s.36.1 and the AK rows.
+     Then step 8 is done: stop with a short Greek summary and wait for the owner's OK before Phase 3.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

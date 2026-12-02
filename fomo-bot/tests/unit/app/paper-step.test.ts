@@ -782,24 +782,19 @@ describe('the 2x shadow of every paper order (step 8i; ENGINE_DESIGN s.4, s.22.2
     }
   });
 
-  it('a busy database: the shadow is tried again every 2 s, at most 5 times, then reported at the shadow site; never thrown', async () => {
-    const ok = paperWorld();
-    const order = await approvedEntry(ok);
-    ok.probe.shadowHold = true;
-    assert.equal((await paperStep(ok.deps, order)).kind, 'settled');
-    ok.probe.shadowBusy = 2;
-    await releaseShadow(ok);
-    assert.deepEqual(ok.probe.shadowWaits.slice(-2), [2_000, 2_000]);
-    assert.equal(count(ok.w.db, 'shadow_fills'), 1n);
+  it('a busy database: one try only, never again (each try can block the event loop the exits share: review AK, risk 1); the row is missing and the busy reported once at the shadow site; never thrown', async () => {
     const bad = paperWorld();
     const order2 = await approvedEntry(bad);
     bad.probe.shadowHold = true;
     assert.equal((await paperStep(bad.deps, order2)).kind, 'settled');
+    const busyWaitsBefore = bad.probe.shadowWaits.length;
     bad.probe.shadowBusy = 6;
     await releaseShadow(bad);
-    assert.deepEqual(bad.probe.shadowWaits.slice(-5), [2_000, 2_000, 2_000, 2_000, 2_000]);
-    assert.equal(count(bad.w.db, 'shadow_fills'), 0n);
-    assert.ok(bad.w.alerts.seen.some((a) => a.code === 'storage-busy-storm' && a.codes?.[0] === 'shadow'), show(bad.w.alerts.seen));
+    assert.equal(bad.probe.shadowBusy, 5, 'one transaction tried');
+    assert.ok(!bad.probe.shadowWaits.slice(busyWaitsBefore).includes(2_000), show(bad.probe.shadowWaits.slice(busyWaitsBefore)));
+    assert.equal(count(bad.w.db, 'shadow_fills'), 0n, 'missing: the 2x ledger counts it at twice the real fees');
+    assert.ok(!bad.w.alerts.seen.some((a) => a.code === 'storage-busy-storm'), 'one busy report is no storm');
+    assert.deepEqual(bad.w.latch.blocked(), []);
     // a refusal that is not busy is never tried again: a shadow already stored for the order (row-count), once, no waits
     const dup = paperWorld();
     const order3 = await approvedEntry(dup);
