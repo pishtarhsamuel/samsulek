@@ -167,11 +167,14 @@ Step 8, where it stands (2026-12-01):
      process entry and the run loop), TEST_PLAN s.3 "Done in step 8h, part 3"; planted bugs 49, 40 caught, eight got
      tests, one repeated guard removed, re-run 8 of 8. Checks: typecheck, lockfile, 2,315 of 2,315 with the coverage
      gate; root pytest, ruff, mypy. Not started by anything yet (the process entry and the run loop: s.34's conditions).
-     Review AJ (8g and 8h together, 1ee6a5a..b92c395, and the N1 fix cf16e20) started on 2026-12-02: risk-guardian and
-     security-auditor, fresh, in the background, given the diff and ENGINE_DESIGN s.29 to s.34 with the open
-     conditions. If this session ended before their verdicts, start the round again with fresh agents (their reports
-     were not saved). Record the verdicts in REVIEWS.md "AJ", fix (tests first, planted bugs), re-check with both. Then
-     8i (the 2x shadow).
+     Review AJ (8g and 8h together, 1ee6a5a..b92c395, and the N1 fix cf16e20): both reviewers APPROVED WITH NOTES
+     (REVIEWS.md "AJ"; risk 1 and security 1 MEDIUM, the rest LOW). The fix is built and committed, UNREVIEWED
+     (ENGINE_DESIGN s.35: TELEGRAM_DOWN by direction, housekeeping on its own timer, the mover one alert at a time, a 429
+     sleep at most an hour, venue rent in /trades fees, the start check's TLS, CA and proxy switches, the brand rule's
+     any-typed values; planted bugs 27, 24 caught, three got tests). Checks: typecheck, lockfile, 2,325 of 2,325 with
+     the coverage gate; root pytest, ruff, mypy. Next: the re-check by both reviewers (the same agents if this session
+     still runs; else fresh ones given the fix commit and s.35), record it as "AJ re-check", then 8i (the 2x shadow).
+     s.35 lists every condition added for the entry gate, the process entry, Phase 3, 7 and 8.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

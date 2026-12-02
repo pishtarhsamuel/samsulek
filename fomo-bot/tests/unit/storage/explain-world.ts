@@ -32,8 +32,11 @@ const INSERT_FILL =
 const INSERT_ATTEMPT = "INSERT INTO attempts (order_id, n, at, read_slot, outcome, base_fee, priority_fee, quoted_out, roll_bps, p_fail_bps) VALUES (?, ?, ?, 1004, ?, '5000', '60000', '1000000', 1234, 2000)";
 const INSERT_COST = 'INSERT INTO cost_lines (order_id, seq, kind, lamports) VALUES (?, ?, ?, ?)';
 
-/** Position n with its buy order OR(n): landed (one failed attempt, then a landed one) or failed. Version 1 when none is there. */
-export function buy(db: Db, n: number, landed = true): void {
+/**
+ * Position n with its buy order OR(n): landed (one failed attempt, then a landed one) or failed. Version 1 when none is
+ * there. `venueRent`: rent a venue keeps, booked inside the landed fill's network fee with its own cost line.
+ */
+export function buy(db: Db, n: number, landed = true, venueRent = 0n): void {
   if (db.get('SELECT count(*) AS n FROM config_versions')?.['n'] === 0n) {
     write(db, INSERT_VERSION, T);
   }
@@ -46,12 +49,15 @@ export function buy(db: Db, n: number, landed = true): void {
   write(db, ORDER_STATUS, 'submitted', at, OR(n));
   write(db, ORDER_STATUS, landed ? 'landed' : 'failed', at + 1n, OR(n));
   if (landed) {
-    write(db, INSERT_FILL, OR(n), PS(n), 'buy', 'landed', '50000000', '1000000', '625000', '2039280', '130000', 1_004n, `sd_${HEX(n).slice(-32)}`, at + 1n);
+    write(db, INSERT_FILL, OR(n), PS(n), 'buy', 'landed', '50000000', '1000000', '625000', '2039280', (130_000n + venueRent).toString(), 1_004n, `sd_${HEX(n).slice(-32)}`, at + 1n);
     write(db, INSERT_ATTEMPT, OR(n), 1n, at, 'rolled-fail');
     write(db, INSERT_ATTEMPT, OR(n), 2n, at, 'landed');
     ['base-fee', 'priority-fee', 'base-fee', 'priority-fee', 'venue-fee', 'rent-paid'].forEach((kind, i) =>
       write(db, INSERT_COST, OR(n), BigInt(i + 1), kind, kind === 'venue-fee' ? '625000' : kind === 'rent-paid' ? '2039280' : kind === 'base-fee' ? '5000' : '60000'),
     );
+    if (venueRent > 0n) {
+      write(db, INSERT_COST, OR(n), 7n, 'venue-rent', venueRent.toString());
+    }
     write(db, OPEN_POSITION, at + 1n, PS(n));
   } else {
     write(db, INSERT_FILL, OR(n), PS(n), 'buy', 'failed', '0', '0', '0', '0', '65000', null, `sd_${HEX(n).slice(-32)}`, at + 1n);

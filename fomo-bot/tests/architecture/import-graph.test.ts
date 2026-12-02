@@ -3691,6 +3691,13 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
         if ([own, ...own.getConstructSignatures().map((s) => s.getReturnType())].some(branded)) {
           problems.push(`${rel}: a class whose instances are checked updates: ${CHECKED_RULE}`);
         }
+      } else if (ts.isExpression(node) && !inTypeContext(node) && (checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) !== 0) {
+        // a value of type any flowing into a branded slot (review AJ, security 2): JSON.parse or Reflect.get returned,
+        // assigned, passed or put in a property where a checked update is expected
+        const contextual = checker.getContextualType(node);
+        if (contextual !== undefined && branded(contextual)) {
+          problems.push(`${rel}: a value of type any where a checked update is expected: ${CHECKED_RULE}`);
+        }
       }
       ts.forEachChild(node, visit);
     };
@@ -3784,6 +3791,7 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
     const lit = 'an object literal that is a checked update';
     const cast = 'an assertion to a checked update';
     const cls = 'a class whose instances are checked updates';
+    const anyInto = 'a value of type any where a checked update is expected';
     const bad: Record<string, readonly [string, ...string[]]> = {
       'app/b1.ts': [`${HEAD}export const u = { kind: 'text', text: '/status' } as OwnerUpdate;`, cast],
       'app/b2.ts': [`${HEAD}export const c = { kind: 'pair', fromId: 1n } as unknown as PairClaim;`, cast],
@@ -3799,6 +3807,15 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       'app/b10.ts': [`${HEAD}export const m = (u: OwnerUpdate): OwnerUpdate => ({ ...u });`, lit],
       'app/b12.ts': [`${HEAD}export const read = JSON.parse as (s: string) => OwnerUpdate;`, cast],
       'app/b11.ts': [`${HEAD}interface Make extends CheckedUpdate { readonly kind: 'text'; readonly text: string }\nexport const K = class {} as unknown as new () => Make;\nexport const k: OwnerUpdate = Object.assign(new K(), {});`, cast],
+      // a value of type any into a branded slot (review AJ, security 2): returned, assigned, passed, as a property
+      'app/b13.ts': [`${HEAD}export const read = (s: string): OwnerUpdate => JSON.parse(s);`, anyInto],
+      'app/b14.ts': [`${HEAD}export const read = (s: string): OwnerUpdate => { const u: OwnerUpdate = JSON.parse(s); return u; };`, anyInto],
+      'app/b15.ts': [`${HEAD}const take = (u: OwnerUpdate): string => u.kind;\nexport const f = (s: string): string => take(JSON.parse(s));`, anyInto],
+      'app/b16.ts': [`${HEAD}export const pick = (o: object): OwnerUpdate => Reflect.get(o, 'u');`, anyInto],
+      'app/b17.ts': [`${HEAD}interface Holder { readonly update: OwnerUpdate }\nexport const h = (s: string): Holder => ({ update: JSON.parse(s) });`, anyInto],
+      // not only a call: a name or a property of type any
+      'app/b18.ts': [`${HEAD}const raw = JSON.parse('{}');\nexport const u: OwnerUpdate = raw;`, anyInto],
+      'app/b19.ts': [`${HEAD}const raw = JSON.parse('{}');\nexport const u = (): OwnerUpdate => raw.update;`, anyInto],
     };
     const ok: Record<string, string> = {
       'app/ok.ts': [
@@ -3812,6 +3829,8 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
         "export const plain = { kind: 'text', text: '/status' };",
         'interface Holder { readonly update: OwnerUpdate; readonly n: number }',
         'export const g = (h: Holder): Holder => ({ ...h, n: 2 });',
+        // a value of type any into a plain slot is not a checked update
+        'export const parsed = (s: string): { readonly kind: string } => JSON.parse(s);',
       ].join('\n'),
     };
     const { program, srcRoot } = virtualProgram({ 'telegram/auth.ts': AUTH, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok });

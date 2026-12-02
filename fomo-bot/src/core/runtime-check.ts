@@ -9,6 +9,10 @@
 // - NODE_DEBUG, NODE_DEBUG_NATIVE, NODE_OPTIONS or NODE_USE_ENV_PROXY is set and non-empty, whatever the value (never
 //   parsed: Node's own matcher has wildcards and case folding), its name matched in any letter case (Windows reads
 //   environment names so);
+// - a switch that weakens TLS or sends requests elsewhere is set and non-empty (review X security 1, review AJ
+//   security 1): NODE_TLS_REJECT_UNAUTHORIZED (unless exactly 1, the default), NODE_EXTRA_CA_CERTS, HTTP_PROXY,
+//   HTTPS_PROXY, ALL_PROXY, SSL_CERT_FILE, SSL_CERT_DIR, OPENSSL_CONF; Node reads NODE_TLS_REJECT_UNAUTHORIZED at every
+//   connection, so an entry that ever loads more environment after the start runs this again;
 // - a Node flag outside the exact allow-list was given on the command line (process.execArgv);
 // - Node is not the version the research holds for (another version means the research is redone).
 // The refusal names the variables only, never a value. Pure: the entry point hands in process.env, process.execArgv
@@ -20,7 +24,24 @@ export const ALLOWED_EXEC_ARGV: readonly string[] = Object.freeze(['--frozen-int
 /** EX_CONFIG of sysexits: the runtime is set up wrong. */
 export const REFUSAL_EXIT_CODE = 78;
 
-const VARIABLES = ['NODE_DEBUG', 'NODE_DEBUG_NATIVE', 'NODE_OPTIONS', 'NODE_USE_ENV_PROXY'] as const;
+// review X security 1 (CHAIN_DESIGN s.4) and review AJ security 1: the switches that weaken TLS (the token is in the URL
+// path, so with verification off anyone in the middle reads it on every poll) or send requests through someone else
+const VARIABLES = [
+  'NODE_DEBUG',
+  'NODE_DEBUG_NATIVE',
+  'NODE_OPTIONS',
+  'NODE_USE_ENV_PROXY',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'NODE_EXTRA_CA_CERTS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'OPENSSL_CONF',
+] as const;
+/** Set to exactly this, the variable asks for what is the default anyway: verification on. */
+const TLS_VERIFY_ON = '1';
 
 export type RuntimeRefusal = (typeof VARIABLES)[number] | 'exec-argv' | 'node-version';
 
@@ -41,8 +62,9 @@ export function runtimeRefusals(r: RuntimeDescription): readonly RuntimeRefusal[
   const set = new Set<string>();
   for (const key of Object.keys(r.env)) {
     const value = r.env[key];
-    if (value !== undefined && value !== '') {
-      set.add(key.toUpperCase());
+    const name = key.toUpperCase();
+    if (value !== undefined && value !== '' && !(name === 'NODE_TLS_REJECT_UNAUTHORIZED' && value === TLS_VERIFY_ON)) {
+      set.add(name);
     }
   }
   const refusals: RuntimeRefusal[] = VARIABLES.filter((name) => set.has(name));
@@ -60,6 +82,14 @@ const WHY: Readonly<Record<RuntimeRefusal, string>> = Object.freeze({
   NODE_DEBUG_NATIVE: 'is set: Node would print its internals; unset it',
   NODE_OPTIONS: 'is set: it can open a debugger, load code or write reports; unset it',
   NODE_USE_ENV_PROXY: 'is set: requests would go through a proxy; unset it',
+  NODE_TLS_REJECT_UNAUTHORIZED: 'is set to something but 1: certificates would not be checked and the bot token could be read on the way; unset it',
+  NODE_EXTRA_CA_CERTS: 'is set: another certificate authority would be trusted with the bot token; unset it',
+  HTTP_PROXY: 'is set: requests could go through a proxy; unset it',
+  HTTPS_PROXY: 'is set: requests could go through a proxy; unset it',
+  ALL_PROXY: 'is set: requests could go through a proxy; unset it',
+  SSL_CERT_FILE: 'is set: other certificates could be trusted; unset it',
+  SSL_CERT_DIR: 'is set: other certificates could be trusted; unset it',
+  OPENSSL_CONF: 'is set: the TLS library could be set up differently; unset it',
   'exec-argv': `a Node flag other than ${ALLOWED_EXEC_ARGV.join(' and ')} was given; start the bot with its own command`,
   'node-version': `Node is not ${NODE_VERSION}, the version the bot was checked on; install ${NODE_VERSION}`,
 });

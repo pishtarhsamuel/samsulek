@@ -1446,6 +1446,14 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      (already aborted, during a poll, during a wait);
    - canaries: no stranger's text, name or id in any outbox text, sent text, line, alert or audit detail.
    - Planted bugs: 49, 40 caught, eight got tests, one repeated guard removed, re-run 8 of 8 (ENGINE_DESIGN s.34).
+   Done in the review AJ fix (ENGINE_DESIGN.md s.35; UNREVIEWED until both re-check): TELEGRAM_DOWN by direction (polls
+   failing 60 minutes while sends go through: a warning at 10, DOWN at 30; a poll's 429 of an hour not closed by sends;
+   a due message failing, or answered 429, for 30 minutes while polls are good; closing only after 5 minutes of good
+   polls from the opening and with no due message failing); housekeeping on its own timer while the sender waits a
+   429; the mover one alert at a time (busy keeps them all, a refused one dropped alone and counted); a 429 sleep at
+   most an hour; /trades fees with venue rent equal the fill's; the start check's TLS, CA and proxy switches (unit
+   cases, child processes refusing with nothing sent, positive TLS controls with a throwaway certificate); the brand
+   rule's any-typed values (seven canaries). Planted bugs 27, 24 caught, three got tests (re-runs 4 of 4).
 
 ## 4. Property-based tests (fast-check)
 

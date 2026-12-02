@@ -13,9 +13,10 @@
 // Written before src/core/runtime-check.ts.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -28,6 +29,8 @@ const VALUE = 'CANARYVALUE';
 const SRC = path.resolve(import.meta.dirname, '../../../src');
 
 const ok = { env: {}, execArgv: [], version: NODE_VERSION };
+/** The switches that weaken TLS or send requests elsewhere (review X security 1, CHAIN_DESIGN s.4; review AJ security 1). */
+const TLS_AND_PROXY = ['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'OPENSSL_CONF'] as const;
 
 describe('runtimeRefusals: what refuses a start', () => {
   it('a clean runtime, and the allowed flags, pass', () => {
@@ -63,6 +66,31 @@ describe('runtimeRefusals: what refuses a start', () => {
     ]);
   });
 
+  it('the TLS, CA and proxy switches (review X security 1; review AJ security 1): set and non-empty, in any case; NODE_TLS_REJECT_UNAUTHORIZED passes only as exactly 1', () => {
+    for (const name of TLS_AND_PROXY) {
+      for (const value of ['0', 'x', ' ', `http://127.0.0.1:1/${VALUE}`, '/tmp/ca.pem']) {
+        if (name === 'NODE_TLS_REJECT_UNAUTHORIZED' && value === '1') {
+          continue;
+        }
+        assert.deepEqual(runtimeRefusals({ ...ok, env: { [name]: value } }), [name], `${name}=${JSON.stringify(value)}`);
+      }
+      assert.deepEqual(runtimeRefusals({ ...ok, env: { [name.toLowerCase()]: '0' } }), [name], `${name} in lower case`);
+      assert.deepEqual(runtimeRefusals({ ...ok, env: { [name]: '' } }), [], `${name} set but empty`);
+    }
+    assert.deepEqual(runtimeRefusals({ ...ok, env: { NODE_TLS_REJECT_UNAUTHORIZED: '1' } }), [], 'exactly 1: verification on, as by default');
+    for (const value of ['01', '1 ', ' 1', 'true', 'yes', '2']) {
+      assert.deepEqual(runtimeRefusals({ ...ok, env: { NODE_TLS_REJECT_UNAUTHORIZED: value } }), ['NODE_TLS_REJECT_UNAUTHORIZED'], JSON.stringify(value));
+    }
+    assert.deepEqual(runtimeRefusals({ ...ok, env: { NO_PROXY: '*', SSL_CERT: 'x', HTTP_PROXY_X: 'x', OPENSSL: 'x' } }), [], 'look-alikes are not');
+    const all = Object.fromEntries(TLS_AND_PROXY.map((n) => [n, '0']));
+    assert.deepEqual(runtimeRefusals({ ...ok, env: { ...all, NODE_DEBUG: 'x' } }), ['NODE_DEBUG', ...TLS_AND_PROXY], 'in a fixed order, after the debug switches');
+    const text = refusalText([...TLS_AND_PROXY]);
+    for (const name of TLS_AND_PROXY) {
+      assert.ok(text.includes(name), name);
+    }
+    assert.match(text, /^[\x20-\x7e\n]+$/);
+  });
+
   it('any flag outside the exact allow-list, and any other Node version', () => {
     for (const flag of ['--inspect', '--inspect=127.0.0.1:0', '--inspect-brk', '--report-on-signal', '--tls-keylog=k.log', '--use-env-proxy', '--require=x.js', '--import=x.mjs', '--trace-warnings', '--max-old-space-size=200', '--frozen-intrinsics=1', '--FROZEN-INTRINSICS', ' --frozen-intrinsics', '']) {
       assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--frozen-intrinsics', flag] }), ['exec-argv'], JSON.stringify(flag));
@@ -92,6 +120,40 @@ describe('runtimeRefusals: what refuses a start', () => {
     assert.throws(() => refusalText([]), TypeError);
   });
 });
+
+/**
+ * A throwaway self-signed certificate for 127.0.0.1 (openssl, one day) and an HTTPS server with it, or null when
+ * openssl is not on the machine. Its key lives in a temp folder for the test only and is deleted with it.
+ */
+async function selfSigned(): Promise<{ readonly port: number; readonly cert: string; requests(): number; close(): Promise<void> } | null> {
+  const where = mkdtempSync(path.join(tmpdir(), 'fomo-tls-'));
+  const cert = path.join(where, 'cert.pem');
+  const keyFile = path.join(where, 'k.pem');
+  try {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', keyFile, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'ignore' });
+  } catch {
+    rmSync(where, { recursive: true, force: true });
+    return null;
+  }
+  let n = 0;
+  const https = createHttpsServer({ cert: readFileSync(cert), key: readFileSync(keyFile) }, (req, res) => {
+    n += 1;
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true,"result":[]}');
+  });
+  await new Promise<void>((resolve) => https.listen(0, '127.0.0.1', resolve));
+  return {
+    port: (https.address() as AddressInfo).port,
+    cert,
+    requests: () => n,
+    close: async () => {
+      https.closeAllConnections();
+      await new Promise<void>((resolve) => https.close(() => resolve()));
+      rmSync(where, { recursive: true, force: true });
+    },
+  };
+}
 
 describe('the canary: real processes, a canary token, a local server (research s.11.6 c)', () => {
   let server: Server;
@@ -182,6 +244,40 @@ describe('the canary: real processes, a canary token, a local server (research s
       assert.ok(!all.includes(SECRET_PART) && !all.includes(VALUE), `${what}: no token and no value`);
     }
     assert.equal(requests, before, 'no refused run sent anything');
+  });
+
+  it('the TLS controls (if openssl is here to make a throwaway certificate): plain fetch refuses a self-signed server, and reaches it under NODE_TLS_REJECT_UNAUTHORIZED=0 or NODE_EXTRA_CA_CERTS', { timeout: 30_000 }, async (t) => {
+    const tls = await selfSigned();
+    if (tls === null) {
+      t.skip('no openssl on this machine: the switches are still refused (the next test)');
+      return;
+    }
+    try {
+      writeFileSync(path.join(dir, 'tls.mjs'), `const r = await fetch('https://127.0.0.1:${tls.port}/bot${TOKEN}/getUpdates', { method: 'POST', body: '{}' }).then(() => 'reached', () => 'refused');\nprocess.stdout.write(r);\n`);
+      const before = tls.requests();
+      assert.equal((await run('tls.mjs', {})).out, 'refused', 'verification is on by default');
+      assert.equal(tls.requests(), before);
+      assert.equal((await run('tls.mjs', { NODE_TLS_REJECT_UNAUTHORIZED: '0' })).out, 'reached', 'with =0 anyone in the middle reads the token in the path');
+      assert.equal((await run('tls.mjs', { NODE_EXTRA_CA_CERTS: tls.cert })).out, 'reached', 'an extra CA is trusted for the token too');
+      assert.equal(tls.requests(), before + 2);
+    } finally {
+      await tls.close();
+    }
+  });
+
+  it('the guarded entry refuses under each TLS, CA and proxy switch: the variable named, no value, no token, nothing sent', { timeout: 60_000 }, async () => {
+    const before = requests;
+    for (const name of TLS_AND_PROXY) {
+      const value = name.endsWith('PROXY') ? `http://127.0.0.1:${port}/${VALUE}` : name === 'NODE_TLS_REJECT_UNAUTHORIZED' ? '0' : `/tmp/${VALUE}`;
+      const r = await run('guarded.mjs', { [name]: value });
+      const all = r.out + r.err;
+      assert.equal(r.code, REFUSAL_EXIT_CODE, `${name}: ${r.err.slice(0, 300)}`);
+      assert.ok(r.err.includes(name) && r.err.includes('refusing to start'), name);
+      assert.ok(!all.includes(SECRET_PART) && !all.includes(VALUE), `${name}: no token and no value`);
+    }
+    const one = await run('guarded.mjs', { NODE_TLS_REJECT_UNAUTHORIZED: '1' }, ALLOWED_EXEC_ARGV);
+    assert.equal(one.out, 'ok\n', 'exactly 1 starts');
+    assert.equal(requests, before + 1, 'no refused run sent anything');
   });
 
   it('the baseline: with none set, the guarded entry polls once and prints nothing of the token', { timeout: 20_000 }, async () => {

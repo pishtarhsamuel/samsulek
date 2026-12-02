@@ -28,6 +28,7 @@
 // `telegram` decision lines (codes and counts only).
 import type { MonoClock, Timers } from '../core/clock.ts';
 import { MESSAGE_MAX_CHARS, messageTextProblem } from '../core/redact.ts';
+import { StorageError } from '../storage/sqlite.ts';
 import { claimPairing, markRejected, markSent, nextToSend, pruneTelegram, queueAlert, queueReply, readOffset, readOwnerId, readPairing, storeOffset } from '../storage/repo-telegram.ts';
 import { checkOwner, pairClaimOf } from '../telegram/auth.ts';
 import { alertText, droppedText, pairCodeNoticeText, pairedText, repairedText, slowDownText } from '../telegram/format.ts';
@@ -53,9 +54,18 @@ export const TELEGRAM_LOOP_RULES = Object.freeze({
   /** s.29 item 6: a 429 without a readable wait waits 60 s; over 600 s alerts and opens TELEGRAM_DOWN. */
   retryAfterDefaultSec: 60,
   retryAfterMaxSec: 600,
-  /** D4 7: 30 minutes without a successful send or poll; closed after 5 minutes reachable. */
+  /** One sleep is at most an hour; a longer 429 is asked again then (review AJ, security 3). */
+  maxWaitMs: 3_600_000,
+  /**
+   * D4 7, by direction (review AJ, risk 1): 30 minutes without a good poll (the owner's commands no longer arrive), or
+   * 30 minutes in which a due message could not be sent; closed after 5 minutes of good polls while sends go through.
+   * A warning at 10 minutes without a good poll.
+   */
   downAfterMs: 1_800_000,
   upAfterMs: 300_000,
+  pollWarnAfterMs: 600_000,
+  /** Housekeeping has its own timer, so a long wait of the sender never freezes it (review AJ, risk 3). */
+  housekeepEveryMs: 1_000,
   /** The alert sink's memory queue (s.7). */
   sinkMax: 500,
   pruneEveryMs: 3_600_000,
@@ -110,8 +120,12 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
   let pollStopped = false;
   let sendStopped = false;
   let downReason: DownReason | null = null;
-  let upSince: number | null = null;
-  let lastOk = mono.nowMs();
+  /** The last good poll; the start of the current run of good polls (null after a failure); a due message failing since. */
+  let lastPollOk = mono.nowMs();
+  let pollUpSince: number | null = null;
+  let sendFailingSince: number | null = null;
+  let pollWarned = false;
+  let lostOnMove = 0;
   let pollFailures = 0;
   let sendFailures = 0;
   let limit: number = R.pollLimit;
@@ -184,29 +198,33 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
     if (downReason === null || !FOR_GOOD.has(downReason)) {
       downReason = reason;
     }
-    upSince = null;
+    pollUpSince = null;
   };
 
+  /** By direction (review AJ, risk 1): a good poll is the heartbeat; a send only counts while a due message waits. */
   const success = (kind: 'poll' | 'send'): void => {
     const now = mono.nowMs();
-    lastOk = now;
     if (kind === 'poll') {
       pollFailures = 0;
+      lastPollOk = now;
+      pollWarned = false;
+      if (pollUpSince === null) {
+        pollUpSince = now;
+      }
     } else {
       sendFailures = 0;
-    }
-    if (downReason !== null && upSince === null) {
-      upSince = now; // a conflict or unauthorized never closes all the same: downCheck holds them
+      sendFailingSince = null;
     }
   };
 
   const failure = (kind: 'poll' | 'send'): void => {
     if (kind === 'poll') {
       pollFailures += 1;
+      pollUpSince = null;
     } else {
       sendFailures += 1;
+      sendFailingSince ??= mono.nowMs();
     }
-    upSince = null;
   };
 
   /** 1 s, then up to 60 s, doubling with each failure in a row; jitter within (a bad jitter waits the longest). */
@@ -219,15 +237,20 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
   };
 
   /**
-   * A 429: the full wait, whole seconds (none readable: 60 s); over 600 s an alert and TELEGRAM_DOWN. The transport
-   * keeps a wait within 2,147,483 s, a timer's range (s.30 item 7).
+   * A 429: the full wait, whole seconds (none readable: 60 s), at most an hour a sleep (then it asks again: review AJ,
+   * security 3); over 600 s an alert and TELEGRAM_DOWN. Neither a good poll nor a send that went through.
    */
-  const waitFor = (sec: number | null): number => {
+  const waitFor = (kind: 'poll' | 'send', sec: number | null): number => {
     const s = sec ?? R.retryAfterDefaultSec;
+    if (kind === 'poll') {
+      pollUpSince = null;
+    } else {
+      sendFailingSince ??= mono.nowMs();
+    }
     if (s > R.retryAfterMaxSec) {
       openDown('rate-limited', 'telegram-rate-limited', 'warn');
     }
-    return s * 1_000;
+    return Math.min(s * 1_000, R.maxWaitMs);
   };
 
   const unauthorized = (): void => {
@@ -357,7 +380,7 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
         return R.idleMs;
       }
       if (out.status === 429) {
-        return waitFor(out.retryAfterSec);
+        return waitFor('poll', out.retryAfterSec);
       }
     } else if (out.kind === 'too-large') {
       limit = 1;
@@ -406,7 +429,7 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
         return R.idleMs;
       }
       if (out.status === 429) {
-        return waitFor(out.retryAfterSec);
+        return waitFor('send', out.retryAfterSec);
       }
     } else if (out.kind === 'shutdown') {
       return 0;
@@ -446,27 +469,39 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
 
   // ---------------------------------------------------------------- housekeeping
 
+  /**
+   * One alert at a time, oldest first (review AJ, risk 4): a database that is busy or failing leaves it and every later
+   * one in the queue for the next housekeeping; an alert the outbox refuses for itself (bad-param) or that cannot be
+   * formatted is dropped alone and counted ('alert-move-failed'). The code is checked first, so the outbox's code column
+   * never holds a refused one; the rest of the text is the formatter's constants and that code.
+   */
   const moveAlerts = (): void => {
-    if (queue.length === 0 && overflowed === 0) {
-      return;
-    }
-    const items: Queued[] = queue.splice(0);
     if (overflowed > 0) {
-      items.push({ code: 'alert-queue-overflow', severity: 'warn' });
+      queue.push({ code: 'alert-queue-overflow', severity: 'warn' });
       overflowed = 0;
     }
-    // the code is checked first, so the outbox's code column never holds a refused one; the rest of the text is the
-    // formatter's constants, so once the code passes the text does (a refusal would be a fault housekeep reports)
-    const rows = items.map((a) => {
+    if (lostOnMove > 0) {
+      queue.push({ code: 'alert-move-failed', severity: 'warn' });
+      lostOnMove = 0;
+    }
+    for (let a = queue[0]; a !== undefined; a = queue[0]) {
       const code = CODE.test(a.code) && messageTextProblem(a.code) === null ? a.code : 'bad-alert-code';
-      return Object.freeze({ code, severity: a.severity, text: alertText({ code, severity: a.severity, count: 1 }) });
-    });
-    const at = clock.now();
-    db.transaction((tx) => {
-      for (const r of rows) {
-        queueAlert(tx, at, r);
+      const severity = a.severity;
+      try {
+        const text = alertText({ code, severity, count: 1 });
+        const at = clock.now();
+        db.transaction((tx) => queueAlert(tx, at, { code, severity, text }));
+      } catch (e) {
+        report(e);
+        if (!(e instanceof StorageError) || e.code === 'bad-param') {
+          queue.shift(); // this alert alone: dropped and counted
+          lostOnMove += 1;
+          continue;
+        }
+        return; // the database: everything waits for the next try
       }
-    });
+      queue.shift();
+    }
   };
 
   const pairNotice = (): void => {
@@ -509,17 +544,24 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
     db.transaction((tx) => pruneTelegram(tx, at));
   };
 
+  /**
+   * TELEGRAM_DOWN by direction (review AJ, risk 1): opens after 30 minutes without a good poll, or 30 minutes in which a
+   * due message could not be sent, with a warning at 10 minutes without a good poll (once a run); closes after 5 minutes
+   * of good polls while no due message is failing, never for a conflict or unauthorized.
+   */
   const downCheck = (): void => {
     const now = mono.nowMs();
     if (downReason === null) {
-      if (now - lastOk >= R.downAfterMs) {
+      if (now - lastPollOk >= R.downAfterMs || (sendFailingSince !== null && now - sendFailingSince >= R.downAfterMs)) {
         openDown('unreachable', 'telegram-down', 'warn');
+      } else if (!pollWarned && now - lastPollOk >= R.pollWarnAfterMs) {
+        pollWarned = true;
+        raise('telegram-poll-failing', 'warn');
       }
       return;
     }
-    if (!FOR_GOOD.has(downReason) && upSince !== null && now - upSince >= R.upAfterMs) {
+    if (!FOR_GOOD.has(downReason) && pollUpSince !== null && now - pollUpSince >= R.upAfterMs && sendFailingSince === null) {
       downReason = null;
-      upSince = null;
       raise('telegram-up', 'info');
     }
   };
@@ -534,7 +576,7 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
     }
   };
 
-  // ---------------------------------------------------------------- the two loops
+  // ---------------------------------------------------------------- the three loops
 
   const sleep = (ms: number): Promise<void> =>
     new Promise((resolve) => {
@@ -561,11 +603,17 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
     };
     const sending = async (): Promise<void> => {
       while (!shutdown.aborted) {
-        housekeep();
         await sleep(await sendOnce());
       }
     };
-    await Promise.all([polling(), sending()]);
+    // its own timer, so a long wait of the sender or the poller never freezes it (review AJ, risk 3)
+    const housekeeping = async (): Promise<void> => {
+      while (!shutdown.aborted) {
+        housekeep();
+        await sleep(R.housekeepEveryMs);
+      }
+    };
+    await Promise.all([polling(), sending(), housekeeping()]);
   };
 
   return Object.freeze({ sink, down: (): boolean => downReason !== null, pollOnce, sendOnce, housekeep, run });

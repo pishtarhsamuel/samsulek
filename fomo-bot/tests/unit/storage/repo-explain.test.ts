@@ -151,4 +151,16 @@ describe('readPositionOrders and readTrades', () => {
       }
     });
   });
+
+  it('the fees of a trade are its fill\'s: venue fee, network fee (venue rent inside it, never refunded) and tip (review AJ, risk 2)', () => {
+    withDb((db) => {
+      // venue rent kept by the venue is booked inside the fill's network fee, with its own cost line (repo-settle.ts)
+      buy(db, 1, true, 4_000n);
+      const [line] = readTrades(db, 1);
+      const fill = readOrderExplanation(db, OR(1))?.fill;
+      assert.ok(line !== undefined && fill !== null && fill !== undefined);
+      assert.equal(line.fees, fill.venueFee + fill.networkFee + fill.tip);
+      assert.equal(line.fees, 759_000n);
+    });
+  });
 });

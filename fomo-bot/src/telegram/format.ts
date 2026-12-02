@@ -598,6 +598,8 @@ const ALERTS: Readonly<Record<string, string>> = Object.freeze({
   // the Telegram loop's own (step 8h part 3)
   'telegram-down': 'Telegram was unreachable for 30 minutes: new buys stop until it has been reachable for 5. Selling goes on.',
   'telegram-up': 'Telegram is reachable again: new buys may resume.',
+  'telegram-poll-failing': 'The bot has not been able to read your messages for 10 minutes; at 30 new buys stop.',
+  'alert-move-failed': 'An alert could not be stored for Telegram and was dropped (its code is in the decision log).',
   'telegram-conflict':
     'Another program is reading this bot\'s messages (a second copy, or the token leaked): this one stopped reading them and new buys stop. Stop the other copy, or make a new token with BotFather (/token) and put it on the server.',
   'telegram-malformed': 'Telegram answered twice with something unreadable: new buys stop until it has been readable for 5 minutes.',

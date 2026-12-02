@@ -324,7 +324,7 @@ describe('the poller: the offset first, then the batch (s.7, s.29 items 2 to 4)'
     assert.equal(w.loop.down(), true);
     assert.ok(lineHas(w, 'telegram-rate-limited'));
     w.transport.polls.push(status('getUpdates', 429, 2_147_483));
-    assert.equal(await w.loop.pollOnce(), 2_147_483_000, 'the full wait: the transport keeps it within a timer\'s range');
+    assert.equal(await w.loop.pollOnce(), R.maxWaitMs, 'one sleep is at most an hour, then it asks again (review AJ, security 3)');
   });
 
   it('other failures back off from 1 s up to 60 s, with jitter; a success resets it; busy is a bug alert', async () => {
@@ -481,6 +481,49 @@ describe('the alert sink, the mover and the sender (s.7, s.31, s.33)', () => {
     assert.ok(rows.every((r) => messageTextProblem(r.text) === null && !r.text.includes('Not A Code') && !r.text.includes('aaaa')));
   });
 
+  it('the mover takes one alert at a time: a busy or broken database keeps them all for the next try; an alert the outbox refuses is dropped alone and counted (review AJ, risk 4)', () => {
+    const w = loopWorld(false);
+    let fail: 'busy' | 'bad-param' | null = 'busy';
+    let calls = 0;
+    const real = w.db;
+    const db = {
+      file: real.file,
+      readOnly: false,
+      get: (sql: string, ...p: never[]) => real.get(sql, ...p),
+      all: (sql: string, ...p: never[]) => real.all(sql, ...p),
+      close: () => real.close(),
+      settings: () => real.settings(),
+      quickCheck: () => real.quickCheck(),
+      foreignKeyCheck: () => real.foreignKeyCheck(),
+      vacuumInto: (f: string) => real.vacuumInto(f),
+      transaction: (fn: never) => {
+        calls += 1;
+        if (fail !== null && calls === 2) {
+          throw new StorageError(fail, 'injected by the test');
+        }
+        return real.transaction(fn);
+      },
+    } as unknown as Db;
+    const loop = createTelegramLoop({ ...w.options, owner: { ...w.options.owner, db } });
+    for (const code of ['exit-failed-1', 'exit-failed-2', 'exit-failed-3']) {
+      loop.sink.alert({ code, severity: 'bug' });
+    }
+    loop.housekeep(); // the first is stored, the second meets a busy database: it and the third wait
+    assert.deepEqual(outbox(real).map((r) => r.code), ['exit-failed-1']);
+    fail = null;
+    loop.housekeep();
+    assert.deepEqual(outbox(real).map((r) => r.code), ['exit-failed-1', 'exit-failed-2', 'exit-failed-3'], 'none lost');
+    fail = 'bad-param';
+    calls = 0;
+    for (const code of ['a-1', 'a-2', 'a-3']) {
+      loop.sink.alert({ code, severity: 'warn' });
+    }
+    loop.housekeep(); // the outbox refuses the second for itself: it alone is dropped
+    fail = null;
+    loop.housekeep();
+    assert.deepEqual(outbox(real).map((r) => r.code).slice(3), ['a-1', 'a-3', 'alert-move-failed']);
+  });
+
   it('the memory queue holds at most 500: the oldest info goes first, and the overflow is reported', () => {
     const w = loopWorld(false);
     w.loop.sink.alert({ code: 'first-bug', severity: 'bug' });
@@ -564,7 +607,7 @@ describe('the alert sink, the mover and the sender (s.7, s.31, s.33)', () => {
 
 // ---------------------------------------------------------------- TELEGRAM_DOWN
 
-describe('TELEGRAM_DOWN (D4 7): 30 minutes without a successful send or poll; closed after 5 minutes reachable', () => {
+describe('TELEGRAM_DOWN (D4 7; review AJ, risk 1): 30 minutes without a good poll, or 30 minutes a due message could not be sent; closed after 5 minutes of good polls with sends going through', () => {
   it('a success at any time keeps it closed: 30 minutes count from the last one', async () => {
     const w = await pairedWorld();
     w.mono.now += 20 * 60_000;
@@ -572,6 +615,113 @@ describe('TELEGRAM_DOWN (D4 7): 30 minutes without a successful send or poll; cl
     w.mono.now += 20 * 60_000;
     w.loop.housekeep();
     assert.equal(w.loop.down(), false, '40 minutes since the start, 20 since the last good poll');
+  });
+
+  it('polls failing while sends go through: a warning at 10 minutes, once, and DOWN at 30 (the owner\'s commands no longer arrive)', async () => {
+    const w = await pairedWorld();
+    const warnings = (): number => w.lines.filter((l) => l.codes.includes('telegram-poll-failing')).length;
+    for (let minute = 1; minute <= 30; minute += 1) {
+      w.mono.now += 60_000;
+      w.transport.polls.push(failure('getUpdates', 'transport'));
+      await w.loop.pollOnce();
+      w.loop.sink.alert({ code: `tick-${minute}`, severity: 'info' });
+      w.loop.housekeep();
+      await w.loop.sendOnce();
+      assert.equal(warnings(), minute < 10 ? 0 : 1, `minute ${minute}`);
+      assert.equal(w.loop.down(), minute >= 30, `minute ${minute}: sends went through all along`);
+    }
+    // good sends never close it: only good polls do
+    for (let i = 0; i < 10; i += 1) {
+      w.mono.now += 60_000;
+      w.loop.sink.alert({ code: `later-${i}`, severity: 'info' });
+      w.loop.housekeep();
+      await w.loop.sendOnce();
+    }
+    assert.equal(w.loop.down(), true);
+    await w.loop.pollOnce();
+    w.mono.now += R.upAfterMs;
+    await w.loop.pollOnce();
+    w.loop.housekeep();
+    assert.equal(w.loop.down(), false);
+    // a new failing streak warns again
+    w.mono.now += 10 * 60_000;
+    w.loop.housekeep();
+    assert.equal(warnings(), 2);
+  });
+
+  it('a poll\'s 429 over 600 s opens DOWN, and sends that go through meanwhile do not close it (review AJ, risk 1, P2)', async () => {
+    const w = await pairedWorld();
+    w.transport.polls.push(status('getUpdates', 429, 3_600));
+    await w.loop.pollOnce();
+    assert.equal(w.loop.down(), true);
+    for (let i = 0; i < 10; i += 1) {
+      w.mono.now += 60_000;
+      w.loop.sink.alert({ code: `s-${i}`, severity: 'info' });
+      w.loop.housekeep();
+      await w.loop.sendOnce();
+    }
+    assert.equal(w.loop.down(), true, 'ten minutes of good sends while polling waits');
+    await w.loop.pollOnce();
+    w.mono.now += R.upAfterMs;
+    await w.loop.pollOnce();
+    w.loop.housekeep();
+    assert.equal(w.loop.down(), false);
+  });
+
+  it('a due message that cannot be sent for 30 minutes opens DOWN even while polls are good; it closes once sends go through again', async () => {
+    const w = await pairedWorld();
+    w.loop.sink.alert({ code: 'stuck', severity: 'warn' });
+    w.loop.housekeep();
+    for (let minute = 1; minute <= 31; minute += 1) {
+      w.mono.now += 60_000;
+      await w.loop.pollOnce();
+      w.transport.sends.push(failure('sendMessage', 'transport'));
+      await w.loop.sendOnce();
+      w.loop.housekeep();
+      assert.equal(w.loop.down(), minute >= 31, `minute ${minute}: failing since the first failed send, at minute 1`);
+    }
+    await w.loop.pollOnce();
+    w.mono.now += R.upAfterMs;
+    await w.loop.pollOnce();
+    w.transport.sends.push(failure('sendMessage', 'transport'));
+    await w.loop.sendOnce();
+    w.loop.housekeep();
+    assert.equal(w.loop.down(), true, 'five minutes of good polls, but the message still cannot go');
+    await w.loop.sendOnce();
+    w.loop.housekeep();
+    assert.equal(w.loop.down(), false, 'it went, and polls have been good for five minutes');
+    // with nothing to send, sending never counts against reachability
+    w.mono.now += 29 * 60_000;
+    await w.loop.pollOnce();
+    w.loop.housekeep();
+    assert.equal(w.loop.down(), false);
+  });
+
+  it('429s of a minute on every send for 30 minutes also count as a due message that cannot be sent; a poll\'s 429 breaks a run of good polls', async () => {
+    const w = await pairedWorld();
+    w.loop.sink.alert({ code: 'limited', severity: 'warn' });
+    w.loop.housekeep();
+    for (let minute = 1; minute <= 31; minute += 1) {
+      w.mono.now += 60_000;
+      await w.loop.pollOnce();
+      w.transport.sends.push(status('sendMessage', 429, 60));
+      await w.loop.sendOnce();
+      w.loop.housekeep();
+    }
+    assert.equal(w.loop.down(), true);
+    await w.loop.sendOnce();
+    await w.loop.pollOnce();
+    w.mono.now += R.upAfterMs - 60_000;
+    w.transport.polls.push(status('getUpdates', 429, 1));
+    await w.loop.pollOnce();
+    w.mono.now += 60_000;
+    await w.loop.pollOnce();
+    w.loop.housekeep();
+    assert.equal(w.loop.down(), true, 'the 429 in between restarted the five minutes');
+    w.mono.now += R.upAfterMs;
+    await w.loop.pollOnce();
+    w.loop.housekeep();
+    assert.equal(w.loop.down(), false);
   });
 
   it('a malformed batch between good ones never counts toward two in a row', async () => {
@@ -760,6 +910,34 @@ describe('run: the two loops until the shutdown signal', () => {
     await w.loop.run();
     assert.equal(await w.loop.pollOnce(), R.idleMs);
     assert.equal(await w.loop.sendOnce(), R.idleMs);
+  });
+
+  it('housekeeping runs on its own timer: alerts reach the outbox and TELEGRAM_DOWN is checked while the sender waits out a 429 (review AJ, risk 3)', async () => {
+    const pending: [number, () => void][] = [];
+    const timers = { timeoutSignal: () => new AbortController().signal, after: (ms: number, fn: () => void) => (pending.push([ms, fn]), () => undefined) };
+    const w = await pairedWorld({ timers });
+    w.loop.sink.alert({ code: 'first', severity: 'warn' });
+    w.transport.sends.push(status('sendMessage', 429, 600));
+    const done = w.loop.run();
+    const fire = async (rounds: number): Promise<void> => {
+      for (let i = 0; i < rounds; i += 1) {
+        await new Promise((r) => setImmediate(r));
+        const due = pending.filter(([ms]) => ms === R.housekeepEveryMs);
+        pending.splice(0, pending.length, ...pending.filter(([ms]) => ms !== R.housekeepEveryMs));
+        due.forEach(([, fn]) => fn());
+      }
+    };
+    await fire(5);
+    assert.ok(pending.some(([ms]) => ms === 600_000), 'the sender waits out the 429');
+    w.loop.sink.alert({ code: 'while-waiting', severity: 'warn' });
+    w.mono.now += R.downAfterMs;
+    await fire(3);
+    assert.ok(outbox(w.db).some((r) => r.code === 'while-waiting'), 'moved while the sender waits');
+    assert.equal(w.loop.down(), true, 'TELEGRAM_DOWN is still checked');
+    assert.equal(w.transport.calls.filter((c) => c.method === 'sendMessage').length, 1);
+    w.shutdown.abort();
+    pending.splice(0).forEach(([, fn]) => fn());
+    await done;
   });
 
   it('polls and sends with real waits through the timers, and ends when the signal aborts', async () => {

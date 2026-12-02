@@ -591,3 +591,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
   Telegram is unreachable for 30 minutes it stops new buys until Telegram has worked for 5 minutes. If another copy of
   the bot reads your messages (a leaked token), it stops reading and tells you. Nothing starts it yet: that comes
   with the bot's start command. Next: both reviewers look at steps 8g and 8h together.
+- 2026-12-02, review AJ: both reviewers approved steps 8g and 8h with notes. The two that mattered most are fixed:
+  "Telegram down" now watches each direction (if your messages stop arriving for 30 minutes new buys stop, even when
+  the bot can still send), and the bot now refuses to start if the computer is set up to skip the security
+  certificate checks or to go through a proxy, which could expose the Telegram token. Five smaller ones are fixed too.
+  Next: both reviewers re-check the fixes.

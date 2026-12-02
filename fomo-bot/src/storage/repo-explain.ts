@@ -30,8 +30,12 @@ const ORDER_STATUSES = Object.freeze(['approved', 'submitted', 'landed', 'failed
 const POSITION_STATUSES = Object.freeze(['opening', 'open', 'exiting', 'stuck', 'closed'] as const);
 const MODES = SCHEMA_V1_COPIES.modes;
 const KINDS = SCHEMA_V1_COPIES.orderKinds;
-/** The cost lines that are fees (rent is a deposit, refunded on close: shown apart). */
-const FEE_KINDS: ReadonlySet<string> = new Set(['venue-fee', 'base-fee', 'priority-fee', 'tip']);
+/**
+ * The cost lines that are fees, which sum to the fill's venue fee, network fee and tip: venue rent is booked inside the
+ * network fee and never refunded (repo-settle.ts; review AJ, risk 2). The token account's rent is a deposit, refunded on
+ * close: shown apart.
+ */
+const FEE_KINDS: ReadonlySet<string> = new Set(['venue-fee', 'base-fee', 'priority-fee', 'tip', 'venue-rent']);
 /** /trades shows at most this many (s.7). */
 export const MAX_TRADES = 10;
 

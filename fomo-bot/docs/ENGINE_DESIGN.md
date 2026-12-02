@@ -1798,3 +1798,50 @@ batch between malformed ones; the backoff's exact waits; a jitter out of range w
 TELEGRAM_DOWN closed; the notice and the drop report each once, which coalescing had hidden; a 400's gap); one was a
 guard that repeated another and was removed (a success started the five minutes only for a reason that can close, as
 the closing check itself does); re-run 8 of 8.
+
+## 35. Review AJ (8g, 8h and the N1 fix): the fixes, and the conditions for later steps
+
+Both reviewers APPROVED WITH NOTES (REVIEWS.md "AJ"): every difference of s.29 to s.34 accepted, but s.34 item 7 as built
+(risk 1). N1 confirmed. The fixes, tests first, UNREVIEWED until both re-check:
+1. Risk 1 (MEDIUM): TELEGRAM_DOWN by direction. A good poll is the heartbeat (the owner's commands arrive by it): DOWN
+   opens after 30 minutes without one, or after 30 minutes in which a due message could not be sent (a send that fails
+   or is answered 429 while a message waits; with nothing to send, sending never counts); a warning
+   `telegram-poll-failing` after 10 minutes without a good poll, once a run; DOWN closes only after 5 minutes of good
+   polls counted from when it opened (a failed poll or a poll's 429 restarts them) and while no due message is failing.
+   Tested with the reviewer's P1 (polls failing 60 minutes while sends go through) and P2 (a poll's 429 of 3,600 s,
+   sends going through meanwhile), and the send side (failures, and 429s of a minute, for 30 minutes).
+2. Risk 2 (LOW): /trades fees count venue rent (inside the fill's network fee, never refunded): a test that a trade's
+   fees equal its fill's venue fee, network fee and tip.
+3. Risk 3 (LOW): housekeeping (the alert mover, TELEGRAM_DOWN, the notices, the drop report, the prune) runs on its own
+   timer, every second, so neither loop's long wait freezes it (tested through run() while the sender waits out a 429).
+4. Risk 4 (LOW): the mover takes one alert at a time: a busy or failing database leaves it and every later one for the
+   next try; an alert the outbox refuses for itself is dropped alone and counted (`alert-move-failed`).
+5. Security 1 (MEDIUM): the start check also refuses NODE_TLS_REJECT_UNAUTHORIZED (unless exactly 1),
+   NODE_EXTRA_CA_CERTS, HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, SSL_CERT_FILE, SSL_CERT_DIR and OPENSSL_CONF, in any case
+   (review X's list, now held here). Tests: each in any case, the exact-1 pass, look-alikes pass; real child processes
+   refuse under each with nothing sent; positive TLS controls with a throwaway self-signed certificate (openssl, skipped
+   where it is missing): plain fetch refuses the server by default and reaches it under =0 and under an extra CA.
+6. Security 2 (LOW): the brand rule flags a value of type any (a call, a name or a property) where a checked update is
+   expected (returned, assigned, passed, in a property); seven canaries.
+7. Security 3 (LOW): one 429 sleep is at most an hour, then it asks again (s.29 item 6's "never early" is bounded so,
+   on the reviewer's advice; a wait over 600 s still opens TELEGRAM_DOWN).
+
+Planted bugs: 25 over the fixes, 23 caught; the two survivors (a 429 counted in neither direction; closing while a due
+message still fails) got tests; then 2 over the new brand rule, the one survivor (calls only) got two canaries; re-runs
+4 of 4.
+
+Conditions added (with s.34's, and the reviewers' lists in REVIEWS.md "AJ"):
+- The entry gate: the BuyGate (before every attempt) and T1 read `down()`, a read that throws counts as down for
+  entries; a test that a sell or a close is approved and runs while `down()` is true; the exit path never imports the
+  loop or reads `down()`.
+- The process entry: `runtimeRefusals` first (again after any later loading of environment), the token from the
+  environment only and removed from it after reading, the transport made at once, before the first log write; no child
+  processes or diagnostic reports; a fixed message on a token shape refusal; any rejection of `run()` caught and
+  alerted, never an unhandled rejection; `fomo pair` refuses unless stdout is a TTY.
+- Phase 3: /pause, /kill, /panic, /sell with their own D14 review; /panic and /sell never depend on TELEGRAM_DOWN or the
+  3-per-10 count; no third-party text (token names, symbols) in any slot, a mint only through shortMint, each new slot
+  with its canary; 409 made fatal only once exits run independently of the process.
+- Phase 7 and 8: `--disable-sigusr1` (a reviewed allow-list change); S2 and the transport checked on Windows and against
+  the real API; the owner guide (callback_query_mode unchanged, /setjoingroups off, rotate the token after a 409
+  alert); no live entry while no owner is paired; a confirmation never the only factor for a live loosening or a fund
+  movement.
