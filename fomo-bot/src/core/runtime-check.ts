@@ -16,6 +16,10 @@
 //   reads NODE_TLS_REJECT_UNAUTHORIZED at every connection, so an entry that ever loads more environment after the start
 //   runs this again. The list holds for NODE_VERSION only: a new Node version means the docs are read again;
 // - a Node flag outside the exact allow-list was given on the command line (process.execArgv);
+// - --disallow-code-generation-from-strings was not given (review AK, security 1): with it eval, Function and
+//   new Function throw an EvalError before running, so code made from text (a dynamic import inside one included)
+//   cannot load a module past the import rules; the architecture test bans the names in all of src/, and the
+//   flag is the lock behind that tripwire;
 // - Node is not the version the research holds for (another version means the research is redone).
 // The refusal names the variables only, never a value. Pure: the entry point hands in process.env, process.execArgv
 // and process.version.
@@ -23,6 +27,11 @@
 export const NODE_VERSION = 'v26.13.0';
 /** The only Node flags the bot's start command may give, exactly as written. */
 export const ALLOWED_EXEC_ARGV: readonly string[] = Object.freeze(['--frozen-intrinsics', '--disallow-code-generation-from-strings']);
+/**
+ * The Node flags the bot's start command must give (review AK, security 1): without the code-generation flag
+ * a `new Function('return import(...)')` that slipped past the import rules would run. Each is also allowed.
+ */
+export const REQUIRED_EXEC_ARGV: readonly string[] = Object.freeze(['--disallow-code-generation-from-strings']);
 /** EX_CONFIG of sysexits: the runtime is set up wrong. */
 export const REFUSAL_EXIT_CODE = 78;
 
@@ -46,7 +55,7 @@ const VARIABLES = [
 /** Set to exactly this, the variable asks for what is the default anyway: verification on. */
 const TLS_VERIFY_ON = '1';
 
-export type RuntimeRefusal = (typeof VARIABLES)[number] | 'exec-argv' | 'node-version';
+export type RuntimeRefusal = (typeof VARIABLES)[number] | 'exec-argv' | 'code-generation' | 'node-version';
 
 export interface RuntimeDescription {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -74,6 +83,9 @@ export function runtimeRefusals(r: RuntimeDescription): readonly RuntimeRefusal[
   if (!r.execArgv.every((a) => ALLOWED_EXEC_ARGV.includes(a))) {
     refusals.push('exec-argv');
   }
+  if (!REQUIRED_EXEC_ARGV.every((a) => r.execArgv.includes(a))) {
+    refusals.push('code-generation');
+  }
   if (r.version !== NODE_VERSION) {
     refusals.push('node-version');
   }
@@ -95,6 +107,7 @@ const WHY: Readonly<Record<RuntimeRefusal, string>> = Object.freeze({
   OPENSSL_CONF: 'is set: the TLS library could be set up differently; unset it',
   NODE_USE_SYSTEM_CA: "is set: the system's certificate store would be trusted with the bot token; unset it",
   'exec-argv': `a Node flag other than ${ALLOWED_EXEC_ARGV.join(' and ')} was given; start the bot with its own command`,
+  'code-generation': `Node was started without ${REQUIRED_EXEC_ARGV.join(' and ')}: code could be made from text; start the bot with its own command`,
   'node-version': `Node is not ${NODE_VERSION}, the version the bot was checked on; install ${NODE_VERSION}`,
 });
 

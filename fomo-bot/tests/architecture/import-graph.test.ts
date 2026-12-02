@@ -299,6 +299,14 @@ const NETWORK_MODULES = new Set(['http', 'https', 'http2', 'net', 'tls', 'dgram'
 /** chain/ names no method that sends or asks for funds, in any case (step 7, CHAIN_DESIGN s.10 rule 4). */
 const SENDING_METHODS = new Set(['sendtransaction', 'sendrawtransaction', 'requestairdrop']);
 const DOOR = 'reaches the network: only chain/http.ts, chain/ws-socket.ts and telegram/transport.ts do (step 7, CHAIN_DESIGN s.10; step 8g)';
+/**
+ * Globals that make code from text (review AK, security 1): named in no folder, as a value or as a member of the
+ * global object. Their other doors (`x.constructor`, the vm module, a non-literal dynamic import) have their own
+ * rules; core/runtime-check.ts requires --disallow-code-generation-from-strings at the start, the lock behind
+ * this tripwire (a computed or concatenated key could still reach Function without naming it).
+ */
+const CODEGEN_GLOBALS = new Set(['eval', 'Function']);
+const CODEGEN = 'makes code from text: no eval, Function or new Function anywhere in src/ (review AK, security 1; the start refuses without --disallow-code-generation-from-strings)';
 /** Globals that reach the outside world, the clock or code generation: never named in pure code. */
 const AMBIENT = new Set([
   'process', 'globalThis', 'global', 'fetch', 'crypto', 'performance', 'WebSocket', 'XMLHttpRequest',
@@ -726,6 +734,13 @@ export function checkSource(rel: string, text: string): string[] {
       if ((owner === 'globalThis' || owner === 'global') && member !== null && NETWORK_GLOBALS.has(member) && !mayName(member)) {
         problems.push(`${rel}: ${owner}.${member} ${DOOR}`);
       }
+      if ((owner === 'globalThis' || owner === 'global') && member !== null && CODEGEN_GLOBALS.has(member)) {
+        problems.push(`${rel}: ${owner}.${member} ${CODEGEN}`);
+      }
+    }
+    // review AK, security 1: in every folder, no eval and no Function, called, constructed, aliased or extended
+    if (ts.isIdentifier(node) && CODEGEN_GLOBALS.has(node.text) && !isPropertyName(node) && !inTypeContext(node) && !isTypePosition(node)) {
+      problems.push(`${rel}: ${node.text} ${CODEGEN}`);
     }
     const dotted = ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression);
     const indexed = ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression);
@@ -1216,6 +1231,11 @@ function writeProblems(rel: string, sql: string): string[] {
     const items = (column: string): readonly SetItem[] => w.sets.filter((s) => s.column === column);
     const has = (...columns: readonly string[]): boolean => columns.some((c) => items(c).length > 0);
     const named = w.sets.flatMap((s) => (s.column === null ? [] : [s.column]));
+    // review AK, security 4: per file, not only per table: the 2x shadow's file inserts its own rows and writes nothing
+    // else, even a table whose rule accepts any repo file (halt reasons, entry bans) or a table added later
+    if (rel === SHADOW_FILE && (w.table !== 'shadow_fills' || w.kind !== 'insert')) {
+      out.push(`${rel}: repo-shadow.ts only inserts into shadow_fills (review AK, security 4): the 2x shadow writes no other table and changes no row`);
+    }
     if (w.table === null) {
       out.push(`${rel}: write to a table named plainly (the write rules could not read this one)`);
     } else if (w.table === 'audit_log') {
@@ -2138,12 +2158,21 @@ export function timeGuardProblems(program: ts.Program, srcRoot: string): TimeGua
   return { problems, assertions, shapes };
 }
 
-/** A program over virtual source files (for the canaries), checked with the project's options. */
-function virtualProgram(files: Readonly<Record<string, string>>): { readonly program: ts.Program; readonly srcRoot: string } {
+/**
+ * A program over virtual source files (for the canaries), checked with the project's options, as ES modules. Every file
+ * but the ones in `mayHaveErrors` (the canaries' bad cases, which may be wrong TypeScript on purpose) is held to no
+ * diagnostics at all (review AK, security 5), so a passing file passes for the reason it is there, not because its
+ * types fell to errors.
+ */
+function virtualProgram(files: Readonly<Record<string, string>>, mayHaveErrors: readonly string[] = []): { readonly program: ts.Program; readonly srcRoot: string } {
   const srcRoot = path.join(tmpdir(), 'fomo-sql-canary', 'src');
   const options = { ...compilerOptions(), types: [] };
   const host = ts.createCompilerHost(options);
   const contents = new Map(Object.entries(files).map(([rel, text]) => [path.join(srcRoot, rel), text]));
+  // the virtual files are ES modules like the real ones (review AK, security 5): without a package.json of type module
+  // above them, TypeScript reads them as CommonJS and every file has errors that hide the ones a canary means
+  const packageJson = path.join(srcRoot, '..', 'package.json');
+  const served = new Map([...contents, [packageJson, '{ "type": "module" }']]);
   const realGet = host.getSourceFile.bind(host);
   const realExists = host.fileExists.bind(host);
   const realRead = host.readFile.bind(host);
@@ -2152,14 +2181,23 @@ function virtualProgram(files: Readonly<Record<string, string>>): { readonly pro
     return text === undefined ? realGet(fileName, version, onError, create) : ts.createSourceFile(fileName, text, version, true, ts.ScriptKind.TS);
   };
   const realDirectory = host.directoryExists?.bind(host);
-  host.fileExists = (fileName) => contents.has(path.resolve(fileName)) || realExists(fileName);
-  host.readFile = (fileName) => contents.get(path.resolve(fileName)) ?? realRead(fileName);
+  host.fileExists = (fileName) => served.has(path.resolve(fileName)) || realExists(fileName);
+  host.readFile = (fileName) => served.get(path.resolve(fileName)) ?? realRead(fileName);
   // the resolver looks for the folder first: without this every import between virtual files fails,
   // the types become errors (which count as any), and a canary would be caught for the wrong reason
   host.directoryExists = (dir) => [...contents.keys()].some((file) => file.startsWith(path.resolve(dir) + path.sep)) || (realDirectory?.(dir) ?? false);
   const program = ts.createProgram([...contents.keys()], options, host);
   const unresolved = ts.getPreEmitDiagnostics(program).filter((d) => d.code === 2307).map((d) => ts.flattenDiagnosticMessageText(d.messageText, ' '));
   assert.deepEqual(unresolved, [], 'every import between the virtual files resolves');
+  for (const rel of Object.keys(files)) {
+    if (mayHaveErrors.includes(rel)) {
+      continue;
+    }
+    const sf = program.getSourceFile(path.join(srcRoot, rel));
+    assert.ok(sf !== undefined, `${rel} is in the program`);
+    const found = ts.getPreEmitDiagnostics(program, sf).map((d) => `${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
+    assert.deepEqual(found, [], `${rel} has no diagnostics (review AK, security 5)`);
+  }
   return { program, srcRoot };
 }
 
@@ -2191,6 +2229,20 @@ const typedFlaggedFor = (problems: readonly string[], cases: Readonly<Record<str
     }
   }
 };
+
+describe('architecture: the canaries\' virtual programs (review AK, security 5)', () => {
+  it('they are ES modules, and a passing file is held to no diagnostics (a bad case may have them)', () => {
+    // as CommonJS, verbatimModuleSyntax refuses this export (TS1287): an ES module takes it
+    assert.doesNotThrow(() => virtualProgram({ 'app/ok.ts': "import type { T } from './t.ts';\nexport const x = (t: T): T => t;", 'app/t.ts': 'export type T = number;' }));
+    // a type error, an unknown name and a wrong argument count in a passing file fail the program
+    for (const text of ["export const x: number = 'a';", 'export const y = missingName;', 'const f = (a: number, b: number): number => a + b;\nexport const z = f(1);']) {
+      assert.throws(() => virtualProgram({ 'app/ok.ts': text }), /has no diagnostics/, text);
+      assert.doesNotThrow(() => virtualProgram({ 'app/bad.ts': text }, ['app/bad.ts']), `a bad case may: ${text}`);
+    }
+    // a bad case does not excuse the passing file beside it
+    assert.throws(() => virtualProgram({ 'app/bad.ts': "export const x: number = 'a';", 'app/ok.ts': "export const y: number = 'b';" }, ['app/bad.ts']), /app\/ok\.ts has no diagnostics/);
+  });
+});
 
 describe('architecture: imports and determinism', () => {
   it('every source file follows the import and clock rules', () => {
@@ -2468,6 +2520,40 @@ describe('architecture: imports and determinism', () => {
       ['execution/x.ts', "const d = new Intl.DateTimeFormat('en'); const s = d.format(void 0);"],
       ['execution/x.ts', "const d = new Intl.DateTimeFormat('en'); const s = d.format.call(d);"],
     ]);
+  });
+
+  it('CANARY: no code from text anywhere in src/ (review AK, security 1): eval, Function and new Function in every folder, as names or as members of the global object; the start flag is the lock behind it', () => {
+    const why = 'makes code from text';
+    flaggedFor([
+      // the reviewer's probe: a dynamic import inside new Function would load a module past every import rule
+      ['app/shadow-step.ts', "export const f = (): unknown => new Function(\"return import('../risk/approval.ts')\")();", why],
+      ['app/x.ts', "export const v = eval('1');", why],
+      ['app/x.ts', "export const v = (0, eval)('1');", why],
+      ['app/x.ts', 'export const e = eval;', why],
+      ['cli/x.ts', "export const f = Function('return 1');", why],
+      ['cli/x.ts', 'export const f = Function;', why],
+      ['storage/repo-x.ts', "export const f = new Function('return 1');", why],
+      ['telegram/x.ts', "export const f = Reflect.construct(Function, ['return 1']);", why],
+      ['ops/x.ts', "export const v = globalThis.eval('1');", why],
+      ['ops/x.ts', "export const f = globalThis['Function']('return 1');", why],
+      ['app/x.ts', "export const v = global.eval('1');", why],
+      ['app/x.ts', 'export const f = globalThis.Function;', why],
+      ['config/x.ts', "export const v = eval?.('1');", why],
+      ['app/x.ts', 'export class F extends Function {}', why],
+      ['app/x.ts', "export const f = new Function.prototype.bind.call(Function, null, 'return 1')();", why],
+      // the pure folders too (they had it through AMBIENT; now also for this reason)
+      ['risk/x.ts', "export const v = eval('1');", why],
+      ['core/x.ts', "export const f = new Function('return 1');", why],
+    ]);
+    // what is not code from text passes: a key or member named so on our own objects, text, and types (erased)
+    for (const [rel, text] of [
+      ['app/x.ts', "export const o = { eval: 1, Function: 2 }; export const v = o.eval + o.Function; export const s = 'eval Function';"],
+      ['app/x.ts', 'export interface I { readonly eval: number; readonly Function: number }'],
+      ['app/x.ts', 'export const pick = (o: { readonly Function: number }): number => o.Function;'],
+      ['app/x.ts', 'export type Fn = Function;\nexport type E = typeof eval;'],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
   });
 
   it('allows type-only imports, same-folder imports, listed edges and fixed instants', () => {
@@ -3062,6 +3148,15 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-settle.ts', 'INSERT INTO cost_lines (order_id, seq) VALUES (?, ?) ON CONFLICT (order_id, seq) DO UPDATE SET lamports = ?', 'none is changed or deleted'],
       ['storage/repo-settle.ts', 'INSERT INTO shadow_fills (order_id) VALUES (?)', 'only repo-shadow.ts adds shadow fills'],
       ['storage/repo-shadow.ts', 'UPDATE shadow_fills SET in_amount = ? WHERE order_id = ?', 'only repo-shadow.ts adds shadow fills (step 8i); none is changed'],
+      // review AK, security 4: the shadow's file writes its own table only, even where another table's rule accepts any repo file
+      ['storage/repo-shadow.ts', 'UPDATE shadow_fills SET in_amount = ? WHERE order_id = ?', 'repo-shadow.ts only inserts into shadow_fills'],
+      ['storage/repo-shadow.ts', 'DELETE FROM shadow_fills WHERE order_id = ?', 'repo-shadow.ts only inserts into shadow_fills'],
+      ['storage/repo-shadow.ts', 'INSERT INTO halt_reasons (reason, at) VALUES (?, ?)', 'repo-shadow.ts only inserts into shadow_fills'],
+      ['storage/repo-shadow.ts', 'INSERT INTO entry_bans (mint, until) VALUES (?, ?)', 'repo-shadow.ts only inserts into shadow_fills'],
+      ['storage/repo-shadow.ts', 'INSERT INTO fills (order_id) VALUES (?)', 'repo-shadow.ts only inserts into shadow_fills'],
+      ['storage/repo-shadow.ts', 'INSERT INTO outbox (id, text) VALUES (?, ?)', 'repo-shadow.ts only inserts into shadow_fills'],
+      ['storage/repo-shadow.ts', 'INSERT INTO some_new_table (x) VALUES (?)', 'repo-shadow.ts only inserts into shadow_fills'],
+      ['storage/repo-shadow.ts', 'INSERT INTO shadow_fills (order_id) VALUES (?); INSERT INTO halt_reasons (reason) VALUES (?)', 'repo-shadow.ts only inserts into shadow_fills'],
       ['storage/repo-settle.ts', 'UPDATE ledger_accounts SET sol = ?, updated_at = ? WHERE mode = ?', 'only repo-settle.ts moves the paper SOL'],
       ['storage/repo-settle.ts', "UPDATE ledger_accounts SET sol = ?, updated_at = ? WHERE mode = 'paper'", 'only repo-settle.ts moves the paper SOL'],
       ['storage/repo-settle.ts', "UPDATE ledger_accounts SET sol = ?, updated_at = ? WHERE mode = 'live' AND sol = ?", 'only repo-settle.ts moves the paper SOL'],
@@ -3211,7 +3306,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       'storage/repo-shared.ts': "export const SHARED = 'DELETE FROM t WHERE id = ?';",
       'storage/audit-x.ts': "import type { Tx } from './sqlite.ts';\nexport const f = (tx: Tx): number => tx.run('INSERT INTO t (id) VALUES (?)', 'x');",
     };
-    const { program, srcRoot } = virtualProgram({ 'storage/sqlite.ts': STUB, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok });
+    const { program, srcRoot } = virtualProgram({ 'storage/sqlite.ts': STUB, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(bad));
     const { problems } = sqlProblems(program, srcRoot);
     typedFlaggedFor(problems, bad);
     // and only the JSON.parse value is untyped
@@ -3289,7 +3384,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
         'export const l = (db: Db): Holder => new Holder(db);',
       ].join('\n'),
     };
-    const { program, srcRoot } = virtualProgram({ 'storage/sqlite.ts': HANDLE_STUB, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok });
+    const { program, srcRoot } = virtualProgram({ 'storage/sqlite.ts': HANDLE_STUB, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(bad));
     const { problems } = sqlProblems(program, srcRoot);
     typedFlaggedFor(problems, bad);
     assert.deepEqual(problems.filter((p) => p.startsWith('storage/repo-ok.ts:')), []);
@@ -3339,7 +3434,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       'app/owner-tx.ts': ["import { unpause } from '../storage/repo-owner.ts';\nexport const u = unpause;\nexport function setTx(): number { return 1; }", handed],
       'cli/b13.ts': ["import { setTx } from '../app/owner-tx.ts';\nexport const s = setTx;", handed],
     };
-    const { program, srcRoot } = virtualProgram({ ...files, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])) });
+    const { program, srcRoot } = virtualProgram({ ...files, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])) }, Object.keys(bad));
     const { problems, restrictedCalls } = sqlProblems(program, srcRoot);
     typedFlaggedFor(problems, bad);
     for (const rel of ['cli/ok.ts', 'storage/repo-server.ts', 'storage/repo-owner.ts', 'storage/audit-chain.ts']) {
@@ -3367,7 +3462,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-config.ts', `${HEAD}export const asEngine = (tx: Tx): number => appendAuditRow(tx, 0, 'engine', 'engine:apply-due');`, `${actor} nobody`],
     ];
     for (const [rel, text, why] of bad) {
-      const wrong = virtualProgram({ 'storage/sqlite.ts': HANDLE_STUB, 'storage/audit-chain.ts': CHAIN, [rel]: text });
+      const wrong = virtualProgram({ 'storage/sqlite.ts': HANDLE_STUB, 'storage/audit-chain.ts': CHAIN, [rel]: text }, [rel]);
       typedFlaggedFor(sqlProblems(wrong.program, wrong.srcRoot).problems, { [rel]: [text, why] });
     }
     const right = virtualProgram({
@@ -3402,7 +3497,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/engine.ts', `${APP}export const f = (): string => setTx(0, 'owner-telegram', 'a.b', '1');`, `${rule} of nobody here`], // the engine never calls them
     ];
     for (const [rel, text, why] of bad) {
-      const wrong = virtualProgram({ 'app/owner-tx.ts': TX, [rel]: text });
+      const wrong = virtualProgram({ 'app/owner-tx.ts': TX, [rel]: text }, [rel]);
       typedFlaggedFor(sqlProblems(wrong.program, wrong.srcRoot).problems, { [rel]: [text, why] });
     }
     const all = (actor: string): string =>
@@ -3597,7 +3692,7 @@ describe('architecture: the approval transactions of step 6d-2 (STORAGE_DESIGN s
         'export const o = (db: Db): void => db.transaction((tx) => { [tx].forEach(plain); });',
       ].join('\n'),
     };
-    const { program, srcRoot } = virtualProgram({ 'storage/sqlite.ts': STUB, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...callers, ...ok });
+    const { program, srcRoot } = virtualProgram({ 'storage/sqlite.ts': STUB, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...callers, ...ok }, Object.keys(bad));
     const { problems } = noCatchProblems(program, srcRoot);
     typedFlaggedFor(problems, bad);
     assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('storage/repo-ok.ts:')), []);
@@ -3672,7 +3767,7 @@ describe('architecture: the time guard (step 7g; CHAIN_DESIGN s.10, rule 6, R11)
         "export const k = { trusted: 'yes', verdict: 1 };",
       ].join('\n'),
     };
-    const { program, srcRoot } = virtualProgram({ 'app/time-guard.ts': GUARD, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok });
+    const { program, srcRoot } = virtualProgram({ 'app/time-guard.ts': GUARD, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(bad));
     const { problems } = timeGuardProblems(program, srcRoot);
     typedFlaggedFor(problems, bad);
     assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('app/time-guard.ts:')), []);
@@ -3702,9 +3797,17 @@ export interface CheckedUpdateResult {
  * - no class whose instances carry it;
  * - no value whose type is or holds any (JSON.parse, Reflect.get, an any[] or a Promise<any>) where a type that carries
  *   the brand, at any depth, is expected (review AJ, security 2; AJ re-check, security 2);
- * - no explicit type argument that carries it (a generic cast helper, `id<OwnerUpdate>(raw)`).
- * Depth is limited (6) and each type is looked at once. A tripwire for mistakes like the time-guard rule (a Proxy or Reflect could still build one): review is the
- * guard there. With RESTRICTED_FILES, only app/telegram-loop.ts calls the check at all.
+ * - no explicit type argument that carries it (a generic cast helper, `id<OwnerUpdate>(raw)`);
+ * - (review AK, security 2) no type predicate or assertion signature to it (`x is OwnerUpdate`, `asserts x is ...`, a
+ *   .filter callback) unless its parameter is already a checked update (a narrowing to one kind); no signature without a
+ *   body (an overload, an abstract method) that returns one; no `declare` statement (const, function, class, global or
+ *   module augmentation) that names one; no type parameter default that is one; no generic call whose result carries it
+ *   while its declared return type and every input of it (arguments, callbacks' results, the receiver) do not.
+ * Depth is limited (6) and each type is looked at once. A tripwire for mistakes like the time-guard rule: a Proxy or
+ * Reflect, method-parameter bivariance (a handler of checked updates assigned to a slot that takes raw values) or a
+ * brand nested deeper than 6 could still make one, so review is the guard there, and before the Phase 3 commands a
+ * runtime brand (telegram/auth.ts records each update it makes in a WeakSet, the handler refuses any other) is the
+ * lock (review AK, security 2; ENGINE_DESIGN s.36.1). With RESTRICTED_FILES, only app/telegram-loop.ts calls the check at all.
  */
 export function checkedUpdateProblems(program: ts.Program, srcRoot: string): CheckedUpdateResult {
   const checker = program.getTypeChecker();
@@ -3795,6 +3898,44 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
       if (ts.isCallExpression(node) && (node.typeArguments ?? []).some((a) => carries(checker.getTypeFromTypeNode(a)))) {
         // a generic helper told to give a checked update (AJ re-check, security 2): `id<OwnerUpdate>(raw)`
         problems.push(`${rel}: a type argument that is a checked update: ${CHECKED_RULE}`);
+      }
+      // review AK, security 2: the shapes that promise a checked update without making one
+      if (ts.isTypePredicateNode(node) && node.type !== undefined && carries(checker.getTypeFromTypeNode(node.type))) {
+        // `x is OwnerUpdate` or `asserts x is OwnerUpdate` (also as a .filter callback): only a narrowing of a value that is
+        // already a checked update, whatever its kind, makes nothing new
+        const sig = node.parent;
+        const param = ts.isIdentifier(node.parameterName) && ts.isFunctionLike(sig) ? sig.parameters.find((p) => ts.isIdentifier(p.name) && p.name.text === (node.parameterName as ts.Identifier).text) : undefined;
+        if (param === undefined || !checker.isTypeAssignableTo(checker.getTypeAtLocation(param), checker.getTypeAtLocation(brandDecl))) {
+          problems.push(`${rel}: a type predicate or assertion signature that makes a checked update: ${CHECKED_RULE}`);
+        }
+      }
+      if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.body === undefined && node.type !== undefined && mints(checker.getTypeFromTypeNode(node.type))) {
+        // an overload (or an abstract method): the signature promises one, its implementation may return unknown
+        problems.push(`${rel}: a signature without a body (an overload) that returns a checked update: ${CHECKED_RULE}`);
+      }
+      if (ts.isTypeNode(node) && isAmbient(node) && carries(checker.getTypeFromTypeNode(node))) {
+        // `declare const`, `declare function`, `declare class`, `declare global` or `declare module`: a promise about the
+        // outside that nothing checks, a global augmentation of JSON.parse among them
+        problems.push(`${rel}: a declare statement that names a checked update: ${CHECKED_RULE}`);
+      }
+      if (ts.isTypeParameterDeclaration(node) && node.default !== undefined && carries(checker.getTypeFromTypeNode(node.default))) {
+        problems.push(`${rel}: a type parameter default that is a checked update: ${CHECKED_RULE}`);
+      }
+      if (ts.isCallExpression(node)) {
+        // a generic call whose result carries the brand that its declared return type does not, and that no input of it
+        // (an argument, a callback's result, the receiver) carries: the brand came from the context alone (`id(raw)` into
+        // an OwnerUpdate slot, or a default)
+        const sig = checker.getResolvedSignature(node);
+        const decl = sig?.getDeclaration();
+        if (sig !== undefined && decl !== undefined && carries(sig.getReturnType())) {
+          const declared = checker.getSignatureFromDeclaration(decl);
+          const callee = node.expression;
+          const receiver = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee) ? [callee.expression] : [];
+          const fromInput = [...node.arguments, ...receiver].some((a) => mints(checker.getTypeAtLocation(a)));
+          if (declared !== undefined && !carries(declared.getReturnType()) && !fromInput) {
+            problems.push(`${rel}: a generic call that makes a checked update from nothing: ${CHECKED_RULE}`);
+          }
+        }
       }
       ts.forEachChild(node, visit);
     };
@@ -3891,6 +4032,11 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
     const anyInto = 'a value of type any where a checked update is expected';
     const never = 'an assertion to never';
     const typeArg = 'a type argument that is a checked update';
+    const pred = 'a type predicate or assertion signature that makes a checked update';
+    const bodiless = 'a signature without a body (an overload) that returns a checked update';
+    const ambient = 'a declare statement that names a checked update';
+    const typeDefault = 'a type parameter default that is a checked update';
+    const inferred = 'a generic call that makes a checked update from nothing';
     const bad: Record<string, readonly [string, ...string[]]> = {
       'app/b1.ts': [`${HEAD}export const u = { kind: 'text', text: '/status' } as OwnerUpdate;`, cast],
       'app/b2.ts': [`${HEAD}export const c = { kind: 'pair', fromId: 1n } as unknown as PairClaim;`, cast],
@@ -3930,6 +4076,25 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       'app/b30.ts': [`${HEAD}const id = <T,>(x: unknown): T => x as T;\nexport const u = id<OwnerUpdate>(JSON.parse('{}') as unknown);`, typeArg],
       'app/b31.ts': [`${HEAD}export const m = new Map<string, OwnerUpdate>([['a', JSON.parse('{}')]]);`, anyInto],
       'app/b32.ts': [`${HEAD}export const r = (s: string): Record<string, OwnerUpdate> => JSON.parse(s);`, anyInto],
+      // review AK, security 2: a type predicate or an assertion signature (also handed to .filter) turns a raw value into one
+      'app/b33.ts': [`${HEAD}const isU = (x: unknown): x is OwnerUpdate => typeof x === 'object';\nexport const f = (raw: unknown): OwnerUpdate | null => (isU(raw) ? raw : null);`, pred],
+      'app/b34.ts': [`${HEAD}export const all = (raws: readonly unknown[]): OwnerUpdate[] => raws.filter((x): x is OwnerUpdate => x !== null);`, pred],
+      'app/b35.ts': [`${HEAD}function check(x: unknown): asserts x is OwnerUpdate { if (x === null) { throw new Error('x'); } }\nexport const f = (raw: unknown): OwnerUpdate => { check(raw); return raw; };`, pred],
+      // a predicate from a union that holds a raw value lies as easily
+      'app/b36.ts': [`${HEAD}export const f = (x: OwnerUpdate | { readonly kind: 'raw' }): x is OwnerUpdate => x.kind !== 'raw';`, pred],
+      // an overload whose implementation returns unknown: the signature promises one, nothing makes it
+      'app/b37.ts': [`${HEAD}export function read(s: string): OwnerUpdate;\nexport function read(s: string): unknown { return JSON.parse(s) as unknown; }`, bodiless],
+      'app/b38.ts': [`${HEAD}export class R {\n  read(s: string): Promise<OwnerUpdate>;\n  read(s: string): unknown { return s; }\n}`, bodiless],
+      // declare statements promise one from outside
+      'app/b39.ts': [`${HEAD}declare function raw(): OwnerUpdate;\nexport const u = raw();`, ambient],
+      'app/b40.ts': [`${HEAD}declare const u: OwnerUpdate;\nexport const v = u;`, ambient],
+      'app/b41.ts': [`${HEAD}declare class Forge { static make(): PairClaim }\nexport const c = Forge.make();`, ambient],
+      // a global augmentation: a JSON method that returns one
+      'app/b42.ts': [`${HEAD}declare global { interface JSON { ownerUpdate(text: string): OwnerUpdate } }\nexport const u = JSON.ownerUpdate('{}');`, ambient],
+      // a type parameter default, and a generic call that gets the brand from its context alone
+      'app/b43.ts': [`${HEAD}const mk = <T = OwnerUpdate,>(x: unknown): T => x as T;\nexport const u = mk(JSON.parse('{}') as unknown);`, typeDefault, inferred],
+      'app/b44.ts': [`${HEAD}const id = <T,>(x: unknown): T => x as T;\nexport const u: OwnerUpdate = id(JSON.parse('{}') as unknown);`, inferred],
+      'app/b45.ts': [`${HEAD}const later = <T,>(f: () => unknown): Promise<T> => Promise.resolve(f() as T);\nexport const u: Promise<PairClaim> = later(() => 1);`, inferred],
     };
     const ok: Record<string, string> = {
       'app/ok.ts': [
@@ -3953,9 +4118,24 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
         "export const first = (us: readonly OwnerUpdate[]): OwnerUpdate | undefined => us.find((u) => u.kind === 'text');",
         'export const plainList = (s: string): readonly { readonly kind: string }[] => JSON.parse(s);',
         "export const plainMap = new Map<string, number>([['a', JSON.parse('1')]]);",
+        // review AK, security 2: a predicate that narrows a checked update to one of its kinds makes nothing new
+        "export const isText = (u: OwnerUpdate): u is Extract<OwnerUpdate, { readonly kind: 'text' }> => u.kind === 'text';",
+        "export const texts = (us: readonly OwnerUpdate[]): OwnerUpdate[] => us.filter((u): u is Extract<OwnerUpdate, { readonly kind: 'text' }> => u.kind === 'text');",
+        "export const isPlain = (x: unknown): x is { readonly kind: string } => typeof x === 'object' && x !== null;",
+        // overloads, declare lines and defaults that carry no brand; generic calls that get the brand from their input
+        'export function size(s: string): number;\nexport function size(s: readonly string[]): number;\nexport function size(s: string | readonly string[]): number { return s.length; }',
+        'declare const plainSymbol: unique symbol;\nexport type P = typeof plainSymbol;',
+        'export const pickFirst = <T = number,>(xs: readonly T[]): T | undefined => xs[0];',
+        'export const same = <T,>(x: T): T => x;\nexport const kept = (u: OwnerUpdate): OwnerUpdate => same(u);',
+        'export const run = <T,>(f: () => T): T => f();\nexport const ran = (u: OwnerUpdate): OwnerUpdate => run(() => u);',
+        'export const later2 = (u: OwnerUpdate): Promise<OwnerUpdate> => Promise.resolve(u).then((x) => x);',
+        'export const holders = (hs: readonly Holder[]): readonly OwnerUpdate[] => hs.map((h) => h.update);',
+        // the brand from the receiver alone, and from a callee declared to return one
+        'export const firstOf = (us: readonly OwnerUpdate[]): OwnerUpdate | undefined => us.at(0);',
+        'export const box = { latest: (): OwnerUpdate | null => null };\nexport const latest = (): OwnerUpdate | null => box.latest();',
       ].join('\n'),
     };
-    const { program, srcRoot } = virtualProgram({ 'telegram/auth.ts': AUTH, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok });
+    const { program, srcRoot } = virtualProgram({ 'telegram/auth.ts': AUTH, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(bad));
     const { problems } = checkedUpdateProblems(program, srcRoot);
     typedFlaggedFor(problems, bad);
     assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('telegram/auth.ts:')), []);
@@ -4014,7 +4194,7 @@ describe('architecture: the Telegram records of step 8g, part 2 (migration 3; EN
       ['storage/repo-pairing.ts', `${HEAD}export const f = (tx: Tx): number => appendAuditRow(tx, 0, 'owner-telegram', 'server:pair-code');`, `${actor} owner-server`],
     ];
     for (const [rel, text, why] of bad) {
-      const wrong = virtualProgram({ 'storage/sqlite.ts': HANDLE_STUB, 'storage/audit-chain.ts': CHAIN, [rel]: text });
+      const wrong = virtualProgram({ 'storage/sqlite.ts': HANDLE_STUB, 'storage/audit-chain.ts': CHAIN, [rel]: text }, [rel]);
       typedFlaggedFor(sqlProblems(wrong.program, wrong.srcRoot).problems, { [rel]: [text, why] });
     }
     const right = virtualProgram({

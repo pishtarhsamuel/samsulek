@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-02
+Updated: 2026-12-02 (late)
 
 ## FIRST: make sure this is the newest handoff
 
@@ -188,22 +188,34 @@ Step 8, where it stands (2026-12-01):
      Checks: typecheck, lockfile, 2,377 of 2,377 with the coverage gate; root pytest, ruff, mypy, the guard-hook tests.
      Review AK (the AJ re-check fixes dde1248 and 8i ce0e9fd, fresh agents, 2026-12-02): both APPROVED WITH NOTES
      (REVIEWS.md "AK"; risk: 300,000 fuzzed trades, the shadow never above the real PnL; difference 2, the slippage
-     limit at the real price, accepted; risk 4 MEDIUM is a Phase 5 condition, the rest LOW). The fixes, in progress
-     (UNREVIEWED; the session stopped part way, 2026-12-02):
-     - done (committed with this handoff, typecheck and the three affected test files only, 57 of 57; the full suite
-       not run on it yet): risk 1, the shadow's store is one try (app/shadow-step.ts `store`: a busy database is not
-       tried again, the row is missing, the busy reported once), its test rewritten (paper-step.test.ts "a busy
-       database: one try only").
-     - still to do, tests first: security 1, ban `eval`, `Function` and `new Function` in all of src/ (the architecture
-       test, with a canary) and make core/runtime-check.ts require `--disallow-code-generation-from-strings` (refuse
-       to start without it; update its unit and child-process tests); security 2, the brand rule also flags type
-       predicates and `asserts` signatures, overload or `declare` signatures, type-parameter defaults and
-       `declare global` augmentations that carry the brand (one canary each; the runtime WeakSet brand in
-       telegram/auth.ts and app/owner.ts stays a condition before the Phase 3 commands); security 4, a per-file write
-       rule that storage/repo-shadow.ts only inserts into shadow_fills (a canary); security 5, the virtual canary
-       programs get a virtual package.json `{"type":"module"}` and the passing ("ok") files are held to no
-       diagnostics (drop it with a written reason if it turns out impractical).
-     - then: a planted-bug run over these fixes (the busy one-try rule included); full checks; ENGINE_DESIGN s.36.1
+     limit at the real price, accepted; risk 4 MEDIUM is a Phase 5 condition, the rest LOW). The fixes are all built
+     and committed, UNREVIEWED (the owner stopped the session of 2026-12-02 (late) before the planted-bug run):
+     - risk 1 (8f32c18): the shadow's store is one try (app/shadow-step.ts `store`: a busy database is not tried
+       again, the row is missing, the busy reported once); paper-step.test.ts "a busy database: one try only".
+     - security 1: core/runtime-check.ts REQUIRED_EXEC_ARGV (`--disallow-code-generation-from-strings`), a new
+       refusal 'code-generation' (after 'exec-argv', before 'node-version'); its unit tests, a child-process control
+       (under the flag eval, Function, new Function and an import inside new Function throw EvalError; without it they
+       run) and the guarded child refused for its own cause alone. The architecture test bans `eval` and `Function`
+       in every folder (CODEGEN_GLOBALS: names, and members of globalThis/global), with a canary (17 bad, 5 allowed).
+     - security 2: checkedUpdateProblems also flags type predicates and `asserts` signatures (unless the parameter is
+       already a checked update), bodiless signatures (overloads, abstract methods), `declare` statements (const,
+       function, class, global and module augmentation), type-parameter defaults, and generic calls whose result
+       carries the brand that neither the declared return nor any input carries (canaries b33 to b45; ok cases for
+       each). Method-parameter bivariance and depth > 6 are written down as limits (the doc comment): the runtime
+       WeakSet brand in telegram/auth.ts and app/owner.ts stays a condition before the Phase 3 commands.
+     - security 4: writeProblems: storage/repo-shadow.ts only inserts into shadow_fills (a canary of 8 cases).
+     - security 5: virtualProgram serves a virtual package.json `{"type":"module"}` and holds every virtual file to
+       no diagnostics except the ones a caller lists as bad (each caller passes its bad keys); a canary of its own.
+     Checks on these: typecheck; tests/architecture/import-graph.test.ts 56 of 56; runtime-check.test.ts 13 of 13.
+     The full suite has NOT been run on them yet.
+     - next: the planted-bug run (about 30 mutants; in the lost scratchpad they were: the store tries twice or does
+       not report; the flag not required, a look-alike counted as it, the list empty or unfrozen, its text without
+       the flag, its refusal after the version, a look-alike allowed; CODEGEN_GLOBALS without eval or Function, the
+       identifier or member rule off, without the property-name or type-position exemptions; each new brand rule off,
+       the predicate's parameter exception off, isAmbient dropped, `!fromInput`, mints vs carries, the receiver, the
+       declared-return check; the repo-shadow rule off or allowing updates; virtualProgram without the package.json,
+       without or with an inverted error list); then THREAT_MODEL.md line 73 (the flag is now required), full checks
+       (from fomo-bot/ typecheck, lockfile, test:coverage; root pytest, ruff, mypy, the guard-hook tests); ENGINE_DESIGN s.36.1
        ("the review AK fixes and the conditions"), with every condition from both AK rows (security a to g, risk a to
        g; risk 4 as Phase 5's mark-to-zero condition); TEST_PLAN s.3; HISTORY.md; commit; the AK re-check with the
        same two agents if they can be resumed, else fresh ones, given the fix diff, s.36.1 and the AK rows.

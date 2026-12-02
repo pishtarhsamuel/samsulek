@@ -21,14 +21,16 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ALLOWED_EXEC_ARGV, NODE_VERSION, REFUSAL_EXIT_CODE, refusalText, runtimeRefusals } from '../../../src/core/runtime-check.ts';
+import { ALLOWED_EXEC_ARGV, NODE_VERSION, REFUSAL_EXIT_CODE, REQUIRED_EXEC_ARGV, refusalText, runtimeRefusals } from '../../../src/core/runtime-check.ts';
 
 const TOKEN = '1234567890:CANARYcanaryCANARYcanary0123456789ab';
 const SECRET_PART = TOKEN.slice(TOKEN.indexOf(':') + 1);
 const VALUE = 'CANARYVALUE';
 const SRC = path.resolve(import.meta.dirname, '../../../src');
 
-const ok = { env: {}, execArgv: [], version: NODE_VERSION };
+/** The flag every start must give (review AK, security 1): code from text throws. */
+const CODEGEN_FLAG = '--disallow-code-generation-from-strings';
+const ok = { env: {}, execArgv: [CODEGEN_FLAG], version: NODE_VERSION };
 /** The switches that weaken TLS or send requests elsewhere (review X security 1, CHAIN_DESIGN s.4; review AJ security 1). */
 const TLS_AND_PROXY = [
   'NODE_TLS_REJECT_UNAUTHORIZED',
@@ -48,8 +50,13 @@ describe('runtimeRefusals: what refuses a start', () => {
     assert.deepEqual(runtimeRefusals(ok), []);
     assert.deepEqual(runtimeRefusals({ ...ok, env: { PATH: '/usr/bin', HOME: '/home/bot', NODE_ENV: 'production', NODE_DEBUG: '', NODE_OPTIONS: '' } }), [], 'set but empty is not set');
     assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [...ALLOWED_EXEC_ARGV] }), []);
-    assert.deepEqual(ALLOWED_EXEC_ARGV, ['--frozen-intrinsics', '--disallow-code-generation-from-strings']);
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [...ALLOWED_EXEC_ARGV].reverse() }), [], 'in any order');
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [CODEGEN_FLAG, CODEGEN_FLAG] }), [], 'twice is still the flag');
+    assert.deepEqual(ALLOWED_EXEC_ARGV, ['--frozen-intrinsics', CODEGEN_FLAG]);
     assert.ok(Object.isFrozen(ALLOWED_EXEC_ARGV));
+    assert.deepEqual(REQUIRED_EXEC_ARGV, [CODEGEN_FLAG]);
+    assert.ok(Object.isFrozen(REQUIRED_EXEC_ARGV));
+    assert.ok(REQUIRED_EXEC_ARGV.every((f) => ALLOWED_EXEC_ARGV.includes(f)), 'every required flag is allowed');
     assert.equal(NODE_VERSION, 'v26.13.0');
     assert.equal(process.version, NODE_VERSION, 'the suite runs on the pinned runtime: another one means the research is redone (s.11.6 c.4)');
   });
@@ -73,6 +80,7 @@ describe('runtimeRefusals: what refuses a start', () => {
       'NODE_OPTIONS',
       'NODE_USE_ENV_PROXY',
       'exec-argv',
+      'code-generation',
       'node-version',
     ]);
   });
@@ -110,11 +118,26 @@ describe('runtimeRefusals: what refuses a start', () => {
 
   it('any flag outside the exact allow-list, and any other Node version', () => {
     for (const flag of ['--inspect', '--inspect=127.0.0.1:0', '--inspect-brk', '--report-on-signal', '--tls-keylog=k.log', '--use-env-proxy', '--require=x.js', '--import=x.mjs', '--trace-warnings', '--max-old-space-size=200', '--frozen-intrinsics=1', '--FROZEN-INTRINSICS', ' --frozen-intrinsics', '']) {
-      assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--frozen-intrinsics', flag] }), ['exec-argv'], JSON.stringify(flag));
+      assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [...ALLOWED_EXEC_ARGV, flag] }), ['exec-argv'], JSON.stringify(flag));
     }
     for (const version of ['v26.13.1', 'v26.12.0', 'v27.0.0', '26.13.0', 'v26.13.0 ', '']) {
       assert.deepEqual(runtimeRefusals({ ...ok, version }), ['node-version'], version);
     }
+  });
+
+  it('the code-generation flag is required, not only allowed (review AK, security 1): without it a `new Function` or eval that slipped past the import rules would run', () => {
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [] }), ['code-generation'], 'no flag at all');
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--frozen-intrinsics'] }), ['code-generation'], 'the other allowed flag alone');
+    // a look-alike is a foreign flag and not the flag: both refusals
+    for (const flag of [`${CODEGEN_FLAG}=1`, CODEGEN_FLAG.toUpperCase(), ` ${CODEGEN_FLAG}`, `${CODEGEN_FLAG} `, '--disallow-code-generation-from-string', '--allow-code-generation-from-strings']) {
+      assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [flag] }), ['exec-argv', 'code-generation'], JSON.stringify(flag));
+    }
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--inspect'] }), ['exec-argv', 'code-generation']);
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--inspect', CODEGEN_FLAG] }), ['exec-argv'], 'the flag given, a foreign one too');
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [], version: 'v27.0.0' }), ['code-generation', 'node-version'], 'after the flags, before the version');
+    const text = refusalText(['code-generation']);
+    assert.ok(text.includes('code-generation') && text.includes(CODEGEN_FLAG), text);
+    assert.match(text, /^[\x20-\x7e\n]+$/);
   });
 
   it('what is not a runtime description is a TypeError', () => {
@@ -127,7 +150,7 @@ describe('runtimeRefusals: what refuses a start', () => {
   });
 
   it('the refusal text names the variables and why, in ASCII, and never a value', () => {
-    const text = refusalText(['NODE_DEBUG', 'NODE_OPTIONS', 'exec-argv', 'node-version']);
+    const text = refusalText(['NODE_DEBUG', 'NODE_OPTIONS', 'exec-argv', 'code-generation', 'node-version']);
     assert.match(text, /^[\x20-\x7e\n]+$/);
     for (const part of ['NODE_DEBUG', 'NODE_OPTIONS', 'refusing to start', 'unset', 'v26.13.0']) {
       assert.ok(text.includes(part), part);
@@ -260,11 +283,14 @@ describe('the canary: real processes, a canary token, a local server (research s
 
   it('the guarded entry refuses under each variable and foreign flag: non-zero, the variable named, no value, no token, nothing sent', { timeout: 60_000 }, async () => {
     const cases: [Record<string, string>, readonly string[], string][] = [
-      ...['undici', 'fetch', 'websocket', 'UNDICI', '*', 'f*', 'net', 'x', ' ', `undici,${VALUE}*`].map((v): [Record<string, string>, readonly string[], string] => [{ NODE_DEBUG: v }, [], 'NODE_DEBUG']),
-      ...[',', 'tls', '*', 'x', `tls,${VALUE}`].map((v): [Record<string, string>, readonly string[], string] => [{ NODE_DEBUG_NATIVE: v }, [], 'NODE_DEBUG_NATIVE']),
-      [{ NODE_OPTIONS: '--trace-env' }, [], 'NODE_OPTIONS'],
-      [{ NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${port}` }, [], 'NODE_USE_ENV_PROXY'],
-      [{}, ['--trace-warnings'], 'exec-argv'],
+      ...['undici', 'fetch', 'websocket', 'UNDICI', '*', 'f*', 'net', 'x', ' ', `undici,${VALUE}*`].map((v): [Record<string, string>, readonly string[], string] => [{ NODE_DEBUG: v }, ALLOWED_EXEC_ARGV, 'NODE_DEBUG']),
+      ...[',', 'tls', '*', 'x', `tls,${VALUE}`].map((v): [Record<string, string>, readonly string[], string] => [{ NODE_DEBUG_NATIVE: v }, ALLOWED_EXEC_ARGV, 'NODE_DEBUG_NATIVE']),
+      [{ NODE_OPTIONS: '--trace-env' }, ALLOWED_EXEC_ARGV, 'NODE_OPTIONS'],
+      [{ NODE_USE_ENV_PROXY: '1' }, ALLOWED_EXEC_ARGV, 'NODE_USE_ENV_PROXY'],
+      [{}, [...ALLOWED_EXEC_ARGV, '--trace-warnings'], 'exec-argv'],
+      // review AK, security 1: started without the flag (no flags at all, or only the other allowed one)
+      [{}, [], 'code-generation'],
+      [{}, ['--frozen-intrinsics'], 'code-generation'],
     ];
     const before = requests;
     for (const [env, flags, name] of cases) {
@@ -273,9 +299,40 @@ describe('the canary: real processes, a canary token, a local server (research s
       const what = `${JSON.stringify(env)} ${flags.join(' ')}`;
       assert.equal(r.code, REFUSAL_EXIT_CODE, `${what}: ${r.err.slice(0, 300)}`);
       assert.ok(r.err.includes(name) && r.err.includes('refusing to start'), what);
+      assert.equal(r.err.split('\n').filter((l) => l.startsWith('- ')).length, 1, `${what}: refused for its own cause alone`);
       assert.ok(!all.includes(SECRET_PART) && !all.includes(VALUE), `${what}: no token and no value`);
     }
     assert.equal(requests, before, 'no refused run sent anything');
+  });
+
+  it('the code-generation control (review AK, security 1): under the flag eval, Function and a dynamic import inside new Function throw before running; without it they run (if this fails, Node changed: redo the research)', { timeout: 20_000 }, async () => {
+    writeFileSync(
+      path.join(dir, 'codegen.mjs'),
+      [
+        'const tries = {',
+        "  eval: () => (0, eval)('1 + 1'),",
+        "  Function: () => Function('return 2')(),",
+        "  newFunction: () => new Function('return 2')(),",
+        "  importInFunction: () => new Function(\"return import('node:fs')\")(),",
+        '};',
+        'const out = [];',
+        'for (const [name, f] of Object.entries(tries)) {',
+        '  try {',
+        '    const r = await f();',
+        "    out.push(`${name}:ran:${typeof r}`);",
+        '  } catch (e) {',
+        "    out.push(`${name}:${e instanceof EvalError ? 'EvalError' : 'other'}`);",
+        '  }',
+        '}',
+        "process.stdout.write(out.join(','));",
+      ].join('\n'),
+    );
+    const under = await run('codegen.mjs', {}, REQUIRED_EXEC_ARGV);
+    assert.equal(under.code, 0, under.err);
+    assert.equal(under.out, 'eval:EvalError,Function:EvalError,newFunction:EvalError,importInFunction:EvalError');
+    const without = await run('codegen.mjs', {});
+    assert.equal(without.code, 0, without.err);
+    assert.equal(without.out, 'eval:ran:number,Function:ran:number,newFunction:ran:number,importInFunction:ran:object', 'without the flag each runs: the flag is what stops them');
   });
 
   it('the TLS controls (if openssl is here to make a throwaway certificate): plain fetch refuses a self-signed server, and reaches it under NODE_TLS_REJECT_UNAUTHORIZED=0 or NODE_EXTRA_CA_CERTS', { timeout: 30_000 }, async (t) => {
@@ -301,9 +358,10 @@ describe('the canary: real processes, a canary token, a local server (research s
     const before = requests;
     for (const name of TLS_AND_PROXY) {
       const value = name.endsWith('PROXY') ? `http://127.0.0.1:${port}/${VALUE}` : name === 'NODE_TLS_REJECT_UNAUTHORIZED' ? '0' : name === 'NODE_USE_SYSTEM_CA' ? '1' : `/tmp/${VALUE}`;
-      const r = await run('guarded.mjs', { [name]: value });
+      const r = await run('guarded.mjs', { [name]: value }, ALLOWED_EXEC_ARGV);
       const all = r.out + r.err;
       assert.equal(r.code, REFUSAL_EXIT_CODE, `${name}: ${r.err.slice(0, 300)}`);
+      assert.equal(r.err.split('\n').filter((l) => l.startsWith('- ')).length, 1, `${name}: refused for its own cause alone`);
       assert.ok(r.err.includes(name) && r.err.includes('refusing to start'), name);
       assert.ok(!all.includes(SECRET_PART) && !all.includes(VALUE), `${name}: no token and no value`);
     }
