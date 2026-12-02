@@ -30,7 +30,18 @@ const SRC = path.resolve(import.meta.dirname, '../../../src');
 
 const ok = { env: {}, execArgv: [], version: NODE_VERSION };
 /** The switches that weaken TLS or send requests elsewhere (review X security 1, CHAIN_DESIGN s.4; review AJ security 1). */
-const TLS_AND_PROXY = ['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'OPENSSL_CONF'] as const;
+const TLS_AND_PROXY = [
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'NODE_EXTRA_CA_CERTS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'OPENSSL_CONF',
+  // the system's certificate store (Node 24.6+): an antivirus or a corporate root there reads the token (AJ re-check, security 1)
+  'NODE_USE_SYSTEM_CA',
+] as const;
 
 describe('runtimeRefusals: what refuses a start', () => {
   it('a clean runtime, and the allowed flags, pass', () => {
@@ -78,6 +89,12 @@ describe('runtimeRefusals: what refuses a start', () => {
       assert.deepEqual(runtimeRefusals({ ...ok, env: { [name]: '' } }), [], `${name} set but empty`);
     }
     assert.deepEqual(runtimeRefusals({ ...ok, env: { NODE_TLS_REJECT_UNAUTHORIZED: '1' } }), [], 'exactly 1: verification on, as by default');
+    for (const name of ['NODE_USE_SYSTEM_CA', 'node_use_system_ca', 'Node_Use_System_Ca']) {
+      for (const value of ['1', '0', 'true']) {
+        assert.deepEqual(runtimeRefusals({ ...ok, env: { [name]: value } }), ['NODE_USE_SYSTEM_CA'], `${name}=${value}: any non-empty value`);
+      }
+    }
+    assert.deepEqual(runtimeRefusals({ ...ok, env: { NODE_USE_SYSTEM: '1', USE_SYSTEM_CA: '1', NODE_USE_SYSTEM_CA_X: '1' } }), [], 'its look-alikes are not');
     for (const value of ['01', '1 ', ' 1', 'true', 'yes', '2']) {
       assert.deepEqual(runtimeRefusals({ ...ok, env: { NODE_TLS_REJECT_UNAUTHORIZED: value } }), ['NODE_TLS_REJECT_UNAUTHORIZED'], JSON.stringify(value));
     }
@@ -130,19 +147,34 @@ async function selfSigned(): Promise<{ readonly port: number; readonly cert: str
   const cert = path.join(where, 'cert.pem');
   const keyFile = path.join(where, 'k.pem');
   try {
-    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', keyFile, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'ignore' });
+    // openssl gets the search path only, never the test's environment (AJ re-check, security 3)
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', keyFile, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], {
+      stdio: 'ignore',
+      env: { PATH: process.env['PATH'] ?? '' },
+    });
   } catch {
     rmSync(where, { recursive: true, force: true });
     return null;
   }
   let n = 0;
-  const https = createHttpsServer({ cert: readFileSync(cert), key: readFileSync(keyFile) }, (req, res) => {
-    n += 1;
-    req.resume();
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end('{"ok":true,"result":[]}');
-  });
-  await new Promise<void>((resolve) => https.listen(0, '127.0.0.1', resolve));
+  let https: ReturnType<typeof createHttpsServer>;
+  try {
+    https = createHttpsServer({ cert: readFileSync(cert), key: readFileSync(keyFile) }, (req, res) => {
+      n += 1;
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true,"result":[]}');
+    });
+    const server = https;
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+  } catch (e) {
+    // the throwaway key never outlives a failed start (AJ re-check, security 3)
+    rmSync(where, { recursive: true, force: true });
+    throw e;
+  }
   return {
     port: (https.address() as AddressInfo).port,
     cert,
@@ -268,7 +300,7 @@ describe('the canary: real processes, a canary token, a local server (research s
   it('the guarded entry refuses under each TLS, CA and proxy switch: the variable named, no value, no token, nothing sent', { timeout: 60_000 }, async () => {
     const before = requests;
     for (const name of TLS_AND_PROXY) {
-      const value = name.endsWith('PROXY') ? `http://127.0.0.1:${port}/${VALUE}` : name === 'NODE_TLS_REJECT_UNAUTHORIZED' ? '0' : `/tmp/${VALUE}`;
+      const value = name.endsWith('PROXY') ? `http://127.0.0.1:${port}/${VALUE}` : name === 'NODE_TLS_REJECT_UNAUTHORIZED' ? '0' : name === 'NODE_USE_SYSTEM_CA' ? '1' : `/tmp/${VALUE}`;
       const r = await run('guarded.mjs', { [name]: value });
       const all = r.out + r.err;
       assert.equal(r.code, REFUSAL_EXIT_CODE, `${name}: ${r.err.slice(0, 300)}`);

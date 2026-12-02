@@ -596,3 +596,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
   the bot can still send), and the bot now refuses to start if the computer is set up to skip the security
   certificate checks or to go through a proxy, which could expose the Telegram token. Five smaller ones are fixed too.
   Next: both reviewers re-check the fixes.
+- 2026-12-02, review AJ re-check: both reviewers approved the fixes, with notes. Fixed at once: the part that turns
+  alerts into Telegram messages could, in a rare fault, lose every waiting alert or freeze the bot; now it drops at
+  most one alert per try and always finishes. "Telegram down" is now worked out fresh every time it is asked. The bot
+  also refuses to start if Node is told to trust the computer's own certificate list (an antivirus or a company proxy
+  could then read the Telegram token). Next: step 8i, the "2x costs" shadow.

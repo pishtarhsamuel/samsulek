@@ -17,7 +17,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TELEGRAM_LOOP_RULES, createTelegramLoop, type TelegramLoop, type TelegramLoopOptions } from '../../../src/app/telegram-loop.ts';
 import type { OwnerHandlerDeps } from '../../../src/app/owner.ts';
-import type { Alert } from '../../../src/app/faults.ts';
+import { createFaultSink, type Alert } from '../../../src/app/faults.ts';
 import type { DecisionInput } from '../../../src/ops/decision-log.ts';
 import { pairCodeHash } from '../../../src/telegram/auth.ts';
 import type { BotOutcome, BotTransport, SendRequest } from '../../../src/telegram/transport.ts';
@@ -524,6 +524,153 @@ describe('the alert sink, the mover and the sender (s.7, s.31, s.33)', () => {
     assert.deepEqual(outbox(real).map((r) => r.code).slice(3), ['a-1', 'a-3', 'alert-move-failed']);
   });
 
+  /** A database whose transactions fail as `fail` says (null: the real one), counting them. */
+  const failingDb = (real: Db, fail: () => Error | null): { readonly db: Db; readonly calls: () => number } => {
+    let calls = 0;
+    const db = {
+      file: real.file,
+      readOnly: false,
+      get: (sql: string, ...p: never[]) => real.get(sql, ...p),
+      all: (sql: string, ...p: never[]) => real.all(sql, ...p),
+      close: () => real.close(),
+      settings: () => real.settings(),
+      quickCheck: () => real.quickCheck(),
+      foreignKeyCheck: () => real.foreignKeyCheck(),
+      vacuumInto: (f: string) => real.vacuumInto(f),
+      transaction: (fn: never) => {
+        calls += 1;
+        const e = fail();
+        if (e !== null) {
+          throw e;
+        }
+        return real.transaction(fn);
+      },
+    } as unknown as Db;
+    return { db, calls: () => calls };
+  };
+
+  /** The loop with the fault sink's alerts going into the loop's own sink, as the process entry wires them. */
+  const wiredLoop = (w: LoopWorld, owner: Partial<TelegramLoopOptions['owner']>): TelegramLoop => {
+    const ref: { loop: TelegramLoop | null } = { loop: null };
+    const faults = createFaultSink({ latch: w.latch, alerts: { alert: (a: Alert) => ref.loop?.sink.alert(a) }, clock: w.clock, onFatal: () => undefined, onDiskTrouble: () => undefined });
+    ref.loop = createTelegramLoop({ ...w.options, owner: { ...w.options.owner, faults, ...owner } });
+    return ref.loop;
+  };
+
+  it('the mover reads the clock once a pass: a clock that throws, or that the outbox would refuse, keeps every alert, with the fault sink wired to the loop (AJ re-check, risk N1)', () => {
+    const w = loopWorld(false);
+    let mode: 'throw' | 'far' | 'ok' = 'throw';
+    const clock = {
+      now: (): number => {
+        if (mode === 'throw') {
+          throw new Error('the clock');
+        }
+        return mode === 'far' ? 9_000_000_000_000_000 : w.clock.now();
+      },
+    };
+    // a hand-made clock in the guarded clock's place: only its now() is read here
+    const loop = wiredLoop(w, { clock: clock as unknown as TelegramLoopOptions['owner']['clock'] });
+    for (const code of ['exit-failed-1', 'exit-failed-2', 'exit-failed-3']) {
+      loop.sink.alert({ code, severity: 'bug' });
+    }
+    loop.housekeep(); // returns: the report of the clock's throw waits for the next pass
+    loop.housekeep();
+    assert.deepEqual(outbox(w.db), [], 'nothing moved while the clock throws');
+    mode = 'far';
+    loop.housekeep();
+    assert.deepEqual(outbox(w.db), [], 'nor while it gives a time the outbox refuses');
+    mode = 'ok';
+    loop.housekeep();
+    const codes = outbox(w.db).map((r) => r.code);
+    assert.deepEqual(codes.slice(0, 3), ['exit-failed-1', 'exit-failed-2', 'exit-failed-3'], 'none lost, in order');
+    assert.ok(!codes.includes('alert-move-failed'), 'none dropped');
+    assert.ok(codes.includes('error:unexpected'), "the clock's fault reached the owner too");
+  });
+
+  it('a database that fails with anything but its own refusal of one alert keeps them all, and a pass ends, with the fault sink wired to the loop (AJ re-check, risk N1)', () => {
+    const w = loopWorld(false);
+    let broken = true;
+    const { db, calls } = failingDb(w.db, () => (broken ? new TypeError('the driver') : null));
+    const loop = wiredLoop(w, { db });
+    for (const code of ['exit-failed-1', 'exit-failed-2', 'exit-failed-3']) {
+      loop.sink.alert({ code, severity: 'bug' });
+    }
+    for (let i = 0; i < 5; i += 1) {
+      loop.housekeep(); // each report pushes an alert into the very queue the pass works on
+    }
+    assert.ok(calls() <= 5 * 3, `a pass ends: ${calls()} transactions in five passes`);
+    broken = false;
+    loop.housekeep();
+    const codes = outbox(w.db).map((r) => r.code);
+    assert.deepEqual(codes.slice(0, 3), ['exit-failed-1', 'exit-failed-2', 'exit-failed-3'], 'none lost');
+    assert.ok(!codes.includes('alert-move-failed'));
+  });
+
+  it('an outbox that refuses every alert drops at most one a pass: two in a row failing end the pass and keep the rest (AJ re-check, risk N1)', () => {
+    const w = loopWorld(false);
+    let refuse = true;
+    const { db } = failingDb(w.db, () => (refuse ? new StorageError('bad-param', 'injected by the test') : null));
+    const loop = createTelegramLoop({ ...w.options, owner: { ...w.options.owner, db } });
+    for (const code of ['a-1', 'a-2', 'a-3']) {
+      loop.sink.alert({ code, severity: 'warn' });
+    }
+    loop.housekeep(); // a-1 dropped alone; a-2 fails the same way: the pass ends
+    refuse = false;
+    loop.housekeep();
+    assert.deepEqual(outbox(w.db).map((r) => r.code), ['a-2', 'a-3', 'alert-move-failed']);
+  });
+
+  it('a success between two refused alerts starts the count again: both are dropped alone in one pass (AJ re-check, risk N1)', () => {
+    const w = loopWorld(false);
+    let n = 0;
+    const { db } = failingDb(w.db, () => ((n += 1) === 1 || n === 3 ? new StorageError('bad-param', 'injected by the test') : null));
+    const loop = createTelegramLoop({ ...w.options, owner: { ...w.options.owner, db } });
+    for (const code of ['b-1', 'b-2', 'b-3', 'b-4']) {
+      loop.sink.alert({ code, severity: 'warn' });
+    }
+    loop.housekeep();
+    assert.deepEqual(outbox(w.db).map((r) => r.code), ['b-2', 'b-4']);
+    loop.housekeep();
+    assert.deepEqual(outbox(w.db).map((r) => r.code), ['b-2', 'b-4', 'alert-move-failed']);
+  });
+
+  it('a pass ends even when each report pushes two alerts and refusals alternate with successes (AJ re-check, risk N1)', () => {
+    const w = loopWorld(false);
+    let n = 0;
+    const { db } = failingDb(w.db, () => ((n += 1) % 2 === 1 ? new StorageError('bad-param', 'injected by the test') : null));
+    const ref: { loop: TelegramLoop | null } = { loop: null };
+    let reports = 0;
+    const faults = {
+      report: (): void => {
+        reports += 1;
+        if (reports > 1_000) {
+          throw new Error('the pass never ended'); // escapes housekeeping: the test fails instead of hanging
+        }
+        ref.loop?.sink.alert({ code: 'r-1', severity: 'warn' });
+        ref.loop?.sink.alert({ code: 'r-2', severity: 'warn' });
+      },
+    };
+    const loop = createTelegramLoop({ ...w.options, owner: { ...w.options.owner, db, faults } });
+    ref.loop = loop;
+    for (let i = 0; i < 10; i += 1) {
+      loop.sink.alert({ code: `c-${i}`, severity: 'warn' });
+    }
+    loop.housekeep();
+    assert.ok(reports <= 10, `one pass, at most one report an alert found: ${reports}`);
+  });
+
+  it('a pass handles at most the alerts it found: wired, an outbox refusing everything ends every pass (AJ re-check, risk N1)', () => {
+    const w = loopWorld(false);
+    const { db, calls } = failingDb(w.db, () => new StorageError('bad-param', 'injected by the test'));
+    const loop = wiredLoop(w, { db });
+    for (let i = 0; i < 50; i += 1) {
+      loop.sink.alert({ code: `a-${i}`, severity: 'warn' });
+    }
+    const before = calls();
+    loop.housekeep();
+    assert.ok(calls() - before <= 3, `one pass: ${calls() - before} transactions`);
+  });
+
   it('the memory queue holds at most 500: the oldest info goes first, and the overflow is reported', () => {
     const w = loopWorld(false);
     w.loop.sink.alert({ code: 'first-bug', severity: 'bug' });
@@ -768,6 +915,67 @@ describe('TELEGRAM_DOWN (D4 7; review AJ, risk 1): 30 minutes without a good pol
     w.transport.polls.push(batch(message(OWNER, '/status')));
     await w.loop.pollOnce();
     assert.match(outbox(w.db).find((r) => r.code === 'status')!.text, /Telegram down: yes/);
+  });
+});
+
+describe('down() is fresh without housekeeping (AJ re-check, risk N2)', () => {
+  it('30 minutes without a good poll read as down at once, with no housekeeping', async () => {
+    const w = await pairedWorld();
+    assert.equal(w.loop.down(), false);
+    w.mono.now += R.downAfterMs - 1;
+    assert.equal(w.loop.down(), false);
+    w.mono.now += 1;
+    assert.equal(w.loop.down(), true, 'no housekeeping ran');
+    w.transport.polls.push(batch());
+    await w.loop.pollOnce();
+    assert.equal(w.loop.down(), false, 'a good poll, and housekeeping never opened it');
+  });
+
+  it('a due message failing for 30 minutes reads as down at once, with no housekeeping', async () => {
+    const w = await pairedWorld();
+    w.loop.sink.alert({ code: 'due', severity: 'warn' });
+    w.loop.housekeep();
+    w.transport.sends.push(failure('sendMessage', 'transport'));
+    await w.loop.sendOnce();
+    w.mono.now += R.downAfterMs - 1;
+    w.transport.polls.push(batch());
+    await w.loop.pollOnce();
+    assert.equal(w.loop.down(), false);
+    w.mono.now += 1;
+    assert.equal(w.loop.down(), true);
+    w.transport.polls.push(batch(message(OWNER, '/status')));
+    await w.loop.pollOnce();
+    assert.match(outbox(w.db).find((r) => r.code === 'status')!.text, /Telegram down: yes/, 'the handler reads the same');
+  });
+
+  it('a monotonic clock that throws or gives no number reads as down', async () => {
+    const w = await pairedWorld();
+    let mono: () => number = () => w.mono.now;
+    const loop = createTelegramLoop({ ...w.options, mono: { nowMs: () => mono() } });
+    assert.equal(loop.down(), false);
+    mono = () => Number.NaN;
+    assert.equal(loop.down(), true);
+    mono = () => {
+      throw new Error('mono');
+    };
+    assert.equal(loop.down(), true);
+  });
+
+  it('down once run() has ended, and once it rejected', async () => {
+    const w = await pairedWorld();
+    w.shutdown.abort();
+    await w.loop.run();
+    assert.equal(w.loop.down(), true, 'ended');
+    const v = await pairedWorld({
+      timers: {
+        timeoutSignal: () => new AbortController().signal,
+        after: () => {
+          throw new Error('timers');
+        },
+      },
+    });
+    await assert.rejects(v.loop.run());
+    assert.equal(v.loop.down(), true, 'rejected');
   });
 });
 

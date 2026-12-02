@@ -1454,6 +1454,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    most an hour; /trades fees with venue rent equal the fill's; the start check's TLS, CA and proxy switches (unit
    cases, child processes refusing with nothing sent, positive TLS controls with a throwaway certificate); the brand
    rule's any-typed values (seven canaries). Planted bugs 27, 24 caught, three got tests (re-runs 4 of 4).
+   Done in the AJ re-check fix (ENGINE_DESIGN.md s.35.1; UNREVIEWED until the 8i round): the mover's clock once a pass
+   (a throwing or far clock keeps every alert), a pass bounded by the alerts it found, an alert dropped alone only for
+   its own text or values and two in a row ending the pass, each with the fault sink wired to the loop's sink (and a
+   sink pushing two alerts a report, which fails rather than hangs); down() fresh without housekeeping (both
+   directions), true once run() ended or rejected or the monotonic clock fails, and /status reading the same;
+   NODE_USE_SYSTEM_CA refused in any case and in the child processes; the brand rule's deep check (thirteen canaries,
+   seven passing cases); the openssl helper's environment and cleanup. Planted bugs 16, 15 caught, one written reason.
 
 ## 4. Property-based tests (fast-check)
 

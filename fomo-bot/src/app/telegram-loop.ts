@@ -21,13 +21,16 @@
 //   stored under 'bad-alert-code', never as itself, so the rest of its text is the formatter's) and queues it in one transaction; the
 //   sender sends one message per 1.2 s to the paired owner (a confirmation with its two buttons, a coalesced alert with
 //   its count), marks it sent, and drops it on a 400 (never retried); the prune runs at most once an hour.
-// - TELEGRAM_DOWN (D4 7): 30 minutes without a successful send or poll; closed after 5 minutes reachable (a failure
-//   restarts the five). Conflict and unauthorized are for good (until a restart). The engine reads down() to stop new
+// - TELEGRAM_DOWN (D4 7; review AJ, risk 1): 30 minutes without a good poll, or 30 minutes a due message could not be
+//   sent; closed after 5 minutes of good polls (a failure restarts the five). Conflict and unauthorized are for good (until
+//   a restart). down() also reads the times itself, so it never waits for housekeeping, and reads true once run() has
+//   ended or rejected, or when the monotonic clock fails (AJ re-check, risk N2). The engine reads down() to stop new
 //   buys (the run loop wires it).
 // The loop's own alerts go into its own queue (so they reach the owner when Telegram does) and its events into
 // `telegram` decision lines (codes and counts only).
 import type { MonoClock, Timers } from '../core/clock.ts';
 import { MESSAGE_MAX_CHARS, messageTextProblem } from '../core/redact.ts';
+import { isTimestamp } from '../core/time.ts';
 import { StorageError } from '../storage/sqlite.ts';
 import { claimPairing, markRejected, markSent, nextToSend, pruneTelegram, queueAlert, queueReply, readOffset, readOwnerId, readPairing, storeOffset } from '../storage/repo-telegram.ts';
 import { checkOwner, pairClaimOf } from '../telegram/auth.ts';
@@ -87,7 +90,7 @@ export interface TelegramLoopOptions {
 export interface TelegramLoop {
   /** The engine's alert sink: a bounded memory queue; never throws (s.16.14 risk 9). */
   readonly sink: AlertSink;
-  /** TELEGRAM_DOWN: new buys stop while it is open (D4 7). */
+  /** TELEGRAM_DOWN: new buys stop while it is open (D4 7); fresh without housekeeping, true once run() ended. */
   down(): boolean;
   /** One poll and its batch; the wait before the next. */
   pollOnce(): Promise<number>;
@@ -138,8 +141,28 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
   let noticedCode: number | null = null;
   const queue: Queued[] = [];
   let overflowed = 0;
+  let runEnded = false;
 
-  const owner: OwnerHandlerDeps = Object.freeze({ ...o.owner, memory: Object.freeze({ telegramDown: (): boolean => downReason !== null }) });
+  /**
+   * TELEGRAM_DOWN as of now (AJ re-check, risk N2): open, or due to open by the times themselves (housekeeping may not
+   * have run), or run() ended or rejected, or the monotonic clock failed: fail closed.
+   */
+  const isDown = (): boolean => {
+    if (downReason !== null || runEnded) {
+      return true;
+    }
+    try {
+      const now = mono.nowMs();
+      if (typeof now !== 'number' || !Number.isFinite(now)) {
+        return true;
+      }
+      return now - lastPollOk >= R.downAfterMs || (sendFailingSince !== null && now - sendFailingSince >= R.downAfterMs);
+    } catch {
+      return true;
+    }
+  };
+
+  const owner: OwnerHandlerDeps = Object.freeze({ ...o.owner, memory: Object.freeze({ telegramDown: isDown }) });
 
   // ---------------------------------------------------------------- alerts, lines and faults
 
@@ -470,10 +493,17 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
   // ---------------------------------------------------------------- housekeeping
 
   /**
-   * One alert at a time, oldest first (review AJ, risk 4): a database that is busy or failing leaves it and every later
-   * one in the queue for the next housekeeping; an alert the outbox refuses for itself (bad-param) or that cannot be
-   * formatted is dropped alone and counted ('alert-move-failed'). The code is checked first, so the outbox's code column
-   * never holds a refused one; the rest of the text is the formatter's constants and that code.
+   * One alert at a time, oldest first (review AJ, risk 4; AJ re-check, risk N1):
+   * - the clock is read once a pass, before any alert: a clock that throws or gives a time the outbox refuses keeps every
+   *   alert for the next pass;
+   * - a pass handles at most the alerts it found: alerts pushed meanwhile (a report of this pass's own faults, when the
+   *   fault sink's alerts come here) wait for the next one, so a pass always ends;
+   * - an alert is dropped alone, and counted ('alert-move-failed'), only for its own text (the formatter refused it) or
+   *   its own values (the outbox's bad-param, the time being checked already); two in a row failing end the pass and keep
+   *   the second, so a fault common to all drops at most one a pass;
+   * - anything else (busy, a broken database, a throw that is no StorageError) ends the pass and keeps the queue.
+   * The code is checked first, so the outbox's code column never holds a refused one; the rest of the text is the
+   * formatter's constants and that code.
    */
   const moveAlerts = (): void => {
     if (overflowed > 0) {
@@ -484,22 +514,52 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
       queue.push({ code: 'alert-move-failed', severity: 'warn' });
       lostOnMove = 0;
     }
-    for (let a = queue[0]; a !== undefined; a = queue[0]) {
+    let at: number;
+    try {
+      at = clock.now();
+    } catch (e) {
+      report(e);
+      return;
+    }
+    if (!isTimestamp(at)) {
+      report(new TypeError('the guarded clock gave a time the outbox cannot store'));
+      return;
+    }
+    let droppedLast = false;
+    for (let left = queue.length; left > 0; left -= 1) {
+      const a = queue[0];
+      if (a === undefined) {
+        return;
+      }
       const code = CODE.test(a.code) && messageTextProblem(a.code) === null ? a.code : 'bad-alert-code';
       const severity = a.severity;
+      let own: boolean;
       try {
         const text = alertText({ code, severity, count: 1 });
-        const at = clock.now();
-        db.transaction((tx) => queueAlert(tx, at, { code, severity, text }));
-      } catch (e) {
-        report(e);
-        if (!(e instanceof StorageError) || e.code === 'bad-param') {
-          queue.shift(); // this alert alone: dropped and counted
-          lostOnMove += 1;
-          continue;
+        try {
+          db.transaction((tx) => queueAlert(tx, at, { code, severity, text }));
+          own = false;
+        } catch (e) {
+          report(e);
+          if (!(e instanceof StorageError) || e.code !== 'bad-param') {
+            return; // not this alert's own: everything waits for the next pass
+          }
+          own = true;
         }
-        return; // the database: everything waits for the next try
+      } catch (e) {
+        report(e); // the formatter refused this alert's own text
+        own = true;
       }
+      if (own) {
+        if (droppedLast) {
+          return; // two in a row: likely not their own; this one waits
+        }
+        droppedLast = true;
+        queue.shift(); // this alert alone: dropped and counted
+        lostOnMove += 1;
+        continue;
+      }
+      droppedLast = false;
       queue.shift();
     }
   };
@@ -613,8 +673,12 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
         await sleep(R.housekeepEveryMs);
       }
     };
-    await Promise.all([polling(), sending(), housekeeping()]);
+    try {
+      await Promise.all([polling(), sending(), housekeeping()]);
+    } finally {
+      runEnded = true; // ended or rejected: nothing watches Telegram any more (AJ re-check, risk N2)
+    }
   };
 
-  return Object.freeze({ sink, down: (): boolean => downReason !== null, pollOnce, sendOnce, housekeep, run });
+  return Object.freeze({ sink, down: isDown, pollOnce, sendOnce, housekeep, run });
 }

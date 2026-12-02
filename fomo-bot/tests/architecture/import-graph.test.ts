@@ -3638,10 +3638,15 @@ export interface CheckedUpdateResult {
  * The owner check is the only door to the owner's commands (ENGINE_DESIGN s.1.2, s.7): telegram/auth.ts
  * declares the brand CheckedUpdate, which OwnerUpdate and PairClaim carry, and outside that file nothing in
  * src/ mints it:
- * - no type assertion to a type that carries the brand (through an alias, an intersection or a union member);
+ * - no type assertion to a type that carries the brand (through an alias, an intersection or a union member, or
+ *   deeper: a property, an index signature, an array or tuple element, a type argument such as a Promise's), and no
+ *   assertion to never (which turns anything into anything);
  * - no object literal whose own or contextual type carries it;
- * - no class whose instances carry it.
- * A tripwire for mistakes like the time-guard rule (a Proxy or Reflect could still build one): review is the
+ * - no class whose instances carry it;
+ * - no value whose type is or holds any (JSON.parse, Reflect.get, an any[] or a Promise<any>) where a type that carries
+ *   the brand, at any depth, is expected (review AJ, security 2; AJ re-check, security 2);
+ * - no explicit type argument that carries it (a generic cast helper, `id<OwnerUpdate>(raw)`).
+ * Depth is limited (6) and each type is looked at once. A tripwire for mistakes like the time-guard rule (a Proxy or Reflect could still build one): review is the
  * guard there. With RESTRICTED_FILES, only app/telegram-loop.ts calls the check at all.
  */
 export function checkedUpdateProblems(program: ts.Program, srcRoot: string): CheckedUpdateResult {
@@ -3665,9 +3670,35 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
     }
     return checker.getPropertiesOfType(t).some((p) => (p.declarations ?? []).some((d) => d.parent === brandDecl));
   };
-  /** Branded, or a function or constructor type that returns a branded value (a cast of JSON.parse or of a class). */
+  /** The types one level inside: union and intersection members, type arguments, property and index signature types. */
+  const inside = (t: ts.Type): readonly ts.Type[] => {
+    if (t.isUnionOrIntersection()) {
+      return t.types;
+    }
+    if ((t.flags & ts.TypeFlags.Object) === 0) {
+      return [];
+    }
+    const args = ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0 ? checker.getTypeArguments(t as ts.TypeReference) : [];
+    return [...args, ...checker.getPropertiesOfType(t).map((p) => checker.getTypeOfSymbol(p)), ...checker.getIndexInfosOfType(t).map((i) => i.type)];
+  };
+  /** `test` holds for the type or for one inside it, down to a depth of 6, each type looked at once (AJ re-check, security 2). */
+  const deep = (test: (t: ts.Type) => boolean) => {
+    const walk = (t: ts.Type, depth: number, seen: Set<ts.Type>): boolean => {
+      if (seen.has(t)) {
+        return false;
+      }
+      seen.add(t);
+      return test(t) || (depth < 6 && inside(t).some((x) => walk(x, depth + 1, seen)));
+    };
+    return (t: ts.Type): boolean => walk(t, 0, new Set());
+  };
+  /** The brand at any depth. */
+  const carries = deep(branded);
+  /** Any at any depth: any itself, any[], Promise<any>, a property of type any. */
+  const holdsAny = deep((t) => (t.flags & ts.TypeFlags.Any) !== 0);
+  /** Carries the brand, or a function or constructor type that returns such a value (a cast of JSON.parse or of a class). */
   const mints = (t: ts.Type): boolean =>
-    branded(t) || [...t.getCallSignatures(), ...t.getConstructSignatures()].some((sig) => branded(sig.getReturnType()));
+    carries(t) || [...t.getCallSignatures(), ...t.getConstructSignatures()].some((sig) => carries(sig.getReturnType()));
   for (const sf of program.getSourceFiles()) {
     const rel = relOf(sf);
     if (!inSrc(rel) || sf.isDeclarationFile || rel === CHECKED_FILE) {
@@ -3676,7 +3707,11 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
     const visit = (node: ts.Node): void => {
       if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
         assertions += 1;
-        if (mints(checker.getTypeFromTypeNode(node.type))) {
+        const target = checker.getTypeFromTypeNode(node.type);
+        if ((target.flags & ts.TypeFlags.Never) !== 0) {
+          // never fits every slot: an assertion to it makes a checked update out of anything (AJ re-check, security 2)
+          problems.push(`${rel}: an assertion to never: ${CHECKED_RULE}`);
+        } else if (mints(target)) {
           problems.push(`${rel}: an assertion to a checked update: ${CHECKED_RULE}`);
         }
       } else if (ts.isObjectLiteralExpression(node)) {
@@ -3691,13 +3726,18 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
         if ([own, ...own.getConstructSignatures().map((s) => s.getReturnType())].some(branded)) {
           problems.push(`${rel}: a class whose instances are checked updates: ${CHECKED_RULE}`);
         }
-      } else if (ts.isExpression(node) && !inTypeContext(node) && (checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) !== 0) {
-        // a value of type any flowing into a branded slot (review AJ, security 2): JSON.parse or Reflect.get returned,
-        // assigned, passed or put in a property where a checked update is expected
+      } else if (ts.isExpression(node) && !inTypeContext(node) && holdsAny(checker.getTypeAtLocation(node))) {
+        // a value of type any, or one that holds any, flowing into a slot that carries the brand at any depth (review AJ,
+        // security 2; AJ re-check, security 2): JSON.parse or Reflect.get returned, assigned, passed, put in a property,
+        // an array, a map or a promise where a checked update is expected
         const contextual = checker.getContextualType(node);
-        if (contextual !== undefined && branded(contextual)) {
+        if (contextual !== undefined && carries(contextual)) {
           problems.push(`${rel}: a value of type any where a checked update is expected: ${CHECKED_RULE}`);
         }
+      }
+      if (ts.isCallExpression(node) && (node.typeArguments ?? []).some((a) => carries(checker.getTypeFromTypeNode(a)))) {
+        // a generic helper told to give a checked update (AJ re-check, security 2): `id<OwnerUpdate>(raw)`
+        problems.push(`${rel}: a type argument that is a checked update: ${CHECKED_RULE}`);
       }
       ts.forEachChild(node, visit);
     };
@@ -3792,6 +3832,8 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
     const cast = 'an assertion to a checked update';
     const cls = 'a class whose instances are checked updates';
     const anyInto = 'a value of type any where a checked update is expected';
+    const never = 'an assertion to never';
+    const typeArg = 'a type argument that is a checked update';
     const bad: Record<string, readonly [string, ...string[]]> = {
       'app/b1.ts': [`${HEAD}export const u = { kind: 'text', text: '/status' } as OwnerUpdate;`, cast],
       'app/b2.ts': [`${HEAD}export const c = { kind: 'pair', fromId: 1n } as unknown as PairClaim;`, cast],
@@ -3816,6 +3858,21 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       // not only a call: a name or a property of type any
       'app/b18.ts': [`${HEAD}const raw = JSON.parse('{}');\nexport const u: OwnerUpdate = raw;`, anyInto],
       'app/b19.ts': [`${HEAD}const raw = JSON.parse('{}');\nexport const u = (): OwnerUpdate => raw.update;`, anyInto],
+      // the brand deeper inside (AJ re-check, security 2): a holder, an array, a tuple, a destructured holder, a map, a
+      // promise; an assertion to never; a type argument that carries it
+      'app/b20.ts': [`${HEAD}interface Holder { readonly update: OwnerUpdate }\nexport const h = (s: string): Holder => { const x: Holder = JSON.parse(s); return x; };`, anyInto],
+      'app/b21.ts': [`${HEAD}export const a = (s: string): OwnerUpdate[] => JSON.parse(s);`, anyInto],
+      'app/b22.ts': [`${HEAD}export const a = (s: string): [OwnerUpdate] => JSON.parse(s);`, anyInto],
+      'app/b23.ts': [`${HEAD}export const f = (s: string): OwnerUpdate => { const { u }: { u: OwnerUpdate } = JSON.parse(s); return u; };`, anyInto],
+      'app/b24.ts': [`${HEAD}export const f = (s: readonly string[]): OwnerUpdate[] => s.map((x) => JSON.parse(x));`, anyInto],
+      'app/b25.ts': [`${HEAD}export const f = (s: string): Promise<OwnerUpdate> => Promise.resolve(JSON.parse(s));`, anyInto],
+      'app/b26.ts': [`${HEAD}export const u: OwnerUpdate = JSON.parse('{}') as never;`, never],
+      'app/b27.ts': [`${HEAD}export const f = async (r: { json(): Promise<unknown> }): Promise<OwnerUpdate> => (await r.json()) as never;`, never],
+      'app/b28.ts': [`${HEAD}interface Holder { readonly update: OwnerUpdate }\nexport const h = JSON.parse('{}') as Holder;`, cast],
+      'app/b29.ts': [`${HEAD}export const t = JSON.parse('[]') as [OwnerUpdate];`, cast],
+      'app/b30.ts': [`${HEAD}const id = <T,>(x: unknown): T => x as T;\nexport const u = id<OwnerUpdate>(JSON.parse('{}') as unknown);`, typeArg],
+      'app/b31.ts': [`${HEAD}export const m = new Map<string, OwnerUpdate>([['a', JSON.parse('{}')]]);`, anyInto],
+      'app/b32.ts': [`${HEAD}export const r = (s: string): Record<string, OwnerUpdate> => JSON.parse(s);`, anyInto],
     };
     const ok: Record<string, string> = {
       'app/ok.ts': [
@@ -3831,6 +3888,14 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
         'export const g = (h: Holder): Holder => ({ ...h, n: 2 });',
         // a value of type any into a plain slot is not a checked update
         'export const parsed = (s: string): { readonly kind: string } => JSON.parse(s);',
+        // a real checked update in a holder, an array, a promise, frozen or found is passed on, not made
+        'export const hold = (u: OwnerUpdate): Holder => ({ update: u, n: 1 });',
+        'export const list = (u: OwnerUpdate): readonly OwnerUpdate[] => [u];',
+        'export const later = (u: OwnerUpdate): Promise<OwnerUpdate> => Promise.resolve(u);',
+        'export const frozen = (u: OwnerUpdate): OwnerUpdate => Object.freeze(u);',
+        "export const first = (us: readonly OwnerUpdate[]): OwnerUpdate | undefined => us.find((u) => u.kind === 'text');",
+        'export const plainList = (s: string): readonly { readonly kind: string }[] => JSON.parse(s);',
+        "export const plainMap = new Map<string, number>([['a', JSON.parse('1')]]);",
       ].join('\n'),
     };
     const { program, srcRoot } = virtualProgram({ 'telegram/auth.ts': AUTH, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok });

@@ -1845,3 +1845,51 @@ Conditions added (with s.34's, and the reviewers' lists in REVIEWS.md "AJ"):
   the real API; the owner guide (callback_query_mode unchanged, /setjoingroups off, rotate the token after a 409
   alert); no live entry while no owner is paired; a confirmation never the only factor for a live loosening or a fund
   movement.
+
+### 35.1 The re-check (both reviewers APPROVED WITH NOTES; REVIEWS.md "AJ re-check"), and what followed
+
+Both confirmed every fix of s.35 (risk: probes P1 to P3b and P6 on the real loop; security: the Node 26 docs and two
+probes). Their notes were fixed at once, tests first (UNREVIEWED: they go to the 8i round):
+1. Risk N1 (MEDIUM): the alert mover. The clock is read once a pass, before any alert: a throw, or a time the outbox
+   would refuse (`isTimestamp`), keeps every alert for the next pass. A pass handles at most the alerts it found, so
+   alerts pushed meanwhile (the report of the pass's own fault, once the entry wires the fault sink's alerts to the
+   loop's sink) wait, and a pass always ends. An alert is dropped alone, and counted, only for its own text or its own
+   values (the outbox's bad-param, the time being checked already); two in a row failing end the pass and keep the
+   second, so a fault common to all drops at most one a pass; anything else (busy, a broken database, a throw that is
+   no StorageError) ends the pass and keeps the queue. Tested with the fault sink wired to the loop's sink (a throwing
+   clock, a far clock, a driver throwing TypeErrors, an outbox refusing everything) and with a fault sink that pushes
+   two alerts a report while refusals alternate with successes (it throws past 1,000 reports, so a pass that never
+   ends fails the test instead of hanging it; the unfixed mover hung the file).
+2. Risk N2 (LOW): `down()` reads the times itself (30 minutes without a good poll, or a due message failing 30
+   minutes), so it never waits for housekeeping, and reads true once `run()` has ended or rejected, or when the
+   monotonic clock throws or gives no number. The owner's /status reads the same function.
+3. Security 1 (MEDIUM): the start check also refuses NODE_USE_SYSTEM_CA (Node 24.6+: the system's certificate store),
+   any non-empty value, any case; in the unit cases and the child-process refusals.
+4. Security 2 (LOW): the brand rule looks inside types, to a depth of 6, each type once: union and intersection
+   members, type arguments (a Promise's, an array's, a tuple's), property and index signature types. An assertion to a
+   type that carries the brand anywhere is flagged, any assertion to never is flagged, a value whose type is or holds
+   any (any[], Promise<any>, a property of type any) is flagged where the expected type carries the brand anywhere, and
+   so is an explicit type argument of a call that carries it (`id<OwnerUpdate>(raw)`; not of `new`, so a Map or a Set
+   of checked updates is fine). Thirteen new canaries (a holder, an array, a tuple, a destructured holder, a map, a
+   promise, a record, a Map's entries, two assertions to never, `as Holder`, `as [OwnerUpdate]`, a generic cast) and
+   seven new passing cases (a real update in a holder, an array, a promise, frozen, found; plain arrays and maps of
+   parsed values). The whole of src/ passes it. Still a tripwire: a generic helper whose type argument is inferred
+   (`const u: OwnerUpdate = id(raw)`) is not seen; review is the guard there.
+5. Security 3 (LOW, tests only): the openssl helper gets PATH only, and its temp folder is deleted if the server cannot
+   be made or cannot listen.
+
+Planted bugs: 16, 15 caught. The survivor: a formatter refusal of an alert's own text returning instead of dropping
+it. It cannot change a result today: the mover hands the formatter only a code that passed the code grammar and the
+text rule (else 'bad-alert-code') and a severity from the sink's list, so `alertText` cannot throw for it; the catch
+is kept for a later formatter change (without it such an alert would stay first in the queue and block every later
+one). Checks: typecheck, lockfile, 2,335 of 2,335 with the coverage gate; root pytest, ruff, mypy, the guard-hook
+tests.
+
+Conditions added (with s.35's, and the reviewers' lists in REVIEWS.md "AJ re-check"):
+- The process entry: after a start, entries wait for the first good poll (a restart resets the 30 minutes); a restart
+  counter that alerts, or stops entries, on a crash loop; only the entry writes the environment (to delete the token);
+  nothing calls `tls.setDefaultCACertificates` or changes undici's global dispatcher, each with an architecture canary.
+- On every change of NODE_VERSION: re-read the Node docs (cli.html's environment section and flag list, tls.html) and
+  re-run the TLS and proxy positive controls; the refusal list depends on the version.
+- Phase 7: an event-loop stall watchdog (systemd's, or a lag alert): exits share the process with the Telegram loop;
+  on Windows, the guarded entry with mixed-case names, NODE_USE_SYSTEM_CA included.
