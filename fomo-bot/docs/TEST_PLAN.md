@@ -1488,6 +1488,20 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      imports allow-listed (thirteen canaries, an allowed set).
    - Planted bugs: 61, 56 caught, three got tests (re-run 3 of 3), one repeated guard removed, one written reason
      (ENGINE_DESIGN s.36).
+   Done in the review AK fixes (ENGINE_DESIGN.md s.36.1; UNREVIEWED until both re-check), tests first:
+   - tests/unit/app/paper-step.test.ts: the shadow's store is one try (a busy database: one transaction tried, no wait,
+     no row, one busy report and no storm, nothing latched; a refusal that is not busy never retried);
+   - tests/unit/core/runtime-check.test.ts: `--disallow-code-generation-from-strings` required ('code-generation': no
+     flags, the other allowed flag alone, look-alikes as both refusals, its place after 'exec-argv' and before
+     'node-version', its text); REQUIRED_EXEC_ARGV frozen and allowed; the child-process refusals for a missing flag, each
+     refused for its own cause alone; a control: under the flag eval, Function, new Function and an import inside new
+     Function throw EvalError, without it each runs;
+   - tests/architecture/import-graph.test.ts: eval and Function banned in every folder (a canary of 17 bad shapes, 4
+     passing ones); the brand rule's predicates, assertion signatures, overloads, declare statements and augmentations,
+     type-parameter defaults and inferred generic calls (canaries b33 to b45, a passing case for each); repo-shadow.ts
+     only inserts into shadow_fills (8 cases); the virtual programs as ES modules with every passing file held to no
+     diagnostics (its own canary).
+   - Planted bugs: the run is in progress (2026-12-03).
 
 ## 4. Property-based tests (fast-check)
 

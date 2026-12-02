@@ -608,3 +608,10 @@ blocks; nothing can trade, and no key or account exists anywhere.
   Before any strategy can go live it must still make money at 2x costs. One choice was made along the way: the twin
   fails its price limit only when the market itself moved past it, not merely because its costs are doubled; otherwise
   the twin would almost never trade and the test could never pass for any strategy.
+- 2026-12-02/03, review AK: both reviewers approved the step 8i "2x costs" shadow and the previous fixes, with notes.
+  One reviewer ran 300,000 random trades and never saw the twin do better than the real trade. Fixed: saving the
+  twin's record is tried once only (retrying could freeze the bot for up to half a minute while it should be
+  selling); the bot now refuses to start unless Node is told to forbid turning text into code, and the code checks
+  ban the commands that do it; the check that keeps the bot from trusting a Telegram message it did not verify itself
+  now catches more ways of fooling it; the twin's storage file may only add twin records. Next: both reviewers
+  re-check these fixes, then a short summary and your OK before Phase 3.

@@ -70,7 +70,10 @@ Process hygiene: core dumps off (`ulimits core 0`); start-up refuses `--heapsnap
 `core/runtime-check.ts`, ENGINE_DESIGN s.30): every entry point that can reach the network refuses to start
 when NODE_DEBUG (Node's fetch then prints every request path, the bot token included: VERIFIED_FACTS s.12),
 NODE_DEBUG_NATIVE, NODE_OPTIONS or NODE_USE_ENV_PROXY is set and non-empty, when any Node flag outside
-`--frozen-intrinsics` and `--disallow-code-generation-from-strings` was given, or under any Node but v26.13.0;
+`--frozen-intrinsics` and `--disallow-code-generation-from-strings` was given, when
+`--disallow-code-generation-from-strings` was not given (review AK, security 1: required, so `eval`, `Function` and
+`new Function` throw before running, and code made from text cannot import a module past the import rules; the
+architecture test also bans the names in all of src/), or under any Node but v26.13.0;
 the refusal names the variable, never its value. Tests and any command
 Claude runs never load the secrets: `tests/setup/no-secrets.ts`, loaded with `node --import`
 before every test file and inherited by child processes, makes the loader throw, like the root

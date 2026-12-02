@@ -1923,7 +1923,7 @@ that the 2x ledger still makes money. Built, tests first:
 - app/shadow-step.ts: `createShadowRunner({ engine: db, clock, faults; exec })` with `start`, `pending`, `idle`. A job runs
   the frozen plan with the same seed, decision time, inputs' time, overlay and rent through its own paper executor at
   costMultiplier 2, every read at P3 (shed first: a shed read is a failed shadow attempt), with the order's own buy gate;
-  once the paper step hands it the real fill it clamps and stores the row (a busy database every 2 s, at most 5 times);
+  once the paper step hands it the real fill it clamps and stores the row (a busy database every 2 s, at most 5 times; one try since s.36.1);
   nothing when the real fill was not booked. It never throws or rejects; faults go to the fault sink at the new 'shadow'
   site.
 - app/paper-step.ts: `PaperStepDeps.shadow` (required); the shadow starts with the real run (step 6) and is handed the real
@@ -1956,7 +1956,7 @@ Differences from s.1.1, s.2, s.4 and s.10, for the reviewers:
    ('gate-closed', nothing sent), and the clamp lifts its network fee to the real one. Exits never ask a gate, as before.
 4. `shadow_fills` has no trigger tying a row to its order's kind or final status (migration 2 is pinned, and a migration 4
    for this alone was not worth it): repo-shadow.ts checks both in code, against the stored real fill.
-5. The row is written only after T3 booked the real fill; when it did not (no fill, busy five times, a halt, a duplicate)
+5. The row is written only after T3 booked the real fill; when it did not (no fill, busy five times (once since s.36.1), a halt, a duplicate)
    there is no row and the 2x ledger counts the order as a missing shadow (twice the real fees, never a gain).
 6. The shadow's busy refusals count toward the fault sink's busy storm (three in ten minutes latch entries), as T3's do: a
    busy database is the environment's, whoever meets it.
@@ -1989,3 +1989,86 @@ Conditions for later steps:
   attempt), never throws into the real run.
 - Phase 7: measure the share of shadows missing, shed or gate-closed over the soak; if large, say so plainly before the
   gate is read.
+
+### 36.1 Review AK (the AJ re-check fixes and 8i): the fixes, and the conditions for later steps
+
+Both reviewers APPROVED WITH NOTES (REVIEWS.md "AK"; risk: 300,000 fuzzed trades, the shadow never above the real PnL;
+difference 2 of s.36, the slippage limit at the real price, accepted). The fixes, tests first (UNREVIEWED until both
+re-check):
+1. Risk 1 (LOW): the shadow's store is one try (app/shadow-step.ts `store`). Each try is a synchronous BEGIN IMMEDIATE
+   that can hold the event loop the exits share for the busy timeout (5 s); six tries, each busy one reported, could
+   block it 15 to 30 s and alone set off the busy storm. Now a busy database is reported once and the row is missing
+   (the 2x ledger counts it at twice the real fees, never a gain); a refusal that is not busy was never retried. The
+   test: one transaction tried, no 2 s wait, no row, no storm, nothing latched.
+2. Security 1 (LOW): code made from text. core/runtime-check.ts requires `--disallow-code-generation-from-strings`
+   (REQUIRED_EXEC_ARGV, frozen, each also allowed): without it the start is refused, 'code-generation', after
+   'exec-argv' and before 'node-version' (a look-alike, `=1`, another case or spacing, is a foreign flag and not the
+   flag: both refusals). A child-process control holds the reason: under the flag `(0, eval)`, `Function`, `new
+   Function` and a dynamic import inside `new Function` throw EvalError; without it each runs (if that ever changes,
+   Node changed and the research is redone). The guarded child is refused for its own cause alone. The architecture
+   test bans `eval` and `Function` in every folder of src/ (CODEGEN_GLOBALS): as a name called, constructed, aliased,
+   extended or handed to Reflect, and as a member of globalThis or global (dotted or `['Function']`); a key or member of
+   our own objects, text and types pass. Canary: 17 bad shapes (the reviewer's probe in app/shadow-step.ts among them),
+   4 passing ones. Limit, written in the rule: a computed or concatenated key (`x.constructor`, `globalThis['Fun' +
+   'ction']`) can still reach Function without naming it; the flag is the lock behind the tripwire.
+3. Security 2 (LOW): the CheckedUpdate brand rule also flags a type predicate or `asserts` signature to a type that
+   carries the brand (also as a .filter callback) unless its parameter is already a checked update (a narrowing to one
+   kind makes nothing new); a signature without a body (an overload, an abstract method) that returns one; any `declare`
+   statement that names one (const, function, class, `declare global` and module augmentations, JSON among them); a type
+   parameter default that is one; a generic call whose result carries the brand while its declared return type and every
+   input (an argument, a callback's result, the receiver) do not (the inferred `id(raw)` of s.35.1 item 4, now seen).
+   Canaries b33 to b45, and passing cases for each (a narrowing predicate and .filter, plain overloads, a plain declare,
+   a plain default, generic calls whose brand comes from an argument, a callback, the receiver or a callee declared to
+   return one). Written limits: method-parameter bivariance (a handler of checked updates put in a slot that takes raw
+   values) and a brand nested deeper than 6. So the condition stands: before the Phase 3 commands, a runtime brand
+   (telegram/auth.ts records each update it makes in a WeakSet; app/owner.ts refuses any other).
+4. Security 4 (LOW): a per-file write rule: storage/repo-shadow.ts only inserts into shadow_fills (no update or delete of
+   its own rows, no write to a table whose rule accepts any repo file, nor to a table added later). Canary: 8 cases.
+5. Security 5 (LOW, tests only): the canaries' virtual programs are ES modules (a virtual package.json of type module
+   above them) and every virtual file but a canary's bad cases is held to no diagnostics at all, so a passing case passes
+   for the reason it is there, not because its types fell to errors; every caller names its bad files. Its own canary (an
+   ES-only export passes; a type error, an unknown name or a wrong argument count fails a passing file and not a bad
+   one; a bad case does not excuse the passing file beside it). Turning it on found no hidden error in an existing
+   passing case.
+6. THREAT_MODEL.md's process hygiene: the flag is required.
+
+Not fixed now, by the reviewers' own conditions: security 3 (the shadow runner's deps a type only: the entry builds them
+fresh), risk 2 to 4 (Phase 5 gate reporting) and the rest below.
+
+Planted bugs: the run is in progress (2026-12-03).
+
+Checks: not yet run on these fixes as a whole.
+
+Conditions (both AK rows in full; with s.35, s.35.1 and s.36's):
+- The process entry and the run loop:
+  - security (a): the entry's start command gives `--disallow-code-generation-from-strings` and runs the start check
+    before anything else (built: the check requires it);
+  - security (b), security 3: the entry builds the shadow runner's deps fresh and frozen, `{ db, clock, faults }` and exec
+    parts without the issuer or any authority, never the whole engine; a canary that app/shadow-step.ts makes no
+    assertion on its deps and uses no Reflect on them; `idle()` bounded by a timeout at shutdown;
+  - risk (e): a canary that no file but app/paper-step.ts calls ShadowRunner.start, and that no exit path awaits
+    `idle()` or `pending()`;
+  - risk (g), as s.35.1: the entry wires the Telegram loop's `down()` into the BuyGate and T1, and `down()` reads true
+    once `run()` ends or rejects.
+- Phase 3:
+  - security (c), security 2: before the Phase 3 commands and parsers, the runtime brand (a WeakSet in
+    telegram/auth.ts, the handler refusing any other update);
+  - security (f) and risk (d): P3 reads count in the RPC budget and never displace a waiting P0 or P1 read; a P3 read's
+    failure, shed or timeout never feeds a breaker, venue-health, staleness or RPC-failure counter; a slow read stalls
+    only the shadow (the shadow starts before the real run, app/paper-step.ts step 6).
+- The next storage change, security (d), security 4: built now (item 4).
+- Phase 5 (the gate evaluator, RISK_POLICY s.11 item 3):
+  - risk (a), risk 2: the gate report counts landed shadows whose output is below the plan's minOut, by kind (a fill the
+    chain would refuse under the doubled competition; mildly lenient for buys);
+  - risk (b), risk 3: the 2x expectancy split into landed trades and missed entries, missed entries by cause (the roll,
+    window-passed, gate-closed, a shed or failed read, a missing row); any change to shadowTrade's rules is a policy
+    change: the owner OKs it and the gate count restarts;
+  - risk (c), risk 4 (MEDIUM): every position open when the gate is read counts in both ledgers with tokens and rent at
+    0, through a mark-to-zero mode of shadowTrade that keeps the shadow at or below the real PnL, with a property test (a
+    rugged or unsellable token otherwise stays open forever and the gate leaves out the worst losers);
+  - security (e): the gate evaluator reads shadows only through a reviewed RESTRICTED_FILES entry; /trades, explain and
+    the reconciler never show a shadow row as a fill, with a canary.
+- Phase 7: risk (f), measure event-loop stalls from synchronous SQLite waits (T3 and the shadow) under a second
+  process's contention.
+- On every NODE_VERSION change, security (g): also decide on the variables that write files (NODE_V8_COVERAGE,
+  NODE_REDIRECT_WARNINGS, NODE_COMPILE_CACHE), and re-run the code-generation control.
