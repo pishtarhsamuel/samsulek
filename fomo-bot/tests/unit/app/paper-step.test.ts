@@ -28,6 +28,9 @@ import { readBook, readPosition } from '../../../src/storage/repo-book.ts';
 import { addBan, readHalts, setEntriesStopped, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
 import { setStrategyMode } from '../../../src/storage/repo-owner.ts';
 import { settleTx } from '../../../src/app/settle-tx.ts';
+import * as shadowFile from '../../../src/app/shadow-step.ts';
+import { createShadowRunner, type ShadowRunner } from '../../../src/app/shadow-step.ts';
+import { addShadowFill, readShadowFill } from '../../../src/storage/repo-shadow.ts';
 import { attemptsOf, readFill } from '../../../src/storage/repo-settle.ts';
 import { StorageError, type Db, type Tx } from '../../../src/storage/sqlite.ts';
 import { WSOL } from '../risk/fixtures.ts';
@@ -98,6 +101,15 @@ interface Probe {
   /** The step's running orders, and what they held at each wait. */
   readonly running: Set<string>;
   readonly heldAtWaits: string[][];
+  /** The 2x shadow's own reads (their priority) and waits, and its switches (step 8i). */
+  readonly shadowReads: string[];
+  readonly shadowWaits: number[];
+  shadowMode: 'ok' | 'shed' | 'hang';
+  /** While set, the shadow's waits are held until released, so a test sees the trade booked first. */
+  shadowHold: boolean;
+  readonly shadowHeld: (() => void)[];
+  /** The shadow's transactions that answer busy at BEGIN. */
+  shadowBusy: number;
 }
 
 interface PaperWorld {
@@ -129,7 +141,23 @@ function busyDb(real: Db, probe: Probe): Db {
 
 function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
   const w = txWorld();
-  const probe: Probe = { hooks: [], waits: [], seeds: [...seeds], breakers: [], busy: 0, monoBroken: false, redeemedAfter: [], running: new Set(), heldAtWaits: [] };
+  const probe: Probe = {
+    hooks: [],
+    waits: [],
+    seeds: [...seeds],
+    breakers: [],
+    busy: 0,
+    monoBroken: false,
+    redeemedAfter: [],
+    running: new Set(),
+    heldAtWaits: [],
+    shadowReads: [],
+    shadowWaits: [],
+    shadowMode: 'ok',
+    shadowHold: false,
+    shadowHeld: [],
+    shadowBusy: 0,
+  };
   let t = 0;
   let n = 0;
   const lines: DecisionInput[] = [];
@@ -151,7 +179,51 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
       return w.authority.redeemer.redeem(...a);
     },
   };
+  // the 2x shadow on its own reader, timers and monotonic clock (so the real run's waits and hooks stay its own), and a
+  // database answering busy as probe.shadowBusy says
+  let st = 0;
+  const shadowPools = {
+    read: (pool: string, venue: string, minSlot: bigint, priority: string): Promise<PoolRead | null> => {
+      probe.shadowReads.push(priority);
+      if (probe.shadowMode === 'shed') {
+        return Promise.resolve(null);
+      }
+      if (probe.shadowMode === 'hang') {
+        return new Promise<PoolRead | null>(() => undefined);
+      }
+      return pools.read(pool, venue, minSlot);
+    },
+  };
+  const shadowProbe = { ...probe, get busy(): number {
+    return probe.shadowBusy;
+  }, set busy(v: number) {
+    probe.shadowBusy = v;
+  } };
+  const shadow = createShadowRunner({
+    engine: { db: busyDb(w.db, shadowProbe as Probe), clock: w.deps.clock, faults: w.deps.faults },
+    exec: {
+      pools: shadowPools as unknown as PaperStepDeps['exec']['pools'],
+      fees,
+      timers: {
+        after: (ms, fn) => {
+          probe.shadowWaits.push(ms);
+          st += ms;
+          const go = (): void => queueMicrotask(fn);
+          if (probe.shadowHold) {
+            probe.shadowHeld.push(go);
+          } else {
+            go();
+          }
+          return () => undefined;
+        },
+        timeoutSignal: () => new AbortController().signal,
+      },
+      mono: { nowMs: () => st },
+      slots: { currentSlot: () => w.slot.value },
+    },
+  });
   const deps: PaperStepDeps = {
+    shadow,
     engine,
     redeemer,
     exec: {
@@ -209,6 +281,20 @@ async function approvedExit(p: PaperWorld, positionId: string): Promise<PaperOrd
   assert.equal(out.outcome.kind, 'approved', show(out.outcome));
   return { kind: 'exit', request: out.request, outcome: out.outcome };
 }
+
+/** Lets the held shadow go on, and waits until every shadow is stored (or not). */
+async function releaseShadow(p: PaperWorld): Promise<void> {
+  p.probe.shadowHold = false;
+  p.probe.shadowHeld.splice(0).forEach((go) => go());
+  await p.deps.shadow.idle();
+}
+
+/** Everything the books hold, to show the shadow writes none of it. */
+const booksOf = (db: Db): string =>
+  JSON.stringify(
+    ['positions', 'orders', 'fills', 'attempts', 'cost_lines', 'ledger_accounts', 'intents', 'risk_decisions', 'approvals'].map((t) => db.all(`SELECT * FROM ${t} ORDER BY 1`)),
+    (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v),
+  );
 
 const planOf = (o: PaperOrder): OrderPlan => {
   assert.equal(o.outcome.kind, 'approved');
@@ -565,5 +651,203 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('the 2x shadow of every paper order (step 8i; ENGINE_DESIGN s.4, s.22.2, s.36)', () => {
+  it('app/shadow-step.ts exports createShadowRunner only', () => {
+    assert.deepEqual(Object.keys(shadowFile).sort(), ['createShadowRunner']);
+  });
+
+  it('a buy: the same plan and seed at P3 and twice the costs, one clamped row after T3, the books untouched; the trade never waits for it', async () => {
+    const p = paperWorld();
+    p.probe.shadowHold = true;
+    const order = await approvedEntry(p);
+    const plan = planOf(order);
+    const out = await paperStep(p.deps, order);
+    assert.deepEqual(out, { kind: 'settled', orderId: plan.orderId, fill: 'landed', status: 'open' });
+    assert.equal(p.deps.shadow.pending(), 1, 'the shadow still waits: the trade was booked without it');
+    assert.equal(readShadowFill(p.w.db, plan.orderId), null);
+    const before = booksOf(p.w.db);
+    await releaseShadow(p);
+    assert.equal(p.deps.shadow.pending(), 0);
+    const real = readFill(p.w.db, plan.orderId);
+    const sh = readShadowFill(p.w.db, plan.orderId);
+    assert.ok(real !== null && sh !== null);
+    assert.equal(sh.costMultiplier, 2);
+    assert.equal(sh.seed, real.seed, 'the same seed');
+    assert.equal(sh.status, 'landed');
+    assert.equal(sh.inAmount, real.inAmount, 'the same plan');
+    assert.ok(sh.outAmount < real.outAmount, `halved reserves, a doubled fee and competition: ${sh.outAmount} < ${real.outAmount}`);
+    assert.ok(sh.venueFee > real.venueFee, 'the venue fee rate doubled');
+    assert.equal(sh.networkFee, 2n * real.networkFee, 'both landed at the first attempt: every fee twice');
+    assert.equal(sh.latencyMs, 2 * real.latencyMs, 'twice the latency');
+    assert.equal(sh.rentPaid, real.rentPaid);
+    assert.equal(p.probe.shadowWaits[0], 2 * (p.probe.waits[0] ?? 0), 'it waits twice as long before its first attempt');
+    assert.ok(p.probe.shadowReads.length > 0 && p.probe.shadowReads.every((r) => r === 'P3'), show(p.probe.shadowReads));
+    assert.equal(booksOf(p.w.db), before, 'no position, order, fill, cost line, intent, decision, approval or SOL moved');
+    assert.equal(count(p.w.db, 'shadow_fills'), 1n);
+    assert.deepEqual(p.w.latch.blocked(), []);
+  });
+
+  it('shed reads fail the shadow only: the trade lands, its shadow is stored as not landed, at no lower fee', async () => {
+    const p = paperWorld();
+    p.probe.shadowMode = 'shed';
+    const order = await approvedEntry(p);
+    const plan = planOf(order);
+    assert.equal((await paperStep(p.deps, order)).kind, 'settled');
+    await p.deps.shadow.idle();
+    const real = readFill(p.w.db, plan.orderId);
+    const sh = readShadowFill(p.w.db, plan.orderId);
+    assert.ok(real !== null && sh !== null);
+    assert.equal(real.status, 'landed');
+    assert.notEqual(sh.status, 'landed');
+    assert.equal(sh.outAmount, 0n);
+    assert.ok(sh.networkFee >= real.networkFee);
+    assert.ok(p.probe.shadowReads.length >= 1 && p.probe.shadowReads.every((r) => r === 'P3'));
+  });
+
+  it("the shadow asks the order's own buy gate: KILL set while it waits stops it at its first attempt; stored not landed, its fee lifted to the real one", async () => {
+    const p = paperWorld();
+    p.probe.shadowHold = true;
+    const order = await approvedEntry(p);
+    const plan = planOf(order);
+    assert.equal((await paperStep(p.deps, order)).kind, 'settled');
+    p.w.db.transaction((tx) => setKill(tx, T, 'cli'));
+    await releaseShadow(p);
+    const real = readFill(p.w.db, plan.orderId);
+    const sh = readShadowFill(p.w.db, plan.orderId);
+    assert.ok(real !== null && sh !== null);
+    assert.equal(sh.status, 'failed');
+    assert.equal(sh.networkFee, real.networkFee, 'gate-closed sends nothing; the clamp lifts it to the real fee');
+    assert.deepEqual(p.probe.shadowReads, [], 'it never read the pool');
+  });
+
+  it('an exit: its shadow too, at P3; a shadow that never answers, a runner that throws or a job that throws never stop or delay the sell', async () => {
+    const p = paperWorld();
+    const buy = await approvedEntry(p);
+    assert.equal((await paperStep(p.deps, buy)).kind, 'settled');
+    await p.deps.shadow.idle();
+    const positionId = planOf(buy).positionId;
+    p.probe.shadowMode = 'hang';
+    const exit = await approvedExit(p, positionId);
+    const out = await paperStep(p.deps, exit);
+    assert.deepEqual(out, { kind: 'settled', orderId: planOf(exit).orderId, fill: 'landed', status: 'closed' });
+    assert.equal(p.deps.shadow.pending(), 1, 'its shadow still waits on a read that never answers');
+    assert.equal(p.probe.shadowReads.at(-1), 'P3');
+    for (const shadow of [
+      {
+        start: (): never => {
+          throw new Error('a broken runner');
+        },
+        pending: () => 0,
+        idle: async () => undefined,
+      },
+      {
+        start: () => ({
+          done: (): never => {
+            throw new Error('a broken job');
+          },
+        }),
+        pending: () => 0,
+        idle: async () => undefined,
+      },
+    ] as ShadowRunner[]) {
+      const q = paperWorld();
+      const b = await approvedEntry(q);
+      assert.equal((await paperStep({ ...q.deps, shadow }, b)).kind, 'settled', 'the buy is booked');
+      const x = await approvedExit(q, planOf(b).positionId);
+      assert.deepEqual(await paperStep({ ...q.deps, shadow }, x), { kind: 'settled', orderId: planOf(x).orderId, fill: 'landed', status: 'closed' }, 'and the sell');
+      assert.deepEqual(q.w.latch.blocked(), []);
+    }
+  });
+
+  it('no shadow row when T3 did not book the real fill (a run that gave no fill, T3 busy every time)', async () => {
+    const p = paperWorld();
+    const order = await approvedEntry(p);
+    p.probe.monoBroken = true;
+    assert.equal((await paperStep(p.deps, order)).kind, 'no-fill');
+    const q = paperWorld();
+    const order2 = await approvedEntry(q);
+    q.probe.hooks.push(() => {
+      q.probe.busy = 6;
+    });
+    assert.equal((await paperStep(q.deps, order2)).kind, 'unsettled');
+    await p.deps.shadow.idle();
+    await q.deps.shadow.idle();
+    assert.equal(count(p.w.db, 'shadow_fills'), 0n);
+    assert.equal(count(q.w.db, 'shadow_fills'), 0n);
+    for (const x of [p, q]) {
+      assert.ok(!x.w.alerts.seen.some((a) => a.codes?.[0] === 'shadow'), `not booked is no fault of the shadow: ${show(x.w.alerts.seen)}`);
+    }
+  });
+
+  it('a busy database: the shadow is tried again every 2 s, at most 5 times, then reported at the shadow site; never thrown', async () => {
+    const ok = paperWorld();
+    const order = await approvedEntry(ok);
+    ok.probe.shadowHold = true;
+    assert.equal((await paperStep(ok.deps, order)).kind, 'settled');
+    ok.probe.shadowBusy = 2;
+    await releaseShadow(ok);
+    assert.deepEqual(ok.probe.shadowWaits.slice(-2), [2_000, 2_000]);
+    assert.equal(count(ok.w.db, 'shadow_fills'), 1n);
+    const bad = paperWorld();
+    const order2 = await approvedEntry(bad);
+    bad.probe.shadowHold = true;
+    assert.equal((await paperStep(bad.deps, order2)).kind, 'settled');
+    bad.probe.shadowBusy = 6;
+    await releaseShadow(bad);
+    assert.deepEqual(bad.probe.shadowWaits.slice(-5), [2_000, 2_000, 2_000, 2_000, 2_000]);
+    assert.equal(count(bad.w.db, 'shadow_fills'), 0n);
+    assert.ok(bad.w.alerts.seen.some((a) => a.code === 'storage-busy-storm' && a.codes?.[0] === 'shadow'), show(bad.w.alerts.seen));
+    // a refusal that is not busy is never tried again: a shadow already stored for the order (row-count), once, no waits
+    const dup = paperWorld();
+    const order3 = await approvedEntry(dup);
+    const plan3 = planOf(order3);
+    dup.probe.shadowHold = true;
+    assert.equal((await paperStep(dup.deps, order3)).kind, 'settled');
+    const real = readFill(dup.w.db, plan3.orderId);
+    assert.ok(real !== null);
+    dup.w.db.transaction((tx) =>
+      addShadowFill(tx, { orderId: plan3.orderId, kind: 'buy', status: 'failed', inAmount: 0n, outAmount: 0n, venueFee: lamports(0n), networkFee: real.networkFee, tip: lamports(0n), rentPaid: lamports(0n), rentRefunded: lamports(0n), fillSlot: null, latencyMs: real.latencyMs, seed: real.seed, at: T }),
+    );
+    const waitsBefore = dup.probe.shadowWaits.length;
+    await releaseShadow(dup);
+    assert.ok(!dup.probe.shadowWaits.slice(waitsBefore).includes(2_000), show(dup.probe.shadowWaits.slice(waitsBefore)));
+    assert.equal(readShadowFill(dup.w.db, plan3.orderId)?.status, 'failed', 'the first one stays');
+    assert.equal(dup.w.alerts.seen.filter((a) => a.codes?.[0] === 'shadow').length, 1, show(dup.w.alerts.seen));
+  });
+
+  it('a shadow that cannot run or cannot be clamped is a bug reported at the shadow site, never at an exit site, never thrown', async () => {
+    const p = paperWorld();
+    const broken = createShadowRunner({ engine: { db: p.w.db, clock: p.w.deps.clock, faults: p.w.deps.faults }, exec: {} as PaperStepDeps['exec'] });
+    const buy = await approvedEntry(p);
+    assert.equal((await paperStep({ ...p.deps, shadow: broken }, buy)).kind, 'settled');
+    await broken.idle();
+    assert.ok(p.w.alerts.seen.some((a) => a.code === 'error:unexpected' && a.codes?.[0] === 'shadow'), show(p.w.alerts.seen));
+    assert.equal(count(p.w.db, 'shadow_fills'), 0n);
+    // a real fill of another kind than the shadow ran: the clamp refuses it, reported by its code
+    const q = paperWorld();
+    const order = await approvedEntry(q);
+    const plan = planOf(order);
+    const job = q.deps.shadow.start({ plan, seed: LANDING[3] as string, decidedAt: T, inputsAsOf: null, overlay: NO_OVERLAY, rentLocked: lamports(0n), model: MODEL, gate: { open: () => true } });
+    const real = readFill(q.w.db, plan.orderId);
+    assert.equal(real, null);
+    job.done({ orderId: plan.orderId, positionId: plan.positionId, kind: 'sell', status: 'failed', attempts: [], inAmount: 0n, outAmount: 0n, venueFee: lamports(0n), networkFee: lamports(5_000n), tip: lamports(0n), rentPaid: lamports(0n), rentRefunded: lamports(0n), fillSlot: null, latencyMs: 0, seed: LANDING[3] as string, costMultiplier: 1, at: T });
+    job.done(null); // the first call counts
+    await q.deps.shadow.idle();
+    assert.ok(q.w.alerts.seen.some((a) => a.code === 'error:shadow-mismatch' && a.codes?.[0] === 'shadow'), show(q.w.alerts.seen));
+    assert.equal(count(q.w.db, 'shadow_fills'), 0n);
+    // a shadow run that gives no fill (a seed of another kind): reported by its code once the real fill is in
+    const v = paperWorld();
+    const order3 = await approvedEntry(v);
+    const plan3 = planOf(order3);
+    const job3 = v.deps.shadow.start({ plan: plan3, seed: `cf_${'1'.repeat(32)}`, decidedAt: T, inputsAsOf: null, overlay: NO_OVERLAY, rentLocked: lamports(0n), model: MODEL, gate: { open: () => true } });
+    await new Promise((r) => setImmediate(r));
+    assert.ok(!v.w.alerts.seen.some((a) => a.codes?.[0] === 'shadow'), 'nothing is reported before the real fill is in');
+    job3.done({ orderId: plan3.orderId, positionId: plan3.positionId, kind: 'buy', status: 'failed', attempts: [], inAmount: 0n, outAmount: 0n, venueFee: lamports(0n), networkFee: lamports(5_000n), tip: lamports(0n), rentPaid: lamports(0n), rentRefunded: lamports(0n), fillSlot: null, latencyMs: 0, seed: LANDING[3] as string, costMultiplier: 1, at: T });
+    await v.deps.shadow.idle();
+    assert.ok(v.w.alerts.seen.some((a) => a.code === 'error:paper-bad-seed' && a.codes?.[0] === 'shadow'), show(v.w.alerts.seen));
+    assert.equal(count(v.w.db, 'shadow_fills'), 0n);
   });
 });

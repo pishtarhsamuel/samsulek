@@ -13,7 +13,9 @@
 // 6. the executor (execution/paper-exec.ts), made for this order: the engine's guarded clock, and its buy gate on the
 //    engine's one entry latch, the KILL file, the stored KILL, pause, entry stop and halts, the day state (daily stop,
 //    streak halt, held jump) and the breakers in scope (all, this strategy, mint or venue), re-read before every buy
-//    attempt; exits never ask it (invariant 21);
+//    attempt; exits never ask it (invariant 21). The 2x shadow (app/shadow-step.ts, step 8i) starts with it, on the
+//    same plan, seed and gate, and is handed the real fill once T3 booked it (else null); the step never waits for
+//    it, and a shadow that throws is ignored, so it never stops or delays a trade;
 // 7. no fill (a bug of the run): the order stays submitted for the reconciler (8f, C67's worst case), a bug alert
 //    with the code, a refusal line;
 // 8. T3 (app/settle-tx.ts settleTx), retried every 2 s while the database is busy, at most 5 times with the fill in
@@ -40,6 +42,7 @@ import { entryLines, exitLines, paperRefusalLine, settleLines, type DecisionWrit
 import type { OverlaySource } from './exit-step.ts';
 import { AppError, classify, type FaultSite } from './faults.ts';
 import { markSubmittedTx, overlayFor, settleTx, type SettleOutcome } from './settle-tx.ts';
+import type { ShadowJob, ShadowRunner, ShadowStart } from './shadow-step.ts';
 import { readActiveConfig } from './snapshot.ts';
 
 export interface PaperStepDeps {
@@ -53,6 +56,8 @@ export interface PaperStepDeps {
   readonly ids: { seedId(): string };
   /** The orders a run holds now, shared with the reconciler (its 120-second rule passes them over: s.5, check 4). */
   readonly running: Set<string>;
+  /** The 2x shadow (step 8i): started with every run, never waited for. */
+  readonly shadow: ShadowRunner;
 }
 
 /** What the entry or exit step sent to T1, and T1's answer. */
@@ -133,6 +138,27 @@ function buyGate(e: EngineDeps, strategy: StrategyId, plan: OrderPlan): BuyGate 
 
 /** An exit's gate: the executor never asks it (invariant 21); closed were it ever asked (fail closed). */
 const NEVER_ASKED: BuyGate = Object.freeze({ open: (): boolean => false });
+
+/** A shadow that could not start: handed nothing. */
+const NO_SHADOW: ShadowJob = Object.freeze({ done: (): void => undefined });
+
+/** The order's 2x shadow, started now; a runner that throws is ignored (the shadow never stops a trade). */
+function startShadow(runner: ShadowRunner, s: ShadowStart): ShadowJob {
+  try {
+    return runner.start(s);
+  } catch {
+    return NO_SHADOW;
+  }
+}
+
+/** The real fill, or null, handed to the shadow; a job that throws is ignored. */
+function shadowDone(job: ShadowJob, real: PaperFill | null): void {
+  try {
+    job.done(real);
+  } catch {
+    // the shadow never stops a trade
+  }
+}
 
 /** The exit watch's run for a position; it never throws by contract. */
 function exitFailed(e: EngineDeps, positionId: string): void {
@@ -289,9 +315,25 @@ interface Submitted {
 
 async function runAndSettle(deps: PaperStepDeps, s: Submitted): Promise<PaperStepOutcome> {
   const e = deps.engine;
-  const { plan, seed, decidedAt, inputsAsOf, overlay, rentLocked, model, strategy, exit, positionId, ref, site } = s;
-  // 6. the run, with this order's gate on the engine's one latch
-  const executor = createPaperExecutor({ ...deps.exec, gate: strategy === null ? NEVER_ASKED : buyGate(e, strategy, plan), clock: e.clock });
+  const { plan, seed, decidedAt, inputsAsOf, overlay, rentLocked, model, strategy } = s;
+  // 6. the run, with this order's gate on the engine's one latch; its 2x shadow starts with it (step 8i)
+  const gate = strategy === null ? NEVER_ASKED : buyGate(e, strategy, plan);
+  const shadow = startShadow(deps.shadow, { plan, seed, decidedAt, inputsAsOf, overlay, rentLocked, model, gate });
+  let booked: PaperFill | null = null;
+  try {
+    const outcome = await runOrder(deps, s, gate);
+    booked = outcome.booked;
+    return outcome.step;
+  } finally {
+    shadowDone(shadow, booked);
+  }
+}
+
+async function runOrder(deps: PaperStepDeps, s: Submitted, gate: BuyGate): Promise<{ readonly step: PaperStepOutcome; readonly booked: PaperFill | null }> {
+  const e = deps.engine;
+  const { plan, seed, decidedAt, inputsAsOf, overlay, rentLocked, model, exit, positionId, ref, site } = s;
+  const only = (step: PaperStepOutcome): { readonly step: PaperStepOutcome; readonly booked: null } => Object.freeze({ step, booked: null });
+  const executor = createPaperExecutor({ ...deps.exec, gate, clock: e.clock });
   const result = await executor.run({ plan, seed, decidedAt, inputsAsOf, overlay, rentLocked, model });
   if (result.fill === null) {
     // 7. a bug of the run: no fill; the reconciler fails the order with every allowed attempt charged
@@ -301,7 +343,7 @@ async function runAndSettle(deps: PaperStepDeps, s: Submitted): Promise<PaperSte
     if (exit) {
       exitFailed(e, positionId);
     }
-    return Object.freeze({ kind: 'no-fill', orderId: plan.orderId, code });
+    return only(Object.freeze({ kind: 'no-fill', orderId: plan.orderId, code }));
   }
 
   // 8. T3, with the busy retries
@@ -327,19 +369,20 @@ async function runAndSettle(deps: PaperStepDeps, s: Submitted): Promise<PaperSte
   }
   switch (settled.kind) {
     case 'settled':
-      return Object.freeze({ kind: 'settled', orderId: plan.orderId, fill: settled.fill, status: settled.status });
+      // booked: only now is the real fill the shadow's to clamp to
+      return Object.freeze({ step: Object.freeze({ kind: 'settled', orderId: plan.orderId, fill: settled.fill, status: settled.status }), booked: fill });
     case 'duplicate': {
       // someone else settled this order while it ran (the reconciler's 120-second rule, or a second run): the books
       // hold a fill this run did not make, so this one is lost. Never silence (s.17, 8f): the paper-ledger halt
       persistHaltTx(e, 'paper-ledger:paper');
       e.latch.set('bug');
       alertSafely(e.alerts, e.latch, { code: 'settle-duplicate', severity: 'bug', codes: [plan.kind] });
-      return Object.freeze({ kind: 'halted', orderId: plan.orderId, code: 'duplicate' });
+      return only(Object.freeze({ kind: 'halted', orderId: plan.orderId, code: 'duplicate' }));
     }
     case 'halted':
-      return Object.freeze({ kind: 'halted', orderId: plan.orderId, code: settled.code });
+      return only(Object.freeze({ kind: 'halted', orderId: plan.orderId, code: settled.code }));
     case 'error':
-      return Object.freeze({ kind: 'unsettled', orderId: plan.orderId, code: settled.code });
+      return only(Object.freeze({ kind: 'unsettled', orderId: plan.orderId, code: settled.code }));
   }
 }
 

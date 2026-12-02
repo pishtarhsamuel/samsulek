@@ -1461,6 +1461,33 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    directions), true once run() ended or rejected or the monotonic clock fails, and /status reading the same;
    NODE_USE_SYSTEM_CA refused in any case and in the child processes; the brand rule's deep check (thirteen canaries,
    seven passing cases); the openssl helper's environment and cleanup. Planted bugs 16, 15 caught, one written reason.
+   Done in step 8i (ENGINE_DESIGN.md s.36; UNREVIEWED), tests first:
+   - tests/unit/portfolio/shadow.test.ts: clampShadow field by field (a better shadow held to the real fill, a worse one
+     kept, a buy's rent, never landing where the real did not, the higher fee and latency when not landed, two kinds or
+     two inputs refused, every malformed field, a getter read once); shadowTrade on hand-worked trades (the real PnL as
+     the net SOL flow; landed throughout with fewer tokens, the same share sold, each output scaled; a failed shadow sell
+     writing its share off; exits at no lower fee; a missed entry keeping none of a gain and all of a loss; a missing
+     shadow at twice the fees; a buy that never landed; a close's refund no higher and a failed close losing the rent;
+     open while tokens or rent remain; every impossible trade; a PnL beyond u64 an amount error);
+   - tests/property/portfolio/shadow.property.test.ts (invariant 9 per trade, 1,000 cases each): random trades built
+     through the real ledger, random shadow fills (any status, 0 to twice the real amounts, a tenth missing): closed in the
+     2x ledger exactly when the books hold neither tokens nor rent, the real PnL the books' net SOL flow (their realized
+     PnL once closed), the shadow PnL never above it; clampShadow never better in any field, and stable;
+   - tests/unit/storage/repo-shadow.test.ts: a worse shadow stored at multiplier 2 with the books untouched and no
+     position, plan or token column; an equal one stored; each better field refused (bad-param) for a buy and a sell;
+     landing only where the real fill landed; an unknown, unsettled or other-kind order and another seed refused; one per
+     order; migration 2's rules refused by the file's own checks; a getter read once; a tampered cell a bad cell;
+   - tests/unit/execution/paper-exec.test.ts: the 2x model through the executor (twice the waits and read floors, every
+     fee twice, p twice, the 2x output), and its slippage limit at the real price on the same read;
+   - tests/unit/app/paper-step.test.ts, end to end: a buy's shadow on the same plan and seed at P3 and twice the costs,
+     one clamped row after T3, the books untouched, the trade never waiting for it; shed reads failing the shadow only;
+     the order's own gate stopping the shadow; an exit's shadow, and a shadow that never answers, a runner or a job that
+     throws never stopping the sell; no row and no shadow fault when T3 did not book; busy retries then a report at the
+     shadow site; a run that cannot start, a clamp refusal and a run without a fill reported at the shadow site;
+   - tests/architecture/import-graph.test.ts: repo-shadow.ts and shadow-step.ts restricted; the shadow step's runtime
+     imports allow-listed (thirteen canaries, an allowed set).
+   - Planted bugs: 61, 56 caught, three got tests (re-run 3 of 3), one repeated guard removed, one written reason
+     (ENGINE_DESIGN s.36).
 
 ## 4. Property-based tests (fast-check)
 

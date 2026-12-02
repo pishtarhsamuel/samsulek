@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 61%; Phase 2 left: the 8g-8h review and 8i (basic Telegram and the rest of step 8)). The plain-English
+percentage with every report (now: the whole build about 63%; Phase 2 left: review AK, of the AJ re-check fixes and 8i; then the Greek summary and the owner's OK for Phase 3). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -176,8 +176,20 @@ Step 8, where it stands (2026-12-01):
      (REVIEWS.md "AJ re-check"; risk N1 MEDIUM, the mover could lose every alert or never end a pass; security 1
      MEDIUM, NODE_USE_SYSTEM_CA; the rest LOW). Review AJ is closed. Their notes were fixed at once (ENGINE_DESIGN
      s.35.1; planted bugs 16, 15 caught, one written reason), UNREVIEWED: they go to the 8i round. Checks: typecheck,
-     lockfile, 2,335 of 2,335 with the coverage gate; root pytest, ruff, mypy, the guard-hook tests. Next: 8i (the 2x
-     shadow). s.35 and s.35.1 list every condition added for the entry gate, the process entry, Phase 3, 7 and 8.
+     lockfile, 2,335 of 2,335 with the coverage gate; root pytest, ruff, mypy, the guard-hook tests (dde1248). s.35 and
+     s.35.1 list every condition added for the entry gate, the process entry, Phase 3, 7 and 8.
+     8i is built and committed, UNREVIEWED: the 2x shadow (ENGINE_DESIGN s.36, eight differences for the reviewers, the
+     first two above all: a third file, portfolio/shadow.ts, the clamp and the per-trade 2x ledger with invariant 9 as a
+     property through the real ledger; and a change in reviewed execution/paper-exec.ts, the shadow's slippage limit at
+     the real price on the same read, without which nearly every shadow fails its limit on its doubled costs alone and
+     the gate's 2x ledger could never pass); storage/repo-shadow.ts, app/shadow-step.ts, the paper step's wiring (never
+     waited for), the 'shadow' fault site, the shadow step's runtime-import allow-list (invariant 23). TEST_PLAN s.3
+     "Done in step 8i"; planted bugs 61, 56 caught, three got tests, one repeated guard removed, one written reason.
+     Checks: typecheck, lockfile, 2,377 of 2,377 with the coverage gate; root pytest, ruff, mypy, the guard-hook tests.
+     Next: review AK with fresh risk-guardian and security-auditor agents, in the background, given
+     `git diff 0f054c3..HEAD -- fomo-bot/src fomo-bot/tests`, ENGINE_DESIGN s.35.1 and s.36 and REVIEWS.md "AJ
+     re-check"; record it as "AK"; fix and re-check as before. Then step 8 is done: stop with a short Greek summary
+     and wait for the owner's OK before Phase 3.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
@@ -218,7 +230,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ. This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a). The newest fully reviewed state, for the owner's fast-forward of the working line, is a1e5fa6. The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ (closed: its fix c56554f re-checked, both APPROVED WITH NOTES); unreviewed since: the AJ re-check fixes (dde1248) and 8i, in review AK. This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a), then on `ccr-7fe3c74d-jx6mo5` (the AJ re-check and 8i, from 0f054c3). The newest fully reviewed state, for the owner's fast-forward of the working line, is c56554f (0f054c3 adds only the handoff). The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then

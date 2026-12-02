@@ -340,6 +340,51 @@ describe('the read and the window (s.4, Fill state and Window)', () => {
   });
 });
 
+describe('the 2x shadow model (step 8i; ENGINE_DESIGN s.4, s.36)', () => {
+  /** The same floors at twice the costs. */
+  const SHADOW: PaperModel = paperModel({ pFailBps: 2_000, extraLatencyMs: 2_000, competitionBpsPerLeg: 50 }, 2).model;
+  /** L(1) = 2 x (1,000 + 2,000) = 6,000 ms: the read floor is 1,000 + 15. */
+  const FLOOR_1 = 1_015n;
+
+  it('twice the waits and the read floors, every fee twice, p twice: the seed rolls 1,755 then 8,105 against 4,000', async () => {
+    const w = world();
+    const { fill } = await w.ex.run({ ...RUN, model: SHADOW });
+    assert.ok(fill !== null);
+    assert.deepEqual(outcomes(fill), ['rolled-fail', 'landed']);
+    assert.deepEqual(w.waits, [4_000, 4_000], 'k x n x 2,000 from the start');
+    assert.equal(w.asks[0]?.minSlot, FLOOR_1);
+    assert.deepEqual(feesOf(fill), [
+      { baseFee: 10_000n, priorityFee: 120_000n },
+      { baseFee: 10_000n, priorityFee: 120_000n },
+    ]);
+    assert.deepEqual(
+      fill.attempts.map((a) => a.pFailBps),
+      [4_000, 4_000],
+    );
+    assert.equal(fill.costMultiplier, 2);
+    const q2 = fillQuote(PLAN, { ...READ, contextSlot: slot(fill.fillSlot ?? 0n) }, NO_OVERLAY, SHADOW);
+    assert.ok(typeof q2 === 'object');
+    assert.equal(fill.outAmount, q2.out, 'its output is the 2x price');
+  });
+
+  it("its slippage limit is the real price on the same read: it fails only where the real order would, and its own costs come off after", async () => {
+    const read = { ...READ, contextSlot: slot(FLOOR_1) };
+    const q1 = fillQuote(PLAN, read, NO_OVERLAY, MODEL);
+    const q2 = fillQuote(PLAN, read, NO_OVERLAY, SHADOW);
+    assert.ok(typeof q1 === 'object' && typeof q2 === 'object');
+    assert.ok(q2.out < q1.out, 'the 2x output is lower');
+    const at = await world().ex.run({ ...RUN, model: SHADOW, plan: plan({ attempts: 1, minOut: q1.out }) });
+    assert.deepEqual(outcomes(at.fill), ['rolled-fail'], 'sent: the real price meets the limit, though the 2x output does not');
+    assert.equal(at.fill?.attempts[0]?.quotedOut, q2.out, 'the attempt records the 2x output');
+    const over = await world().ex.run({ ...RUN, model: SHADOW, plan: plan({ attempts: 1, minOut: q1.out + 1n }) });
+    assert.deepEqual(outcomes(over.fill), ['below-min-out'], 'the real order would fail its limit on this read: so does the shadow');
+    assert.equal(over.fill?.attempts[0]?.quotedOut, q2.out);
+    // at the real costs the limit is the run's own price, as before
+    const real = await world().ex.run({ ...RUN, plan: plan({ attempts: 1, minOut: q1.out + 1n }) });
+    assert.deepEqual(outcomes(real.fill), ['below-min-out']);
+  });
+});
+
 describe('the edges: the minimum output, the roll, the tip, the window\'s end (planted bugs)', () => {
   it('an output exactly at the minimum is sent; one lamport more is below-min-out', async () => {
     const q = fillQuote(PLAN, { ...READ, contextSlot: slot(1_008n) }, NO_OVERLAY, MODEL);

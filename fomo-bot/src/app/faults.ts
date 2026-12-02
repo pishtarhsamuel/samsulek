@@ -13,6 +13,7 @@ import { RngError } from '../core/rng.ts';
 import { PAPER_MODEL_ERROR_CODES, PaperModelError } from '../execution/paper-model.ts';
 import { PlannerError } from '../execution/planner.ts';
 import { LedgerError } from '../portfolio/ledger.ts';
+import { SHADOW_ERROR_CODES, ShadowError } from '../portfolio/shadow.ts';
 import { RiskError } from '../risk/reserve.ts';
 import { StorageError, type StorageErrorCode } from '../storage/sqlite.ts';
 import type { Clock } from './slots.ts';
@@ -67,7 +68,8 @@ export interface Fault {
  * Where the fault happened (an alert names it). t2 is a buy token's use, t2-exit an exit token's; day
  * is the equity observation, jump its confirmation, config-due the engine's config step and owner the
  * owner's commands (6e); settle is T3 and the submitted mark (8e), paper-run the paper executor's bug (8e),
- * paper-exit a paper sell or close that did not reach its settlement (8e).
+ * paper-exit a paper sell or close that did not reach its settlement (8e); shadow the 2x shadow's run or record (8i),
+ * never an exit site: a shadow never stops or delays a trade.
  */
 export type FaultSite =
   | 't1-buy'
@@ -87,7 +89,8 @@ export type FaultSite =
   | 'paper-run'
   | 'paper-exit'
   | 'reconcile'
-  | 'telegram';
+  | 'telegram'
+  | 'shadow';
 /** A fault here stopped a sale: it always alerts (review T, risk 4). */
 const EXIT_SITES: ReadonlySet<FaultSite> = new Set<FaultSite>(['t1-exit', 't2-exit', 'paper-exit']);
 
@@ -260,6 +263,11 @@ function classifyKnown(e: unknown): Fault {
     }
     // look-ahead makes the paper results themselves invalid: entries latch at once (review AH re-check, risk)
     return fault(`error:paper-${code}`, code === 'look-ahead' ? 'latch' : 'intent', { bug: true });
+  }
+  if (e instanceof ShadowError) {
+    // the 2x shadow's own rules refused a fill or a trade (step 8i): a bug, named by its code
+    const code = ownValue(e, 'code');
+    return typeof code === 'string' && (SHADOW_ERROR_CODES as readonly string[]).includes(code) ? fault(`error:shadow-${code}`, 'intent', { bug: true }) : UNEXPECTED;
   }
   if (e instanceof RngError) {
     const code = ownValue(e, 'code');

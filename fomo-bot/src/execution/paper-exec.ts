@@ -12,6 +12,10 @@
 //    price (fillQuote, with our own overlay), 'curve-complete', 'read-failed' for reserves that give no fill,
 //    'below-min-out'; an account close reads no pool and needs a known feed slot. Last, the landing roll: p from
 //    the executor's own p75 (unknown, malformed or throwing: clamped), landed when the seeded roll is at or above p.
+//    The slippage limit is the plan's minimum output against the price at the real costs on the same read: the 2x
+//    shadow (costMultiplier 2, step 8i) fails it only where the real order would on that read, and its own doubled
+//    costs come off its output after (s.36: against the real plan's limit, the doubled costs alone would fail nearly
+//    every shadow, and the 2x ledger would measure nothing).
 // A landed buy pays its rent; a landed close (a sell that closes the account, or a close-account order) refunds
 // exactly the rent locked; the tip only when it lands. A bug (a PaperModelError, look-ahead included, a malformed
 // run, a part that throws where it may not) gives no fill and its code: the order stays submitted, and the
@@ -104,6 +108,8 @@ interface Inputs {
   readonly steps: readonly { readonly latency: number; readonly delay: number; readonly window: AttemptWindow }[];
   readonly fees: { readonly base: Lamports; readonly priority: Lamports };
   readonly tip: Lamports;
+  /** The model at the real costs: the slippage limit's price (s.36). */
+  readonly realModel: PaperModel;
 }
 
 function inputsOf(r: PaperRun): Inputs {
@@ -149,6 +155,7 @@ function inputsOf(r: PaperRun): Inputs {
     steps: Object.freeze(steps),
     fees: attemptFees({ cuPrice, cuLimit }, model),
     tip: landedTip({ tip }, model),
+    realModel: Object.freeze({ pFailBps: model.pFailBps, extraLatencyMs: model.extraLatencyMs, competitionBps: model.competitionBps, costMultiplier: 1 as const }),
   });
 }
 
@@ -276,7 +283,9 @@ export function createPaperExecutor(o: PaperExecutorParts): PaperExecutor {
             push(n, readSlot, q === 'curve-complete' ? 'curve-complete' : 'read-failed', x.fees, 0n, null, p);
             continue;
           }
-          if (q.out < plan.minOut) {
+          // the limit at the real costs on this read (s.36); for the 1x run that is its own price
+          const limit = x.model.costMultiplier === 1 ? q : fillQuote(plan, read, x.overlay, x.realModel);
+          if (typeof limit !== 'object' || limit.out < plan.minOut) {
             push(n, readSlot, 'below-min-out', x.fees, q.out, null, p);
             continue;
           }

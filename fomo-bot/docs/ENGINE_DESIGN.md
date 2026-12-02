@@ -1893,3 +1893,99 @@ Conditions added (with s.35's, and the reviewers' lists in REVIEWS.md "AJ re-che
   re-run the TLS and proxy positive controls; the refusal list depends on the version.
 - Phase 7: an event-loop stall watchdog (systemd's, or a lag alert): exits share the process with the Telegram loop;
   on Windows, the guarded entry with mixed-case names, NODE_USE_SYSTEM_CA included.
+
+## 36. As built in step 8i (the 2x shadow), and what changed
+
+Status: UNREVIEWED, reviewed with the AJ re-check fixes (s.35.1) in one round.
+
+What it is, in plain words: every paper order gets a twin that runs the same decision at twice the costs (twice the
+wait, every fee twice, twice the chance to fail, twice the venue fee and the competition, half the pool depth). The twin
+never trades and never touches the books; it leaves one row per order, never better than the real fill. From those rows
+one trade's "2x PnL" is worked out by fixed, pessimistic rules, and the go-live gate (RISK_POLICY s.11 item 3) will ask
+that the 2x ledger still makes money. Built, tests first:
+- portfolio/shadow.ts (pure, core only): `clampShadow(real, shadow)`, the shadow held to its real fill field by field
+  (s.22.2): it lands only where the real one landed; a landed pair moves the same input (one frozen plan), its output and
+  rent refund no higher, its venue fee, tip and rent paid no lower; its network fee and latency never lower, landed or
+  not. `shadowTrade(orders)`, one position's trade in the 2x ledger once the real trade has closed (no tokens and no rent
+  left), with the shadow PnL never above the real PnL (invariant 9, per trade): a landed buy at its own (fewer) tokens and
+  (higher) fees and rent; each sell takes the share of the shadow's tokens that the real sell took of the real holding,
+  rounded down, a landed one its output scaled to that share, rounded down (the venue math is concave, so this is at most
+  what selling the share would give), one that did not land loses the share (written off, valued 0); a close its refund
+  (no higher); every exit costs the shadow at least the real order's network fee and tip; a missed entry (the real buy
+  landed, the shadow's did not) keeps none of the real trade's gain and all of its loss, less its own fees; a missing
+  shadow counts as not landed at twice the real fees; tokens and rent the shadow still holds when the real trade closes
+  are valued 0. The real PnL is the position's net SOL flow (portfolio/ledger.ts cashFlow), its realized PnL once the
+  books close it. `ShadowError` (bad-fill, mismatch, bad-trade).
+- storage/repo-shadow.ts: `addShadowFill` (insert only, the one writer of `shadow_fills`) and `readShadowFill`. Before its
+  one write, in the caller's transaction: the order is there (row-missing), settled (its real fill stored) and not yet
+  shadowed (row-count); the record is well formed, with migration 2's rules in code; and the shadow is never better than
+  the stored real fill in any field, of its kind and its seed (bad-param). Read once into a checked copy.
+- app/shadow-step.ts: `createShadowRunner({ engine: db, clock, faults; exec })` with `start`, `pending`, `idle`. A job runs
+  the frozen plan with the same seed, decision time, inputs' time, overlay and rent through its own paper executor at
+  costMultiplier 2, every read at P3 (shed first: a shed read is a failed shadow attempt), with the order's own buy gate;
+  once the paper step hands it the real fill it clamps and stores the row (a busy database every 2 s, at most 5 times);
+  nothing when the real fill was not booked. It never throws or rejects; faults go to the fault sink at the new 'shadow'
+  site.
+- app/paper-step.ts: `PaperStepDeps.shadow` (required); the shadow starts with the real run (step 6) and is handed the real
+  fill only when T3 settled it, else null; the step never waits for it; a runner or a job that throws is ignored.
+- app/faults.ts: the 'shadow' site (never an exit site), and `ShadowError` classified as `error:shadow-<code>` (intent,
+  bug).
+- The architecture test: storage/repo-shadow.ts from app/shadow-step.ts only; app/shadow-step.ts from cli/ only; a new
+  rule, `RUNTIME_IMPORTS_ONLY`, lets app/shadow-step.ts import at runtime only execution/paper-exec.ts, paper-model.ts,
+  portfolio/shadow.ts, storage/repo-shadow.ts and app/faults.ts (types are fine), so it can never reach the planner, T1,
+  T2, T3, a token or the books (invariant 23); thirteen canaries (the planner, T1, the entry step, T3, the paper step,
+  repo-orders, repo-book, validatePlan, a dynamic import, a re-export, a case look-alike, a node: module, a look-alike
+  file name) and an allowed set that passes. The `shadow_fills` write rule of step 8a stands.
+
+Differences from s.1.1, s.2, s.4 and s.10, for the reviewers:
+1. A third file, portfolio/shadow.ts: s.22.2 asks for invariant 9 per trade as a property, and a trade's 2x PnL needs a
+   definition; without one the rows could later be summed in a way that flatters the shadow (a shadow that missed a
+   losing trade would look better than the trade). Its rules are chosen so that, per order, the shadow's SOL flow is
+   never above the real one; the property test builds random trades through the real ledger (1,000 cases a run, six runs
+   while building: 6,000 trades) with random shadow fills (any status, 0 to twice the real amounts, a tenth missing) and
+   holds the shadow PnL at or below the real one, and the real PnL equal to the books'.
+2. A change in reviewed code, execution/paper-exec.ts: the slippage limit is the plan's minOut against the price at the
+   real costs on the same read; the shadow fails it only where the real order would on that read, and its own doubled
+   costs come off its output after. Found by the first end-to-end test: against the real plan's minOut, the doubled fee,
+   competition and impact alone (about 2 to 3% at the test's sizes) failed the shadow's buy on all three attempts, so
+   nearly every shadow would be a missed entry and the 2x ledger's expectancy could never be positive (gate item 3 could
+   never pass, whatever the edge). The shadow still pays every cost twice and still fails its limit when the market moves
+   against the order between the decision and its (twice as late) read. For the real run (costMultiplier 1) nothing
+   changed: the limit is its own price, as before.
+3. The shadow asks the order's own buy gate before each buy attempt (s.4 did not say): a stop set while it waits stops it
+   ('gate-closed', nothing sent), and the clamp lifts its network fee to the real one. Exits never ask a gate, as before.
+4. `shadow_fills` has no trigger tying a row to its order's kind or final status (migration 2 is pinned, and a migration 4
+   for this alone was not worth it): repo-shadow.ts checks both in code, against the stored real fill.
+5. The row is written only after T3 booked the real fill; when it did not (no fill, busy five times, a halt, a duplicate)
+   there is no row and the 2x ledger counts the order as a missing shadow (twice the real fees, never a gain).
+6. The shadow's busy refusals count toward the fault sink's busy storm (three in ten minutes latch entries), as T3's do: a
+   busy database is the environment's, whoever meets it.
+7. No decision-log line for the shadow: its row is its record (DecisionKind unchanged).
+8. The runner is the process entry's to make (cli/), like the executor's parts; `idle()` waits for every started shadow
+   (shutdown, tests). A shadow whose read never answers stays pending until the PoolReader's time bound ends it (s.28.2:
+   every pool read time-bounded, with the run loop and in Phase 3).
+
+Planted bugs: 61 over the six files (the clamp field by field and its checks; the trade's missed entry, missing shadows,
+fees held to the real ones, the share, the scaling, the write-off, the closing rule, a refund, the buy's rent; every
+check of repo-shadow.ts and its multiplier; the P3 priority, the 2x model, the not-booked return, the retries and their
+wait, the clamp call, the no-fill report; the wiring: the real fill handed over only when settled, a throwing runner or
+job, the order's gate; the executor's limit at the real price; the fault's name): 56 caught. Of the five survivors, three
+got tests (an exit's shadow fee held to the real fee plus tip, now also in the property's generator; a landed shadow
+moving nothing on a failed real fill; a refusal that is not busy never retried), re-run 3 of 3; one repeated guard was
+removed (repo-shadow.ts's negative-latency check: a negative latency is shorter than any stored real one, which the
+"no shorter latency" check refuses with the same code); one has a written reason: the executor's `typeof limit !==
+'object'` cannot be reached, because the 2x model never prices a read the 1x refuses (the 8c property "the shadow can
+never price what the 1x cannot", fixed in 8e part 2a), so the 1x limit is always a price when the 2x output is; it stays
+as the type's narrowing and fails closed. Checks: typecheck, lockfile, 2,377 of 2,377 with the coverage gate; root pytest,
+ruff, mypy, the guard-hook tests.
+
+Conditions for later steps:
+- Phase 5 (the gate evaluator, RISK_POLICY s.11 item 3): the 2x ledger is `shadowTrade` over every closed trade, with
+  every order's stored shadow (none dropped: a missing one counts as such); missed entries, missing shadows and written-off
+  tokens reported apart; any change to its rules is a paper-model change and restarts the gate count.
+- The process entry and the run loop: one ShadowRunner with the real executor's pool reader, fee source, timers, monotonic
+  clock and slot feed; at shutdown `idle()` bounded by a timeout; the PoolReader's time bound covers P3 reads.
+- Phase 3: the budget governor sheds P3 first and never P0 or P1 for a shadow; a shed read returns null (a failed shadow
+  attempt), never throws into the real run.
+- Phase 7: measure the share of shadows missing, shed or gate-closed over the soak; if large, say so plainly before the
+  gate is read.

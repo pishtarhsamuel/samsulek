@@ -601,3 +601,10 @@ blocks; nothing can trade, and no key or account exists anywhere.
   most one alert per try and always finishes. "Telegram down" is now worked out fresh every time it is asked. The bot
   also refuses to start if Node is told to trust the computer's own certificate list (an antivirus or a company proxy
   could then read the Telegram token). Next: step 8i, the "2x costs" shadow.
+- 2026-12-02, step 8i: the "2x costs" shadow. Every paper trade now gets a twin that makes the same decision but pays
+  every cost twice (fees, waiting, failure chance, the pool's depth). The twin never trades and never touches the books;
+  it only leaves a record that is never better than the real trade. Fixed, pessimistic rules turn those records into a
+  "2x profit" per trade (a twin that missed a losing trade still takes the loss, and gets nothing from a missed winner).
+  Before any strategy can go live it must still make money at 2x costs. One choice was made along the way: the twin
+  fails its price limit only when the market itself moved past it, not merely because its costs are doubled; otherwise
+  the twin would almost never trade and the test could never pass for any strategy.

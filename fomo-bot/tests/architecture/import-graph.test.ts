@@ -159,6 +159,10 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // T3's writers (step 8a, ENGINE_DESIGN s.1.1): the order status moves, the settlement record, the position's
   // moves and the paper SOL, only from T3's own transaction file (STORAGE_DESIGN s.15.15, review S risk 5)
   'storage/repo-settle.ts': { allows: (rel) => rel === 'app/settle-tx.ts', who: 'app/settle-tx.ts (T3, step 8e)' },
+  // the 2x shadow (step 8i, ENGINE_DESIGN s.36): its record only from the shadow step, and the shadow step only from the
+  // process entry, which makes the runner and hands it to the paper step (types are fine everywhere)
+  'storage/repo-shadow.ts': { allows: (rel) => rel === 'app/shadow-step.ts', who: 'app/shadow-step.ts (the 2x shadow, step 8i)' },
+  'app/shadow-step.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry makes the shadow runner)' },
   // and T3 itself only from the paper step and the reconciler (ENGINE_DESIGN s.1.2): nothing else can book a fill
   'app/settle-tx.ts': {
     allows: (rel) => rel === 'app/paper-step.ts' || rel === 'app/reconcile-tx.ts',
@@ -183,6 +187,15 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
   'core/clock.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry hands the clocks in)' },
 };
+/**
+ * Files that may import at runtime only the files listed (types are fine): the 2x shadow (step 8i, invariant 23) runs a
+ * frozen plan and stores a shadow, so it never reaches the planner, T1, T2, T3, a token or the books. Compared in lower
+ * case (a look-alike name on Windows or macOS is the same file); a node: module or a package is not listed, so none.
+ */
+const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, readonly string[]>> = {
+  'app/shadow-step.ts': ['execution/paper-exec.ts', 'execution/paper-model.ts', 'portfolio/shadow.ts', 'storage/repo-shadow.ts', 'app/faults.ts'],
+};
+
 /**
  * Who each writer of the audit chain may write as (review Q re-check, security R1): its every call
  * of appendAuditRow passes an actor whose type is one of these literals, or a union of them, never a
@@ -471,6 +484,13 @@ export function checkSource(rel: string, text: string): string[] {
   const mayName = (name: string): boolean => networkGlobals?.has(name) ?? false;
 
   const checkSpecifier = (spec: string, typeOnly: boolean, reexport = false, dynamic = false): void => {
+    const onlyImports = Object.hasOwn(RUNTIME_IMPORTS_ONLY, rel.toLowerCase()) ? RUNTIME_IMPORTS_ONLY[rel.toLowerCase()] : undefined;
+    if (onlyImports !== undefined && !typeOnly) {
+      const named = spec.startsWith('.') ? path.relative(SRC, path.resolve(SRC, path.dirname(rel), spec)).split(path.sep).join('/').toLowerCase() : spec;
+      if (!onlyImports.includes(named)) {
+        problems.push(`${rel}: may import at runtime only ${onlyImports.join(', ')} ("${spec}"): it never builds a plan, gets a token or writes the books (invariant 23)`);
+      }
+    }
     if ((spec === 'node:sqlite' || spec === 'sqlite') && (rel !== SQLITE_FILE || reexport)) {
       problems.push(`${rel}: only storage/sqlite.ts may import node:sqlite, types included, and it hands none of it on (everything else uses its checked wrapper)`);
     }
@@ -2697,6 +2717,37 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.deepEqual(importersOf('app/config-tx.ts'), ['app/owner-tx.ts', 'app/owner.ts'], 'the scan sees a real import');
   });
 
+  it('CANARY: the 2x shadow step imports at runtime only what runs and stores a shadow: never the planner, T1, T2, T3, a token or the books (step 8i, invariant 23)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      ['app/shadow-step.ts', "import { planBuy } from '../execution/planner.ts'; export const f = planBuy;", runs],
+      ['app/shadow-step.ts', "import { approveBuyTx } from './approve-tx.ts'; export const f = approveBuyTx;", runs],
+      ['app/shadow-step.ts', "import { entryStep } from './entry-step.ts'; export const f = entryStep;", runs],
+      ['app/shadow-step.ts', "import { settleTx } from './settle-tx.ts'; export const f = settleTx;", runs],
+      ['app/shadow-step.ts', "import { paperStep } from './paper-step.ts'; export const f = paperStep;", runs],
+      ['app/shadow-step.ts', "import { insertOrder } from '../storage/repo-orders.ts'; export const f = insertOrder;", runs],
+      ['app/shadow-step.ts', "import { readBook } from '../storage/repo-book.ts'; export const f = readBook;", runs],
+      ['app/shadow-step.ts', "import { validatePlan } from '../risk/plan.ts'; export const f = validatePlan;", runs],
+      ['app/shadow-step.ts', "export const load = async () => import('./approve-tx.ts');", runs],
+      ['app/shadow-step.ts', "export { approveBuyTx } from './approve-tx.ts';", runs],
+      ['app/shadow-step.ts', "import { planBuy } from '../execution/Planner.ts'; export const f = planBuy;", runs], // case
+      ['app/shadow-step.ts', "import { readFileSync } from 'node:fs'; export const f = readFileSync;", runs],
+      ['app/Shadow-Step.ts', "import { planBuy } from '../execution/planner.ts'; export const f = planBuy;", runs], // a look-alike name
+    ]);
+    const allowed = [
+      "import { createPaperExecutor } from '../execution/paper-exec.ts';",
+      "import { PaperModelError } from '../execution/paper-model.ts';",
+      "import { clampShadow } from '../portfolio/shadow.ts';",
+      "import { addShadowFill } from '../storage/repo-shadow.ts';",
+      "import { classify } from './faults.ts';",
+      "import type { EngineDeps } from './approve-tx.ts';",
+      "import type { OrderPlan } from '../risk/plan.ts';",
+      "import type { Lamports } from '../core/units.ts';",
+      'export const f = [createPaperExecutor, PaperModelError, clampShadow, addShadowFill, classify];',
+    ].join('\n');
+    assert.deepEqual(checkSource('app/shadow-step.ts', allowed), []);
+  });
+
   it('CANARY: the audit writers reach only their callers: the chain only its three files, the owner\'s only app/owner.ts and cli/, the server\'s only cli/, app/owner.ts only its wiring file; none is re-exported or imported dynamically (reviews P, Q)', () => {
     const only = 'may be imported at runtime only by';
     flaggedFor([
@@ -2734,6 +2785,12 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-book.ts', "import { insertDecision } from './repo-orders.ts'; export function f(): void { insertDecision(); }", `${only} app/`],
       ['execution/x.ts', "import { abandonOpening } from '../storage/repo-book.ts'; export function f(): void { abandonOpening(); }", only],
       ['storage/repo-day.ts', "import { readPosition } from './repo-book.ts'; export function f(): void { readPosition(); }", only],
+      // the 2x shadow (step 8i): its record only from the shadow step, the shadow step only from cli/
+      ['app/paper-step.ts', "import { addShadowFill } from '../storage/repo-shadow.ts'; export function f(): void { addShadowFill(); }", `${only} app/shadow-step.ts`],
+      ['app/settle-tx.ts', "import { addShadowFill } from '../storage/repo-shadow.ts'; export function f(): void { addShadowFill(); }", `${only} app/shadow-step.ts`],
+      ['app/shadow-step.ts', "export { addShadowFill } from '../storage/repo-shadow.ts';", only],
+      ['app/paper-step.ts', "import { createShadowRunner } from './shadow-step.ts'; export const f = createShadowRunner;", `${only} cli/`],
+      ['app/engine.ts', "import { createShadowRunner } from './shadow-step.ts'; export const f = createShadowRunner;", `${only} cli/`],
       // T3's writers only from T3's transaction file (step 8a)
       ['app/approve-tx.ts', "import { settleOrder } from '../storage/repo-settle.ts'; export function f(): void { settleOrder(); }", `${only} app/settle-tx.ts`],
       ['app/paper-step.ts', "import { markSubmitted } from '../storage/repo-settle.ts'; export function f(): boolean { return markSubmitted(); }", `${only} app/settle-tx.ts`],
