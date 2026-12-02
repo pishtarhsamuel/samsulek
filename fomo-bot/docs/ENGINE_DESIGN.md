@@ -1742,3 +1742,59 @@ Conditions for part 3 (app/telegram-loop.ts), with s.30 and s.31's:
   code grammar are queued under one fixed code, never their own text.
 - The 20-commands-a-minute limit (memory) and "slow down" at most once a minute are the loop's; the handler's 3
   confirmed actions per 10 minutes stay where they are.
+
+## 34. As built in step 8h, part 3 (the Telegram loop), and what changed
+
+Built tests first (UNREVIEWED; reviewed with 8g and 8h, D14): `app/telegram-loop.ts` (`createTelegramLoop`), and in
+support format.ts's pairing, drop and loop alert texts, app/decisions.ts `telegramLine`, the 'telegram' fault site.
+TEST_PLAN s.3 "Done in step 8h, part 3". No process entry starts it yet (only cli/ may import it): the ops step and the
+run loop do, with the conditions below.
+
+What it does: s.7's poller, pairing, dispatcher, outbox mover and sender, alert sink, rate limits, TELEGRAM_DOWN and the
+statuses of s.29 item 6 and s.30 as the file's header says. It is driven by three steps the run loop calls (`pollOnce`,
+`sendOnce`, both returning the wait before the next; `housekeep`) and by `run()`, which loops them on the timers until
+the shutdown signal; `down()` is TELEGRAM_DOWN and `sink` the engine's alert sink.
+
+Differences from s.7, s.29, s.30 and s.31, for the reviewers:
+1. 409 does not call onFatal (s.7 said `onFatal('telegram-conflict')`): until the exit loop exists a 409 must not stop
+   exit management (s.17 8g), so the loop stops polling for good, opens TELEGRAM_DOWN (new buys stop), raises a fatal
+   alert and writes a line; sending goes on, so the owner is told. The run loop may make it fatal once exits do not
+   depend on the process (Phase 3 or 7: to decide there).
+2. A 403 on a send is treated as 401 (polling and sending stop): it means the owner blocked the bot (s.29 item 6).
+3. The loop's own alerts go into its own memory queue (so they reach the owner when Telegram does) and into `telegram`
+   decision lines, not through the engine's sink (which is this loop's sink: it would be the same queue).
+4. An alert code that fails the code grammar or the text rule (a 32-hex run, an address) is stored as
+   `bad-alert-code`, never as itself, so the outbox's code column never holds one; the text is then the formatter's
+   constants and the code, so it passes (s.31's "withheld" path is the handler's, for replies built from the database).
+   An alert with an unknown severity is a bug; a hostile alert object is counted as an overflow, never thrown.
+5. The outbox holds no chat id (s.31 item 6): after a re-pairing, messages still queued go to the new owner; their
+   buttons are refused for him (the confirmation is bound to the old chat). The old owner is told directly, once, by a
+   send outside the outbox. A stranger is never answered, a wrong pairing code included (it only counts).
+6. A 429's wait is not clamped by the loop: the transport keeps it within 2,147,483 s (s.30 item 7). Reachability:
+   a 400 on a send counts as reachable; a 429 neither as reachable nor as a failure; a malformed batch is a failure
+   only at the second in a row; a body too large polls again at once with limit 1.
+7. TELEGRAM_DOWN's reasons: unreachable (30 minutes), malformed (two in a row), rate-limited (a wait over 600 s) close
+   after 5 minutes of successes (any failure restarts them); conflict (409) and unauthorized (401, 403) stay until a
+   restart.
+8. One update that throws is reported at the 'telegram' site and the batch goes on (its offset is already stored);
+   a fault before a poll or a send backs off as a failure.
+
+Conditions for the process entry and the run loop (with s.17, s.22.2, s.22.4, s.28.2, s.30, s.31 and s.33):
+- The process entry: `runtimeRefusals` first; the token's shape and registration (the transport does it); the one
+  transport into the loop; the loop's `sink` as the engine's AlertSink (the fault sink and the decision writer's
+  alerts); the owner deps from the engine's (the guarded clock, the latch, the fault sink, the anchors, the Rng's
+  `nonceId`, the process's one CountingDecisionWriter); `rng.unitInterval` as the jitter; `run()` started with the
+  process's shutdown signal; `fomo pair` (cli/) as s.31 says.
+- The entry gate (the BuyGate and T1's blocks) reads `down()`: TELEGRAM_DOWN stops new buys (D4 7), never exits.
+- s.28.2's run-loop conditions (recoverAtBoot, the reconciler every 5 minutes, the decision log's wiring file named in
+  RESTRICTED_FILES, the boot line, the rotation-skip alert, chain/http.ts and chain/ws-socket.ts from the entry file
+  only) stand.
+
+Planted bugs: 49 over the loop (the offset's order, the limit after a malformed or oversized body, each status, the
+429 wait and its 600 s line, the backoff's shape and jitter, reachability and TELEGRAM_DOWN, the command rate and the
+slow-down, the press answers, pairing while paired, the notices and the drop report, the prune, the sink's bound and
+order, the mover's code check, the buttons, the coalesced count, the 400), 40 caught. Eight survivors got tests (a good
+batch between malformed ones; the backoff's exact waits; a jitter out of range waits the longest; a success keeps
+TELEGRAM_DOWN closed; the notice and the drop report each once, which coalescing had hidden; a 400's gap); one was a
+guard that repeated another and was removed (a success started the five minutes only for a reason that can close, as
+the closing check itself does); re-run 8 of 8.

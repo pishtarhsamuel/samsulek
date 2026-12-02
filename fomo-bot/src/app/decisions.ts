@@ -216,6 +216,11 @@ export function ownerLine(command: string, outcome: string, at: number, set?: { 
   return { at, kind: 'owner', mode: 'paper', ref: {}, codes: codesOf(codes), nums };
 }
 
+/** The Telegram loop's line (s.6: Telegram events as counts; step 8h part 3): codes and counts only, never an id or a text. */
+export function telegramLine(codes: readonly string[], counts: Readonly<Record<string, number>>, at: number): DecisionInput {
+  return { at, kind: 'telegram', mode: 'paper', ref: {}, codes: codesOf(codes), nums: { ...counts } };
+}
+
 export interface DecisionWriter {
   /** Writes each line in order; never throws. */
   write(lines: readonly DecisionInput[]): void;

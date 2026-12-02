@@ -585,3 +585,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   changes in ten minutes). A reply that would hold anything secret-looking or an address is replaced by "text
   withheld". Found and fixed on the way: one in eight of the bot's own ids looked like an address to its own filter,
   so it now draws such an id again. Next: the Telegram loop itself (part 3), then the reviewers.
+- 2026-12-02, step 8h part 3: the Telegram loop: it fetches your messages one batch at a time (remembering where it
+  stopped before acting, so a crash can lose a command but never run one twice), pairs you with the code from the
+  server, passes your commands to the handler, sends replies and alerts one at a time, slows down a flood, and if
+  Telegram is unreachable for 30 minutes it stops new buys until Telegram has worked for 5 minutes. If another copy of
+  the bot reads your messages (a leaked token), it stops reading and tells you. Nothing starts it yet: that comes
+  with the bot's start command. Next: both reviewers look at steps 8g and 8h together.

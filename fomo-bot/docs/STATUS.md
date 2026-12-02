@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 60%; Phase 2 left: 8h part 3, 8i and the 8g-8h review (basic Telegram and the rest of step 8)). The plain-English
+percentage with every report (now: the whole build about 61%; Phase 2 left: the 8g-8h review and 8i (basic Telegram and the rest of step 8)). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -159,10 +159,16 @@ Step 8, where it stands (2026-12-01):
      for the reviewers, the conditions for part 3), TEST_PLAN s.3 "Done in step 8h, part 2"; planted bugs 59, 51
      caught, seven got tests (re-run 7 of 7), one equivalent. Checks: typecheck, lockfile, 2,284 of 2,284 with the
      coverage gate; root pytest, ruff, mypy.
-     Next (tests first; s.30, s.31 and s.33's loop conditions): part 3, app/telegram-loop.ts (poller, pairing,
-     dispatcher, outbox mover and sender, alert sink, rate limits, TELEGRAM_DOWN, 409/401/403/429/400). Then review 8g
-     and 8h together (D14: both reviewers, fresh, given the diff from 1ee6a5a and the open conditions; the N1 fix after
-     a1e5fa6 goes to that round too).
+     Part 3 is built and committed, UNREVIEWED: app/telegram-loop.ts (createTelegramLoop: the poller, pairing, the
+     dispatcher, the alert sink, the outbox mover and sender, the command rate, TELEGRAM_DOWN, every status of s.29 and
+     s.30; pollOnce, sendOnce, housekeep, run, down, sink); format.ts's pairing, drop and loop alert texts;
+     decisions.ts telegramLine; the 'telegram' fault site. ENGINE_DESIGN s.34 (eight differences for the reviewers, the
+     first: 409 stops polling and opens TELEGRAM_DOWN but never calls onFatal, so exits go on; and the conditions for the
+     process entry and the run loop), TEST_PLAN s.3 "Done in step 8h, part 3"; planted bugs 49, 40 caught, eight got
+     tests, one repeated guard removed, re-run 8 of 8. Checks: typecheck, lockfile, 2,315 of 2,315 with the coverage
+     gate; root pytest, ruff, mypy. Not started by anything yet (the process entry and the run loop: s.34's conditions).
+     Next: review 8g and 8h together (D14: both reviewers, fresh, given the diff from 1ee6a5a and the open conditions;
+     the N1 fix after a1e5fa6, cf16e20, goes to that round too). Then 8i (the 2x shadow).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

@@ -595,7 +595,40 @@ const ALERTS: Readonly<Record<string, string>> = Object.freeze({
   'decision-log-failed': 'The decision log cannot be written: new buys stop until a restart. Selling goes on.',
   'decision-line-refused': 'A decision line was refused by a filter and logged as a stub (/status counts them).',
   'config-clock-behind': 'An owner command ran with the clock behind the last change: it is dated at that change.',
+  // the Telegram loop's own (step 8h part 3)
+  'telegram-down': 'Telegram was unreachable for 30 minutes: new buys stop until it has been reachable for 5. Selling goes on.',
+  'telegram-up': 'Telegram is reachable again: new buys may resume.',
+  'telegram-conflict':
+    'Another program is reading this bot\'s messages (a second copy, or the token leaked): this one stopped reading them and new buys stop. Stop the other copy, or make a new token with BotFather (/token) and put it on the server.',
+  'telegram-malformed': 'Telegram answered twice with something unreadable: new buys stop until it has been readable for 5 minutes.',
+  'telegram-rate-limited': 'Telegram asked the bot to wait more than 10 minutes: new buys stop until it is reachable again.',
+  'telegram-text-withheld': 'A reply was replaced by "text withheld": it failed the message rule.',
+  'alert-queue-overflow': 'More than 500 alerts waited at once: the oldest of the least urgent were dropped.',
 });
+
+/** To the new owner, after a matching /pair (s.7). */
+export function pairedText(): string {
+  return finish(['Paired: this chat now controls the bot (paper). /help lists the commands.'], 'pair');
+}
+
+/** To the old owner, directly, when a claim moved the bot to another chat (s.31). */
+export function repairedText(): string {
+  return finish(['This bot was paired to another account with a code from the server. If that was not you, stop the bot at the server.'], 'pair');
+}
+
+/** To the owner, when a new pairing code waits at the server (s.31). */
+export function pairCodeNoticeText(): string {
+  return finish(['A new pairing code was made at the server: whoever sends it with /pair in the next 10 minutes takes over this bot. If that was not you, stop the bot at the server.'], 'pair');
+}
+
+/** The hourly count of what was ignored, per code only (s.7: never an id or a text). */
+export function droppedText(counts: Readonly<Record<string, number>>): string {
+  const items = Object.entries(counts)
+    .filter(([, n]) => n > 0)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([code, n]) => `${codeSlot(code)} ${num(n)}`);
+  return finish([listLine('Ignored in the last hour:', items, MESSAGE_MAX_CHARS)], 'dropped');
+}
 
 export function alertText(a: { readonly code: string; readonly severity: string; readonly count: number }): string {
   const code = codeSlot(a.code);

@@ -2689,7 +2689,11 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       });
     // step 8h: the owner's handler, after the Telegram owner check; cli/ (Phase 7) will be the other
     assert.deepEqual(importersOf('app/owner-tx.ts'), ['app/owner.ts']);
-    assert.deepEqual(importersOf('app/owner.ts'), [], 'its one wiring file, app/telegram-loop.ts, comes in step 8h part 3');
+    assert.deepEqual(importersOf('app/owner.ts'), ['app/telegram-loop.ts'], 'its one wiring file (step 8h part 3)');
+    assert.deepEqual(importersOf('app/telegram-loop.ts'), [], 'the process entry (cli/) will start it');
+    for (const decoderOrCheck of ['telegram/updates.ts', 'telegram/auth.ts']) {
+      assert.deepEqual(importersOf(decoderOrCheck), ['app/telegram-loop.ts'], decoderOrCheck);
+    }
     assert.deepEqual(importersOf('app/config-tx.ts'), ['app/owner-tx.ts', 'app/owner.ts'], 'the scan sees a real import');
   });
 

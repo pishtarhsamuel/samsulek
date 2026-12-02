@@ -1420,7 +1420,32 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      at the server, the engine); s.7's never-possible list as import canaries for app/owner.ts and app/telegram-loop.ts
      (the jump confirmation and its writer, the observation, the server's writers, the owner's transactions past the
      handler).
-   - Planted bugs: see ENGINE_DESIGN s.33.
+   - Planted bugs: 59, 51 caught, seven got tests (re-run 7 of 7), one equivalent (ENGINE_DESIGN s.33).
+   Done in step 8h, part 3 (the Telegram loop; ENGINE_DESIGN.md s.34; UNREVIEWED), with a fake transport, a real
+   database, a test clock and a test monotonic clock:
+   - the poller: the next offset stored before a batch is handled and asked from next time (limit 20); stored even when
+     handling fails, and a batch whose offset cannot be stored not handled; a malformed batch moves the offset past its
+     highest readable id and polls next with limit 1, two in a row open TELEGRAM_DOWN; a body too large polls next with
+     limit 1; 409 stops polling for good (fatal alert, line, down; sending goes on and twelve minutes of good sends never
+     close it); 401 and 403 on a poll, 403 on a send stop both; 429 waits 7 s, 60 s without a value, 600 s quietly,
+     601 s with an alert and down, the transport's largest wait in full; failures back off 1 s to 60 s with jitter,
+     reset by a success; busy a bug alert;
+   - pairing: before an owner only /pair CODE is tried, strangers get nothing; a match pairs and the owner is told; a
+     new code while paired is announced once; a claim from another chat moves the bot and the old owner is told directly;
+     with no code pending a stranger's /pair counts as not-owner; wrong codes count as pair:wrong, the fifth burns;
+   - the dispatcher: the owner's /set and press reach the handler, the press answered by its query id; a stranger's and
+     a forwarded message dropped and counted, reported only after the hour, once; 20 commands a minute, then one slow
+     down a minute and nothing done, a press beyond still answered, a minute later handled again;
+   - the outbox: the sink never throws (null, a getter that throws, a bad severity), writes nothing itself, holds 500
+     (the oldest info goes, the overflow reported); codes with a 32-hex run, an address or a bad grammar stored as
+     bad-alert-code; one message per 1.2 s to the paired owner, a confirmation's two buttons, a coalesced count, 400
+     dropped and never retried, nothing sent before pairing, 429 and a failed send keep it queued; the prune hourly;
+   - TELEGRAM_DOWN at 30 minutes, closed after 5 minutes of good polls (a failure restarts them); /status shows it;
+   - faults: one update that fails is reported and the next run; a failed read before a poll or a send, a transport
+     that throws, a writer that throws, a closed database: never a throw; shutdown outcomes; run() ends on the signal
+     (already aborted, during a poll, during a wait);
+   - canaries: no stranger's text, name or id in any outbox text, sent text, line, alert or audit detail.
+   - Planted bugs: 49, 40 caught, eight got tests, one repeated guard removed, re-run 8 of 8 (ENGINE_DESIGN s.34).
 
 ## 4. Property-based tests (fast-check)
 

@@ -86,7 +86,8 @@ export type FaultSite =
   | 'settle'
   | 'paper-run'
   | 'paper-exit'
-  | 'reconcile';
+  | 'reconcile'
+  | 'telegram';
 /** A fault here stopped a sale: it always alerts (review T, risk 4). */
 const EXIT_SITES: ReadonlySet<FaultSite> = new Set<FaultSite>(['t1-exit', 't2-exit', 'paper-exit']);
 

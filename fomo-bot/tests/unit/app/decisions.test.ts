@@ -13,7 +13,7 @@ import { planHash, type OrderPlan } from '../../../src/risk/plan.ts';
 import type { CheckedPlan } from '../../../src/risk/recheck.ts';
 import type { EntryOutcome, EntryRequest, ExitOutcome, ExitRequest } from '../../../src/app/approve-tx.ts';
 import * as decisionsFile from '../../../src/app/decisions.ts';
-import { createDecisionWriter, entryLines, exitLines, orderLine, ownerLine, paperRefusalLine, reconcileLine, settleLines } from '../../../src/app/decisions.ts';
+import { createDecisionWriter, entryLines, exitLines, orderLine, ownerLine, paperRefusalLine, reconcileLine, settleLines, telegramLine } from '../../../src/app/decisions.ts';
 import { TUNABLE_PATHS } from '../../../src/config/tunables.ts';
 import type { PaperFill } from '../../../src/execution/paper-model.ts';
 import { createEntryLatch, type Alert } from '../../../src/app/faults.ts';
@@ -96,7 +96,7 @@ const approved: EntryOutcome = { kind: 'approved', intentId: INTENT, positionId:
 describe('the decision builders (step 8b)', () => {
   it('exports the builders and the writer, and nothing else', () => {
     // step 8e adds T3's lines and the paper step's refusal line
-    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine', 'ownerLine', 'paperRefusalLine', 'reconcileLine', 'settleLines']);
+    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine', 'ownerLine', 'paperRefusalLine', 'reconcileLine', 'settleLines', 'telegramLine']);
   });
 
   it('an order line: the plan\'s amounts, fees and limits, its hash prefix, its own mint and pool', () => {
@@ -270,6 +270,16 @@ describe('app/decisions.ts reconcileLine: the reconciler\'s line (step 8f; revie
     assert.deepEqual(l, { at: AT, kind: 'reconcile', mode: 'paper', ref: {}, codes: ['reconcile:ok'], nums });
     assert.notEqual(l.nums, nums);
     assert.deepEqual(reconcileLine(['Not A Code'], { restarted: 0 }, AT).codes, ['bad-code'], 'codes pass the same filter as every line');
+  });
+});
+
+describe('app/decisions.ts telegramLine: the Telegram loop\'s line (s.6; step 8h part 3)', () => {
+  it('codes and counts only: no ref, paper, the kind telegram, a copy of the counts; codes through the common filter', () => {
+    const counts = { dropped: 3 };
+    const l = telegramLine(['telegram-dropped'], counts, AT);
+    assert.deepEqual(l, { at: AT, kind: 'telegram', mode: 'paper', ref: {}, codes: ['telegram-dropped'], nums: { dropped: 3 } });
+    assert.notEqual(l.nums, counts);
+    assert.deepEqual(telegramLine(['Not A Code'], {}, AT).codes, ['bad-code']);
   });
 });
 
