@@ -1386,6 +1386,41 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      unknown ids null, other id kinds refused; a tampered reason a bad cell; a position's two orders in order; the
      last n trades newest first with fees (rent apart) and out only when landed; counts outside 1 to 10 refused.
    - Planted bugs: 26, 23 caught; one equivalent (written down), two got tests; re-run 2 of 2 (s.32).
+   Done in step 8h, part 2 (the message templates and the owner's handler; ENGINE_DESIGN.md s.33; UNREVIEWED):
+   - telegram/format.ts: SOL shown exactly from lamports (nine cases to +-(2^64 - 1)), a mint as 4 + 4 (six refused
+     shapes), ages at each boundary; an id only through its slot (seven wrong order ids and three wrong position ids
+     refused, a seed, a nonce and an address-like body among them); every template's text passes the outbox's rule
+     (ASCII, 1 to 1,000 characters, no secret, address or foreign 32-hex run); /status with every flag, the latch, Telegram
+     down and the stub counts per kind (S13); /positions, /trades, /limits and /why cut with how many were left out;
+     /why of the largest trade (u64 amounts, 3 attempts, six cost kinds, 16 reasons of 63 characters, 32 inputs) in one
+     message, money lines first; a reason with a 32-hex run, an address, twelve BIP39 words or a bad code withheld or
+     refused; a position's orders newest first, the ones not read counted; the confirmation and every outcome reply
+     (s.17.15: applied, waits with /cancel, cancelled, kept, demoted, restarted, the clock behind; each /resume
+     refusal in its own words); the decision-log-failed alert says new buys stop until a restart (R6); the withheld
+     text.
+   - core/redact.ts messageTextProblem: the shape, secret, address and hex-run cases, own ids passing; core/rng.ts:
+     an id whose hex body has no 0 (a base58 run of 32) is drawn again, 6,000 drawn ids pass the address scan, 16
+     refused draws throw rng-filter; nonceId.
+   - app/decisions.ts: the writer's stub counts per kind (a frozen copy); ownerLine (codes, the tunable in lower case,
+     every tunable distinct so, a value past u64 left out, the real log takes it).
+   - app/owner.ts on a real database with a paired owner: each read-only command (nine) queues one reply and writes
+     nothing else; /status, /strategies (a pause and an off by their own kind), /limits (risk, exits and paper only),
+     /pnl (the book's sums); /why of a landed buy (never the seed or the whole mint), of a position (newest first; 64
+     orders: every one shown or counted); a withheld text (a stored mint that is no address) with a bug alert and no
+     latch; s.7's never-possible commands unknown and nothing changed; /set opens one confirmation bound to the owner
+     and the action, its reply carrying the nonce for the buttons only; Confirm runs exactly the stored action as
+     owner-telegram once (the second press unknown); Cancel; 60 s; a new command supersedes the open one; /rollback;
+     /resume streak lifts its halt, the peak without a fresh money check refused; /cancel at once (refused, and done
+     while a strategy is live); 3 confirmed per 10 minutes, the 4th slowed down before anything is opened, the
+     window passing; a broken nonce source, a closed database, a withheld text that cannot be queued, a writer that
+     throws: never a throw, a press always answered; an update checked against another id opens nothing.
+   - The architecture test: app/owner.ts only from app/telegram-loop.ts (and never re-exported); the owner's
+     transactions take the literal 'owner-telegram' in app/owner.ts and 'owner-server' in cli/, nobody else calls
+     them (six canaries: a variable, a const of the literal's type, the server's actor, an assertion, Telegram's actor
+     at the server, the engine); s.7's never-possible list as import canaries for app/owner.ts and app/telegram-loop.ts
+     (the jump confirmation and its writer, the observation, the server's writers, the owner's transactions past the
+     handler).
+   - Planted bugs: see ENGINE_DESIGN s.33.
 
 ## 4. Property-based tests (fast-check)
 

@@ -20,7 +20,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { hexOf } from '../core/encode.ts';
 import { isOwnId } from '../core/ids.ts';
-import { addressLike, secretKinds } from '../core/redact.ts';
+import { messageTextProblem } from '../core/redact.ts';
 import { U64_MAX } from '../core/units.ts';
 import type { OwnerUpdate, PairClaim } from '../telegram/auth.ts';
 import { appendAuditRow } from './audit-chain.ts';
@@ -344,33 +344,13 @@ export interface OutboxRow {
 }
 
 const TEXT = /^[\x20-\x7e\n]+$/;
-const HEX_RUN = /[0-9a-f]{32,}/g;
-const ID_CHAR = /[A-Za-z0-9_-]/;
 
-/**
- * A run of 32 or more lower-case hex characters (digits included) that is not exactly the body of a whole order or
- * position id (`or_` or `ps_` and 32 hex, nothing of an id around it), which /trades and /why show (s.17 8h): a seed's
- * or a nonce's body, bare or under any other prefix, never passes (s.22.4, s.28.2).
- */
-function foreignHexRun(text: string): boolean {
-  for (const m of text.matchAll(HEX_RUN)) {
-    const start = m.index;
-    const end = start + m[0].length;
-    const id = text.slice(Math.max(0, start - 3), end);
-    const ownId = isOwnId('order', id) || isOwnId('position', id); // exactly 32 hex after the prefix
-    if (!ownId || ID_CHAR.test(text.charAt(start - 4)) || ID_CHAR.test(text.charAt(end))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** A message's text, checked again here (s.7, s.28.2): never repeated in an error. */
+/** A message's text, checked again here with the shared rule (core/redact.ts; s.7, s.28.2): never repeated in an error. */
 function textParam(v: unknown): string {
   if (typeof v !== 'string' || v.length > V3.maxText || !TEXT.test(v)) {
     throw bad(`a message text of 1 to ${V3.maxText} characters of printable ASCII and line feeds`);
   }
-  if (secretKinds(v).length > 0 || addressLike(v) || foreignHexRun(v)) {
+  if (messageTextProblem(v) !== null) {
     throw bad('a message text without a secret, an address or a 32-hex run but an order or position id');
   }
   return v;

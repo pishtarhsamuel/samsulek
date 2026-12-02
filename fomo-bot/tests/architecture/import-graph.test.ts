@@ -121,7 +121,8 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // (6e-4, STORAGE_DESIGN s.17.3): if any app/ file could call them, the engine could forge an owner command
   'app/owner-tx.ts': { allows: (rel) => rel === 'app/owner.ts' || rel.startsWith('cli/'), who: 'app/owner.ts (Telegram, after the owner check) and cli/' },
   'storage/repo-server.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the owner at the server)' },
-  'app/owner.ts': { allows: () => false, who: 'its one Telegram wiring file (Phase 3 names it; none until then)' },
+  // step 8h: the handler of the owner's checked updates, only from the Telegram loop (review Q, security 1b; C37)
+  'app/owner.ts': { allows: (rel) => rel === 'app/telegram-loop.ts', who: 'app/telegram-loop.ts (its one Telegram wiring file, step 8h)' },
   // the money path (6c-2b-2, STORAGE_DESIGN s.15.11): T1 lives in app/; only the token store bound into
   // the verifier uses a token, so nothing else can consume one with a slot of its own choosing (K finding 3)
   'storage/repo-redeem.ts': { allows: (rel) => rel === 'app/token-store.ts', who: 'app/token-store.ts (the token store bound into the verifier)' },
@@ -206,6 +207,14 @@ const AUDIT_ACTIONS: Readonly<Record<string, readonly string[]>> = {
   'storage/repo-telegram.ts': ['owner:pair'],
   'storage/repo-pairing.ts': ['server:pair-code'],
 };
+/**
+ * The owner's transactions (app/owner-tx.ts) take their actor as the second argument; who calls them fixes it (s.1.2;
+ * review W2, security 1; step 8h): app/owner.ts, after the Telegram owner check, passes the literal 'owner-telegram' in
+ * every call, cli/ (the server's terminal) the literal 'owner-server', and nothing else calls them. A literal written in
+ * the call, not a variable of the literal's type, so no value can be handed through.
+ */
+const OWNER_TX_FILE = 'app/owner-tx.ts';
+const OWNER_TX_FUNCTIONS: ReadonlySet<string> = new Set(['setTx', 'rollbackTx', 'cancelPendingTx', 'resumeTx']);
 /**
  * A conflict clause in SQL text (reviews P; VERIFIED_FACTS, conflict clauses): OR REPLACE deletes the
  * row in the way, OR IGNORE drops a row that fails a CHECK without a word, and a column's ON CONFLICT
@@ -1415,6 +1424,8 @@ interface TypedRuleResult {
   readonly restrictedCalls: number;
   /** Calls of the chain's row writer whose actor was checked. */
   readonly auditCalls: number;
+  /** Calls of the owner's transactions whose actor was checked (step 8h). */
+  readonly ownerCalls: number;
 }
 
 /** The expression is the callee of a call: `f(...)` or `ns.f(...)`. */
@@ -1629,6 +1640,7 @@ export function sqlProblems(program: ts.Program, srcRoot: string): TypedRuleResu
   let uses = 0;
   let restrictedCalls = 0;
   let auditCalls = 0;
+  let ownerCalls = 0;
   for (const sf of program.getSourceFiles()) {
     const rel = relOf(sf);
     if (sf.isDeclarationFile || rel.startsWith('..') || rel === SQLITE_FILE) {
@@ -1695,6 +1707,16 @@ export function sqlProblems(program: ts.Program, srcRoot: string): TypedRuleResu
             problems.push(`${rel}: appendAuditRow's action here must be ${actions.join(' or ')}, as a literal type (never a string or a wider union)`);
           }
         }
+        const ownerTx = d !== undefined && ts.isFunctionDeclaration(d) && OWNER_TX_FUNCTIONS.has(d.name?.text ?? '') && relOf(d.getSourceFile()) === OWNER_TX_FILE;
+        if (ownerTx && rel !== OWNER_TX_FILE) {
+          // the owner's actor is fixed by the importer (s.1.2; review W2, security 1): the second argument, written in place
+          ownerCalls += 1;
+          const want = rel === 'app/owner.ts' ? 'owner-telegram' : rel.startsWith('cli/') ? 'owner-server' : null;
+          const actor = node.arguments[1];
+          if (want === null || actor === undefined || !ts.isStringLiteral(actor) || actor.text !== want) {
+            problems.push(`${rel}: the owner's transactions take the actor ${want === null ? 'of nobody here (only app/owner.ts and cli/ call them)' : `'${want}'`}, written as that literal in the call`);
+          }
+        }
       }
       const parent = node.parent; // undefined only at the file itself
       const imported = ts.isIdentifier(node) && (ts.isImportSpecifier(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent));
@@ -1740,7 +1762,7 @@ export function sqlProblems(program: ts.Program, srcRoot: string): TypedRuleResu
     };
     visit(sf);
   }
-  return { problems, calls, writes, uses, restrictedCalls, auditCalls };
+  return { problems, calls, writes, uses, restrictedCalls, auditCalls, ownerCalls };
 }
 
 export interface NoCatchResult {
@@ -2644,7 +2666,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.deepEqual(symlinksUnder(SRC), []);
   });
 
-  it('nothing in src/ imports the owner\'s transactions at runtime yet: Phase 3\'s app/owner.ts and Phase 7\'s cli/ will (6e-4, s.17.3)', () => {
+  it('only app/owner.ts imports the owner\'s transactions at runtime (step 8h); Phase 7\'s cli/ will too (6e-4, s.17.3)', () => {
     /** The real source files that load `target` at runtime: an import that is not type-only, a re-export or a dynamic import. */
     const importersOf = (target: string): string[] =>
       sourceFiles().filter((rel) => {
@@ -2665,8 +2687,10 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
         visit(source);
         return found;
       });
-    assert.deepEqual(importersOf('app/owner-tx.ts'), []);
-    assert.deepEqual(importersOf('app/config-tx.ts'), ['app/owner-tx.ts'], 'the scan sees a real import');
+    // step 8h: the owner's handler, after the Telegram owner check; cli/ (Phase 7) will be the other
+    assert.deepEqual(importersOf('app/owner-tx.ts'), ['app/owner.ts']);
+    assert.deepEqual(importersOf('app/owner.ts'), [], 'its one wiring file, app/telegram-loop.ts, comes in step 8h part 3');
+    assert.deepEqual(importersOf('app/config-tx.ts'), ['app/owner-tx.ts', 'app/owner.ts'], 'the scan sees a real import');
   });
 
   it('CANARY: the audit writers reach only their callers: the chain only its three files, the owner\'s only app/owner.ts and cli/, the server\'s only cli/, app/owner.ts only its wiring file; none is re-exported or imported dynamically (reviews P, Q)', () => {
@@ -2687,8 +2711,17 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/engine.ts', "import { resumeHalt } from '../storage/Repo-Owner.ts'; export function f(): boolean { return resumeHalt(); }", only], // case
       ['app/Owner.ts', "import { resumeHalt } from '../storage/repo-owner.ts'; export function f(): boolean { return resumeHalt(); }", only], // a look-alike importer
       // app/owner.ts is restricted itself: only its Telegram wiring file (Phase 3) may reach it (review Q, security 1b)
-      ['app/engine.ts', "import { onOwnerUpdate } from './owner.ts'; export function f(): void { onOwnerUpdate(); }", `${only} its one Telegram wiring file`],
-      ['cli/x.ts', "import { onOwnerUpdate } from '../app/owner.ts'; export function f(): void { onOwnerUpdate(); }", `${only} its one Telegram wiring file`],
+      ['app/engine.ts', "import { handleOwnerUpdate } from './owner.ts'; export function f(): void { handleOwnerUpdate(); }", `${only} app/telegram-loop.ts`],
+      ['cli/x.ts', "import { handleOwnerUpdate } from '../app/owner.ts'; export function f(): void { handleOwnerUpdate(); }", `${only} app/telegram-loop.ts`],
+      ['app/paper-step.ts', "import { handleOwnerUpdate } from './owner.ts'; export function f(): void { handleOwnerUpdate(); }", `${only} app/telegram-loop.ts`],
+      ['app/telegram-loop.ts', "export { handleOwnerUpdate } from './owner.ts';", only], // the allowed importer, but a re-export
+      // s.7's never-possible list: neither the handler nor the loop reaches the server's writers, a held jump or the observation
+      ['app/owner.ts', "import { confirmJumpTx } from './jump-tx.ts'; export function f(): void { confirmJumpTx(); }", `${only} cli/`],
+      ['app/telegram-loop.ts', "import { confirmJumpTx } from './jump-tx.ts'; export function f(): void { confirmJumpTx(); }", `${only} cli/`],
+      ['app/telegram-loop.ts', "import { confirmHeldJump } from '../storage/repo-jump.ts'; export function f(): void { confirmHeldJump(); }", `${only} app/jump-tx.ts`],
+      ['app/owner.ts', "import { writeDayState } from '../storage/repo-observe.ts'; export function f(): void { writeDayState(); }", `${only} app/day-tx.ts`],
+      ['app/telegram-loop.ts', "import { clearKill } from '../storage/repo-server.ts'; export function f(): void { clearKill(); }", `${only} cli/`],
+      ['app/telegram-loop.ts', "import { setTx } from './owner-tx.ts'; export function f(): void { setTx(); }", `${only} app/owner.ts`], // the loop goes through the handler
       // the money path (6c-2b-2): only the bound token store uses a token; only app/ writes intents, decisions, approvals and positions
       ['app/approve-tx.ts', "import { redeemApproval } from '../storage/repo-redeem.ts'; export function f(): boolean { return redeemApproval(); }", `${only} app/token-store.ts`],
       ['execution/x.ts', "import { redeemApproval } from '../storage/repo-redeem.ts'; export function f(): boolean { return redeemApproval(); }", `${only} app/token-store.ts`],
@@ -2786,6 +2819,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/x.ts', "import { applyDueTx, readConfigState } from './config-tx.ts'; export function f(): void { readConfigState(); applyDueTx(); }"], // unrestricted: no owner writer in it
       ['app/owner-tx.ts', "import { writeOwnerConfig } from '../storage/repo-owner.ts'; export function f(): number | null { return writeOwnerConfig(); }"],
       ['app/owner.ts', "import { setTx } from './owner-tx.ts'; export function onSet(): void { setTx(); }"],
+      ['app/telegram-loop.ts', "import { handleOwnerUpdate } from './owner.ts'; export function f(): void { handleOwnerUpdate(); }"],
       ['cli/config.ts', "import { rollbackTx } from '../app/owner-tx.ts'; export function f(): void { rollbackTx(); }"],
       ['app/x.ts', "import type { OwnerConfigOutcome } from './owner-tx.ts'; export const x = (o: OwnerConfigOutcome): OwnerConfigOutcome => o;"],
       ['app/x.ts', "import { newId } from '../core/rng.ts'; export function f(): string { return newId('token'); }"],
@@ -2827,7 +2861,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
 
   it('every call to a database handle runs constant SQL, in a storage repository, writing only what its file may; handles keep their type; restricted functions are only called (reviews O, P, Q)', () => {
     const files = sourceFiles().map((rel) => path.join(SRC, rel));
-    const { problems, calls, writes, uses, restrictedCalls, auditCalls } = sqlProblems(ts.createProgram(files, compilerOptions()), SRC);
+    const { problems, calls, writes, uses, restrictedCalls, auditCalls, ownerCalls } = sqlProblems(ts.createProgram(files, compilerOptions()), SRC);
     assert.deepEqual(problems, []);
     // non-vacuity: each rule saw the repositories and the runner
     assert.ok(calls >= 30, `the rule saw ${calls} handle calls`);
@@ -2835,6 +2869,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.ok(uses >= 60, `the handle rule checked ${uses} uses`);
     assert.ok(restrictedCalls >= 4, `the restricted-function rule saw ${restrictedCalls} calls`);
     assert.ok(auditCalls >= 3, `the actor rule saw ${auditCalls} calls of the chain's writer`); // the engine's, the owner's and the server's
+    assert.ok(ownerCalls >= 4, `the owner's actor rule saw ${ownerCalls} calls`); // app/owner.ts: set, rollback, cancel, resume
   });
 
   it('CANARY: each table is written only by the file whose job it is: audit rows, halt lifts, KILL and pause clears, the halt-clear time, modes and gate starts (review Q, security 2; risk 1 and 2)', () => {
@@ -3284,6 +3319,37 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     const fine = sqlProblems(right.program, right.srcRoot);
     assert.deepEqual(fine.problems, []);
     assert.equal(fine.auditCalls, 3);
+  });
+
+  it("CANARY: the owner's transactions take the literal actor of their caller: app/owner.ts 'owner-telegram', cli/ 'owner-server', nobody else (s.1.2; review W2, security 1; step 8h)", () => {
+    const TX = [
+      "export type OwnerActor = 'owner-telegram' | 'owner-server';",
+      'export function setTx(_d: number, a: OwnerActor, _p: string, _v: string): string { return a; }',
+      'export function rollbackTx(_d: number, a: OwnerActor): string { return a; }',
+      'export function cancelPendingTx(_d: number, a: OwnerActor, _p: string): string { return a; }',
+      "export function resumeTx(_d: number, a: OwnerActor, _w: 'peak' | 'streak'): string { return a; }",
+    ].join('\n');
+    const APP = "import { cancelPendingTx, resumeTx, rollbackTx, setTx, type OwnerActor } from './owner-tx.ts';\n";
+    const CLI = "import { cancelPendingTx, resumeTx, rollbackTx, setTx } from '../app/owner-tx.ts';\n";
+    const rule = "the owner's transactions take the actor";
+    const bad: readonly (readonly [string, string, string])[] = [
+      ['app/owner.ts', `${APP}export const f = (who: OwnerActor): string => setTx(0, who, 'a.b', '1');`, `${rule} 'owner-telegram'`], // a variable actor
+      ['app/owner.ts', `${APP}const who = 'owner-telegram' as const;\nexport const f = (): string => rollbackTx(0, who);`, `${rule} 'owner-telegram'`], // even of the literal's type
+      ['app/owner.ts', `${APP}export const f = (): string => resumeTx(0, 'owner-server', 'peak');`, `${rule} 'owner-telegram'`], // the server's actor from Telegram
+      ['app/owner.ts', `${APP}export const f = (): string => cancelPendingTx(0, 'owner-telegram' as OwnerActor, 'a.b');`, `${rule} 'owner-telegram'`], // an assertion
+      ['cli/x.ts', `${CLI}export const f = (): string => setTx(0, 'owner-telegram', 'a.b', '1');`, `${rule} 'owner-server'`], // Telegram's actor at the server
+      ['app/engine.ts', `${APP}export const f = (): string => setTx(0, 'owner-telegram', 'a.b', '1');`, `${rule} of nobody here`], // the engine never calls them
+    ];
+    for (const [rel, text, why] of bad) {
+      const wrong = virtualProgram({ 'app/owner-tx.ts': TX, [rel]: text });
+      typedFlaggedFor(sqlProblems(wrong.program, wrong.srcRoot).problems, { [rel]: [text, why] });
+    }
+    const all = (actor: string): string =>
+      `export const f = (): string[] => [setTx(0, '${actor}', 'a.b', '1'), rollbackTx(0, '${actor}'), cancelPendingTx(0, '${actor}', 'a.b'), resumeTx(0, '${actor}', 'streak')];`;
+    const right = virtualProgram({ 'app/owner-tx.ts': TX, 'app/owner.ts': `${APP}${all('owner-telegram')}`, 'cli/x.ts': `${CLI}${all('owner-server')}` });
+    const fine = sqlProblems(right.program, right.srcRoot);
+    assert.deepEqual(fine.problems, []);
+    assert.equal(fine.ownerCalls, 8);
   });
 
   it('CANARY: no "arguments" in src/, which hands every argument on as any (review Q re-check, security R2)', () => {

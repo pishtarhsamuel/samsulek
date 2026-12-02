@@ -1,0 +1,611 @@
+// The message templates (ENGINE_DESIGN s.7, s.17 8h, s.22.2 8h, s.22.4, s.28.2; step 8h part 2). Pure, core/ only: every
+// text the owner reads is built here from typed values, never from third-party text.
+// - ASCII only, at most 1,000 characters (MESSAGE_MAX_CHARS): a list that does not fit is cut, and the text says how
+//   many were left out; the lines that matter come first.
+// - SOL from lamports exactly (bigint arithmetic, trailing zeros dropped), never a float; a mint only as its first and
+//   last four characters; an age instead of a date (no clock is read here).
+// - An order or position id only through its typed slot, checked by its own grammar (core/ids.ts) and by the address
+//   scan (core/rng.ts never makes an id that fails it); a seed or a nonce has no slot, so no text can carry one.
+// - Codes from the database go through the code grammar; every finished text through the outbox's own rule
+//   (core/redact.ts messageTextProblem): a text that fails it is refused ('withheld'), never repaired, and the caller
+//   sends withheldText instead. A bad slot is refused as 'bad-slot'. An error never repeats the text.
+import { isOwnId, type StrategyId } from '../core/ids.ts';
+import { MESSAGE_MAX_CHARS, addressLike, messageTextProblem } from '../core/redact.ts';
+
+export type FormatErrorCode = 'bad-slot' | 'withheld';
+
+export class FormatError extends Error {
+  readonly code: FormatErrorCode;
+
+  constructor(code: FormatErrorCode, what: string) {
+    super(`${what}: ${code === 'bad-slot' ? 'a value that cannot go into this slot' : 'the text failed the message rule'}`);
+    this.name = 'FormatError';
+    this.code = code;
+  }
+}
+
+const LAMPORTS_PER_SOL = 1_000_000_000n;
+const CODE = /^[a-z0-9][a-z0-9:._-]{0,63}$/;
+const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const INPUT_KEY = /^[a-zA-Z][a-zA-Z0-9]{0,31}$/;
+const LABEL = /^[a-z0-9][a-z0-9:._-]{0,31}$/;
+const TUNABLE = /^[a-z][a-zA-Z0-9]*\.[a-zA-Z][a-zA-Z0-9]*$/;
+
+// ---------------------------------------------------------------- the parts
+
+/** Lamports as SOL, exactly: the integer part, then up to nine decimals without trailing zeros. */
+export function solText(lamports: bigint): string {
+  if (typeof lamports !== 'bigint') {
+    throw new TypeError('SOL is shown from a bigint of lamports');
+  }
+  const sign = lamports < 0n ? '-' : '';
+  const abs = lamports < 0n ? -lamports : lamports;
+  const fraction = (abs % LAMPORTS_PER_SOL).toString().padStart(9, '0').replace(/0+$/, '');
+  return `${sign}${abs / LAMPORTS_PER_SOL}${fraction === '' ? '' : `.${fraction}`}`;
+}
+
+/** A mint as its first and last four characters (s.7); only a base58 address of 32 to 44 characters. */
+export function shortMint(mint: string): string {
+  if (typeof mint !== 'string' || !MINT.test(mint)) {
+    throw new FormatError('bad-slot', 'a mint');
+  }
+  return `${mint.slice(0, 4)}..${mint.slice(-4)}`;
+}
+
+/** An age: seconds, minutes, hours under two days, then days; a negative one (a clock behind) is 0s. */
+export function ageText(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1_000));
+  if (s < 60) {
+    return `${s}s`;
+  }
+  if (s < 3_600) {
+    return `${Math.floor(s / 60)}m`;
+  }
+  return s < 172_800 ? `${Math.floor(s / 3_600)}h` : `${Math.floor(s / 86_400)}d`;
+}
+
+/** An order or position id, by its own grammar, that passes the address scan (s.17 8h: typed slots only). */
+function idSlot(kind: 'order' | 'position', id: string): string {
+  if (!isOwnId(kind, id) || addressLike(id)) {
+    throw new FormatError('bad-slot', `an ${kind} id`);
+  }
+  return id;
+}
+
+function codeSlot(code: string): string {
+  if (typeof code !== 'string' || !CODE.test(code)) {
+    throw new FormatError('bad-slot', 'a code');
+  }
+  return code;
+}
+
+function tunableSlot(path: string): string {
+  if (typeof path !== 'string' || path.length < 3 || path.length > 64 || !TUNABLE.test(path)) {
+    throw new FormatError('bad-slot', "a tunable's name");
+  }
+  return path;
+}
+
+const num = (v: bigint | number): string => {
+  if (typeof v === 'bigint' || (typeof v === 'number' && Number.isSafeInteger(v))) {
+    return v.toString();
+  }
+  throw new FormatError('bad-slot', 'a whole number');
+};
+
+/** The finished text: the message rule, or 'withheld'. */
+function finish(lines: readonly string[], what: string): string {
+  const text = lines.join('\n');
+  const problem = messageTextProblem(text);
+  if (problem !== null) {
+    throw new FormatError('withheld', `${what} (${problem})`); // the rule's name, never the text
+  }
+  return text;
+}
+
+/**
+ * Lines that must all fit first, then `items` one per line while they fit with room for the note of how many were
+ * left out (`(n more)`, or the given word).
+ */
+function fitted(head: readonly string[], items: readonly string[], word = 'more', unread = 0): string[] {
+  const out = [...head];
+  let used = head.join('\n').length;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i] ?? '';
+    const left = items.length - i - 1 + unread;
+    const note = left > 0 ? `\n(${left} ${word})`.length : 0;
+    if (used + 1 + item.length + note > MESSAGE_MAX_CHARS) {
+      out.push(`(${items.length - i + unread} ${word})`);
+      return out;
+    }
+    out.push(item);
+    used += 1 + item.length;
+  }
+  if (unread > 0) {
+    out.push(`(${unread} ${word})`);
+  }
+  return out;
+}
+
+/** A label and a list on one line, cut to `room` characters with "+n more". */
+function listLine(label: string, items: readonly string[], room: number): string {
+  let line = label;
+  for (let i = 0; i < items.length; i += 1) {
+    const sep = i === 0 ? ' ' : ', ';
+    const left = items.length - i - 1;
+    const tail = left > 0 ? ` +${left} more`.length : 0;
+    const item = items[i] ?? '';
+    if (line.length + sep.length + item.length + tail > room) {
+      return `${line} +${items.length - i} more`;
+    }
+    line += sep + item;
+  }
+  return items.length === 0 ? `${label} none` : line;
+}
+
+const onOff = (v: boolean): string => (v ? 'on' : 'off');
+
+// ---------------------------------------------------------------- the read-only replies
+
+export function helpText(): string {
+  return finish(
+    [
+      'Commands (paper):',
+      '/status - flags, halts, money, queue',
+      '/positions - open positions',
+      '/pnl - paper SOL, realized, fees, the day',
+      '/limits - risk, exit and paper values',
+      '/strategies - each strategy\'s mode',
+      '/trades [1-10] - the last orders',
+      '/why <order or position id> - one trade',
+      '/set <name> <value> - change a value (confirm)',
+      '/rollback - undo the last change (confirm)',
+      '/cancel <name> - drop a waiting change',
+      '/resume peak|streak - lift that halt (confirm)',
+    ],
+    'help',
+  );
+}
+
+export interface StatusView {
+  readonly kill: boolean;
+  readonly paused: boolean;
+  /** Halt reason codes. */
+  readonly halts: readonly string[];
+  /** The entry latch's reasons (the engine's memory). */
+  readonly latched: readonly string[];
+  readonly telegramDown: boolean;
+  readonly paperSol: bigint;
+  readonly positions: number;
+  readonly entriesToday: number;
+  readonly entriesPerDay: number;
+  readonly configVersion: number;
+  readonly pending: number;
+  readonly outbox: { readonly queued: number; readonly overflow: number; readonly rejected: number };
+  /** The decision log's stub lines per kind since the start (S13). */
+  readonly stubs: Readonly<Record<string, number>>;
+}
+
+export function statusText(v: StatusView): string {
+  const stubs = Object.entries(v.stubs)
+    .filter(([, n]) => n > 0)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([kind, n]) => `${codeSlot(kind)} ${num(n)}`);
+  return finish(
+    fitted(
+      [
+        'Status (paper)',
+        `KILL: ${v.kill ? 'ON' : 'off'} | Pause: ${onOff(v.paused)}`,
+        listLine('Halts:', v.halts.map(codeSlot), 200),
+        listLine('Entries latched:', v.latched.map(codeSlot), 200),
+        `Telegram down: ${v.telegramDown ? 'yes' : 'no'}`,
+        `Paper SOL: ${solText(v.paperSol)}`,
+        `Positions: ${num(v.positions)} active | Entries today: ${num(v.entriesToday)} of ${num(v.entriesPerDay)}`,
+        `Config: version ${num(v.configVersion)}, ${num(v.pending)} waiting`,
+        `Outbox: ${num(v.outbox.queued)} queued, ${num(v.outbox.overflow)} dropped, ${num(v.outbox.rejected)} rejected`,
+        listLine('Log stubs:', stubs, 200),
+      ],
+      [],
+    ),
+    'status',
+  );
+}
+
+export interface PositionView {
+  readonly id: string;
+  readonly mint: string;
+  readonly strategy: StrategyId;
+  readonly status: string;
+  readonly tokenUnits: bigint;
+  readonly costBasis: bigint;
+  readonly openedAt: number;
+}
+
+export function positionsText(list: readonly PositionView[], now: number): string {
+  if (list.length === 0) {
+    return finish(['No open positions.'], 'positions');
+  }
+  const items = list.map(
+    (p) => `${idSlot('position', p.id)} ${shortMint(p.mint)} ${codeSlot(p.strategy)} ${codeSlot(p.status)} tokens ${num(p.tokenUnits)} basis ${solText(p.costBasis)} SOL ${ageText(now - p.openedAt)}`,
+  );
+  return finish(fitted([`Positions (${list.length}):`], items), 'positions');
+}
+
+export interface PnlView {
+  readonly sol: bigint;
+  readonly deposits: bigint;
+  readonly withdrawals: bigint;
+  /** Realized over every position. */
+  readonly realized: bigint;
+  /** The cost basis of the positions still held. */
+  readonly openCost: bigint;
+  readonly fees: { readonly venue: bigint; readonly network: bigint; readonly failed: bigint; readonly tips: bigint };
+  readonly dayStart: bigint;
+  readonly lastEquity: bigint;
+  readonly peak: bigint | null;
+  readonly dailyStopStreak: number;
+}
+
+export function pnlText(v: PnlView): string {
+  return finish(
+    [
+      'PnL (paper, SOL)',
+      `Paper SOL: ${solText(v.sol)} | deposits ${solText(v.deposits)} | withdrawals ${solText(v.withdrawals)}`,
+      `Realized: ${solText(v.realized)} | held at cost ${solText(v.openCost)}`,
+      `Fees: venue ${solText(v.fees.venue)}, network ${solText(v.fees.network)}, failed ${solText(v.fees.failed)}, tips ${solText(v.fees.tips)}`,
+      `Today: start ${solText(v.dayStart)}, last ${solText(v.lastEquity)} | peak: ${v.peak === null ? 'none' : solText(v.peak)}`,
+      `Daily stop streak: ${num(v.dailyStopStreak)}`,
+    ],
+    'pnl',
+  );
+}
+
+export interface LimitsView {
+  readonly values: readonly { readonly path: string; readonly value: bigint | number }[];
+  readonly pending: readonly { readonly path: string; readonly to: bigint | number; readonly applyAt: number }[];
+  readonly now: number;
+}
+
+export function limitsText(v: LimitsView): string {
+  const waits = v.pending.map((p) => `${tunableSlot(p.path)} -> ${num(p.to)} in ${ageText(p.applyAt - v.now)}`);
+  const head = ['Limits (active values)'];
+  const tail = waits.length === 0 ? ['Nothing waits.'] : ['Waiting (/cancel <name>):', ...waits];
+  // what waits is a loosening the owner can still stop: it comes first, then the values while they fit
+  return finish(fitted([...head, ...tail], v.values.map((x) => `${tunableSlot(x.path)} ${num(x.value)}`)), 'limits');
+}
+
+export interface StrategyView {
+  readonly id: StrategyId;
+  readonly mode: 'off' | 'paper' | 'live';
+  readonly paused: boolean;
+  readonly off: boolean;
+}
+
+export function strategiesText(list: readonly StrategyView[]): string {
+  const line = (s: StrategyView): string => {
+    const marks = [s.paused ? 'paused' : null, s.off ? 'switched off' : null].filter((m) => m !== null);
+    return `${codeSlot(s.id)}: ${codeSlot(s.mode)}${marks.length === 0 ? '' : ` (${marks.join(', ')})`}`;
+  };
+  return finish(['Strategies', ...list.map(line)], 'strategies');
+}
+
+export interface TradeView {
+  readonly orderId: string;
+  readonly positionId: string;
+  readonly kind: string;
+  readonly status: string;
+  readonly inAmount: bigint;
+  readonly outAmount: bigint | null;
+  readonly fees: bigint;
+  readonly updatedAt: number;
+}
+
+export function tradesText(list: readonly TradeView[], now: number): string {
+  if (list.length === 0) {
+    return finish(['No trades yet.'], 'trades');
+  }
+  const items = list.map(
+    (t) =>
+      `${idSlot('order', t.orderId)} ${codeSlot(t.kind)} ${codeSlot(t.status)} in ${num(t.inAmount)} out ${t.outAmount === null ? '-' : num(t.outAmount)} fees ${solText(t.fees)} ${ageText(now - t.updatedAt)} (${idSlot('position', t.positionId)})`,
+  );
+  return finish(fitted(['Last trades (newest first; amounts in base units):'], items), 'trades');
+}
+
+// ---------------------------------------------------------------- /why
+
+export type InputValue = number | string | boolean | null;
+
+export interface WhyOrderView {
+  readonly order: {
+    readonly id: string;
+    readonly positionId: string;
+    readonly kind: string;
+    readonly status: string;
+    readonly inAmount: bigint;
+    readonly minOut: bigint;
+    readonly maxSpend: bigint;
+    readonly quoteSlot: bigint;
+  };
+  readonly intent: { readonly kind: string; readonly strategy: StrategyId | null; readonly reasons: readonly string[]; readonly inputs: Readonly<Record<string, InputValue>> };
+  readonly decision: {
+    readonly approved: boolean;
+    readonly stage: string | null;
+    readonly reasons: readonly string[];
+    readonly size: bigint | null;
+    readonly limitedBy: string | null;
+    readonly binding: string | null;
+  };
+  readonly fill: {
+    readonly status: string;
+    readonly inAmount: bigint;
+    readonly outAmount: bigint;
+    readonly venueFee: bigint;
+    readonly networkFee: bigint;
+    readonly tip: bigint;
+    readonly rentPaid: bigint;
+    readonly rentRefunded: bigint;
+    readonly latencyMs: number;
+  } | null;
+  readonly attempts: readonly { readonly n: number; readonly outcome: string; readonly baseFee: bigint; readonly priorityFee: bigint }[];
+  readonly costs: readonly { readonly kind: string; readonly lamports: bigint }[];
+  readonly position: { readonly id: string; readonly mint: string; readonly status: string; readonly tokenUnits: bigint; readonly costBasis: bigint; readonly realized: bigint };
+}
+
+/** An input shown as key=value when it is a plain whole or finite number, a flag, null or a short label; else hidden. */
+function inputItem(key: string, v: InputValue): string | null {
+  if (!INPUT_KEY.test(key)) {
+    return null;
+  }
+  if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && LABEL.test(v))) {
+    return `${key}=${String(v)}`;
+  }
+  return null;
+}
+
+/** One order in one message (s.7): the money lines first, then the decision and the intent's lists, cut to fit. */
+export function whyOrderText(e: WhyOrderView, now: number): string {
+  void now;
+  const o = e.order;
+  const f = e.fill;
+  const p = e.position;
+  if (p.id !== o.positionId) {
+    throw new FormatError('bad-slot', "the order's position");
+  }
+  // amounts in and out are base units (lamports into a buy, tokens into a sell); fees and spend in SOL
+  const money = [
+    `Order ${idSlot('order', o.id)}: ${codeSlot(o.kind)} ${codeSlot(o.status)}`,
+    `Position ${idSlot('position', o.positionId)} ${shortMint(p.mint)}`,
+    `Plan: in ${num(o.inAmount)}, min out ${num(o.minOut)}, max spend ${solText(o.maxSpend)} SOL`,
+    f === null ? 'Fill: none yet' : `Fill: ${codeSlot(f.status)} in ${num(f.inAmount)} out ${num(f.outAmount)}, ${num(f.latencyMs)} ms`,
+    listLine(
+      'Attempts:',
+      e.attempts.map((a) => `${num(a.n)} ${codeSlot(a.outcome)} ${solText(a.baseFee + a.priorityFee)}`),
+      200,
+    ),
+    listLine(
+      'Costs (SOL):',
+      e.costs.map((c) => `${codeSlot(c.kind)} ${solText(c.lamports)}`),
+      260,
+    ),
+    `Position after: ${codeSlot(p.status)}, tokens ${num(p.tokenUnits)}, basis ${solText(p.costBasis)}, realized ${solText(p.realized)}`,
+  ];
+  const d = e.decision;
+  const decisionParts = [
+    d.approved ? 'approved' : 'refused',
+    ...(d.stage === null ? [] : [`at ${codeSlot(d.stage)}`]),
+    `size ${d.size === null ? '-' : solText(d.size)}`,
+    ...(d.limitedBy === null ? [] : [`limited by ${codeSlot(d.limitedBy)}`]),
+    ...(d.binding === null ? [] : [`binding ${codeSlot(d.binding)}`]),
+  ];
+  const decision = listLine('Decision:', decisionParts, 220);
+  const shown: string[] = [];
+  let hidden = 0;
+  for (const [k, v] of Object.entries(e.intent.inputs)) {
+    const item = inputItem(k, v);
+    if (item === null) {
+      hidden += 1;
+    } else {
+      shown.push(item);
+    }
+  }
+  const used = (lines: readonly string[]): number => lines.join('\n').length + 1;
+  const head = [...money, decision];
+  const intentHead = `Intent: ${codeSlot(e.intent.kind)}${e.intent.strategy === null ? '' : ` ${codeSlot(e.intent.strategy)}`}`;
+  const lines = [...head, intentHead];
+  // the three lists share what is left, each cut with how many it left out; the decision's reasons first
+  const lists: readonly (readonly [string, readonly string[]])[] = [
+    ['Refused for:', d.reasons],
+    ['Reasons:', e.intent.reasons],
+    [`Inputs${hidden > 0 ? ` (${hidden} hidden)` : ''}:`, shown],
+  ];
+  for (const [label, items] of lists) {
+    if (items.length === 0 && label === 'Refused for:') {
+      continue;
+    }
+    const room = MESSAGE_MAX_CHARS - used(lines);
+    const checked = label === 'Inputs:' || label.startsWith('Inputs') ? items : items.map(codeSlot);
+    lines.push(room < label.length + 12 ? `${label} +${items.length} more` : listLine(label, checked, room));
+  }
+  return finish(lines, 'why');
+}
+
+export interface WhyPositionView {
+  readonly position: {
+    readonly id: string;
+    readonly mint: string;
+    readonly strategy: StrategyId;
+    readonly status: string;
+    readonly tokenUnits: bigint;
+    readonly costBasis: bigint;
+    readonly realized: bigint;
+    readonly openedAt: number;
+  };
+  /** In the order they were made: the newest ones read. */
+  readonly orders: readonly { readonly id: string; readonly kind: string; readonly status: string }[];
+  /** How many older orders were not read. */
+  readonly earlier: number;
+}
+
+/** A position and its orders (each id for /why); the newest orders are kept when they do not all fit. */
+export function whyPositionText(v: WhyPositionView, now: number): string {
+  const p = v.position;
+  const head = [
+    `Position ${idSlot('position', p.id)} ${shortMint(p.mint)} ${codeSlot(p.strategy)} ${codeSlot(p.status)}, opened ${ageText(now - p.openedAt)} ago`,
+    `Tokens ${num(p.tokenUnits)} basis ${solText(p.costBasis)} SOL realized ${solText(p.realized)} SOL`,
+  ];
+  const total = v.orders.length + Math.max(0, v.earlier);
+  if (total === 0) {
+    return finish([...head, 'No orders.'], 'why');
+  }
+  const items = v.orders.map((o) => `${idSlot('order', o.id)} ${codeSlot(o.kind)} ${codeSlot(o.status)}`).reverse();
+  const kept = fitted([...head, `Orders (${num(total)}, newest first; /why <order id>):`], items, 'earlier', Math.max(0, v.earlier));
+  return finish(kept, 'why');
+}
+
+export function notFoundText(kind: 'order' | 'position'): string {
+  return finish([`No such ${kind}. /trades and /positions show the ids.`], 'why');
+}
+
+// ---------------------------------------------------------------- confirmations and outcomes
+
+export type ConfirmView =
+  | { readonly kind: 'set'; readonly path: string; readonly from: bigint | number; readonly to: bigint | number }
+  | { readonly kind: 'rollback' }
+  | { readonly kind: 'resume'; readonly which: 'peak' | 'streak' };
+
+const TAP = 'Tap Confirm within 60 s, or Cancel.';
+
+export function confirmText(a: ConfirmView): string {
+  if (a.kind === 'set') {
+    return finish([`Set ${tunableSlot(a.path)} from ${num(a.from)} to ${num(a.to)}?`, TAP], 'confirm');
+  }
+  if (a.kind === 'rollback') {
+    return finish(['Roll back the last config change?', TAP], 'confirm');
+  }
+  const what = a.which === 'peak' ? 'the paper peak halt (the peak restarts at the current equity)' : 'the halt after two daily stops in a row';
+  return finish([`Lift ${what}?`, TAP], 'confirm');
+}
+
+export type ConfigOutcomeView =
+  | {
+      readonly kind: 'done';
+      readonly at: number;
+      readonly clockBehind: boolean;
+      readonly versionId: number | null;
+      readonly applied: readonly { readonly path: string; readonly from: bigint | number; readonly to: bigint | number }[];
+      readonly pending: readonly { readonly path: string; readonly to: bigint | number; readonly applyAt: number }[];
+      readonly cancelled: readonly string[];
+      readonly kept: readonly string[];
+      readonly demoted: readonly string[];
+      readonly restarted: readonly string[];
+    }
+  | { readonly kind: 'refused'; readonly reason: string }
+  | { readonly kind: 'error'; readonly code: string };
+
+const NOTHING_CHANGED = 'Nothing changed.';
+
+/** The reply from a /set, /rollback or /cancel outcome (s.17.15). */
+export function configOutcomeText(command: 'set' | 'rollback' | 'cancel', o: ConfigOutcomeView, now: number): string {
+  const name = `/${command}`;
+  if (o.kind === 'refused') {
+    return finish([`${name} refused: ${codeSlot(o.reason)}. ${NOTHING_CHANGED}`], 'outcome');
+  }
+  if (o.kind === 'error') {
+    return finish([`${name} failed (${codeSlot(o.code)}). ${NOTHING_CHANGED}`], 'outcome');
+  }
+  const lines = [o.versionId === null ? `${name} done.` : `${name} done: config version ${num(o.versionId)}.`];
+  if (o.applied.length > 0) {
+    lines.push(listLine('Applied:', o.applied.map((a) => `${tunableSlot(a.path)} ${num(a.from)} -> ${num(a.to)}`), 300));
+  }
+  for (const w of o.pending) {
+    lines.push(`Waits: ${tunableSlot(w.path)} -> ${num(w.to)} in ${ageText(w.applyAt - now)} (/cancel ${tunableSlot(w.path)} stops it)`);
+  }
+  const named: readonly (readonly [string, readonly string[], (v: string) => string])[] = [
+    ['Cancelled:', o.cancelled, tunableSlot],
+    ['Kept (never less pessimistic):', o.kept, tunableSlot],
+    ['Demoted to paper:', o.demoted, codeSlot],
+    ['Go-live counts restarted:', o.restarted, codeSlot],
+  ];
+  for (const [label, items, slot] of named) {
+    if (items.length > 0) {
+      lines.push(listLine(label, items.map(slot), 200));
+    }
+  }
+  if (o.clockBehind) {
+    lines.push('Note: the clock read earlier than the last change, so it is dated at that change.');
+  }
+  return finish(fitted(lines, []), 'outcome');
+}
+
+export type ResumeOutcomeView =
+  | { readonly kind: 'resumed'; readonly which: 'peak' | 'streak'; readonly at: number }
+  | { readonly kind: 'refused'; readonly reason: 'not-halted' | 'jump-held' | 'equity-unknown' | 'observe-first' }
+  | { readonly kind: 'error'; readonly code: string };
+
+const RESUME_REFUSED: Readonly<Record<'not-halted' | 'jump-held' | 'equity-unknown' | 'observe-first', string>> = Object.freeze({
+  'not-halted': 'that halt is not set.',
+  'jump-held': 'a +50% equity jump waits for the check at the server; it must be confirmed there first.',
+  'equity-unknown': 'the equity is not known yet.',
+  'observe-first': 'no fresh money check that valued everything; try again in a minute.',
+});
+
+export function resumeOutcomeText(o: ResumeOutcomeView): string {
+  if (o.kind === 'resumed') {
+    return finish([o.which === 'peak' ? 'The paper peak halt is lifted; the peak restarts now.' : 'The two-daily-stops halt is lifted.'], 'outcome');
+  }
+  if (o.kind === 'refused') {
+    return finish([`/resume refused: ${RESUME_REFUSED[o.reason]} ${NOTHING_CHANGED}`], 'outcome');
+  }
+  return finish([`/resume failed (${codeSlot(o.code)}). ${NOTHING_CHANGED}`], 'outcome');
+}
+
+/** A command that failed on a fault (its code, never the error's text). */
+export function failedText(command: string, code: string): string {
+  return finish([`/${codeSlot(command)} failed (${codeSlot(code)}). ${NOTHING_CHANGED}`], 'failed');
+}
+
+export function tapText(kind: 'expired' | 'unknown' | 'cancelled'): string {
+  return finish([kind === 'cancelled' ? `Cancelled. ${NOTHING_CHANGED}` : 'This button has expired: send the command again.'], 'tap');
+}
+
+export function slowDownText(): string {
+  return finish(['Slow down: too many commands or confirmed changes. Nothing was done; try again in a few minutes.'], 'slow');
+}
+
+const USAGE: Readonly<Record<string, string>> = Object.freeze({
+  trades: '/trades or /trades <1-10>',
+  why: '/why <order or position id>',
+  set: '/set <group.name> <digits>',
+  cancel: '/cancel <group.name>',
+  resume: '/resume peak or /resume streak',
+});
+
+export function refusalText(reason: 'not-a-command' | 'unknown' | 'bad-args', name: string | null): string {
+  if (reason !== 'bad-args' || name === null) {
+    return finish(['Unknown command. /help lists them.'], 'refusal');
+  }
+  const usage = Object.hasOwn(USAGE, name) ? USAGE[name] : `/${codeSlot(name)} takes no arguments`;
+  return finish([`Usage: ${usage ?? ''}`], 'refusal');
+}
+
+// ---------------------------------------------------------------- alerts
+
+const ALERTS: Readonly<Record<string, string>> = Object.freeze({
+  // R6: the owner must know what it costs
+  'decision-log-failed': 'The decision log cannot be written: new buys stop until a restart. Selling goes on.',
+  'decision-line-refused': 'A decision line was refused by a filter and logged as a stub (/status counts them).',
+  'config-clock-behind': 'An owner command ran with the clock behind the last change: it is dated at that change.',
+});
+
+export function alertText(a: { readonly code: string; readonly severity: string; readonly count: number }): string {
+  const code = codeSlot(a.code);
+  const count = a.count > 1 ? ` x${num(a.count)}` : '';
+  const known = Object.hasOwn(ALERTS, code) ? ALERTS[code] : undefined;
+  return finish([`Alert (${codeSlot(a.severity)}): ${code}${count}`, ...(known === undefined ? [] : [known])], 'alert');
+}
+
+/** What is sent instead of a text that failed (s.7): its kind and code, or the kind alone when the code fails too. */
+export function withheldText(kind: 'alert' | 'reply', code: string): string {
+  const named = `${kind} ${code} (text withheld)`;
+  return typeof code === 'string' && CODE.test(code) && messageTextProblem(named) === null ? named : `${kind} (text withheld)`;
+}

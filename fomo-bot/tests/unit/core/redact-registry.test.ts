@@ -17,8 +17,18 @@ const fakeKey = (seed: number): Uint8Array => Uint8Array.from({ length: 32 }, (_
 const SIGNED_KEY = Uint8Array.from({ length: 32 }, (_v, i) => [251, 255, 191][i % 3] ?? 0);
 
 describe('the secret filter file: only what it may do', () => {
-  it('exports the filter, its error, the registry and its limit, the input cap and the address scan (8b), and nothing else', () => {
-    assert.deepEqual(Object.keys(redactFile).sort(), ['MAX_OWN_FORMS', 'MAX_SCAN_CHARS', 'SecretError', 'addressLike', 'assertNoSecrets', 'registerOwnSecret', 'secretKinds']);
+  it('exports the filter, its error, the registry and its limit, the input cap, the address scan (8b) and the message text rule (8h), and nothing else', () => {
+    assert.deepEqual(Object.keys(redactFile).sort(), [
+      'MAX_OWN_FORMS',
+      'MAX_SCAN_CHARS',
+      'MESSAGE_MAX_CHARS',
+      'SecretError',
+      'addressLike',
+      'assertNoSecrets',
+      'messageTextProblem',
+      'registerOwnSecret',
+      'secretKinds',
+    ]);
     assert.equal(MAX_OWN_FORMS, 32);
   });
 });

@@ -67,6 +67,7 @@ export function testRng(seed = 1): TestRng {
     positionId: () => id('ps'),
     orderId: () => id('or'),
     seedId: () => id('sd'),
+    nonceId: () => id('cf'),
   };
 }
 

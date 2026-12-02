@@ -18,6 +18,7 @@
 // Words of one or two letters (list labels) neither count nor break a run (review AG, security 12).
 import { BIP39_ENGLISH } from './bip39-english.ts';
 import { base58Of, base64Of, base64UrlOf, hexOf } from './encode.ts';
+import { isOwnId } from './ids.ts';
 
 export type SecretKind =
   | 'key-like-run'
@@ -176,4 +177,53 @@ export function addressLike(text: string): boolean {
   }
   // longer than the secret filter reads: address-like, unread (fail closed; review AG, security 11)
   return text.length > MAX_SCAN_CHARS || BASE58_RUN.test(text);
+}
+
+// ---------------------------------------------------------------- the text of a Telegram message
+
+/** A message's text is at most this many characters (ENGINE_DESIGN s.7; migration 3 holds the same number). */
+export const MESSAGE_MAX_CHARS = 1_000;
+
+const MESSAGE_TEXT = /^[\x20-\x7e\n]+$/;
+const HEX_RUN = /[0-9a-f]{32,}/g;
+const ID_CHAR = /[A-Za-z0-9_-]/;
+
+/**
+ * A run of 32 or more lower-case hex characters (digits included) that is not exactly the body of a whole order or
+ * position id (`or_` or `ps_` and 32 hex, nothing of an id around it), which /trades and /why show (s.17 8h): a seed's
+ * or a nonce's body, bare or under any other prefix, never passes (s.22.4, s.28.2).
+ */
+function foreignHexRun(text: string): boolean {
+  for (const m of text.matchAll(HEX_RUN)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const id = text.slice(Math.max(0, start - 3), end);
+    const shownId = isOwnId('order', id) || isOwnId('position', id); // exactly 32 hex after the prefix
+    if (!shownId || ID_CHAR.test(text.charAt(start - 4)) || ID_CHAR.test(text.charAt(end))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export type MessageTextProblem = 'shape' | 'secret' | 'address' | 'hex-run';
+
+/**
+ * The rule every Telegram text meets before it is queued (ENGINE_DESIGN s.7, s.28.2, s.31 item 7), shared by the
+ * formatter, the outbox mover and the outbox itself: 1 to 1,000 characters of printable ASCII and line feeds; no
+ * secret (the filter with its input cap); no address (the scan); no 32-hex run but the body of a whole order or
+ * position id. Own ids never look like an address (core/rng.ts draws them so), so nothing is stripped before the scan.
+ * Null when the text passes; the problem's name otherwise, never the text.
+ */
+export function messageTextProblem(text: string): MessageTextProblem | null {
+  if (typeof text !== 'string' || text.length > MESSAGE_MAX_CHARS || !MESSAGE_TEXT.test(text)) {
+    return 'shape';
+  }
+  if (secretKinds(text).length > 0) {
+    return 'secret';
+  }
+  if (addressLike(text)) {
+    return 'address';
+  }
+  return foreignHexRun(text) ? 'hex-run' : null;
 }

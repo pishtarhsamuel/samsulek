@@ -1671,3 +1671,74 @@ Differences from s.1.1 and s.7, for the reviewers:
 Planted bugs: 26, 23 caught. One survivor is equivalent and written down: a case-insensitive command pattern is
 refused all the same, because the names are matched against a lower-case list; two got tests (a 21-digit value with
 leading zeros; a position with two orders, in order). Re-run 2 of 2.
+
+## 33. As built in step 8h, part 2 (the message templates, the owner's handler), and what changed
+
+Built tests first (UNREVIEWED; reviewed with 8g and 8h, D14): `telegram/format.ts`, `app/owner.ts`, and in support
+`core/redact.ts` (the shared text rule), `core/rng.ts` (`nonceId`, address-free ids), `app/decisions.ts` (`ownerLine`,
+the stub counts). TEST_PLAN s.3 "Done in step 8h, part 2". No file imports app/owner.ts yet (part 3's loop will).
+
+- telegram/format.ts (pure, core/ only): every text the owner reads: /help, /status, /positions, /pnl, /limits,
+  /strategies, /trades, /why of an order or a position, the not-found and refusal replies, the confirmation, the
+  outcome replies of /set, /rollback, /cancel and /resume (s.17.15), the press replies, "slow down", the failed reply,
+  the alert texts and the withheld text. SOL exactly from lamports (bigint), a mint as 4 + 4, ages not dates (no
+  clock here); ids only through `idSlot` (the own grammar and the address scan), codes through the code grammar,
+  tunables through their shape; lists cut to fit 1,000 characters with how many were left out, the money lines of
+  /why first; every finished text through `messageTextProblem`: a failure is a FormatError ('withheld' or
+  'bad-slot'), never repaired; the error names the rule, never the text.
+- app/owner.ts: `handleOwnerUpdate(deps, ownerId, update)`, its only function export (with OWNER_RULES and the deps
+  types). The read-only commands read in one transaction, format outside it, queue one reply. /set (an unknown
+  tunable refused first, the current value read for the question), /rollback and /resume draw a nonce, then in one
+  transaction check 3 confirmed per 10 minutes (`confirmedSince`), `openConfirmation` and `queueReply` with the nonce
+  for the buttons. A press: `useConfirmation` in its own transaction, then exactly the stored action through
+  app/owner-tx.ts with the literal 'owner-telegram' (a /set's value handed back as its digits), and the outcome's
+  reply. /cancel at once. A formatter refusal queues the withheld text and alerts `telegram-text-withheld` (bug, no
+  latch); any other throw is a fault at the 'owner' site with a "failed" reply when one can still be queued. Every
+  command leaves an `owner` decision line (`cmd:<name>`, the outcome code, a /set's tunable in lower case and its
+  value). Never throws; a press's query id is always handed back for answerCallbackQuery.
+
+Differences from s.1.1, s.2, s.7, s.17, s.22 and s.31, for the reviewers:
+1. A finding in reviewed and 8g code, fixed: an own id whose 32-hex body has no 0 (1 in 8 of them) is a base58 run
+   of 32, so the outbox's address scan would have refused every /trades or /why text that showed it. Stripping ids
+   before the scan is what s.17 (8h) forbids, so instead core/rng.ts draws such an id again (every kind), at most 16
+   draws (was 8; 16 refusals in a row by chance is about 1 in 10^14); tested over 6,000 ids. The grammar is unchanged.
+2. The outbox's text rule moved to core/redact.ts (`messageTextProblem`, `MESSAGE_MAX_CHARS`), unchanged, so the
+   formatter, the outbox and part 3's mover use one rule; repo-telegram.ts calls it (a test ties the three limits).
+3. The handler queues its own reply (s.2 had it return the text and buttons): the confirmation and the reply that
+   carries its buttons are one transaction, so neither can exist without the other. It returns the outcome's code and
+   the press's query id. It takes the paired id the loop checked the update against (re-pairing changes it).
+4. The 3-per-10-minutes check is at the command only: one confirmation is open at a time (a new one supersedes it),
+   so the confirmed count cannot grow between a confirmation and its press (tested); a second check at the press
+   would repeat it (D14).
+5. The architecture's actor rule (s.1.2) is stricter than a literal type: the actor must be written as the string
+   literal in each call ('owner-telegram' in app/owner.ts, 'owner-server' in cli/), so neither a variable of the
+   literal's type nor an assertion passes; nothing else may call the owner's transactions.
+6. /status counts the decision log's stub lines per kind from the writer (`CountingDecisionWriter.stubs()`, S13);
+   the weekly report (Phase 5) will use the same counts.
+7. /why of a position reads at most its 60 newest orders and counts the rest; /positions and /trades show whole
+   order and position ids (35 characters), which /why accepts.
+8. Codes from the database are not trusted: a code that holds a 32-hex run, looks like an address or (with its
+   neighbours) a seed phrase withholds the whole reply. A code of 64 characters of [a-z0-9-] is itself a key-like run
+   for the secret filter, so the longest code a reply can show is 63 such characters (codes the bot makes are short).
+9. An owner line for every command, read-only ones included (s.6 lists "each owner command").
+10. Written down: the BIP39 check reads a whole reply, so twelve list words in a row withhold it (fail closed). The
+    bot's own words could do that only with one- or two-letter codes between them (e.g. twelve "sell" lines whose
+    status is such a code); the statuses it stores are whole words (landed, failed, expired, approved, submitted), so a
+    real reply does not; a test pins the one-letter case as withheld.
+
+Planted bugs: 59 over format.ts, owner.ts, the text rule, the id draw and the two decision changes, 51 caught. Seven
+survivors got tests (the cut note's room and its count of orders not read, at every margin of line length; the
+alert's x2; what waits always shown in /limits; an empty list says none; a live position not counted in /status; a
+closed position's basis not held in /pnl); re-run 7 of 7. One is equivalent and written down: /why of a position reads
+at most its 60 newest orders (the bound on the work); reading them all gives the same text, since what is not shown is
+counted either way. The actor literal is the architecture test's (six canaries), not this run's.
+
+Conditions for part 3 (app/telegram-loop.ts), with s.30 and s.31's:
+- The loop alone imports app/owner.ts (the rule is in place) and passes `handleOwnerUpdate` the paired id it checked
+  the update against, after `checkOwner`; it answers every press with the query id handed back; the memory it passes
+  says whether TELEGRAM_DOWN is open.
+- The process's one CountingDecisionWriter is the handler's (its stub counts are /status's).
+- The alert mover formats with `alertText` and queues the withheld text on a FormatError; alert codes that fail the
+  code grammar are queued under one fixed code, never their own text.
+- The 20-commands-a-minute limit (memory) and "slow down" at most once a minute are the loop's; the handler's 3
+  confirmed actions per 10 minutes stay where they are.

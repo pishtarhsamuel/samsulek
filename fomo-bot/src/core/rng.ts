@@ -5,13 +5,13 @@
 // randomBytes is used. Ids
 // come from their own random bytes, so they are independent of the key and of every MAC; each is a
 // prefix and 32 lower-case hex characters (35 in all: the secret filter refuses runs of 64), drawn
-// again while the filter refuses it (a registered own secret inside it), at most 8 times, then the
-// draw fails closed. Only cli/ (the process entry) hands systemRng on; app/ code takes an Rng, so
+// again while the filter refuses it (a registered own secret inside it) or it looks like an address
+// (step 8h: no 0 in its body), at most 16 times, then the draw fails closed. Only cli/ (the process entry) hands systemRng on; app/ code takes an Rng, so
 // tests inject their own (the architecture test: only app/ and cli/ may import this file). Pure,
 // apart from randomBytes.
 import { randomBytes } from 'node:crypto';
 import { hexOf } from './encode.ts';
-import { secretKinds } from './redact.ts';
+import { addressLike, secretKinds } from './redact.ts';
 
 /** What app/ code draws from; tests pass their own (a counter, a fixed key). */
 export interface Rng {
@@ -22,6 +22,8 @@ export interface Rng {
   orderId(): string;
   /** One per paper order: the key of its landing roll (execution/paper-model.ts). */
   seedId(): string;
+  /** One per owner confirmation (app/owner.ts, step 8h): its two buttons carry it. */
+  nonceId(): string;
 }
 
 export type IdKind = 'token' | 'position' | 'order' | 'seed' | 'nonce';
@@ -30,7 +32,7 @@ const PREFIX: Readonly<Record<IdKind, string>> = Object.freeze({ token: 'tk', po
 const KEY_BYTES = 32;
 const ID_BYTES = 16;
 const KEY_DRAWS = 2;
-const ID_DRAWS = 8;
+const ID_DRAWS = 16;
 
 export type RngErrorCode = 'rng-zero-key' | 'rng-filter' | 'rng-bad-bytes';
 
@@ -75,17 +77,19 @@ export function newApprovalKey(): Uint8Array {
   return drawKey(() => randomBytes(KEY_BYTES));
 }
 
-/** The id of these 16 bytes, or null when the secret filter refuses it. */
+/** The id of these 16 bytes, or null when the secret filter refuses it or it looks like an address (step 8h). */
 export function idFromBytes(kind: IdKind, bytes: Uint8Array): string | null {
   if (!Object.hasOwn(PREFIX, kind) || !(bytes instanceof Uint8Array) || bytes.length !== ID_BYTES) {
     throw new RngError('rng-bad-bytes', 'an id kind (token, position, order, seed or nonce) and exactly 16 bytes');
   }
   const id = `${PREFIX[kind]}_${hexOf(bytes)}`;
   // its shape is core/ids.ts's own-id grammar by construction (the tests hold every kind to it)
-  return secretKinds(id).length === 0 ? id : null;
+  // and never like an address: a hex body without a 0 is a base58 run of 32 (1 id in 8), which the address scan of
+  // every Telegram text refuses (core/redact.ts messageTextProblem), and /trades and /why show order and position ids
+  return secretKinds(id).length === 0 && !addressLike(id) ? id : null;
 }
 
-/** The first of at most 8 draws whose id the filter passes; rng-filter when all 8 are refused. */
+/** The first of at most 16 draws whose id passes; rng-filter when all 16 are refused (about 1 in 10^14 by chance). */
 export function drawId(kind: IdKind, nextBytes: () => Uint8Array): string {
   for (let i = 0; i < ID_DRAWS; i += 1) {
     const id = idFromBytes(kind, nextBytes());
@@ -128,4 +132,5 @@ export const systemRng: Rng = Object.freeze({
   positionId: () => newId('position'),
   orderId: () => newId('order'),
   seedId: () => newId('seed'),
+  nonceId: () => newId('nonce'),
 });

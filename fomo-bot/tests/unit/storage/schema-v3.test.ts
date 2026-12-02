@@ -16,6 +16,7 @@ import { SCHEMA_V2 } from '../../../src/storage/schema-v2.ts';
 import { SCHEMA_V3, SCHEMA_V3_COPIES } from '../../../src/storage/schema-v3.ts';
 import { ID_BOUND, MAX_UPDATE_ID } from '../../../src/telegram/updates.ts';
 import { MAX_TEXT_CHARS } from '../../../src/telegram/transport.ts';
+import { MESSAGE_MAX_CHARS } from '../../../src/core/redact.ts';
 import { PAIR_CODE_CHARS } from '../../../src/telegram/auth.ts';
 import type { Db, SqlParam, Tx } from '../../../src/storage/sqlite.ts';
 import { count, fileDb, memDb, rawDb, removeDir, storageError, tempDir } from './helpers.ts';
@@ -193,6 +194,7 @@ describe('migration 3: what it creates', () => {
     assert.equal(SCHEMA_V3_COPIES.idMax, MAX_ID);
     assert.equal(SCHEMA_V3_COPIES.maxOffset, MAX_UPDATE_ID + 1);
     assert.equal(SCHEMA_V3_COPIES.maxText, MAX_TEXT_CHARS);
+    assert.equal(SCHEMA_V3_COPIES.maxText, MESSAGE_MAX_CHARS, 'the outbox, the transport and the shared text rule agree (step 8h)');
     assert.equal(SCHEMA_V3_COPIES.pairCodeMs, 600_000); // ten minutes (s.7)
     assert.equal(SCHEMA_V3_COPIES.pairTries, 5); // five wrong tries in total burn the code (s.7)
     assert.equal(SCHEMA_V3_COPIES.confirmMs, 60_000); // sixty seconds (s.7)

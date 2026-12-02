@@ -13,7 +13,8 @@ import { planHash, type OrderPlan } from '../../../src/risk/plan.ts';
 import type { CheckedPlan } from '../../../src/risk/recheck.ts';
 import type { EntryOutcome, EntryRequest, ExitOutcome, ExitRequest } from '../../../src/app/approve-tx.ts';
 import * as decisionsFile from '../../../src/app/decisions.ts';
-import { createDecisionWriter, entryLines, exitLines, orderLine, paperRefusalLine, reconcileLine, settleLines } from '../../../src/app/decisions.ts';
+import { createDecisionWriter, entryLines, exitLines, orderLine, ownerLine, paperRefusalLine, reconcileLine, settleLines } from '../../../src/app/decisions.ts';
+import { TUNABLE_PATHS } from '../../../src/config/tunables.ts';
 import type { PaperFill } from '../../../src/execution/paper-model.ts';
 import { createEntryLatch, type Alert } from '../../../src/app/faults.ts';
 import { removeDir, tempDir } from '../storage/helpers.ts';
@@ -95,7 +96,7 @@ const approved: EntryOutcome = { kind: 'approved', intentId: INTENT, positionId:
 describe('the decision builders (step 8b)', () => {
   it('exports the builders and the writer, and nothing else', () => {
     // step 8e adds T3's lines and the paper step's refusal line
-    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine', 'paperRefusalLine', 'reconcileLine', 'settleLines']);
+    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine', 'ownerLine', 'paperRefusalLine', 'reconcileLine', 'settleLines']);
   });
 
   it('an order line: the plan\'s amounts, fees and limits, its hash prefix, its own mint and pool', () => {
@@ -272,6 +273,38 @@ describe('app/decisions.ts reconcileLine: the reconciler\'s line (step 8f; revie
   });
 });
 
+describe('app/decisions.ts ownerLine: an owner command\'s line (s.6; step 8h part 2)', () => {
+  it('the command and its outcome as codes; /set\'s tunable in lower case and its value as a number; no ref, never a text, id or nonce', () => {
+    assert.deepEqual(ownerLine('status', 'ok', AT), { at: AT, kind: 'owner', mode: 'paper', ref: {}, codes: ['cmd:status', 'ok'], nums: {} });
+    assert.deepEqual(ownerLine('set', 'confirm-open', AT, { path: 'risk.entriesPerDay', value: 4n }), {
+      at: AT,
+      kind: 'owner',
+      mode: 'paper',
+      ref: {},
+      codes: ['cmd:set', 'confirm-open', 'path:risk.entriesperday'],
+      nums: { value: 4n },
+    });
+    assert.deepEqual(ownerLine('set', 'Bad Outcome', AT, { path: 'Not A Path', value: 2n ** 70n }).codes, ['cmd:set', 'bad-code', 'bad-code']);
+    assert.deepEqual(ownerLine('set', 'ok', AT, { path: 'risk.entriesPerDay', value: 2n ** 70n }).nums, {}, 'a value past u64 is left out');
+  });
+
+  it('every tunable\'s name stays distinct in lower case, so the line names exactly one', () => {
+    const lower = TUNABLE_PATHS.map((p) => p.toLowerCase());
+    assert.equal(new Set(lower).size, TUNABLE_PATHS.length);
+  });
+
+  it('the real log takes it', () => {
+    const dir = tempDir();
+    try {
+      const log = createDecisionLog({ dir });
+      assert.equal(log.write(ownerLine('set', 'tap:confirmed', AT, { path: 'exits.trailBps', value: 2_500n })), 'ok');
+      log.close();
+    } finally {
+      removeDir(dir);
+    }
+  });
+});
+
 describe('the decision writer: the log\'s outcomes become alerts and the entry latch', () => {
   const fakeLog = (outcomes: readonly ('ok' | 'stub' | 'failed' | 'throw')[]): DecisionLog => {
     let i = 0;
@@ -317,6 +350,19 @@ describe('the decision writer: the log\'s outcomes become alerts and the entry l
     });
     assert.doesNotThrow(() => w.write([one, one]));
     assert.deepEqual([...latch.blocked()].sort(), ['bug', 'decision-log']);
+  });
+
+  it('counts the stub lines per kind for /status (S13, step 8h part 2): a frozen copy, kinds with none left out', () => {
+    const w = createDecisionWriter({ log: fakeLog(['stub', 'ok', 'stub', 'stub', 'failed', 'stub']), latch: createEntryLatch(), alerts: { alert: () => undefined } });
+    assert.deepEqual(w.stubs(), {});
+    const fill: DecisionInput = { ...one, kind: 'fill' };
+    w.write([one, one, fill, one, fill]);
+    const counts = w.stubs();
+    assert.deepEqual(counts, { order: 2, fill: 1 });
+    assert.ok(Object.isFrozen(counts));
+    w.write([one]);
+    assert.deepEqual(counts, { order: 2, fill: 1 }, 'a copy: later stubs do not change it');
+    assert.deepEqual(w.stubs(), { order: 3, fill: 1 });
   });
 
   it('writes every line, in order, even after a failure (exits never wait for the log)', () => {

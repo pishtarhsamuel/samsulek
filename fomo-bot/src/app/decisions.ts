@@ -205,12 +205,29 @@ export function reconcileLine(codes: readonly string[], counts: ReconcileCounts,
   return { at, kind: 'reconcile', mode: 'paper', ref: {}, codes: codesOf(codes), nums: { ...counts } };
 }
 
+/**
+ * An owner command's line (s.6; step 8h part 2): the command and its outcome as codes, and for /set the tunable's name
+ * in lower case (a code; every name stays distinct so, a test holds it) and its value as a number. No ref and never a
+ * text, an id or a nonce: the confirmation's nonce and the owner's id are not the log's business.
+ */
+export function ownerLine(command: string, outcome: string, at: number, set?: { readonly path: string; readonly value: bigint }): DecisionInput {
+  const codes = [`cmd:${command}`, outcome, ...(set === undefined ? [] : [`path:${set.path.toLowerCase()}`])];
+  const nums = set !== undefined && set.value >= 0n && set.value <= U64_MAX ? { value: set.value } : {};
+  return { at, kind: 'owner', mode: 'paper', ref: {}, codes: codesOf(codes), nums };
+}
+
 export interface DecisionWriter {
   /** Writes each line in order; never throws. */
   write(lines: readonly DecisionInput[]): void;
 }
 
-export function createDecisionWriter(deps: { readonly log: DecisionLog; readonly latch: EntryLatch; readonly alerts: AlertSink }): DecisionWriter {
+/** The process's one writer also counts its stub lines (S13: /status shows them). */
+export interface CountingDecisionWriter extends DecisionWriter {
+  /** The stub lines so far, per kind: a frozen copy. */
+  stubs(): Readonly<Record<string, number>>;
+}
+
+export function createDecisionWriter(deps: { readonly log: DecisionLog; readonly latch: EntryLatch; readonly alerts: AlertSink }): CountingDecisionWriter {
   const alerted = new Set<string>();
   const once = (code: 'decision-line-refused' | 'decision-log-failed'): void => {
     if (alerted.has(code)) {
@@ -223,7 +240,9 @@ export function createDecisionWriter(deps: { readonly log: DecisionLog; readonly
       deps.latch.set('bug'); // an alert sink must never throw (s.16.14 risk 9)
     }
   };
+  const stubs = new Map<string, number>();
   return Object.freeze({
+    stubs: (): Readonly<Record<string, number>> => Object.freeze(Object.fromEntries(stubs)),
     write(lines: readonly DecisionInput[]): void {
       for (const l of lines) {
         let outcome: string;
@@ -233,6 +252,7 @@ export function createDecisionWriter(deps: { readonly log: DecisionLog; readonly
           outcome = 'failed'; // the log never throws; if it does, the same as a failed write
         }
         if (outcome === 'stub') {
+          stubs.set(l.kind, (stubs.get(l.kind) ?? 0) + 1);
           once('decision-line-refused');
         } else if (outcome !== 'ok') {
           deps.latch.set('decision-log');

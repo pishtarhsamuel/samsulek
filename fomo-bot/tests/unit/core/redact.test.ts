@@ -4,7 +4,7 @@
 // Written before src/core/redact.ts.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { SecretError, assertNoSecrets, secretKinds } from '../../../src/core/redact.ts';
+import { MESSAGE_MAX_CHARS, SecretError, assertNoSecrets, messageTextProblem, secretKinds } from '../../../src/core/redact.ts';
 
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 /** Base58 text of a given length that looks random enough (fake). */
@@ -142,5 +142,32 @@ describe('assertNoSecrets: refuses, never masks, never repeats the value', () =>
 
   it('refuses text it cannot read', () => {
     assert.throws(() => assertNoSecrets(undefined as unknown as string, 'x'), TypeError);
+  });
+});
+
+describe('messageTextProblem: the one rule of every Telegram text (ENGINE_DESIGN s.7, s.31 item 7; step 8h part 2)', () => {
+  const ORDER = `or_${'0a'.repeat(16)}`;
+  const POSITION = `ps_${'0b'.repeat(16)}`;
+
+  it('passes plain ASCII and line feeds of 1 to 1,000 characters, and whole order and position ids', () => {
+    assert.equal(messageTextProblem('Status (paper)\nKILL: off'), null);
+    assert.equal(messageTextProblem('x '.repeat(500)), null);
+    assert.equal(MESSAGE_MAX_CHARS, 1_000);
+    assert.equal(messageTextProblem(`/why ${ORDER}\n(${POSITION})`), null);
+  });
+
+  it('shape: empty, over 1,000, a tab, a carriage return, non-ASCII, or not text', () => {
+    for (const bad of ['', 'x'.repeat(1_001), 'a\tb', 'a\r\nb', 'café', 7]) {
+      assert.equal(messageTextProblem(bad as string), 'shape');
+    }
+  });
+
+  it('secret, address and hex-run, in that order of checks', () => {
+    assert.equal(messageTextProblem(`token ${'A1b2'.repeat(16)}`), 'secret');
+    assert.equal(messageTextProblem(`mint ${'A'.repeat(32)}`), 'address');
+    assert.equal(messageTextProblem(`or_${'1'.repeat(32)}`), 'address', 'an own id with no 0 in its body looks like an address (core/rng.ts never makes one)');
+    for (const bad of [`sd_${'0a'.repeat(16)}`, `cf_${'0a'.repeat(16)}`, '0a'.repeat(16), `x${ORDER}`, `${ORDER}0`, `or_${'0a'.repeat(17)}`]) {
+      assert.equal(messageTextProblem(bad), 'hex-run', bad.slice(0, 3));
+    }
   });
 });

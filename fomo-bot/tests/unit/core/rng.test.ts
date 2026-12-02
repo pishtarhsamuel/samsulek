@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { base58Of, base64UrlOf, hexOf } from '../../../src/core/encode.ts';
 import { isIdText, isOwnId } from '../../../src/core/ids.ts';
-import { registerOwnSecret } from '../../../src/core/redact.ts';
+import { addressLike, messageTextProblem, registerOwnSecret } from '../../../src/core/redact.ts';
 import * as rngFile from '../../../src/core/rng.ts';
 import { RngError, drawId, drawKey, idFromBytes, keyFromBytes, newApprovalKey, newId, systemRng, unitFromBytes, unitInterval, type IdKind } from '../../../src/core/rng.ts';
 
@@ -152,7 +152,23 @@ describe('ids: a prefix and 32 hex characters, independent of the key', () => {
     assert.equal(idFromBytes('nonce', plain), `cf_${hexOf(plain)}`);
   });
 
-  it('drawId: the first draw the filter passes; 8 refused draws throw rng-filter (fail closed)', () => {
+  it('idFromBytes: null when the id would look like an address (its hex body has no 0: a base58 run of 32), so every own id passes the address scan of a Telegram text (8h part 2)', () => {
+    const noZero = Uint8Array.from({ length: 16 }, () => 0x11); // '1111...': 32 base58 characters
+    assert.ok(addressLike(`or_${hexOf(noZero)}`), 'the scan would refuse such an id');
+    for (const kind of ['token', 'position', 'order', 'seed', 'nonce'] as const) {
+      assert.equal(idFromBytes(kind, noZero), null);
+    }
+    const oneZero = Uint8Array.from({ length: 16 }, (_v, i) => (i === 15 ? 0x10 : 0x11)); // one 0 breaks the run
+    assert.equal(idFromBytes('position', oneZero), `ps_${hexOf(oneZero)}`);
+    for (let i = 0; i < 2_000; i += 1) {
+      for (const id of [systemRng.orderId(), systemRng.positionId(), systemRng.nonceId()]) {
+        assert.ok(!addressLike(id) && messageTextProblem(`/why ${id}`) !== 'address');
+      }
+    }
+    assert.ok(isOwnId('nonce', systemRng.nonceId()));
+  });
+
+  it('drawId: the first draw the filter passes; 16 refused draws throw rng-filter (fail closed)', () => {
     registerOwnSecret('deadbeefdeadbeef'); // as above (registering it again adds nothing)
     const refused = Uint8Array.from([0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef, 9, 9, 9, 9, 9, 9, 9, 9]);
     const good = Uint8Array.from({ length: 16 }, (_v, i) => 100 + i);
@@ -172,6 +188,6 @@ describe('ids: a prefix and 32 hex characters, independent of the key', () => {
         }),
       'rng-filter',
     );
-    assert.equal(m, 8);
+    assert.equal(m, 16);
   });
 });

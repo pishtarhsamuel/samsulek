@@ -579,3 +579,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   now; anything else, /kill or /withdraw included, is simply unknown to it) and can gather everything that explains
   one trade for /why, or the last few for /trades, straight from its records. Next: the message texts and the
   handler that answers your commands (part 2), then the Telegram loop itself (part 3).
+- 2026-12-02, step 8h part 2: the bot can now write every reply you will read (plain text, SOL shown exactly, a token
+  only as its first and last four characters, never more than one message) and answer your commands: the read-only
+  ones at once, and /set, /rollback and /resume only after you tap Confirm within 60 seconds (at most three confirmed
+  changes in ten minutes). A reply that would hold anything secret-looking or an address is replaced by "text
+  withheld". Found and fixed on the way: one in eight of the bot's own ids looked like an address to its own filter,
+  so it now draws such an id again. Next: the Telegram loop itself (part 3), then the reviewers.
