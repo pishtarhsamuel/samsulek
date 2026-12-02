@@ -172,8 +172,10 @@ Step 8, where it stands (2026-12-01):
      (ENGINE_DESIGN s.35: TELEGRAM_DOWN by direction, housekeeping on its own timer, the mover one alert at a time, a 429
      sleep at most an hour, venue rent in /trades fees, the start check's TLS, CA and proxy switches, the brand rule's
      any-typed values; planted bugs 27, 24 caught, three got tests). Checks: typecheck, lockfile, 2,325 of 2,325 with
-     the coverage gate; root pytest, ruff, mypy. Next: the re-check by both reviewers (the same agents if this session
-     still runs; else fresh ones given the fix commit and s.35), record it as "AJ re-check", then 8i (the 2x shadow).
+     the coverage gate; root pytest, ruff, mypy. The re-check was sent to both reviewers, and both stopped on the
+     account's usage limit before answering (2026-12-02): nothing of it was recorded. Next: the re-check with fresh
+     risk-guardian and security-auditor agents, given `git diff b92c395..c56554f -- fomo-bot/src fomo-bot/tests`,
+     ENGINE_DESIGN s.35 and their own findings in REVIEWS.md "AJ"; record it as "AJ re-check", then 8i (the 2x shadow).
      s.35 lists every condition added for the entry gate, the process entry, Phase 3, 7 and 8.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
