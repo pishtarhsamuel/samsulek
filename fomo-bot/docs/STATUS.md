@@ -167,8 +167,11 @@ Step 8, where it stands (2026-12-01):
      process entry and the run loop), TEST_PLAN s.3 "Done in step 8h, part 3"; planted bugs 49, 40 caught, eight got
      tests, one repeated guard removed, re-run 8 of 8. Checks: typecheck, lockfile, 2,315 of 2,315 with the coverage
      gate; root pytest, ruff, mypy. Not started by anything yet (the process entry and the run loop: s.34's conditions).
-     Next: review 8g and 8h together (D14: both reviewers, fresh, given the diff from 1ee6a5a and the open conditions;
-     the N1 fix after a1e5fa6, cf16e20, goes to that round too). Then 8i (the 2x shadow).
+     Review AJ (8g and 8h together, 1ee6a5a..b92c395, and the N1 fix cf16e20) started on 2026-12-02: risk-guardian and
+     security-auditor, fresh, in the background, given the diff and ENGINE_DESIGN s.29 to s.34 with the open
+     conditions. If this session ended before their verdicts, start the round again with fresh agents (their reports
+     were not saved). Record the verdicts in REVIEWS.md "AJ", fix (tests first, planted bugs), re-check with both. Then
+     8i (the 2x shadow).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
@@ -209,7 +212,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (the commit after a1e5fa6), and 8g parts 1 and 2 (after 1ee6a5a), for the 8g and 8h round. This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g parts 1 and 2, from 1ee6a5a). The newest fully reviewed state, for the owner's fast-forward of the working line, is a1e5fa6. The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ. This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a). The newest fully reviewed state, for the owner's fast-forward of the working line, is a1e5fa6. The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
