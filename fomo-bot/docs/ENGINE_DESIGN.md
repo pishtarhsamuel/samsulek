@@ -2007,14 +2007,18 @@ re-check):
    Function` and a dynamic import inside `new Function` throw EvalError; without it each runs (if that ever changes,
    Node changed and the research is redone). The guarded child is refused for its own cause alone. The architecture
    test bans `eval` and `Function` in every folder of src/ (CODEGEN_GLOBALS): as a name called, constructed, aliased,
-   extended or handed to Reflect, and as a member of globalThis or global (dotted or `['Function']`); a key or member of
-   our own objects, text and types pass. Canary: 17 bad shapes (the reviewer's probe in app/shadow-step.ts among them),
-   6 passing ones (an interface's `extends Function` among them). Limit, written in the rule: a computed or concatenated key (`x.constructor`, `globalThis['Fun' +
-   'ction']`) can still reach Function without naming it; the flag is the lock behind the tripwire.
+   extended or handed to Reflect, and as a member of globalThis or global named directly (dotted or `['Function']`;
+   through the global object's own members only since s.36.2); a key or member of our own objects, text and types
+   pass. Canary: 17 bad shapes (the reviewer's probe in app/shadow-step.ts among them), 6 passing ones (an interface's
+   `extends Function` among them). Limit, written in the rule: a computed or concatenated key (`x.constructor`,
+   `globalThis['Fun' + 'ction']`) can still reach Function without naming it; the flag is the lock behind the tripwire
+   for eval and Function (and the async and generator Function constructors) only, not for node:module, node:repl,
+   node:vm or the contextify binding (s.36.2).
 3. Security 2 (LOW): the CheckedUpdate brand rule also flags a type predicate or `asserts` signature to a type that
    carries the brand (also as a .filter callback) unless its parameter is already a checked update (a narrowing to one
-   kind makes nothing new); a signature without a body (an overload, an abstract method) that returns one; any `declare`
-   statement that names one (const, function, class, `declare global` and module augmentations, JSON among them); a type
+   kind makes nothing new); a signature without a body (an overload, an abstract method) that returns one; a `declare`
+   statement in a .ts file that names one (const, function, class, `declare global` and module augmentations, JSON
+   among them; a .d.ts file is not checked, a gap: s.36.2); a type
    parameter default that is one; a generic call whose result carries the brand while its declared return type and every
    input (an argument, a callback's result, the receiver) do not (the inferred `id(raw)` of s.35.1 item 4, now seen).
    Canaries b33 to b45, and passing cases for each (a narrowing predicate and .filter, plain overloads, a plain declare,
@@ -2083,3 +2087,51 @@ Conditions (both AK rows in full; with s.35, s.35.1 and s.36's):
   process's contention.
 - On every NODE_VERSION change, security (g): also decide on the variables that write files (NODE_V8_COVERAGE,
   NODE_REDIRECT_WARNINGS, NODE_COMPILE_CACHE), and re-run the code-generation control.
+
+### 36.2 The re-check (both reviewers APPROVED WITH NOTES; REVIEWS.md "AK re-check"), and what followed
+
+Both confirmed the fixes of s.36.1 (risk: risk 1 fixed, the missing row pessimistic, the real path unchanged, the
+security fixes with no money effect; security: 1, 4 and 5 confirmed, 8 of the 10 AK brand shapes now flagged, the other
+two the written limits). Review AK is closed. Their notes were fixed at once, tests first (UNREVIEWED: they go to the
+first Phase 3 round):
+1. Risk N1 (LOW, a test gap): the busy test now records every fault the shadow runner reports (the test world wraps its
+   fault sink) and asserts exactly one, `shadow:busy`: a store that dropped busy faults (the reviewer's mutant) passed
+   before and is caught now.
+2. Security 1 (LOW): the global object through its own member (`globalThis.globalThis`, `globalThis.global`,
+   `global.globalThis`, dotted or `['globalThis']`) is flagged wherever it appears, so the aliases and chains of the
+   reviewer's probe fail with it; and a key of a destructuring assignment named eval or Function
+   (`({ Function: F } = o)`, nested in an object or an array) is flagged like the name (an object literal's key, the
+   right side of an assignment included, is not).
+3. Security 2 (LOW): the doors the flag does not close. node:module, node:repl and node:vm are imported at runtime in
+   no folder, the network files included (vm was allowed there as a network module; types are fine), statically,
+   dynamically or re-exported; `_linkedBinding` is never named; `process.binding` (dotted, `['binding']`, on
+   `globalThis.process` or `global['process']`) is flagged. So that the binding is seen by name, process is reached
+   only through a named member: an alias, a destructuring, a spread, a hand-off or parentheses are flagged (the bare
+   process rule), and node:process is imported only as `process` (a default or namespace import of that name), never
+   `binding` or `_linkedBinding` by name, never re-exported or imported dynamically. Canary: 41 bad shapes, 10 passing
+   ones (types, our own `binding` and `process` keys and destructurings, an assigned object literal, process by its
+   members, node:process as `process`). Written limits: a computed or concatenated key, and a value that already
+   holds process from a caller. runtime-check.ts's comment, THREAT_MODEL.md and s.36.1 items 2 and 3 corrected (j).
+   A difference for the reviewers: a passing case of review K's clock canary destructured process
+   (`const { env, argv } = process` in a folder that is not pure); it now takes the members by name, since process is
+   never destructured in any folder.
+4. Security 4, the rest (LOW): storage/repo-shadow.ts may import at runtime only codec.ts, repo-util.ts, schema-v2.ts
+   and sqlite.ts (RUNTIME_IMPORTS_ONLY, now with a reason per file), so it calls no other file's writer on its own
+   transaction; types are fine. Canary: 11 bad shapes (repo-flags, repo-day, repo-config, repo-audit, repo-settle,
+   repo-orders, a dynamic import, a re-export, a case look-alike, a look-alike file name, a node: module), its real
+   imports passing.
+
+Planted bugs: the run is in progress (2026-12-03).
+
+Checks: not yet run on these fixes as a whole.
+
+Conditions added (with s.36.1's):
+- Before the Phase 3 commands and parsers, with security (c): the brand rule's gaps of security 3 in the re-check, (a)
+  no .d.ts file in src/ (a canary), or the rule checks them; (b) NewExpression and TaggedTemplateExpression checked like
+  calls; (c) a generic predicate or asserts signature: the resolved signature's predicate against the declared one; (d)
+  an unrelated branded input no longer excuses a call; (e) a handler cast to a raw-taking type; the root fix for (b) to
+  (e): an assertion to a bare type parameter whose constraint admits the brand, and an assertion from a function type
+  whose parameter carries the brand to one whose parameter does not, are flagged; (f) a predicate's parameter must be
+  assignable to the target's own alias (no kind crossing). And security (h): the runtime brand per kind, one WeakSet
+  for owner updates and one for pairing claims, the owner handler refusing anything not in its set.
+- Before the entry, with security (a): nothing more (findings 1 and 2 are built now).

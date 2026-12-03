@@ -1503,6 +1503,15 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      diagnostics (its own canary).
    - Planted bugs: 41, 39 caught; the two survivors were one repeated exemption (removed) and the other's missing
      cases (two added); re-run 2 of 2 (ENGINE_DESIGN s.36.1).
+   Done in the AK re-check fixes (ENGINE_DESIGN.md s.36.2; UNREVIEWED until the first Phase 3 round), tests first:
+   - tests/unit/app/paper-step.test.ts: the shadow runner's faults recorded, the busy test asserting exactly one
+     `shadow:busy` report (the reviewer's mutant caught);
+   - tests/architecture/import-graph.test.ts: the other doors to code from text (41 bad shapes, 10 passing: the global
+     object through its own members, destructured eval and Function keys, node:module, node:repl and node:vm in every
+     folder, process.binding and _linkedBinding, a bare or renamed process, node:process re-exported or imported
+     dynamically); repo-shadow.ts's runtime imports allow-listed (11 bad shapes, its real imports passing); review K's
+     clock canary takes process's members by name.
+   - Planted bugs: the run is in progress (2026-12-03).
 
 ## 4. Property-based tests (fast-check)
 

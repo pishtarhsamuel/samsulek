@@ -615,3 +615,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   ban the commands that do it; the check that keeps the bot from trusting a Telegram message it did not verify itself
   now catches more ways of fooling it; the twin's storage file may only add twin records. Next: both reviewers
   re-check these fixes, then a short summary and your OK before Phase 3.
+- 2026-12-03, review AK re-check: both reviewers approved the fixes, with small notes, and review AK is closed. Fixed at
+  once: one test now also checks that a "database busy" report from the 2x twin really reaches the bot's fault
+  counter; and the code checks now also block the remaining ways Node could turn text into code that the start-up
+  setting does not stop (loading modules from text, the interactive console, an internal Node door), and keep the
+  twin's storage file from calling any other storage code. Some deeper checks on fake Telegram messages are scheduled
+  before the Phase 3 commands, as the reviewer asked. That completes step 8: Phase 2 is built.

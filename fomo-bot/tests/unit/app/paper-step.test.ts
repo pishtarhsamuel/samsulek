@@ -110,6 +110,8 @@ interface Probe {
   readonly shadowHeld: (() => void)[];
   /** The shadow's transactions that answer busy at BEGIN. */
   shadowBusy: number;
+  /** Every fault the shadow runner reports, as `site:busy` or `site:code` (AK re-check, risk 1: a busy one reaches the sink). */
+  readonly shadowFaults: string[];
 }
 
 interface PaperWorld {
@@ -157,6 +159,7 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
     shadowHold: false,
     shadowHeld: [],
     shadowBusy: 0,
+    shadowFaults: [],
   };
   let t = 0;
   let n = 0;
@@ -200,7 +203,16 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
     probe.shadowBusy = v;
   } };
   const shadow = createShadowRunner({
-    engine: { db: busyDb(w.db, shadowProbe as Probe), clock: w.deps.clock, faults: w.deps.faults },
+    engine: {
+      db: busyDb(w.db, shadowProbe as Probe),
+      clock: w.deps.clock,
+      faults: {
+        report: (site, f) => {
+          probe.shadowFaults.push(`${site}:${f.busy ? 'busy' : f.code}`);
+          w.deps.faults.report(site, f);
+        },
+      },
+    },
     exec: {
       pools: shadowPools as unknown as PaperStepDeps['exec']['pools'],
       fees,
@@ -791,6 +803,8 @@ describe('the 2x shadow of every paper order (step 8i; ENGINE_DESIGN s.4, s.22.2
     bad.probe.shadowBusy = 6;
     await releaseShadow(bad);
     assert.equal(bad.probe.shadowBusy, 5, 'one transaction tried');
+    // the busy one reaches the fault sink, once (AK re-check, risk 1): it counts toward the shared busy window
+    assert.deepEqual(bad.probe.shadowFaults, ['shadow:busy']);
     assert.ok(!bad.probe.shadowWaits.slice(busyWaitsBefore).includes(2_000), show(bad.probe.shadowWaits.slice(busyWaitsBefore)));
     assert.equal(count(bad.w.db, 'shadow_fills'), 0n, 'missing: the 2x ledger counts it at twice the real fees');
     assert.ok(!bad.w.alerts.seen.some((a) => a.code === 'storage-busy-storm'), 'one busy report is no storm');

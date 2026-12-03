@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 64%; Phase 2 left: the re-check of the review AK fixes; then the Greek summary and the owner's OK for Phase 3). The plain-English
+percentage with every report (now: the whole build about 65%; Phase 2 is built and reviewed: left only the Greek summary and the owner's OK for Phase 3). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -198,11 +198,18 @@ Step 8, where it stands (2026-12-01):
      required). Planted bugs 41, 39 caught; the two survivors were one repeated exemption (removed) and the other's
      missing passing cases (two added), re-run 2 of 2. Checks: typecheck, lockfile, 2,381 of 2,381 with the coverage
      gate (99.75% lines); root pytest, ruff, mypy, the guard-hook tests.
-     - the AK re-check started 2026-12-03 (fresh risk-guardian and security-auditor agents, in the background, given the
-       fix diff ce0e9fd..8561765, src and tests, s.36.1 and the two AK rows). If this session ended before their
-       verdicts are in REVIEWS.md ("AK re-check"), run it again with fresh agents: the brief was in the scratchpad
-       (lost); it is the list above. Then record the verdicts, fix any note at once, tests first.
-     Then step 8 is done: stop with a short Greek summary and wait for the owner's OK before Phase 3.
+     The AK re-check (fresh agents, 2026-12-03): both APPROVED WITH NOTES (REVIEWS.md "AK re-check"; all LOW). Review
+     AK is closed. Their notes were fixed at once, tests first (ENGINE_DESIGN s.36.2; UNREVIEWED: they go to the first
+     Phase 3 round): risk N1, the busy test asserts exactly one `shadow:busy` report; security 1, the global object
+     through its own members and destructured eval or Function keys; security 2, node:module, node:repl and node:vm in
+     no folder, process.binding and _linkedBinding, process only through a named member, node:process only as
+     `process`; security 4, repo-shadow.ts's runtime imports allow-listed; the comments and docs that overclaimed the
+     flag corrected. Planted bugs and full checks: in progress; the architecture rules are committed after them. Security 3 (the brand rule's gaps a to f) and (h)
+     (the runtime brand per kind) are conditions before the Phase 3 commands (s.36.2).
+     Step 8 is done, so the brief's Phase 2 is built: the next session (or this one) gives the owner a short Greek
+     summary and waits for the owner's OK before Phase 3. Before 3a: bring PHASE3_DESIGN.md up to VERIFIED_FACTS s.11
+     (its "Pending" list), and read every Phase 3 condition (s.17, s.22.2, s.28.2, s.35, s.35.1, s.36, s.36.1, s.36.2,
+     CHAIN_DESIGN s.26 to s.37).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
@@ -243,7 +250,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ (closed: its fix c56554f re-checked, both APPROVED WITH NOTES); unreviewed since: the AJ re-check fixes (dde1248) and 8i, in review AK. This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a), then on `ccr-7fe3c74d-jx6mo5` (the AJ re-check and 8i, from 0f054c3). The newest fully reviewed state, for the owner's fast-forward of the working line, is c56554f (0f054c3 adds only the handoff). The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ (closed: its fix c56554f re-checked, both APPROVED WITH NOTES); unreviewed since: the AJ re-check fixes (dde1248) and 8i, in review AK (closed: its fixes 8f32c18, 101e87d and 8561765 re-checked, both APPROVED WITH NOTES); unreviewed since: the AK re-check fixes (s.36.2, after d8f50d4). This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a), then on `ccr-7fe3c74d-jx6mo5` (the AJ re-check, 8i and review AK, from 0f054c3). The newest fully reviewed state, for the owner's fast-forward of the working line, is 8561765 (d8f50d4 adds only the handoff). The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then
