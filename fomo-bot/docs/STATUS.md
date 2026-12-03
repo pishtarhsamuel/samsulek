@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 65%; Phase 2 is built and reviewed: left only the Greek summary and the owner's OK for Phase 3). The plain-English
+percentage with every report (now: the whole build about 65%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -208,10 +208,18 @@ Step 8, where it stands (2026-12-01):
      lockfile, 2,383 of 2,383 with the coverage gate (99.75% lines); root pytest, ruff, mypy, the guard-hook tests.
      Security 3 (the brand rule's gaps a to f) and (h)
      (the runtime brand per kind) are conditions before the Phase 3 commands (s.36.2).
-     Step 8 is done, so the brief's Phase 2 is built: the next session (or this one) gives the owner a short Greek
-     summary and waits for the owner's OK before Phase 3. Before 3a: bring PHASE3_DESIGN.md up to VERIFIED_FACTS s.11
-     (its "Pending" list), and read every Phase 3 condition (s.17, s.22.2, s.28.2, s.35, s.35.1, s.36, s.36.1, s.36.2,
-     CHAIN_DESIGN s.26 to s.37).
+     Step 8 is done, so the brief's Phase 2 is built. The owner had the Greek summary and OK'd Phase 3 on 2026-12-03
+     (DECISIONS.md D22).
+
+Phase 3, where it stands (2026-12-03):
+- First: bring docs/PHASE3_DESIGN.md up to VERIFIED_FACTS s.11 (its "Pending" list) and to step 8 as built, with every
+  Phase 3 condition of ENGINE_DESIGN (s.17, s.22.2, s.22.4, s.28.2, s.35, s.35.1, s.36, s.36.1, s.36.2) and CHAIN_DESIGN
+  (s.26 to s.37) in its s.6 with the sub-step that meets it. A fresh architect started this on 2026-12-03 in the
+  background (it edits only PHASE3_DESIGN.md). If PHASE3_DESIGN.md still has its "Pending (2026-11-30)" block, that
+  run did not finish: start a fresh architect with the same task.
+- Then: read the updated design (s.11, the split), tell the owner in one line only if it raises an owner question
+  (s.12), and build 3a, tests first, with D14's full review where it touches the money path; review every two
+  sub-steps with fresh risk-guardian and security-auditor agents.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
