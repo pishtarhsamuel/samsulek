@@ -1,217 +1,262 @@
 # Phase 3 design: data and safety (ingest/, fomo/, safety/, the venue decoders)
 
-Architect, 2026-11-30. Design only, no code. Facts used: `docs/VERIFIED_FACTS.md` s.1, s.3, s.5, s.9 and
-s.10, and the research notes they cite (`phase0-fomo-signal.md`, `phase0-token-safety.md`,
-`phase0-venues.md`, `phase2-chain-7h.md`). The researcher is checking Phase 3's own facts at the same time
-(VERIFIED_FACTS s.11, `docs/research/phase3-data-safety.md`); everything this design needs from that work is
-marked UNVERIFIED here (s.12) with the check that settles it, and no sub-step that depends on it is final
-before the fact is recorded. Nothing here is filled in from memory.
-
-**Pending (2026-11-30): this design predates VERIFIED_FACTS s.11 and must be brought up to it before 3a**
-(a fresh architect, given this file, s.11 and `phase3-data-safety.md`; it edits only this file). Phase 3
-itself waits for step 8 (D20, ENGINE_DESIGN.md) and the owner's OK at the end of Phase 2. What the update
-must take in, from the researcher's summary:
-1. a v1 transaction is 0x81, the message, then n x 64-byte signatures at the end, no length prefix (U18
-   settled; changes the decode audit, the v1 handling and maybe 3a's `v1` code);
-2. key events and instructions on (program id, discriminator): pump.fun and PumpSwap share buy and sell,
-   DFlow and CPMM share the SwapEvent discriminator;
-3. pump account sizes vary (Global 1,104 B, BondingCurve 206 B; 150 B and 166 B curves still live): decode
-   the known prefix with zero defaults, fail closed only above the newest known layout;
-4. fee recipients rotate: the probe uses sell_v3 (17 accounts, no recipient), cashback coins need v2;
-5. not 1.25% for every coin (custom-pair creator fees; PumpSwap stable tiers);
-6. holders from two queries covering every Token-2022 account, plus the supply-sum check;
-7. a Custom error code means nothing without the program named in the first `Program X failed` line;
-   truncated logs are inconclusive;
-8. no phase 0 FOMO rates as health baselines (the marker ran at about 1.7/s, about half of Nov 4's);
-9. CPMM's SwapEvent names no trader; CPMM prices are vault balances minus the pool's fee counters;
-10. pump's fee-recipient accounts are program-owned and cannot pay a simulated fee;
-and the facts: the marker logsSubscribe is accepted (no signer fallback), SPL Token is p-token with no
-upgrade authority, pump.fun's redeploy of 2026-11-27 (block 0 tax, TradeEvent's two new fields,
-max_curve_depth 5), CPMM's 26 fee configs, U15 (a simulation's success shape) seen live, the fixture method
-(record, sanitize, verify, save) and its residual risk (math fixtures keep exact amounts).
-Points for the reviewers, from the design: P1 (the probe always skips the top 10 holders and the creator),
-C15 (a second clock provider cannot be built under D3; carried forward), C36 (the guard-hook fixes, due
-before Phase 4's first local paper run), one permission prompt in 3d (new safety limits in `config/caps.ts`,
-adding limits, loosening none). The run loop and the Telegram commands are not here: step 8 builds them.
+Architect, 2026-11-30; brought up to date on 2026-12-03 (s.13 lists every change) with VERIFIED_FACTS s.11
+(`docs/research/phase3-data-safety.md`) and the step 8 code and conditions (ENGINE_DESIGN.md), after the owner's
+OK to start Phase 3 (D22). Design only, no code. Facts used: VERIFIED_FACTS s.1, s.3, s.5, s.9, s.10 and s.11 and
+the research notes they cite. Anything still unverified is marked UNVERIFIED in s.12 with the check that settles
+it, and no sub-step that depends on it is final before the fact is recorded. Nothing here is filled in from memory.
 
 ## 0. In plain English
 
-Phase 3 teaches the bot to see and to judge, still without trading:
-- **See.** The bot listens to the free public Solana stream for transactions that carry FOMO's trade
-  marker. From each one it reads, where the logs allow, which token was bought or sold, the side and the
-  size. It never keeps a FOMO user's wallet address: each user becomes a random-looking label that lives in
-  memory for at most 15 minutes and changes at every restart. Per token it adds the trades up into 1, 5 and
-  15 minute windows ("crowd flow"). Any hole in the data (a dropped message, a reconnect, a garbled line)
-  marks the windows it touches as incomplete, and an incomplete window can never justify a buy.
-- **Watch the watcher.** Every 2 minutes the bot checks over the normal web interface that FOMO's
-  signer, fee account and marker are still busy, and that the stream really delivered what the chain holds.
-  If FOMO goes quiet, changes its addresses or the stream loses messages, crowd-flow buying stops and the
-  owner is alerted.
-- **Judge a token.** Before any buy, a safety check reads the token itself (who can still mint or freeze,
-  hidden Token-2022 features), its pool, its holders (the top 10 and the creator may not own too much),
-  and then pretends to sell: it asks the chain to simulate a sale by a random ordinary holder, without any
-  key and without signing. Anything unclear is a "no". A "yes" lasts one minute.
-- Selling is never blocked or delayed by any of this. No owner decision is needed to build it (s.12).
+Phase 3 teaches the bot to see and to judge, still without trading, with no money and no key:
+- **See.** The bot listens to the free public Solana stream for transactions that carry FOMO's trade marker (on
+  2026-11-30 the researcher confirmed the stream accepts it). From each one it reads, where the logs allow, which
+  token was bought or sold, the side and the size. It never keeps a FOMO user's wallet address: each user becomes a
+  random-looking label that lives in memory for at most 15 minutes and changes at every restart. Per token it adds
+  the trades up into 1, 5 and 15 minute windows ("crowd flow"). Any hole in the data marks the windows it touches
+  as incomplete, and an incomplete window can never justify a buy.
+- **Watch the watcher.** The bot learns what "normal" FOMO activity looks like from its own counts (FOMO was about
+  half as busy on 2026-11-30 as in early November, so old numbers are not trusted). If FOMO goes quiet, changes its
+  addresses or the stream loses messages, crowd-flow buying stops and you are alerted. Background checks run at
+  the lowest priority: when the free data server is busy they are skipped, and a skipped check can never stop the
+  bot by itself; crowd flow just waits until a check succeeds again.
+- **Judge a token.** Before any buy, a safety check reads the token itself (who can still mint or freeze, hidden
+  Token-2022 features), its pool, its holders (the top 10 and the creator may not own too much), and then pretends
+  to sell: it asks the chain to simulate a sale by a random ordinary holder, without any key and without signing.
+  Anything unclear is a "no". A "yes" lasts one minute.
+- **Real prices for paper.** The pool reader built here is what the paper engine of step 8 uses to price its
+  pretend trades.
+- Selling is never blocked or delayed by any of this.
+- Later in Phase 3, with its own design ("part 2"): the engine's run loop, the exit loop, and the Telegram commands
+  /pause, /kill, /panic and /sell.
+- No owner decision is needed to build part 1 (s.12). One permission prompt comes in 3d: it adds safety limits to
+  `config/caps.ts` and loosens none.
 
-## 1. Facts used, and what waits for VERIFIED_FACTS s.11
+## 1. Facts used, and what is still open
 
-Used as recorded: FOMO's signer, marker and fee account, their rates and ratios, v1 transactions, the
-logs-only decode rates, the stream's size (s.1); the program ids, fee configs, fees, rent, graduation and
-the create_v2 mint pattern (s.3); the Token-2022 extension list, the jsonParsed trap, simulation with an
-unsigned funded payer, the holder query (s.5 and `phase0-token-safety.md` rows 1-25); every chain method's
-shape, the log limit of about 770 lines and `MAX_LOG_LINES`, the shared subscription ids (s.9, s.10).
+Used as recorded:
+- s.1: FOMO's signer, marker and fee account (FOMO's infrastructure, not users); the logs-only decode rates (as a
+  measurement, never a health baseline); the stream's size.
+- s.3: program ids, pump Global and the two FeeConfig accounts, the create_v2 mint pattern, rent.
+- s.5 and `phase0-token-safety.md` rows 1-25: the jsonParsed trap, simulation with an unsigned funded payer.
+- s.9 and s.10: every chain method's shape, `MAX_LOG_LINES`, shared subscription ids, Alpenglow (`confirmed` =
+  `finalized`), the 10,000-byte log limit that also truncates simulation logs.
+- s.11 (2026-11-30): the version 1 transaction layout (U18); logsSubscribe on the marker accepted, its notification
+  shape, 1.68 notes/s and 12.6 KiB/s in one 40 s window (U19); SPL Token is p-token, immutable, same layouts;
+  the deploy slots of pump.fun (2026-11-27, block 0 tax), PumpSwap and pump fees (2026-11-20), Token-2022 and CPMM;
+  the fee recipient rotation (program-owned accounts that cannot pay a fee); pump account sizes and the prefix rule
+  (curves of 150, 166 and 206 B live at once; Global 1,104 B; GlobalConfig 949 B; Pool 287 B by the IDL);
+  discriminators keyed by (program id, discriminator), pump and PumpSwap sharing buy, sell, buy_v2 and sell_v2,
+  `40c6cde8260871e2` being any program's SwapEvent; the v3 trades (`sell_v3`, 17 accounts, no fee recipient;
+  `CashbackCoinNotSupported` 6094 on cashback coins, where v2 works); the live fees (curve 1.25%, custom-pair creator
+  fees, the block 0 tax at 0, PumpSwap's market-cap and stable tiers, effective reserves with
+  `virtual_quote_reserves` at 0 on all pools); `max_curve_depth` 5; Raydium CPMM's interface, its SwapEvent with no
+  user, its reserves net of fee counters, 26 configs; the mint and account layouts, the AccountType byte at 165, the
+  29 extension types and their sizes, the account extensions a mint forces, holder account sizes; the two holder
+  queries that cover every Token-2022 account; U15 seen live; the instruction-error shape and its attribution by the
+  first `failed` line; the token, Anchor and venue error codes; public honeypot and rug mechanisms; the fixture
+  method (record, sanitize, verify, save) and its residual risk.
 
-Waiting for s.11 (each is a U-number in s.12): whether logsSubscribe takes the marker (U19); the account
-and event layouts of pump.fun and PumpSwap and their sell instructions (U20 to U23); the log-line grammar
-(U27); holder account sizes and the legacy SPL holder query (U24, U25); the simulation's success shape
-(U15); the v1 signature layout (U18). DFlow's program id stays UNVERIFIED (s.1), so no code names it.
+Still open (s.12): U20 to U23 and U27 narrowed to small checks, U26 (rounding), U28 designed around, U29 (a full
+sell probe live, new). DFlow's program id stays UNVERIFIED (s.1; s.11 does not record it): no code names it, and
+fixtures carry it as a label.
 
 ## 2. Placement, scope and Definition of Done
 
-### 2.1 What Phase 3 builds
+### 2.1 What part 1 builds
 
 | Area | Files (new unless marked) | Holds |
 |---|---|---|
-| venues/ | `pump-curve.ts`, `pumpswap.ts`, `fee-config.ts`, `events.ts`, `pda.ts`, `sell-ix.ts`; `math.ts` (replay tests only) | strict account decoders (curve, Global, FeeConfig, PumpSwap pool and global config), event decoders (pump TradeEvent, PumpSwap Buy/SellEvent), PDA derivation, the unsigned sell instructions the probe needs; pure |
-| fomo/ | `addresses.ts`, `logs.ts`, `trades.ts`, `flow.ts`, `anchors.ts`, `audit.ts` | FOMO's public addresses (s.1), the invoke-stack log parser (the only reader of log text), the trade decoder with completeness flags, crowd-flow windows, anchor rates and ratios, the stream audit; pure |
-| ingest/ | `notes.ts`, `gaps.ts`, `pools.ts` | logs notes to `MarketEvent`s (dedupe, slot judgement, per-note try/catch), the gap ledger, pool and curve state reads with their slot age; pure, client handed in |
-| safety/ | `mint.ts`, `policy.ts`, `holders.ts`, `probe.ts`, `probe-tx.ts`, `cost.ts`, `vet.ts`, `cache.ts` | raw mint and TLV parser, the extension and authority policy, holders, the sell probe and its builder, the cost estimate, the vet pipeline, the verdict cache; pure, client handed in |
-| chain/ (amend) | `rpc.ts`, `decode.ts`, `client.ts`, `ws.ts` | the conditions of s.6 that sit in chain/: `judged`, the `lines` and `v1` codes, the failure classes, `ahead-of-feed`, the over-share recycle |
-| core/ (amend), risk/ (amend) | `redact.ts`, `tags.ts` (types); `blocks.ts` | the address scan and the input cap; the `Tag` and `Tagger` types; the `CLUSTER` breaker name |
-| app/ | `tags.ts`, `chain-health.ts`, `health.ts`, `data-plane.ts` | the per-boot HMAC tagger; the counting read client and `FAILURE_RULES`; the breaker source, alerts and the clock cadence; the composition of stream, client, ingest, fomo and safety |
-| storage/ (migration 2) | `schema-v2.ts`, `repo-safety.ts`, `repo-flow.ts` | verdicts with reasons, per-minute flow counts, hourly anchor baselines: numbers and codes only |
+| venues/ | `pump-curve.ts`, `pumpswap.ts`, `fee-config.ts`, `fees.ts`, `events.ts`, `pda.ts`; `math.ts` (built) | account decoders by the prefix rule (curve, Global, FeeConfig, PumpSwap Pool and GlobalConfig), the fee rules (s.5.10), event decoders (pump TradeEvent, PumpSwap Buy/SellEvent) keyed by (program id, discriminator), PDAs (ProgramData included); pure |
+| ingest/ | `logs.ts`, `notes.ts`, `gaps.ts`, `pools.ts` | the invoke-stack log parser (the only reader of log text, for stream notes and simulations alike), notes to `MarketEvent`s, the gap ledger, decoded accounts to step 8's `PoolRead`; pure |
+| fomo/ | `addresses.ts`, `trades.ts`, `flow.ts`, `anchors.ts`, `audit.ts` | FOMO's public addresses (s.1), the trade decoder with completeness flags, crowd-flow windows, learned baselines, anchor and audit rules; pure |
+| safety/ | `mint.ts`, `policy.ts`, `holders.ts`, `cost.ts`, `vet.ts`, `cache.ts`, `probe.ts`, `probe-tx.ts` | raw mint and TLV parser, the extension and authority policy, holders, the cost rule and minimum trade, the vet pipeline, the verdict cache, the sell probe and its builder; pure, client handed in |
+| chain/ (amend) | `limits.ts`, `budget.ts`, `client.ts`, `rpc.ts`, `decode.ts`, `ws.ts` | `judged`, the `lines` code, `classifyFailure` by priority, `ahead-of-feed`, the P1 reserve, the Token-2022 holder query, the over-share recycle |
+| core/, risk/ (amend) | `redact.ts`, `tags.ts` (types); `blocks.ts` | `assertNoAddress` over plain data (on 8b's `addressLike`); the `Tag` types; the `CLUSTER` breaker name |
+| app/ | `tags.ts`, `pool-reader.ts`, `chain-health.ts`, `health.ts`, `data-plane.ts` | the per-boot tagger; the real `PoolReader` (execution/paper-model.ts) with its time bound; the counting read client; the breaker source and alerts; the composition and `entryVerdictOf` |
+| telegram/ (amend) | `auth.ts`; tests/architecture | the runtime brand per kind and the brand rule's gaps (3j) |
+| storage/ (migration 4) | `schema-v4.ts`, `repo-safety.ts`, `repo-flow.ts` | verdict rows, per-minute flow counts, hourly baselines: numbers and codes only (migrations 2 and 3 came with step 8) |
 | config/ | `tunables.ts`, `caps.ts` (owner prompt) | a `safety` group: top-10 share, creator share, minimum liquidity, probe loss, transfer fee; placeholders in git (D2) |
 
 ### 2.2 What it leaves for later
 
-- Phase 4, with the first strategy: strategies/, the exit loop and its marks (Phase 3 gives the pool reader
-  and the age rule), the held-position re-probe's caller, T1's use of the verdict (a fresh pass of the same
-  pool and venue, `creator = verdict.creatorKey`), trending sources (Jupiter, GeckoTerminal, DexScreener:
-  each a new network file and a terms check), the launch watcher (pump create events, launch-slot buyers).
-- Its own design, before Phase 4's first local paper run: the engine's run loop, the Telegram owner
-  commands and sink, and the conditions STORAGE_DESIGN and REVIEWS.md label "Phase 3" for them (app/owner.ts,
-  the actor per importer, /sell and /panic, the BIP39 check, migration-2 triggers for pause and modes, the
-  AlertSink secret filter). Phase 3 gives them the alert codes and the breaker source.
-- Phase 7: cli/ wiring, the soak's measurements, the move to `finalized` (CHAIN_DESIGN s.30.4a).
-- Not built at all: a FOMO wallet leaderboard or any per-user history (D1); Raydium CPMM decoders until a
-  strategy needs them (CPMM pools are rejected as `venue-unsupported` meanwhile); the getTransaction decode
-  audit until U18 (s.6, C20).
+- **Part 2 of Phase 3**, its own architect design after review 5, before its code (ENGINE_DESIGN s.3, s.7, s.9,
+  s.28.2, s.35 to s.36.2; D22): the process entry (cli/), the run loop (boot order, `recoverAtBoot`, the reconciler
+  every 5 minutes), the exit loop (marks, universal exits, the held re-probe's caller, the exit pool from the
+  position's own record, the re-ask rule after `exit-fee-budget`), and the owner commands /pause, /kill, /panic and
+  /sell. s.6 names every condition it carries ("part 2"). Phase 3 is done when both parts are.
+- Phase 4, with the first strategy: strategies/; T1's use of the verdict (a fresh pass of the same pool and venue,
+  `EntrySignal.creator = verdict.creatorKey`); crowd flow entering only on complete windows, FOMO_SIGNAL closed, a
+  learned baseline and an audit at most 10 minutes old (s.5.3); trending sources (Jupiter, GeckoTerminal,
+  DexScreener: each a new network file and a terms check); the launch watcher (pump create events, launch-slot
+  buyers).
+- Phase 7: the soak's measurements, the move to `finalized` (CHAIN_DESIGN s.30.4a).
+- Not built: a FOMO wallet leaderboard or any per-user history (D1); Raydium CPMM decoders until a strategy needs
+  them (CPMM pools are rejected as `venue-unsupported`; when built, s.11's facts apply: no user field, reserves are
+  vault balances minus the fee counters); the getTransaction decode audit (by choice now that U18 is settled: s.5.2).
 
-### 2.3 Definition of Done for Phase 3
+### 2.3 Definition of Done for part 1
 
-1. Sub-steps 3a to 3h (s.11) built tests first, each with a planted-bug run; both reviewers per pair (D14);
-   every condition of s.6 met or carried with its named step.
-2. Every line and branch of the new and changed files covered, as in Phase 2; typecheck and the lockfile
-   check clean; the root checks pass. No new dependency.
-3. Replay: the scrubbed FOMO fixtures through ingest, fomo and the aggregator at 1x and 10x on a fake clock
-   give identical snapshots; every event twice and shuffled within 20 slots gives identical snapshots.
+1. Sub-steps 3a to 3j (s.11) built tests first, each with a planted-bug run; both reviewers per pair (D14); every
+   condition of s.6 met or carried with its named step.
+2. Every line and branch of the new and changed files covered, as in Phase 2; typecheck and the lockfile check
+   clean; the root checks pass. No new dependency.
+3. Replay: the scrubbed FOMO fixtures through ingest, fomo and the aggregator at 1x and 10x on a fake clock give
+   identical snapshots; every event twice and shuffled within 20 slots gives identical snapshots.
 4. Every safety fixture of s.7 gets its expected verdict and reason code.
-5. A 30-minute read-only shadow of the data plane from a scratchpad script against the public endpoint
-   (keyless, nothing written to fomo-bot/data): notes per second, bytes, decode rate, coverage, anchor
-   rates, and the outcome codes of at least 10 vets, recorded in STATUS (counts only, no address).
-6. VERIFIED_FACTS s.11 holds U15, U19 to U27 (or each is designed around as s.12 says); TEST_PLAN s.3 and
-   STATUS updated; summary to the owner when asked (D17); commit.
+5. A 30-minute read-only shadow of the data plane from a scratchpad script against the public endpoint (keyless,
+   nothing written to fomo-bot/data): notes per second, bytes, decode rate, coverage, P3 reads granted and shed, and
+   the outcome codes of at least 10 vets, recorded in STATUS (counts only, no address).
+6. VERIFIED_FACTS holds the checks of U20 to U29 (or each is designed around as s.12 says); TEST_PLAN s.3 and STATUS
+   updated; summary to the owner when asked (D17); commit.
 
 ## 3. Interfaces and types
 
-Every field `readonly`, every returned object frozen (left out for width). Amounts are bigint base units.
-No type below that is persisted, logged or alerted holds another person's address or signature (D13; review
-AD security 6): those exist only inside one call, as `Address` values that never leave it, or as `Tag`s.
+Every field `readonly`, every returned object frozen (left out for width). Amounts are bigint base units. No type
+below that is persisted, logged or alerted holds another person's address or signature (D13; review AD security 6):
+those exist only inside one call, as `Address` values that never leave it, or as `Tag`s.
 
 ```ts
 // ---- core/tags.ts (types only) and app/tags.ts (the one implementation)
-type Tag = string & { readonly u: 'tag' };  // base64url of the first 16 bytes of HMAC-SHA256(bootKey, domain || 0x00 || bytes)
+type Tag = string & { readonly u: 'tag' };
+// base64url of the first 16 bytes of HMAC-SHA256(bootKey, domain || 0x00 || bytes)
 type TagDomain = 'user' | 'sig' | 'creator';   // bootKey: 32 bytes from core/rng.ts, per boot, never stored or logged
-interface Tagger { tag(domain: TagDomain, bytes: Uint8Array): Tag }
+interface Tagger { tag(domain: TagDomain, bytes: Uint8Array): Tag }   // 22 characters: passes T1's isIdText (s.5.9)
 
-// ---- venues/ (decoders return a value or null: wrong owner, size, discriminator or a field out of range)
+// ---- venues/ (pure). Decoders take the account's owner and bytes. Prefix rule (s.11): a length from the oldest to
+// the newest known layout decodes, missing trailing fields read as 0 / false / the zero key; longer than the newest
+// known layout is 'newer' (fail closed, s.5.4); a wrong owner or discriminator, a shorter length, a field out of
+// range: null.
+type Decoded<T> = T | 'newer' | null;
 interface CurveAccount { virtualQuote: Lamports; virtualToken: TokenUnits; realQuote: Lamports; realToken: TokenUnits;
-  supply: TokenUnits; complete: boolean; mayhem: boolean; creator: Address | null; layoutHash: string }  // U20
+  supply: TokenUnits; complete: boolean; mayhem: boolean; creator: Address | null;   // the zero key reads as null
+  creatorFeeBps: number; createdAtSlot: Slot | null; bytes: number }                  // 150, 166 or 206 today (U20)
+interface PumpGlobal { block0TaxBps: number; feeRecipients: readonly Address[] }       // 1,096 or 1,104 bytes
 interface SwapPool { baseMint: Address; quoteMint: Address; baseVault: Address; quoteVault: Address;
-  coinCreator: Address | null; layoutHash: string }                                                   // U21
-type VenueEvent =                                                                                       // U22
-  | { kind: 'pump-trade'; mint: Address; user: Address; isBuy: boolean; lamports: Lamports; tokens: TokenUnits }
-  | { kind: 'swap-buy' | 'swap-sell'; pool: Address; user: Address; baseAmount: TokenUnits; quoteAmount: bigint };
+  coinCreator: Address | null; creatorFeeBps: number; virtualQuoteReserves: bigint; bytes: number }  // U21
+interface SwapGlobalConfig { protocolFeeRecipients: readonly Address[] }                // 8 today, 949 bytes
+interface FeeSchedule { flat: FeeTier; exotic: FeeTier; tiers: readonly FeeTier[]; stableTiers: readonly FeeTier[] }
+// FeeTier as in venues/math.ts (lp, protocol, creator bps); tier thresholds kept, unused until U21 (s.5.10)
+type VenueEvent =                     // keyed by (program id, discriminator), never by the discriminator alone
+  | { kind: 'pump-trade'; mint: Address; user: Address; isBuy: boolean; lamports: Lamports; tokens: TokenUnits;
+      newer: boolean }                // newer: the payload is longer than the known layout (decoded by its prefix)
+  | { kind: 'swap-buy' | 'swap-sell'; pool: Address; user: Address; baseAmount: TokenUnits; quoteAmount: bigint;
+      newer: boolean };
 // user: in memory until fomo/trades.ts tags it, in the same call
+
+// ---- ingest/logs.ts (pure): the only runtime importer of untrustedText (rule A2); stream notes and simulations
+type KnownProgram = 'pump' | 'pumpswap' | 'pump-fees' | 'spl-token' | 'token-2022' | 'system' | 'ata' | 'jupiter-v6';
+interface Frame { program: KnownProgram | 'other'; depth: number; topIndex: number; data: readonly Uint8Array[] }
+interface LogFailure { program: KnownProgram | 'other'; topIndex: number; insideToken2022: boolean;
+  custom: number | null }            // from the FIRST `Program <id> failed:` line (s.11); null: not a Custom code
+interface ParsedLogs { frames: readonly Frame[]; firstFailure: LogFailure | null; truncated: boolean;
+  broken: boolean; unknownLines: number }    // no text, and no id of an 'other' program, leaves the parser
+function parseLogs(lines: readonly LogLine[]): ParsedLogs;
+
+// ---- ingest/pools.ts (pure) and app/pool-reader.ts: step 8's PoolReader and PoolRead (execution/paper-model.ts)
+type PoolRefusal = 'venue-unsupported' | 'missing' | 'newer' | 'malformed' | 'quote-not-sol' | 'fee-unexpected';
+function poolKeys(venue: Venue, pool: string): readonly Address[];   // one getMultipleAccounts (s.5.10)
+function poolReadOf(want: { venue: Venue; pool: string; mint: string }, contextSlot: Slot,
+  accounts: readonly (Account | null)[]): PoolRead | PoolRefusal;
+const POOL_READ_RULES = Object.freeze({ boundMs: 6_000 });
+function createPoolReader(o: { client: ReadClient; timers: Timers; mono: MonoClock;
+  venues: VenueNotes /* 'newer' seen at P0 or P1 only: s.5.4 */ }): PoolReader;   // never throws; null on failure
 
 // ---- ingest/ and fomo/
 type MarketEvent =
   | { kind: 'fomo-trade'; id: Tag; ev: FomoTrade }                     // id = the trade's sigTag
-  | { kind: 'pool-state'; id: string; pool: PoolState }                // ARCHITECTURE s.3, plus `age` below
   | { kind: 'gap'; id: string; gap: GapEvent }
   | { kind: 'health'; id: string; component: HealthComponent; level: HealthLevel; code: HealthCode }; // codes, no text
 interface FomoTrade { sigTag: Tag; slot: Slot; monoMs: number; at: UtcMs; failed: boolean;
   family: 'pump' | 'other' | 'unknown'; truncated: boolean; legs: readonly FomoLeg[];
-  completeness: { user: boolean; side: boolean; mint: boolean; size: boolean; mintVia: 'event' | 'pool-cache' | 'none' };
+  completeness: { user: boolean; side: boolean; mint: boolean; size: boolean;
+    mintVia: 'event' | 'pool-cache' | 'pending' };            // pending: the pool's mint is being read (P3)
   decoder: { name: string; layoutHash: string } }
 interface FomoLeg { venue: 'pump-curve' | 'pumpswap'; side: 'buy' | 'sell'; mint: Address | null; pool: Address | null;
   userTag: Tag | null; tokens: TokenUnits | null; lamports: Lamports | null }  // lamports only when the quote is SOL
 type GapCode = 'seq-jump' | 'new-round' | 'new-generation' | 'shed' | 'malformed' | 'late-id' | 'queue-dropped'
   | 'oversize' | 'logs-missing' | 'stream-down' | 'note-unreadable' | 'stale-note' | 'dedupe-overflow' | 'mint-evicted';
 interface GapEvent { code: GapCode; monoMs: number; count: number; mint: Address | null }  // mint only for mint-evicted
-interface PoolAge { contextSlot: Slot; judged: boolean; ageSlots: bigint | null }  // null: the feed knew no slot (C2)
-interface FlowWindow { minutes: 1 | 5 | 15; fromMono: number; toMono: number; complete: boolean; gaps: readonly GapCode[];
-  distinctBuyers: number; distinctSellers: number; buys: number; sells: number; buyLamports: Lamports;
+interface FlowWindow { minutes: 1 | 5 | 15; fromMono: number; toMono: number; complete: boolean;
+  gaps: readonly GapCode[]; distinctBuyers: number; distinctSellers: number; buys: number; sells: number; buyLamports: Lamports;
   sellLamports: Lamports; netLamports: SignedLamports; medianBuyLamports: Lamports | null; topBuyerShareBps: Bps;
-  sameSlotBuyShareBps: Bps; identicalSizeShareBps: Bps; lateTrades: number }
+  sameSlotBuyShareBps: Bps; identicalSizeShareBps: Bps; lateTrades: number; pendingLegs: number }
 interface CrowdFlowSnapshot { mint: Address; at: UtcMs; watermarkSlot: Slot; firstSeenMono: number;
   windows: readonly FlowWindow[]; accelerationBps: number | null;          // null when either window is incomplete
-  completeness: { streamOk: boolean; coverageBps: Bps | null; decodeRateBps: Bps | null; fomoSignalOpen: boolean } }
+  completeness: { streamOk: boolean; coverageBps: Bps | null; decodeRateBps: Bps | null; fomoSignalOpen: boolean;
+    baselineReady: boolean; auditAgeMs: number | null } }                  // s.5.3: Phase 4's entry conditions
 
 // ---- fomo/anchors.ts and fomo/audit.ts
 type Anchor = 'marker' | 'signer' | 'fee-account';
-interface AnchorReading { anchor: Anchor; monoMs: number; perMin: number | null; newestSlot: Slot | null } // null: unreadable
+interface AnchorReading { anchor: Anchor; monoMs: number; perMin: number | null;
+  newestSlot: Slot | null }   // null: unread
 interface StreamAudit { monoMs: number; fromSlot: Slot; toSlot: Slot; expected: number; seen: number;
-  coverageBps: Bps | null; skipped: 'feed-unknown' | 'page-short' | 'stream-down' | null }
-type FomoSignalReason = 'marker-silent' | 'anchor-low' | 'ratio-moved' | 'coverage-low' | 'anchor-unreadable' | 'logs-missing';
+  coverageBps: Bps | null; skipped: 'feed-unknown' | 'page-short' | 'stream-down' | 'unread' | null }
+interface Baselines { hourUtc: number; markerPerMin: number | null; decodeShareBps: Bps | null;
+  signerRatioBps: Bps | null; feeRatioBps: Bps | null; hoursOfReadings: number }      // learned only (s.5.4)
+type FomoSignalReason = 'marker-silent' | 'rate-low' | 'ratio-moved' | 'coverage-low' | 'logs-missing';
 interface FomoSignal { open: boolean; reasons: readonly FomoSignalReason[]; degraded: boolean; since: number | null }
 
-// ---- safety/
-type SafetyCheck = 'venue' | 'token-program' | 'extensions' | 'authorities' | 'metadata' | 'mayhem' | 'age'
+// ---- safety/ (VetVerdict: named so to keep apart from app/entry-step.ts's SafetyVerdict, which it feeds)
+type SafetyCheck = 'deploy' | 'venue' | 'token-program' | 'extensions' | 'authorities' | 'metadata' | 'mayhem' | 'age'
   | 'liquidity' | 'holders' | 'creator' | 'cost-rule' | 'sell-probe';
-type RejectCode = 'venue-unsupported' | 'quote-not-sol' | 'curve-complete' | 'curve-progress' | 'token-program-unknown'
-  | 'tlv-malformed' | 'extension-unknown' | 'extension-rejected' | 'mint-authority' | 'freeze-authority'
-  | 'metadata-mutable' | 'metadata-unreadable' | 'mayhem' | 'too-young' | 'liquidity-low' | 'holders-sum-mismatch'
-  | 'holders-size-unsupported' | 'holders-too-many' | 'top10-high' | 'creator-high' | 'creator-unreadable'
-  | 'creator-blocked' | 'cost-rule' | 'probe-honeypot' | 'probe-mismatch' | 'probe-loss-high' | 'probe-no-holder'
-  | 'probe-inconclusive' | 'probe-log-flood' | 'read-failed' | 'stale-read' | 'busy' | 'internal';
+type RejectCode = 'venue-unsupported' | 'venue-changed' | 'layout-newer' | 'quote-not-sol' | 'fee-unexpected'
+  | 'curve-complete' | 'curve-progress' | 'token-program-unknown' | 'mint-malformed' | 'tlv-malformed'
+  | 'extension-unknown' | 'extension-rejected' | 'mint-authority' | 'freeze-authority' | 'metadata-mutable'
+  | 'metadata-unreadable' | 'mayhem' | 'too-young' | 'liquidity-low' | 'holders-sum-mismatch' | 'holders-too-many'
+  | 'top10-high' | 'creator-high' | 'creator-unreadable' | 'cost-rule' | 'probe-honeypot' | 'probe-mismatch'
+  | 'probe-loss-high' | 'probe-no-holder' | 'probe-inconclusive' | 'probe-log-flood' | 'probe-venue-disabled'
+  | 'read-failed' | 'stale-read' | 'busy' | 'internal';
 interface CheckResult { name: SafetyCheck; result: 'pass' | 'reject' | 'error'; code: RejectCode | null;
   numbers: Readonly<Record<string, number | string>> }   // string = decimal digits of a bigint; passes assertNoAddress
-interface SafetyVerdict { mint: Address; venue: Venue; pool: Address; verdict: 'pass' | 'reject'; checkedAt: UtcMs;
-  expiresAt: UtcMs; ruleVersion: string; slot: Slot; checks: readonly CheckResult[];  // any 'error' or 'reject' = reject
+interface VetVerdict { mint: Address; venue: Venue; pool: Address; verdict: 'pass' | 'reject'; checkedAt: UtcMs;
+  expiresAt: UtcMs; ruleVersion: string; slot: Slot;
+  checks: readonly CheckResult[];  // any 'error' or 'reject' = reject
   tokenProgram: 'spl' | 'token-2022' | null; extensionTypes: readonly number[]; liquidityLamports: Lamports | null;
-  estCostBps: { atMin: number | null; atMax: number | null }; holders: HolderStats | null;
+  poolMinTrade: Lamports | null; estCostBps: { atMin: number | null; atMax: number | null };
+  holders: HolderStats | null;
   creatorKey: Tag | null;  // per boot (s.5.9); null only for a venue without a creator field
   probe: ProbeSummary }
 interface VetRequest { mint: Address; venue: Venue; pool: Address; priority: 'P1'; feature: 'safety' }
-interface SafetyService { vet(r: VetRequest): Promise<SafetyVerdict> }   // never throws: a throw is 'internal', reject
-interface VerdictCache { get(mint: Address, pool: Address, nowMs: number): SafetyVerdict | null;
-  put(v: SafetyVerdict): void; voidVenue(v: Venue): void; voidAll(): void }
+interface SafetyService { vet(r: VetRequest): Promise<VetVerdict> }   // never throws: a throw is 'internal', reject
+interface VerdictCache { get(mint: Address, pool: Address, nowMs: number): VetVerdict | null;
+  put(v: VetVerdict): void; voidVenue(v: Venue): void; voidAll(): void }
+
+// ---- app/data-plane.ts: step 8's SafetyVerdict (app/entry-step.ts) from a pass, or null (s.5.5)
+function entryVerdictOf(v: VetVerdict, nowMs: number): SafetyVerdict | null;  // null unless pass, unexpired, min set
 
 // ---- safety/holders.ts (s.5.6): the list itself lives in one vet only
 interface HolderAccount { account: Address; owner: Address; amount: TokenUnits }
-interface HolderStats { accounts: number; sizesRead: readonly number[]; slotFrom: Slot; slotTo: Slot;
+interface HolderStats { accounts: number; queries: 1 | 2; slotFrom: Slot; slotTo: Slot;
   excludedBps: Bps; top10Bps: Bps; creatorBps: Bps | null; largestBps: Bps }   // numbers only: persisted
 
 // ---- safety/probe.ts (s.5.7; CHAIN_DESIGN s.30.4d and s.33)
 interface ProbeRequest { mint: Address; venue: Venue; pool: Address; plannedTokens: TokenUnits;
-  holders: readonly HolderAccount[]; creator: Address | null; priority: 'P0' | 'P1'; purpose: 'entry' | 'held' }
+  holders: readonly HolderAccount[]; creator: Address | null; feeRecipient: Address /* live, s.5.7 */;
+  priority: 'P0' | 'P1'; purpose: 'entry' | 'held' }
 type ProbeOutcome = 'pass' | 'honeypot' | 'mismatch' | 'loss-high' | 'inconclusive' | 'no-holder' | 'log-flood'
-  | 'build-failed' | 'read-failed';
-interface ProbeSummary { method: 'holder-sim' | 'none'; outcome: ProbeOutcome; attempts: 0 | 1 | 2 | 3;
-  lossBps: number | null; simSlot: Slot | null }   // persisted; never the holder, the result or a log line
+  | 'venue-disabled' | 'curve-complete' | 'build-failed' | 'read-failed';
+interface ProbeSummary { method: 'holder-sim' | 'none'; instruction: 'sell-v3' | 'sell-v2' | 'swap-sell' | null;
+  outcome: ProbeOutcome; attempts: 0 | 1 | 2 | 3; lossBps: number | null; simSlot: Slot | null }
+  // persisted; never the holder, the result or a log line
 
 // ---- app/health.ts: implements app/approve-tx.ts's BreakerSource
-interface DataHealth { stream: StreamStats; fomo: FomoSignal; decodeRateBps: Bps | null;
-  breakers: readonly BreakerState[]; latched: boolean }
+interface DataHealth { stream: StreamStats; fomo: FomoSignal; decodeRateBps: Bps | null; baselines: Baselines;
+  p3: { granted: number; shed: number; failed: number }; breakers: readonly BreakerState[]; latched: boolean }
 
 // ---- chain/ amendments (3a)
 // ChainResult ok gains `judged: boolean` (true when the feed knew a slot and the answer was judged against it).
-// BadResponseCode gains 'lines' (more than MAX_LOG_LINES lines) and 'v1' (a version 1 transaction, until U18).
-// classifyFailure(f: ChainFailure, call: { method: ReadMethod; feature: Feature }): FailureRule | 'TOKEN'
-//   'TOKEN' (a refusal of this token, never a breaker) exactly for: simulate or transaction with 'lines', and
-//   getProgramAccounts 'too-large' with feature 'safety'. Everything else: FAILURE_RULES as today.
+// BadResponseCode gains 'lines' (more than MAX_LOG_LINES lines). No 'v1' code: Phase 3 reads no other person's
+//   transaction, so a version 1 answer stays `shape` (s.5.2).
+// classifyFailure(f: ChainFailure, call: { method: ReadMethod; feature: Feature; priority: Priority })
+//     : FailureRule | 'TOKEN' | 'UNCOUNTED'
+//   'UNCOUNTED' for every P3 and P4 result but 'our-bug' (a code bug, BUG at any priority) (C49);
+//   'TOKEN' (a refusal of this token, never a breaker) exactly for simulate or transaction with 'lines', and
+//   getProgramAccounts 'too-large' with feature 'safety'; everything else FAILURE_RULES as today.
 // ChainTimeReading's no-reading reasons gain 'ahead-of-feed' (a finalized slot above the feed's slot).
+// ProgramQuery gains one form without dataSize, for Token-2022 only: { program, minBytes: 166, slice: 0..72,
+//   memcmp: [mint at 0, [2] at 165] } (s.5.6); every other query keeps dataSize.
+// MethodRule gains p1Reserve; BUDGET_RULES gains totalP1Reserve, inFlightP1Reserve, dataP1ReserveBytes (s.5.11).
 ```
 
 ## 4. Sequence diagrams
@@ -221,7 +266,7 @@ interface DataHealth { stream: StreamStats; fomo: FomoSignal; decodeRateBps: Bps
 sequenceDiagram
   participant WS as chain/ws.ts
   participant N as ingest/notes.ts
-  participant L as fomo/logs.ts
+  participant L as ingest/logs.ts
   participant T as fomo/trades.ts
   participant F as fomo/flow.ts
   loop every 250 ms
@@ -230,13 +275,13 @@ sequenceDiagram
     loop each note, in its own try/catch
       N->>N: judge slot (feed, watermark); dedupe by sigTag; stale or ahead: dropped, counted
       N->>L: parse lines (the only untrustedText reader)
-      L-->>N: frames and "Program data" payloads, or broken/truncated
-      N->>T: decode pump and PumpSwap events, tag users and the signature
-      T-->>N: FomoTrade with completeness flags (pool to mint from the cache, else 'none')
+      L-->>N: frames with "Program data" payloads by (program, depth), or broken/truncated
+      N->>T: decode pump and PumpSwap events by (program id, discriminator), tag users and the signature
+      T-->>N: FomoTrade with completeness flags (pool to mint from the cache, else 'pending')
     end
     N->>F: trades and gaps
   end
-  F->>F: every 5 s: windows 1/5/15 per mint; a window touched by a gap is incomplete
+  F->>F: every 5 s: windows 1/5/15 per mint; a window touched by a gap or a pending leg is incomplete
 ```
 
 (b) A safety vet (any read failure ends it as a reject; exits never call it)
@@ -246,16 +291,19 @@ sequenceDiagram
   participant V as safety/vet.ts
   participant RC as counting ReadClient
   A->>V: vet(mint, venue, pool) unless the cache holds a fresh verdict
-  V->>RC: accounts([mint, curve or pool, its vaults, fee config, metadata], P1)
-  V->>V: venue, token program, raw TLV, authorities, metadata, mayhem, age, liquidity, creator, cost
-  V->>RC: programAccounts(token program, size 165 / 170, memcmp mint at 0, slice 0..72, P1)
-  V->>V: sum == supply, exclusions, top-10 and creator shares
-  loop at most 3 holders, random order
-    V->>RC: accounts([holder wallet, holder token account, reserves, fee config], P1)
-    V->>RC: simulate(unsigned v0 sell, payer = seller = the holder, P1)
-    V->>V: judge by s.5.7; forget the holder
+  opt deploy slots older than 10 minutes
+    V->>RC: accounts(ProgramData of the venue's programs and Token-2022, slice 0..45, P1)
   end
-  V-->>A: SafetyVerdict (codes and numbers), cached, written by 3h's repo after the address scan
+  V->>RC: accounts([mint, curve or pool and its vaults, FeeConfig, Global or GlobalConfig, metadata], P1)
+  V->>V: deploy, venue, token program, raw TLV, authorities, metadata, mayhem, age, liquidity, creator, cost
+  V->>RC: programAccounts(dataSize 165 + mint; for Token-2022 also mint + [2] at 165; slice 0..72; P1)
+  V->>V: sum == supply, exclusions, top-10 and creator shares
+  loop at most 3 holders (at most 3 simulations), random order
+    V->>RC: accounts([holder wallet, holder token account, reserves, fee config], P1)
+    V->>RC: simulate(unsigned v0 sell_v3 or PumpSwap sell, payer = seller = the holder, P1)
+    V->>V: judge by s.5.7 (attribution by the first failed line); on 6094 one sell_v2; forget the holder
+  end
+  V-->>A: VetVerdict (codes and numbers), cached, written by 3i's repo after the address scan
 ```
 
 (c) Health, every 10 s
@@ -264,436 +312,693 @@ sequenceDiagram
   participant H as app/health.ts
   participant RC as counting ReadClient
   participant G as engine.time
-  H->>H: stream state, logs live vs asked, gap rates, decode rate, failure counts by rule
+  H->>H: stream: state, live vs asked, gaps, marker rate, decode share against learned baselines
   H->>RC: every 2 min: recentSignatures(marker, signer, fee account; limit 100, P3)
-  H->>H: anchor rates, ratios, coverage of the marker page against sigTags seen
+  H->>H: successful pages only: ratios, coverage; a P3 failure or shed only ages the audit
   H->>RC: every 5 min: chainTime (P0); then G.note(reading)
-  H->>H: CLOCK from the guard's action, CLUSTER when the check is overdue, VENUE_CHANGED on a redeploy
-  H-->>H: BreakerState[] for T1; alert codes through app/faults.ts (rate limited)
+  H->>H: CLOCK from the guard's action; CLUSTER and PROVIDER_BLOCKED from the client's own state
+  H-->>H: BreakerState[] for T1 and the BuyGate; alert codes through app/faults.ts (rate limited)
+```
+
+(d) A pool read for step 8's steps and executor
+```mermaid
+sequenceDiagram
+  participant S as entry-step, exit-step, paper-exec, shadow
+  participant P as app/pool-reader.ts
+  participant RC as counting ReadClient
+  S->>P: read(pool, venue, minSlot, P0 exits / P1 entries / P3 shadow)
+  P->>RC: accounts(poolKeys(venue, pool)) raced against a 6 s bound
+  RC-->>P: accounts at a context slot, or a failure (P3 failures uncounted)
+  P->>P: poolReadOf: decode, fees, reserves; below minSlot, refused or timed out: null
+  P-->>S: PoolRead or null; the caller runs checkedRead (built in step 8)
 ```
 
 ## 5. Rules
 
 ### 5.1 ingest/notes.ts and the gap ledger
 
-- The stream subscribes one logs address (`STREAM_RULES.maxLogs` stays 2): FOMO's marker when U19 shows
-  logsSubscribe takes it, else the signer. With the signer, a note counts as a trade only if its logs invoke
-  pump.fun, PumpSwap or Jupiter v6 (s.3 ids); the rest are counted as non-trades. The second slot stays
-  free for Phase 4's launch watcher. The choice is a constant in fomo/addresses.ts, set after U19.
-- Each note is read inside its own try/catch (AF security 3): a throw (a cloned or foreign line is a
-  TypeError) counts as `note-unreadable`, a gap; notes never cross threads (worker_threads is a network
-  module, banned outside the network files already).
+- The stream subscribes one logs address, FOMO's marker (U19 settled, s.11: accepted, notifications as for any
+  address). `STREAM_RULES.maxLogs` stays 2; the second slot stays free for Phase 4's launch watcher. The constant is
+  in fomo/addresses.ts. The signer fallback and its "counts as a trade only if it invokes pump.fun, PumpSwap or
+  Jupiter" filter are gone.
+- Each note is read inside its own try/catch (AF security 3): a throw (a cloned or foreign line is a TypeError)
+  counts as `note-unreadable`, a gap; notes never cross threads.
 - Slot judgement (AE risk 6): with a feed slot F, a note above F + 150 is dropped (`ahead`, counted); below
-  F - 150 it is a `stale-note` gap (the queue drops the newest, so a backlog ages out here). With no feed
-  slot, notes are judged against the generation's highest note slot the same way, and DATA_STALE is open
-  anyway. A note below the watermark (the highest accepted slot) minus 10 is `late`: it counts in its
-  window and is left out of acceleration.
-- Dedupe across `sub` and generations: a set of sigTags (HMAC of the signature, never the signature),
-  bounded at 20,000, oldest slot evicted first; an eviction of a tag newer than F - 150 is a
-  `dedupe-overflow` gap. Log text is compared only through `untrustedText` (s.37): two lines are always
-  deep-equal objects.
-- The gap ledger (AE risk 1 and the 7h-4 note): per drain it compares `seq` within a round (a jump is
-  `seq-jump` with its count), `round` and `generation` (a change is `new-round` / `new-generation`: notes
-  between rounds are missing), and the deltas of `stats().logs.sheds`, `.malformed`, `.late`, `.dropped`,
-  `dropped.oversize`; `live` below the addresses asked is `logs-missing`; a stream not live is `stream-down`.
-  Each gap carries its monotonic time. A window is complete only if no gap lies in it, so after a reconnect
-  the 1-minute window recovers after a minute and the 15-minute one after 15 (ARCHITECTURE's warm-up).
-- `confirmed` logs could in principle come from an abandoned fork (AE risk 6). Under Alpenglow confirmed is
-  the finalized block (s.10, MEDIUM, one sample); a phantom trade would add one count to an aggregate and
-  is accepted as a residual, recorded with U16's watch.
+  F - 150 it is a `stale-note` gap (the queue drops the newest, so a backlog ages out here). With no feed slot,
+  notes are judged against the generation's highest note slot the same way, and DATA_STALE is open anyway. A note
+  below the watermark (the highest accepted slot) minus 10 is `late`: it counts in its window and is left out of
+  acceleration.
+- Dedupe across `sub` and generations: a set of sigTags (HMAC of the signature, never the signature), bounded at
+  20,000, oldest slot evicted first; an eviction of a tag newer than F - 150 is a `dedupe-overflow` gap. Log text is
+  compared only through `untrustedText` (CD s.37): two lines are always deep-equal objects.
+- The gap ledger (AE risk 1): per drain it compares `seq` within a round (`seq-jump` with its count), `round` and
+  `generation` (`new-round` / `new-generation`), and the deltas of `stats().logs.sheds`, `.malformed`, `.late`,
+  `.dropped`, `dropped.oversize`; `live` below the addresses asked is `logs-missing`; a stream not live is
+  `stream-down`. Each gap carries its monotonic time. A window is complete only if no gap lies in it, so after a
+  reconnect the 1-minute window recovers after a minute and the 15-minute one after 15.
+- `confirmed` logs could in principle come from an abandoned fork (AE risk 6). Under Alpenglow confirmed is the
+  finalized block (s.10, MEDIUM, one sample); a phantom trade would add one count to an aggregate and is accepted as
+  a residual, recorded with U16's watch.
 
-### 5.2 fomo/logs.ts and fomo/trades.ts
+### 5.2 ingest/logs.ts and fomo/trades.ts
 
-- Grammar (U27, from agave's log collector, recorded by the researcher before 3f is final): `Program <id>
-  invoke [n]`, `Program <id> success`, `Program <id> failed: ...`, `Program <id> consumed ...`, `Program
-  data: <base64 parts>`, `Program log: ...`, `Program return: ...`, `Log truncated`. Anything else is an
-  unknown line: counted, and that note is not decoded. A success or failure for a program not on top of
-  the stack breaks the note (no legs). `Log truncated` marks it truncated: legs before it count, the trade
-  is incomplete.
-- Only `Program data:` lines inside a pump.fun or PumpSwap frame are decoded, by discriminator (U22); an
-  unknown discriminator in such a frame is counted for DECODE and VENUE_CHANGED (s.5.4). Program ids are
-  compared as bytes against fomo/addresses.ts and VERIFIED_FACTS s.3; any other program is `other` and its
-  id is not kept.
-- Family: `pump` when a pump-family leg decodes, `other` when the note invokes only other swap programs,
-  `unknown` when it cannot tell (truncated, broken). `failed` (non-null err) trades count for health only.
-- A PumpSwap leg's mint comes from the pool cache (`mintVia: 'pool-cache'`); a pool not yet cached is read
-  once (ingest/pools.ts, P3, batched every 5 s, up to 100 pools a call); until then the leg's mint is null
-  (`'none'`, the trade incomplete). Lamports are set only when the quote mint is wSOL.
-- The user's address becomes `userTag = tag('user', bytes)` at once; the signature becomes `sigTag`. Tags
-  live in the windows for at most 15 minutes and are never stored, logged or sent (D1, D13). A new boot
-  key makes every tag new.
-- Decoder errors log program (as a short code), discriminator, error class and slot: never an address, a
-  signature or log text (ARCHITECTURE s.7).
+- Grammar (agave's stable_log.rs and the live answers of s.10 and s.11; U27 for the two forms not yet seen):
+  `Program <id> invoke [n]`, `Program <id> success`, `Program <id> failed: <error>` (a Custom error as `custom
+  program error: 0x<hex>`), `Program <id> consumed ...`, `Program log: ...`, `Program data: <base64 parts>`,
+  `Program return: ...`, `Log truncated`. Anything else is an unknown line: counted, and that note is not decoded. A
+  success or failure for a program not on top of the stack breaks the note (no legs). `Log truncated` marks it
+  truncated: legs before it count, the trade is incomplete, and no failure can be attributed.
+- One parser for stream notes and simulation logs alike: it returns frames (program, depth, top-level index, the
+  decoded `Program data:` payloads) and the FIRST `failed` line's program, its depth inside a Token-2022 frame and
+  its Custom code (s.11: a failing CPI ends its callers with the same error, each level logging `failed`, so the
+  first one names the program the error came from). Program ids are compared as bytes against fomo/addresses.ts and
+  VERIFIED_FACTS s.3; any other program is `other` and its id is not kept.
+- Events are decoded only by (program id, discriminator), from `Program data:` lines inside a pump.fun or PumpSwap
+  frame: pump TradeEvent `bddb7fd34ee661ee`, PumpSwap BuyEvent `67f4521f2cf57777` and SellEvent `3e2f370aa503dc2a`.
+  No discriminator is ever used alone: `40c6cde8260871e2` is any program's SwapEvent (Raydium CPMM's and the event
+  phase 0 attributed to DFlow), so a CPMM or DFlow frame decodes nothing and its leg is `other`. An unknown
+  discriminator in a pump.fun or PumpSwap frame is counted for DECODE and VENUE_CHANGED (s.5.4).
+- Event layouts are Borsh with variable parts (TradeEvent 37 fields with the string `ix_name` and a
+  `Vec<Shareholder>`; BuyEvent 40 fields; SellEvent 433 bytes): each string and vector length is bounded, the fields
+  are read in order, and a payload shorter than the known layout is undecoded. Fields are only ever appended (35 to
+  37 on 2026-11-27, "not a breaking change"), so a longer payload is decoded by its known prefix and flagged `newer`
+  (counted; five in 10 minutes give an info alert asking for re-verification, never a breaker).
+- Family: `pump` when a pump-family leg decodes, `other` when the note invokes only other swap programs, `unknown`
+  when it cannot tell (truncated, broken). `failed` (non-null err) trades count for health only.
+- A PumpSwap leg's mint comes from the pool cache (`mintVia: 'pool-cache'`); a pool not yet cached is read once
+  (ingest/pools.ts, P3, feature `crowdflow`, batched every 5 s, up to 100 pools a call); until then the leg is
+  `pending` and the windows holding it are incomplete. A pending leg is never counted against the DECODE rate, and a
+  shed or failed P3 read only keeps it pending (C49). Lamports are set only when the quote mint is wSOL.
+- The user's address becomes `userTag = tag('user', bytes)` at once; the signature becomes `sigTag`. Tags live in
+  the windows for at most 15 minutes and are never stored, logged or sent (D1, D13). A new boot key makes every tag
+  new.
+- Decoder errors log program (a short code), discriminator, error class and slot: never an address, a signature or
+  log text.
+- No decode audit (getTransaction of sampled FOMO trades) in Phase 3. U18 is settled, so it could be built; it is
+  left out because the stream audit (s.5.4) and the DECODE rate already catch lost and undecodable notes, and every
+  getTransaction would spend budget for nothing a Phase 4 strategy needs. If a later review asks for it, its rules
+  are fixed now (s.11): byte 0 is 0x81, n = byte 1, the signatures are the last 64 x n bytes, `Signatures[0]` must
+  equal the signature asked for, the message parse must end exactly at `len - 64n`, at most 4,096 bytes; and a v1
+  answer that fails a check is the token's or the sample's problem, never an RPC_ERRORS count (CD s.33).
 
 ### 5.3 fomo/flow.ts (crowd flow)
 
-- Every 5 s, per mint seen in the last 15 minutes, windows of 1, 5 and 15 minutes by monotonic receive
-  time (a decision at t uses only trades received by t). Counts as in `FlowWindow`; sybil metrics: the top
-  buyer's share of buy lamports, the share of buys in a slot with another buy, the share of buys of an
-  identical size (ARCHITECTURE s.12); the median buy.
-- Acceleration: buyers per minute in the last minute against the prior 5-minute average, null unless both
-  windows are complete. Strategies (Phase 4) must use only complete windows, with FOMO_SIGNAL closed.
-- At most 2,000 tracked mints; the least recently traded is evicted with a `mint-evicted` gap for it.
-  Persisted per mint per minute (3h): counts and lamports only, no tags.
+- Every 5 s, per mint seen in the last 15 minutes, windows of 1, 5 and 15 minutes by monotonic receive time (a
+  decision at t uses only trades received by t). Counts as in `FlowWindow`; sybil metrics: the top buyer's share of
+  buy lamports, the share of buys in a slot with another buy, the share of buys of an identical size; the median buy.
+- Acceleration: buyers per minute in the last minute against the prior 5-minute average, null unless both windows
+  are complete.
+- The snapshot carries its evidence: `fomoSignalOpen`, `baselineReady` (s.5.4) and `auditAgeMs` (the age of the
+  newest successful stream audit). Phase 4's crowd flow may enter only on complete windows, with FOMO_SIGNAL closed,
+  `baselineReady` true and `auditAgeMs` at most 10 minutes. This is how a skipped P3 audit fails closed without
+  feeding a breaker (C49).
+- At most 2,000 tracked mints; the least recently traded is evicted with a `mint-evicted` gap for it. Persisted per
+  mint per minute (3i): counts and lamports only, no tags.
 
-### 5.4 Health: anchors, the stream audit, breakers (app/health.ts, fomo/anchors.ts, fomo/audit.ts)
+### 5.4 Health: baselines, anchors, the stream audit, breakers (app/health.ts, fomo/anchors.ts, fomo/audit.ts)
 
-- Anchors every 2 minutes at P3: one `recentSignatures(limit 100)` each for the marker, the signer and the
-  fee account (s.1 HIGH: all three answer). A rate is 99 over the page's block-time span; an unreadable
-  page (shed, refused, failed) is a null reading.
-- Baselines per hour of day, seeded from the 24-hour marker profile and the ratios of s.1 (marker/signer
-  about 0.90, fee/marker about 1.0; MEDIUM and HIGH), replaced hour by hour by the median of our own
-  readings over 7 days (persisted in 3h, numbers only).
-- The stream audit reuses the marker page: entries with slots between the oldest on the page and F - 10
-  are expected; seen = how many of their sigTags the stream delivered. Coverage under 95% is degraded,
-  under 80% in two audits running is `coverage-low`. No feed slot or a stream not live: skipped.
-- FOMO_SIGNAL (scope crowdflow) opens on: no marker note for 10 minutes while the stream is live
-  (BUILD_PROMPT s.6); an anchor under 30% of its baseline for 10 minutes; a ratio moved over 20% for 10
-  minutes; `coverage-low`; any anchor unreadable two cycles running; `logs-missing` for 30 s. It clears after
-  30 minutes at 70% of baseline with coverage at 95% (RISK_POLICY s.8). An alert asks for re-verification
-  when the reason suggests rotation. No leaderboard exists to freeze (D1).
-- DECODE (crowdflow): the share of pump-family notes with user, side, mint and size all decoded, 20 points
-  under its baseline (seeded from s.1's logs-only rates) for 10 minutes. VENUE_CHANGED (that venue): a
-  programData deploy slot change of pump.fun or PumpSwap (one P3 read every 10 minutes), five unknown
-  discriminators in 10 minutes, or the probe self-test of s.5.7; it voids that venue's cached verdicts.
-- Logs missing (AE risk 4, AF risk 4): `live` below the addresses asked while the stream is live, for 30 s,
-  is a `logs-missing` gap and opens FOMO_SIGNAL with an alert; after 60 s the stream is recycled, at most
-  once every 5 minutes. This covers a refused id, an ack that never came, and an unwanted ack whose end is
-  unconfirmed alike, so no ack timer is added to ws.ts.
-- Failures (C6): app/chain-health.ts wraps the read client; every result is counted by `classifyFailure`.
-  RPC_ERRORS opens at over 20% failures in 2 minutes or any P0 denial; DATA_STALE on node-behind or stale,
-  and on the stream's `chain-our-bug` (AA risk 4); PROVIDER_BLOCKED on blocked; BUG is app/faults.ts's
-  entry latch `bug`; CLUSTER is a new breaker name (all entries) while unverified, after `chain-unblocked`
-  until a re-check, and when a check has been due for 10 minutes (Z risk 5). 'TOKEN' counts nowhere.
-- The clock (C12, C13): `chainTime` at P0 every 5 minutes, each reading to `engine.time.note`; on
-  `ahead-of-feed` one retry 3 s later. CLOCK is open whenever the guard's verdict action is entries-off, read
-  at the moment `breakers()` is called (so a buy right after a `wall-mono-drift` is refused, not 30 s later).
-  The loop's clock is the guarded one.
-- Alerts: chain events map to app/faults.ts alert codes, at most once per code per 10 minutes
-  (`chain-ws-oversize`, `chain-ws-unknown-sub` and `chain-api-version` included: AA security 4, Z security 2);
-  `chain-p0-blind` is the "exits blind" alert, at once. Rent is read once per size (0, 165, 170) and kept a
-  day (Z risk 7).
+- The P3 rule (ENGINE s.36.1 (d), (f); C49): background reads (the anchors, the pool-to-mint cache, the shadow's
+  pool reads) run at P3. They count in the budget (the governor), never take a slot a P0 or P1 read needs (the P1
+  reserve, s.5.11), and their outcome (answered, failed, shed or timed out) feeds no breaker, no venue-health,
+  staleness or RPC-failure counter: app/chain-health.ts counts only P0, P1 and P2 results; a P3 result goes to a
+  separate tally shown in /status and measured in the soak. A missing audit only ages `auditAgeMs`.
+- Baselines are learned, never seeded (s.11: the marker ran at about half of phase 0's rate): per UTC hour of day,
+  from the stream (the marker's notes per minute, the decode share of pump-family notes) and from successful audits
+  (signer/marker and fee/marker ratios). Kept hourly (3i, numbers only), median over up to 7 days. An hour not yet
+  seen uses the median of every hour of the last 24 hours; with fewer than 2 hours of readings there is no baseline
+  and `baselineReady` is false (crowd flow waits; nothing else does).
+- Anchors every 2 minutes at P3: one `recentSignatures(limit 100)` each for the marker, the signer and the fee
+  account. A rate is 99 over the page's block-time span.
+- The stream audit reuses the marker page: entries with slots between the oldest on the page and F - 10 are
+  expected; seen = how many of their sigTags the stream delivered (the page's signatures are tagged in the same
+  call, never kept). Coverage under 95% is degraded, under 80% in two successful audits running is `coverage-low`.
+  No feed slot, a stream not live, or a page that did not come (P3): skipped.
+- FOMO_SIGNAL (scope crowdflow) opens on: `marker-silent`, no marker note for 10 minutes while the stream is live
+  (BUILD_PROMPT s.6); `rate-low`, the stream's marker rate under 30% of its baseline for 10 minutes (only with a
+  baseline); `ratio-moved`, two successful audits at least 10 minutes apart with a ratio more than 20% from its
+  baseline; `coverage-low`; `logs-missing` for 30 s. Stream reasons clear after 30 minutes at 70% of baseline;
+  audit reasons clear when a later successful audit is normal (coverage at least 95%, ratios within 20%), or after
+  60 minutes with no successful audit, when the audit-age rule of s.5.3 keeps crowd flow out anyway, so no breaker
+  state ever waits on a P3 read. An alert asks for re-verification when the reason suggests rotation
+  (`marker-silent`, `ratio-moved`). No leaderboard exists to freeze (D1).
+- DECODE (scope crowdflow): the stream's share of pump-family notes with user, side, mint (or pending) and size all
+  decoded, 20 points under its baseline for 10 minutes (only with a baseline).
+- VENUE_CHANGED (scope that venue; voids its cached verdicts): (a) the vet's deploy-slot check (s.5.5 check 0)
+  finds a slot other than the known one for pump.fun, PumpSwap, pump fees or Token-2022 (a Token-2022 change opens
+  it for both pump venues); (b) five unknown discriminators in a venue's frames in 10 minutes (stream); (c) a
+  'newer' account layout met by a P0 or P1 read (a P3 read's 'newer' is only a null: C49); (d) five instruction
+  errors attributed to our own builder on a venue with no probe pass in 30 minutes (s.5.7). It clears, as D4 (8)
+  says for paper, after a self-test at the new state: Global or GlobalConfig and the FeeConfig decode at a known
+  layout and one probe on that venue passes; the new deploy slot then becomes this run's known slot, with an alert
+  asking for VERIFIED_FACTS to be re-checked. The known slots start at s.11's values, pinned by a test.
+- Logs missing (AE risk 4, AF risk 4): `live` below the addresses asked while the stream is live, for 30 s, is a
+  `logs-missing` gap and opens FOMO_SIGNAL with an alert; after 60 s the stream is recycled, at most once every 5
+  minutes. This covers a refused id, an ack that never came, and an unwanted ack whose end is unconfirmed alike.
+- Failures (C6): app/chain-health.ts wraps the read client and counts each P0 to P2 result by `classifyFailure`.
+  RPC_ERRORS opens at over 20% failures of those in 2 minutes or on any P0 denial; DATA_STALE on node-behind or
+  stale of those, and on the stream's `chain-our-bug` (AA risk 4). PROVIDER_BLOCKED and CLUSTER come from the
+  client's own state, not from counting reads: PROVIDER_BLOCKED from the governor's `chain-blocked` until
+  `chain-unblocked` (a 403 blocks the provider for every priority, whichever read met it); CLUSTER (all entries)
+  while `needsClusterCheck()` is true for 10 minutes, after `chain-unblocked` until a re-check, and when latched
+  wrong (Z risk 5). BUG is app/faults.ts's entry latch `bug`: an `our-bug` result is our code's fault at any
+  priority. 'TOKEN' and 'UNCOUNTED' count nowhere.
+- The clock (C12, C13): `chainTime` at P0 every 5 minutes, each reading to `engine.time.note`; on `ahead-of-feed`
+  one retry 3 s later. CLOCK is open whenever the guard's verdict action is entries-off, read at the moment
+  `breakers()` is called (so a buy right after a `wall-mono-drift` is refused, not 30 s later). The loop's clock is
+  the guarded one.
+- Health-loop alerts (C52; STORAGE s.16.14 security 4, risk B, N1; s.17.16 W1 security 3), rate limited: the slot
+  unknown for more than 30 s while positions are open; only one slot channel reporting while positions are open; a
+  token refused as expired while the feed's slot is known; a stale money check (`day-state-stale`).
+- Alerts: chain events map to app/faults.ts alert codes, at most once per code per 10 minutes (`chain-ws-oversize`,
+  `chain-ws-unknown-sub` and `chain-api-version` included); `chain-p0-blind` is the "exits blind" alert, at once.
+  Rent is read once per size (0, 165, 170) and kept a day (Z risk 7).
 
 ### 5.5 safety/vet.ts: the checks, cheap first
 
-A verdict passes only if every check passes; one `reject` or `error` rejects. The first read that fails
-ends the vet (`read-failed`, an error: short TTL). Thresholds come from the new `safety` tunables (bounds in
-config/caps.ts, only stricter by the AI; placeholders in git, D2) and `risk.tokenAgeMs` and
-`risk.curveProgressBps`.
-1. venue: the pool is a pump.fun curve (not complete, progress under `risk.curveProgressBps`) or a PumpSwap
-   pool whose base mint is the token and quote mint wSOL; anything else is `venue-unsupported` or
-   `quote-not-sol`. Owner, size and discriminator must match the layout (U20, U21).
-2. token program and extensions: the mint read raw (never jsonParsed: s.5's trap). SPL Token or Token-2022
-   only. TLV parsed by type and length; an unknown type, a bad length or padding, or a Token-2022 mint over
-   82 bytes without a valid TLV area rejects. The table of `phase0-token-safety.md` decides each type; an
-   ALLOW-IF whose condition is not met rejects.
+A verdict passes only if every check passes; one `reject` or `error` rejects. The first read that fails ends the
+vet (`read-failed`, an error: short TTL). Thresholds come from the new `safety` tunables (bounds in config/caps.ts,
+only stricter by the AI; placeholders in git, D2) and `risk.tokenAgeMs` and `risk.curveProgressBps`.
+0. deploy: the ProgramData of pump.fun and pump fees (a curve) or PumpSwap and pump fees (a pool), and of Token-2022
+   for a Token-2022 mint, read at P1 with slice 0..45 at most once per 10 minutes (cached across vets); a slot other
+   than the known one rejects (`venue-changed`) and opens VENUE_CHANGED (s.5.4). SPL Token is immutable (s.11) and is
+   not read.
+1. venue: a pump.fun curve (not complete, progress under `risk.curveProgressBps`) or a PumpSwap pool whose base mint
+   is the token and quote mint wSOL; anything else is `venue-unsupported` or `quote-not-sol`. A curve with a
+   non-zero `creatorFeeBps` is a custom pair (quote other than SOL or USDC, at any `max_curve_depth`):
+   `quote-not-sol`. A pool with a non-zero `creatorFeeBps` or `virtualQuoteReserves` (both 0 on SOL pools today,
+   s.11) is `fee-unexpected`. A 'newer' layout is `layout-newer` and VENUE_CHANGED.
+2. token program and extensions: the mint read raw (never jsonParsed: s.5's trap, still in agave v4.4.0). SPL Token
+   (p-token: same layouts) or Token-2022 only. Base 82 bytes, COption tags exactly 0 or 1 (else `mint-malformed`);
+   for Token-2022 with extensions, bytes 82..165 zero, AccountType 1 at 165, TLV from 166 by type and length; an
+   unknown type, a bad length or padding, or a Token-2022 mint over 82 bytes without a valid TLV area rejects. The
+   table of `phase0-token-safety.md` with s.11's levels decides each type; an ALLOW-IF whose condition is not met
+   rejects.
 3. authorities: mint and freeze authority null (no launchpad exception: pump.fun revokes both at creation).
-4. metadata: Token-2022 `tokenMetadata.updateAuthority` null and `metadataPointer` pointing at the mint with
-   a null authority; SPL: the Metaplex account read, `isMutable` 0. A mutable or unreadable one rejects
-   (stricter than the research's "log it": it costs pump.fun coins nothing).
-5. mayhem: a mayhem curve or a 2B supply pump coin rejects (half its supply sits in a vault that trades).
+4. metadata: Token-2022 `tokenMetadata.updateAuthority` null and `metadataPointer` pointing at the mint with a null
+   authority; SPL: the Metaplex account read, `isMutable` 0. A mutable or unreadable one rejects.
+5. mayhem: the curve's mayhem flag or a 2B supply pump coin rejects (half its supply sits in a vault that trades).
 6. age: the time since the bot first saw the token (first trade or pool event, in memory) at least
    `risk.tokenAgeMs`. The true age is never less, so this errs toward "too young"; a restart starts again.
-7. liquidity: the real SOL reserve at least `safety.minLiquidityLamports`.
-8. holders (s.5.6), creator: the curve's `creator` or the pool's `coinCreator` read from the layout; for a
-   venue whose layout has one, an unreadable creator rejects (REVIEWS L1). The creator's share under
-   `safety.maxCreatorShareBps`; `creatorKey = tag('creator', bytes)`; a creator on this run's blocklist
-   rejects.
-9. cost rule: RISK_POLICY s.5's items (venue fees both legs from the fee config, impact by the venue math,
-   1% slippage per leg, network fees at the hard caps over 1 - pFail, 10% of the rent) at the minimum
-   trade and at the hard per-trade cap. Reject only when both exceed the cost rule: risk applies it exactly
-   at its own size (RISK_POLICY s.6).
-10. sell probe (s.5.7), last because it is the most expensive.
+7. liquidity: the real SOL reserve (s.5.10) at least `safety.minLiquidityLamports`.
+8. holders (s.5.6), creator: the curve's `creator` or the pool's `coinCreator`; a zero key (the prefix rule's
+   default for a field the account predates) or an unreadable one rejects for a venue whose layout has the field
+   (C31, REVIEWS L1). The creator's share under `safety.maxCreatorShareBps`; `creatorKey = tag('creator', bytes)`.
+   The vet keeps no creator blocklist: bans are T1's (`entry_bans`), and Phase 3 writes none (s.5.9).
+9. cost rule: RISK_POLICY s.5's items (venue fees both legs by s.5.10, impact by the venue math, 1% slippage per
+   leg, network fees at the hard caps over 1 - pFail, 10% of the rent) give `poolMinTrade`, the smallest input at
+   or above the hard minimum-trade floor that meets the cost rule (a doubling search to the hard per-trade cap, then
+   a binary search in bigint lamports); none: `cost-rule`. Risk applies the rule again exactly at its own size
+   (RISK_POLICY s.6).
+10. sell probe (s.5.7), last because it is the most expensive. Until 3f, "no probe" rejects.
 
-### 5.6 safety/holders.ts (CHAIN_DESIGN s.30.4c)
+`entryVerdictOf` (app/data-plane.ts) gives step 8's entry step what it needs (app/entry-step.ts `SafetyVerdict`),
+only from a pass whose `expiresAt` is ahead and whose `poolMinTrade` is set: `pool` {id, venue, quoteMint wSOL};
+`poolMinTrade`; `newPositionP95ExitCost` = risk/reserve.ts `positionExitBudget` at the reserve caps in effect (paper
+cannot measure a p95, so the worst case stands in); `wsolHelper` true where the venue pays out wSOL (PumpSwap), as
+the planner assumes; `tokenAccountBytes` 165 for SPL Token, else 165 + 1 + 4 (ImmutableOwner) plus the account
+extensions the mint's extensions force (s.11's table: 170 for every mint that can pass today) (C39).
 
-- Queries: program = the mint's token program, `dataSize`, memcmp of the mint at offset 0, slice 0..72
-  (mint, owner, amount: AD risk 3), P1, feature `safety`. SPL Token: size 165 (U25). Token-2022 with only
-  the pump pattern's extensions: sizes 165 and 170 (U24). Any other extension set: `holders-size-unsupported`.
-- The balances found must add up to the mint's supply exactly, else `holders-sum-mismatch`: an account of
-  another size cannot hide a holder, and a transfer across sizes between the reads rejects too. A griefer
-  can make a token unbuyable this way; that fails closed and is accepted.
-- `too-large` (over the 2 MiB cap, a token with very many holders) is 'TOKEN' class: `holders-too-many`,
-  never RPC_ERRORS.
+### 5.6 safety/holders.ts (CHAIN_DESIGN s.30.4c; s.11)
+
+- SPL Token (p-token): every account is 165 bytes: one query, `dataSize 165` + memcmp of the mint at 0, slice 0..72
+  (mint, owner, amount: AD risk 3), P1, feature `safety`.
+- Token-2022: two queries cover every account whatever its extensions (s.11, live): (a) `dataSize 165` + the mint
+  at 0 (plain accounts), (b) the mint at 0 + `[2]` (AccountType::Account) at 165, no dataSize (every extended
+  account; mints and accounts under 166 bytes cannot match), each with slice 0..72. They cannot overlap. 3a adds
+  this one no-dataSize form to `checkProgramQuery`, for the Token-2022 program and exactly these two memcmp; the
+  mint memcmp lies inside the slice, so each returned account is still checked against it.
+- The balances found must add up to the mint's supply exactly, else `holders-sum-mismatch`: a node that ignores the
+  `[2]` filter or drops an account, and a transfer between the two reads, all reject. A griefer can make a token
+  unbuyable this way; that fails closed and is accepted.
+- `too-large` (over the 2 MiB cap, a token with very many holders) is 'TOKEN' class: `holders-too-many`, never
+  RPC_ERRORS. A full list for a large legacy token is UNVERIFIED in size (s.11); this rule covers it.
 - Excluded from the shares: accounts owned by the curve or the pool (their vaults). Top-10 of the rest under
   `safety.maxTop10ShareBps`; the creator's accounts summed. Only `HolderStats` leaves the vet.
 
-### 5.7 safety/probe.ts and probe-tx.ts (CHAIN_DESIGN s.30.4d, s.33)
+### 5.7 safety/probe.ts and probe-tx.ts (CHAIN_DESIGN s.30.4d, s.33; s.11)
 
-- Candidates: holders with at least `plannedTokens` (the venue math's tokens for the hard per-trade cap at
-  the vet's reserves), excluding the curve's and pool's vaults, the creator, the top 10 and launch-slot
-  buyers when known (Phase 4's launch watcher; in Phase 3 none are known: see design point P1 below).
-  Shuffled with the injected `unitInterval`; at most 3 tried.
-- Pre-read, one `accounts` call at the probe's priority: [wallet, token account, reserve accounts, fee
-  config]. The wallet must be System-owned, `space` 0, with lamports above the 0-byte rent (650,240, s.10) plus
-  5,000 per signature and the rent of any account the sell creates; the token account's mint and owner must
-  match and its amount cover `plannedTokens`. The quote is the venue math on these reserves.
-- The transaction (probe-tx.ts): unsigned v0, one signature of 64 zero bytes, payer = seller = the holder,
-  zero blockhash (`replaceRecentBlockhash`), the venue's sell (U23) with a minimum out of 1 (the program
-  must not fail on our slippage; the loss is judged here), plus creating and closing the holder's wSOL
-  account where the venue pays out wSOL. It passes chain/rpc.ts's local check by construction.
-- Judging, in this order (AD risk 4 and security 6; AF risk 2):
+- Candidates: holders with at least `plannedTokens` (the venue math's tokens for the hard per-trade cap at the
+  vet's reserves), excluding the curve's and pool's vaults, the creator, the top 10 and launch-slot buyers when
+  known (Phase 4's launch watcher; in Phase 3 none are known: point P1). Shuffled with the injected `unitInterval`;
+  at most 3 tried, at most 3 simulations in all.
+- Pre-read, one `accounts` call at the probe's priority: [wallet, token account, reserve accounts, fee config]. The
+  wallet must be System-owned, `space` 0, with lamports above the 0-byte rent (650,240, s.10) plus 5,000 per
+  signature and the rent of any account the sell creates; the token account's mint and owner must match and its
+  amount cover `plannedTokens`. Protocol accounts are never payers: the pump fee recipients are program-owned and
+  cannot pay a fee (s.11). The quote is the venue math on these reserves.
+- The transaction (probe-tx.ts): unsigned v0, one signature of 64 zero bytes, payer = seller = the holder, zero
+  blockhash (`replaceRecentBlockhash`), minimum out 1 (the program must not fail on our slippage; the loss is
+  judged here), plus creating and closing the holder's wSOL account where the venue pays out wSOL. The sell:
+  - a curve: `sell_v3` (`1c92de7726c469d5`, 17 accounts, no fee recipient, so the 2026-11-25 rotation cannot break
+    it; same prices and fees as v2). On a pump.fun Custom 6094 (`CashbackCoinNotSupported`, attributed as below)
+    one more simulation with `sell_v2` (`5df6823ce7e940b2`, 26 accounts), its fee recipient read from the live
+    Global in the vet's batch, never a constant;
+  - a PumpSwap pool: `sell` (`33e685a4017f83ad`, 21 accounts) with a protocol fee recipient from the live
+    GlobalConfig; 6079 (`CashbackCoinNotSupported`) is inconclusive (a PumpSwap v2 path is a later reviewed change).
+  Account order from the IDL at `e244b35` (U23), proven by U29's live probe. It passes chain/rpc.ts's local check by
+  construction.
+- Judging, in this order (AD risk 4 and security 6; AF risk 2; s.11's attribution):
   1. a `lines` failure: `log-flood`, a reject of the token (entries); for a held position nothing changes;
-  2. any other failure: `read-failed`, the vet ends (error, short TTL), counted by FAILURE_RULES;
-  3. `err` an `instruction` error on the sell instruction: `honeypot`, reject at once (entries). For a held
-     position it means stuck only while the venue's self-test is green (a probe on that venue passed within
-     30 minutes); otherwise it is `inconclusive`, so a broken builder never stamps positions stuck. An
-     instruction error on the wSOL create or close is `inconclusive`;
+  2. any other failure: `read-failed`, the vet ends (error, short TTL), counted by FAILURE_RULES (P1 or P0);
+  3. `err` an InstructionError: its index is the top-level instruction; the logs (ingest/logs.ts) name the
+     program by the first `failed` line. Truncated logs or no `failed` line: `inconclusive`. Then:
+     - SPL Token or Token-2022 with Custom 17 (AccountFrozen), 37 (NonTransferable) or 67 (MintPaused), or a
+       program that is neither a venue nor a token program failing inside a Token-2022 frame (the mint's transfer
+       hook): `honeypot`, reject at once (entries). For a held position it means stuck only while the venue's
+       self-test is green (a probe on that venue passed within 30 minutes); otherwise `inconclusive`;
+     - token 1 (InsufficientFunds): next holder (`inconclusive`);
+     - token 3, 4 or 18, or an Anchor framework code (100 to 5999) in a venue: our probe is wrong, `inconclusive`,
+       counted for the builder self-test (five in 30 minutes with no pass: VENUE_CHANGED);
+     - pump 6005 (BondingCurveComplete): `curve-complete`, reject (the pool path is vetted on its own);
+     - pump 6094: the one `sell_v2` simulation above; PumpSwap 6079: `inconclusive`;
+     - PumpSwap 6021 (DisabledSell, protocol-wide): `venue-disabled`, entry reject and an alert; held unchanged;
+     - an error on the wSOL create or close instruction, or any other code: `inconclusive`;
   4. any other `err`, or `executed` false: `inconclusive`, next holder;
-  5. `err` null: the token balances present, exactly one entry at the seller's token-account index in each
-     list, its decrease exactly `plannedTokens` (else `mismatch`, reject); the context slot within 25 slots
-     after the pre-read's (else `inconclusive`); proceeds = the payer's SOL change plus the fee; `lossBps` =
-     ceil((quote - proceeds) x 10,000 / quote): within `safety.maxProbeLossBps` passes, above is `loss-high`
-     (reject), and proceeds above the quote by more than that bound is `inconclusive` (the state moved).
-- No holder passes: `probe-no-holder` or `probe-inconclusive`, a reject. Five instruction errors on a venue
-  without a pass in 30 minutes open VENUE_CHANGED for it ("probe builder may be broken").
-- The holder's address, the SimResult and the holder list stay inside the call: never in a log, event,
-  alert, the AI review, the database or a failure (AD security 6). Request texts are never logged (s.9). Only
-  `ProbeSummary` leaves.
-- Held positions (wired in Phase 4): the same path at P0 every 5 minutes, never awaited by an exit; only
-  `honeypot` under a green self-test changes the position (stuck).
+  5. `err` null: the token balances present, exactly one entry at the seller's token-account index in each list,
+     its decrease exactly `plannedTokens` (else `mismatch`, reject); the context slot within 25 slots after the
+     pre-read's (else `inconclusive`); proceeds = the payer's SOL change plus the fee (the post balances already
+     have the fee taken, s.11); `lossBps` = ceil((quote - proceeds) x 10,000 / quote): within
+     `safety.maxProbeLossBps` passes, above is `loss-high` (reject), and proceeds above the quote by more than that
+     bound is `inconclusive` (the state moved).
+- No holder passes: `probe-no-holder` or `probe-inconclusive`, a reject.
+- The holder's address, the SimResult and the holder list stay inside the call: never in a log, event, alert, the
+  AI review, the database or a failure (AD security 6). Request texts are never logged. Only `ProbeSummary` leaves.
+- Held positions (wired by part 2's exit loop): the same path at P0 every 5 minutes, never awaited by an exit; only
+  `honeypot` under a green self-test changes the position (stuck), and C37 applies to that writer.
 
 ### 5.8 safety/cache.ts
 
-Keyed by (mint, pool) and `ruleVersion` (a hash of the safety constants and the tunables in force). A pass
-lives 60 s, a reject 5 minutes, a reject whose checks hold an `error` 30 s; `busy` is never cached. A
-VENUE_CHANGED voids that venue; a settings version voids all. One vet in flight; a queue of 20; beyond it
-`busy`. Phase 4's T1 accepts only a pass of the same pool and venue whose `expiresAt` is ahead.
+Keyed by (mint, pool) and `ruleVersion` (a hash of the safety constants, the known deploy slots and the tunables in
+force). A pass lives 60 s, a reject 5 minutes, a reject whose checks hold an `error` 30 s; `busy` is never cached.
+VENUE_CHANGED voids that venue; a settings version voids all. One vet in flight; a queue of 20; beyond it `busy`.
+Phase 4's T1 caller accepts only a pass of the same pool and venue whose `expiresAt` is ahead (`entryVerdictOf`).
 
 ### 5.9 D13 in practice: tags and the address scan
 
-- `assertNoAddress(value, allow)` (core/redact.ts, 3a): walks plain data like `assertNoSecrets` and throws on
-  any string holding a run of 32 to 44 base58 characters that decodes to 32 bytes, unless the whole string
-  is one of `allow` (the record's own mint or pool in typed columns). `UntrustedText` is no plain data and
-  is refused. Run at every Phase 3 write: verdict rows, flow minutes, health and decision lines, alerts.
-  A refused write refuses the entry (no recorded verdict, no buy) and raises the `bug` alert.
-- Creator bans in Phase 3 live in memory, keyed by `creatorKey` (per boot), so no creator address or stable
-  fingerprint is stored. The cost: a ban does not survive a restart (see s.12, the question for later).
+- `assertNoAddress(value, allow)` (core/redact.ts, 3b) walks plain data like `assertNoSecrets` and runs every
+  string through step 8b's `addressLike` (a base58 run of 32 to 44 characters; true for text over
+  `MAX_SCAN_CHARS`, unread), unless the whole string is one of `allow` (the record's own mint or pool in typed
+  columns). `UntrustedText` is no plain data and is refused. Run at every Phase 3 write: verdict rows, flow minutes,
+  baselines, health lines, alerts. A refused write refuses the entry (no recorded verdict, no buy) and raises the
+  `bug` alert. The 64 KiB input cap of the secret filter was built in 8b (C32).
+- T1's creator is `verdict.creatorKey` (a 22-character tag, which passes T1's `isIdText`; T1 never stores it), never
+  the address (ENGINE s.22.2: the entry step's request is never logged beyond T1's own rows).
+- Creator bans: Phase 3 writes none. The first writer is Phase 4's rug exits, after the owner's answer on how a ban
+  may persist (s.12): a per-boot tag in `entry_bans` would mean nothing after a restart.
+
+### 5.10 Venue fees, reserves and the pool reader (venues/fees.ts, ingest/pools.ts, app/pool-reader.ts)
+
+- One `getMultipleAccounts` per read (`poolKeys`): a curve: [curve, curve FeeConfig, Global]; a pool: [pool, base
+  vault, quote vault, PumpSwap FeeConfig, GlobalConfig]. All at one context slot, so `feeConfigSlot` = the read's
+  context slot.
+- pump.fun curve: `quoteReserve` = the REAL SOL reserve (C38: the steps take it as the pool's real reserve for the
+  cost rule), `tokenReserve` = the real token reserve, `curve` = {virtual quote, virtual token, real token,
+  complete}. Buy and sell fee = the live curve FeeConfig's lp + protocol + creator (1.25% today, never a constant),
+  plus `Global.block0TaxBps` when the quote slot is at or below the curve's `createdAtSlot` (0 today; the age rule
+  keeps us out of a coin's first slot anyway; tested).
+- PumpSwap: `tokenReserve` = the base vault's amount; `quoteReserve` = the quote vault's amount plus
+  `virtualQuoteReserves`, which must be 0 (else `fee-unexpected`: refused). Fee = the highest total rate in the live
+  PumpSwap FeeConfig's market-cap tiers, stable tiers and flat (1.25% today), whatever the pool's size, until the
+  market-cap formula and the stable-tier selection are verified (U21); a pool creator fee other than 0 is refused.
+  This can only overstate the fee, so paper is never better than reality (ENGINE s.4 takes the higher of the plan's
+  fee and the read's).
+- Raydium CPMM: `venue-unsupported` (null from the reader).
+- `app/pool-reader.ts` implements step 8's `PoolReader` (execution/paper-model.ts): priority as asked (P0 exits,
+  feature `exit-marks`; P1 entries and buy attempts, `plan-reread`; P3 the shadow, `twins`). It never throws. It
+  returns null on a denied, shed or failed read, a refusal by `poolReadOf`, a context slot below `minSlot` or below
+  the last one it saw for that pool (C2), and after `POOL_READ_RULES.boundMs` (6 s on the monotonic timers, raced
+  against the read: a read that never resolves still ends, C45). Its answers then go through step 8's `checkedRead`
+  in the steps and the executor (built); a property test holds every non-null answer to it. A 'newer' layout seen
+  at P0 or P1 is noted for VENUE_CHANGED; at P3 it is only a null (C49).
+- The 6 s bound sits well inside an attempt's window (150 slots, about 32 s at the measured 214 ms a slot); a read
+  answered after the window's end is already a failed, expired attempt in paper-exec (ENGINE s.4). Point P4.
+
+### 5.11 The budget: a P1 reserve, and P3 never first (chain/limits.ts, chain/budget.ts; 3a)
+
+- Today a non-P0 grant must leave each bucket's P0 reserve free, and P1 (the safety checks and entries) has no
+  reserve of its own, so a burst of P3 reads could take the room a vet needs. 3a adds a P1 reserve: a P2 to P4 grant
+  must leave every bucket's P0 and P1 reserves free; P0 and P1 grants are unchanged.
+- Proposed values (pinned by the limits test; the reviewers check them against s.9): `getMultipleAccounts` p1Reserve
+  6 (of the 12 not kept for P0), `simulateTransaction` 2 (all), `getProgramAccounts` 4 (all; P0 may not use it),
+  the rest 0; `totalP1Reserve` 12 (of 33); `inFlightP1Reserve` 1 (of 4); `dataP1ReserveBytes` 8,388,608 (of the
+  40,000,000 shared bytes). P2 to P4 are still shed first by level (P4 at 1, P3 at 2, P2 at 3); P0 and P1 never.
+- A 429 or a 403 is the provider's answer to us as a whole: it closes the method (429) or the provider (403) for
+  every priority, whichever read met it. That cannot be avoided by priority; the P3 cadences of s.9 stay far under
+  the caps, and the soak counts it (s.8).
 
 ## 6. Conditions carried into Phase 3, each with its sub-step
 
+From the chain and storage reviews (CD = CHAIN_DESIGN; each checked against its source on 2026-12-03):
+
 | # | Source | Condition | Step | How it is met |
 |---|---|---|---|---|
-| C1 | CD s.17 risk 2 | a mark's age counts from its context slot | 3c | `PoolAge.ageSlots` = feed slot - context slot; receipt time never makes it fresh |
-| C2 | CD s.25 risk 2 | a result says whether the feed knew the slot; such an age is unknown; no lower context slot per account | 3a, 3c | `judged` on ChainResult; `ageSlots` null when not judged; ingest/pools.ts keeps the last slot per account and refuses a lower one |
-| C3 | CD s.23 risk 4 | no negative age | 3c | met by 7f's 'ahead' refusal; a property test shows `ageSlots` is never negative |
-| C4 | CD s.22 risk 8a | empty fee list = no reading; null account = missing | 3c, 3d | tests on every consumer |
-| C5 | CD s.22 | events mapped to alerts; `chain-p0-blind` = exits blind | 3g | s.5.4 alerts |
-| C6 | CD s.22 | apply FAILURE_RULES | 3a, 3g | `classifyFailure`; the counting client |
-| C7 | CD s.23 risk 5 | CLUSTER entries off when overdue 10 min and after unblock | 3a, 3g | `CLUSTER` breaker name; health rule |
-| C8 | CD s.23 risk 7 | rent cached per size; getBlockHeight at most 2 per 10 s | 3g | rent cache; the data plane calls no getBlockHeight; a test of every P0 rate |
-| C9 | CD s.23 sec 2 | `chain-api-version` alert rate | 3g | met at source (8 per process, s.30.4b); mapped as info, once per 10 min |
-| C10 | CD s.25 risk 4 | the stream's `chain-our-bug` is DATA_STALE and an alert | 3g | s.5.4 |
-| C11 | CD s.25 sec 4 | oversize and unknown-sub once per message | 3g | alert limiter, counts in health |
-| C12 | CD s.26, s.27 | chainTime every 5 min at P0 into `engine.time.note`; 'failed' by FAILURE_RULES; CLOCK from the guard; the loop's clock guarded | 3g | s.5.4 |
-| C13 | CD s.27 risk 3 (hard) | a buy refused right after `wall-mono-drift` | 3g | `breakers()` reads the verdict live; test through app/approve-tx.ts |
-| C14 | CD s.27 sec 2 | rule 6: type predicates, assertion signatures, generic returns, namespaces, `any` | 3a | s.10 rule A7, a canary each |
-| C15 | CD s.29 sec 1, risk 2 | the confirming skewed reading from a second provider | 3g (record) | not buildable in Phase 3 (D3: one free provider): STATUS and the Phase 7 setup guide say plainly that a server that stays behind can halt the bot in about 10 minutes; carried to the second-provider step |
-| C16 | CD s.29 sec 3, risk 3 | a finalized slot above the feed is no reading | 3a | `ahead-of-feed`; the retry in 3g; its count measured in the soak |
-| C17 | CD s.30.4c | holder sizes; sum = supply; a trade between rejects | 3d | s.5.6 |
-| C18 | CD s.30.4d, s.33 risk 4 | the probe's rules; a held position changes only on an instruction error | 3e | s.5.7 |
-| C19 | CD s.33 risk 7, sec 6 | no third-party address or signature from SimResult, TxMeta or a token owner stored, logged, alerted or in the AI review | 3e, 3h | s.5.7, s.5.9; a property test serialises every output |
-| C20 | CD s.33 | the decode audit skips v1 | 3a | no getTransaction audit runs in Phase 3 (every FOMO trade is v1, s.1); the `v1` code is ready for when U18 lands; a test that the data plane never calls `transaction` |
-| C21 | CD s.33 | U18 before other people's transactions are read | 3g | the same test; logs notes carry no transaction bytes |
-| C22 | CD s.33 | the address scan for persisted probe outcomes | 3a, 3e, 3h | `assertNoAddress` at every write |
-| C23 | CD s.36 risk 3 + re-check | recycle when still over the share 60 s after a shed's unsubscribes, with or without logs | 3b | ws.ts, at most once per 5 min; before any address is passed to `logs` |
-| C24 | CD s.36 risk 4, AF risk 4 | an alert when `live` < asked (the no-ack-timer choice) | 3b, 3g | 3b tests the unconfirmed-end case in `stats()`; 3g's `logs-missing` alert and recycle |
-| C25 | CD s.36 risk 6 | duplicates across subs and generations; slot judgement; stale notes aged out; forks | 3f | s.5.1 |
-| C26 | CD s.36 sec 7 | only named parser modules import `untrustedText` | 3a | rule A2 names fomo/logs.ts |
-| C27 | CD s.36, s.35 | crowd flow reads gaps from seq, round, generation, sheds, malformed, late, dropped.oversize (and refused, live) | 3f | the gap ledger |
-| C28 | CD s.37 | log text compared only through `untrustedText` | 3f | a test with two different lines |
-| C29 | CD s.37, AF risk 2 | over `MAX_LOG_LINES`: a per-token refusal, never a provider error; the probe rejects | 3a, 3e | `lines` code, 'TOKEN' class |
-| C30 | CD s.37, AF sec 3 | each note in its own try/catch; no notes across threads | 3f | s.5.1 |
-| C31 | REVIEWS L1 | reject when a creator should exist but cannot be read | 3d | check 8 |
-| C32 | STORAGE C30 | `assertNoSecrets` input cap | 3a | cap 64 KiB per string, 1 MiB per call (larger: refused) |
-| C33 | math.ts header | each venue's exact rounding | 3c | replay of recorded trades (U26) |
-| C34 | CD s.30.8 | U15, the simulation's success shape | 3e | researcher's first holder probe, redacted, before 3e is final |
-| C35 | ARCH s.13 | the marker logs subscription, "the first Phase 3 check" | 3b | U19, before the address constant is set |
-| C36 | REVIEWS A | guard-hook fixes before the bot first writes fomo-bot/data | none in Phase 3 | no Phase 3 run writes there (tests use temp folders, the researcher the scratchpad); due before Phase 4's local paper run, with the owner's approval prompts |
+| C1 | CD s.17 risk 2 | a mark's age counts from its context slot | 3c | `PoolRead.contextSlot` is the read's context; the age is the feed's slot minus it, at the consumer; receipt time never makes it fresh |
+| C2 | CD s.25 risk 2 | a result says whether the feed knew the slot; such an age is unknown; no lower context slot per account | 3a, 3c | `judged` on ChainResult; the pool reader refuses a lower context slot per pool; an unjudged read is no mark (part 2) |
+| C3 | CD s.23 risk 4 | no negative age | 3c | 7f's 'ahead' refusal; a property test |
+| C4 | CD s.22 risk 8a | empty fee list = no reading; null account = missing | 3c, 3e | tests on every consumer |
+| C5 | CD s.22 | events mapped to alerts; `chain-p0-blind` = exits blind | 3h | s.5.4 alerts |
+| C6 | CD s.22 | apply FAILURE_RULES | 3a, 3h | `classifyFailure` by priority; the counting client |
+| C7 | CD s.23 risk 5 | CLUSTER entries off when overdue 10 min and after unblock | 3a, 3h | `CLUSTER` breaker name; health rule from the client's state |
+| C8 | CD s.23 risk 7 | rent cached per size; getBlockHeight at most 2 per 10 s | 3h | rent cache; the data plane calls no getBlockHeight; a test of every P0 rate |
+| C9 | CD s.23 sec 2 | `chain-api-version` alert rate | 3h | met at source (8 per process); mapped as info, once per 10 min |
+| C10 | CD s.25 risk 4 | the stream's `chain-our-bug` is DATA_STALE and an alert | 3h | s.5.4 |
+| C11 | CD s.25 sec 4 | oversize and unknown-sub once per message | 3h | alert limiter, counts in health |
+| C12 | CD s.26, s.27 | chainTime every 5 min at P0 into `engine.time.note`; 'failed' by FAILURE_RULES; CLOCK from the guard; the loop's clock guarded | 3h | s.5.4 |
+| C13 | CD s.27 risk 3 (hard) | a buy refused right after `wall-mono-drift` | 3h | `breakers()` reads the verdict live; test through app/approve-tx.ts |
+| C14 | CD s.27 sec 2 | rule 6: type predicates, assertion signatures, generic returns, namespaces, `any` | 3b | rule A7, a canary each |
+| C15 | CD s.29 sec 1, risk 2 | the confirming skewed reading from a second provider, or the feed's tip checked against the slot rate | none (carried) | not buildable under D3 (one free provider); STATUS and the Phase 7 guide say plainly that a server that stays behind can halt the bot in about 10 minutes; carried to the second-provider step |
+| C16 | CD s.29 sec 3, risk 3 | a finalized slot above the feed is no reading | 3a | `ahead-of-feed`; the retry in 3h; its count in the soak |
+| C17 | CD s.30.4c | holder accounts of every size; sum = supply; a trade between reads rejects | 3d | s.5.6: the two-query form replaces the size list |
+| C18 | CD s.30.4d, s.33 risk 4 | the probe's rules; a held position changes only on an instruction error | 3f | s.5.7, with attribution by program |
+| C19 | CD s.33 risk 7, sec 6 | no third-party address or signature from SimResult, TxMeta or a token owner stored, logged, alerted or in the AI review | 3f, 3i | s.5.7, s.5.9; a property test serialises every output |
+| C20 | CD s.33 | the decode audit skips v1 | 3h | no decode audit in Phase 3 (s.5.2); a test that the data plane never calls `transaction` |
+| C21 | CD s.33 | U18 before other people's transactions are read | settled | U18 recorded (s.11); still nothing reads them (C20) |
+| C22 | CD s.33 | the address scan for persisted probe outcomes | 3b, 3f, 3i | `assertNoAddress` on 8b's `addressLike`, at every write |
+| C23 | CD s.36 risk 3, AE re-check | recycle when still over the share 60 s after a shed's unsubscribes, with or without logs | 3b | ws.ts, at most once per 5 min; before the marker is passed to `logs` |
+| C24 | CD s.36 risk 4, s.37 AF risk 4 | an alert when `live` < asked (the no-ack-timer choice), the unconfirmed-end case included | 3b, 3h | 3b tests the unconfirmed end in `stats()`; 3h's `logs-missing` alert and recycle |
+| C25 | CD s.36 risk 6 | duplicates across subs and generations; slot judgement; stale notes aged out; forks | 3g | s.5.1 |
+| C26 | CD s.36 sec 7 | only named parser modules import `untrustedText` | 3b | rule A2 names ingest/logs.ts |
+| C27 | CD s.36 | crowd flow reads gaps from seq, round, generation, sheds, malformed, late, dropped.oversize (and live) | 3g | the gap ledger |
+| C28 | CD s.37 | log text compared only through `untrustedText` | 3b, 3g | a test with two different lines |
+| C29 | CD s.37, AF risk 2 | over `MAX_LOG_LINES`: a per-token refusal, never a provider error; the probe rejects | 3a, 3f | `lines` code, 'TOKEN' class |
+| C30 | CD s.37, AF sec 3 | each note in its own try/catch; no notes across threads | 3g | s.5.1 |
+| C31 | REVIEWS L1 | reject when a creator should exist but cannot be read | 3e | check 8; 3c reads the zero key as null |
+| C32 | STORAGE C30 | `assertNoSecrets` input cap | met | built in step 8b (ENGINE s.15) |
+| C33 | math.ts header | each venue's exact rounding | 3c | U26: replay in the scratchpad (point P7) |
+| C34 | CD s.30.8 | U15, the simulation's success shape | settled; 3f | seen live (s.11); the full probe is U29, before 3f is final |
+| C35 | ARCH s.13 | the marker logs subscription, "the first Phase 3 check" | settled; 3g, 3h | U19 (s.11); 3g sets the constant, 3h subscribes it |
+| C36 | REVIEWS A | guard-hook fixes before the bot first writes fomo-bot/data | none in part 1 | no part 1 run writes there (tests use temp folders, the researcher the scratchpad); due before the first run of part 2's process entry or Phase 4's local paper run, whichever comes first, with the owner's approval prompts |
+
+From step 8 (ES = ENGINE_DESIGN) and the storage reviews it carries (ST = STORAGE_DESIGN):
+
+| # | Source | Condition | Step | How it is met |
+|---|---|---|---|---|
+| C37 | ES s.17 (R) | `stuck`'s settlement pairs in the same change that writes `stuck`, or no position marked stuck while an exit order is approved or submitted | part 2 | nothing in part 1 writes `stuck` (rule A5: safety/ reaches no storage writer); the probe only returns an outcome |
+| C38 | ES s.22.2 | the curve decoder fills `quoteReserve` with the REAL SOL reserve, pinned by a test | 3c | s.5.10 |
+| C39 | ES s.22.2 | `tokenAccountBytes` from the mint's real Token-2022 extensions | 3e | `entryVerdictOf` with 3d's TLV parse (s.5.5) |
+| C40 | ES s.22.2 | the exit pool from the position's own record, never the exit loop's guess; a close needs a fresh pool read (pool gone: decided then, alert meanwhile) | part 2 | the exit loop; U21's canonical-pool rule is needed before it |
+| C41 | ES s.22.4 | a position with landed fills but none in the pool asked for exits there only when it is the recorded migration pool | part 2 | the exit loop and the migration record |
+| C42 | ES s.22.4 sec N3, s.28.2 | chain/http.ts and chain/ws-socket.ts importable only from the process entry file by name | part 2 | with the process entry |
+| C43 | ES s.28.2 | at boot `recoverAtBoot` before any paper step, then `reconcilePaperTx`, every 5 minutes, one shared running set; the loop catches any rejection | part 2 | the run loop |
+| C44 | ES s.28.2, s.25 | the decision log's wiring file in RESTRICTED_FILES, the boot line with the count of future-dated day files, the once-a-process rotation-skip alert | part 2 | the process entry |
+| C45 | ES s.28.2 | every pool read time-bounded and raced against the attempt window's end, with a test of a read that never resolves; an alert on an order a run holds over 5 minutes | 3c; part 2 | the reader's 6 s bound and its test (3c, point P4); the reconciler alert with the run loop |
+| C46 | ES s.28.2 | exit `inputsAsOf` by the same guarded clock; s.27 item 4's re-ask rule; the real PoolReader's answers through `checkedRead` | part 2; 3c | the exit loop; the steps already call `checkedRead`, 3c's property test holds the real reader to it |
+| C47 | ES s.35 | /pause, /kill, /panic, /sell with their own D14 review; /panic and /sell never depend on TELEGRAM_DOWN or the 3-per-10 count; no third-party text in any slot, a mint only through shortMint; 409 fatal only once exits run independently | part 2 | its design |
+| C48 | ES s.36 | the governor sheds P3 first and never P0 or P1 for a shadow; a shed read is null, never a throw into the real run | 3a, 3c | the P1 reserve (s.5.11); the reader's null |
+| C49 | ES s.36.1 (d), (f) | P3 reads count in the budget and never displace a waiting P0 or P1 read; a P3 failure, shed or timeout never feeds a breaker, venue-health, staleness or RPC-failure counter; a slow read stalls only the shadow | 3a, 3c, 3h | the P1 reserve; 'UNCOUNTED'; FOMO health on stream evidence and successful audits only; the deploy check at P1 in the vet; 'newer' only from P0 and P1 (s.5.4) |
+| C50 | ES s.36.1 (c), s.36.2 | before the Phase 3 commands and parsers: the brand rule's gaps (a) to (f), and the runtime brand per kind (one WeakSet for owner updates, one for pairing claims; the owner handler refuses anything not in its set) | 3j | before any part 2 command or parser |
+| C51 | ES s.35, s.35.1, s.36.1 | the process entry's conditions (start check first, the code-generation flag, the token from the environment only, entries waiting for the first good poll, a restart counter, `down()` in the BuyGate and T1, the shadow runner's deps fresh and frozen, `idle()` bounded, `ShadowRunner.start` only from app/paper-step.ts) | part 2 | its design |
+| C52 | ST s.16.14 sec 4, risk B, N1; s.17.16 W1 sec 3 | the health loop alerts on an unknown slot with positions open (C63), on one slot channel only, on an expired refusal while the slot is known, on a stale money check | 3h | s.5.4 |
+| C53 | ST s.17.16 W1 risk 2, sec 4, W2 sec 3 | an observation before every `approveBuyTx`; the loop on contract 8's TimeGuard; `config-clock-behind` rate-limited | part 2 | the run loop |
+| C54 | ES s.9 (carried) | the exit loop's conditions (CD s.17 risk 2, s.25 risk 2; ST s.16.14 risks 6 to 8) and the owner's /sell exemption (review U) | part 2 | the exit loop and the commands |
 
 ## 7. Fixtures from real mainnet data, with no person's address in them
 
-Who: the researcher records, in the scratchpad only, read-only and paced under s.9's budget; the
-test-engineer turns the scrubbed output into fixtures; the security-auditor checks every fixture file in
-its review (the scan cannot see everything: review Z security 4).
+Who: the researcher records, in the scratchpad only, read-only and paced under s.9's budget; the test-engineer turns
+the verified output into fixtures; the security-auditor checks every fixture file in its review (the scan cannot see
+everything: review Z security 4).
 
-How:
-1. A scratch script keeps every raw answer in memory and writes only a fixture spec: field values, with
-   every 32-byte value that is not on the public allowlist replaced by a label (`'user-1'`,
-   `'creator'`, `'holder-3'`, `'authority'`); signatures by labels; slots and block times by offsets from
-   a placeholder. Free log text keeps its words, and any base58 run in it becomes a label.
-2. Tests build the bytes from the spec at run time (`buildMint`, `buildCurve`, `buildPool`,
-   `buildTradeEventLine`, `buildSimResult`); a label becomes 32 bytes of sha256("fomo-bot fixture: " +
-   label), so no base58 or hex literal of a fake exists either.
-3. In the scratchpad the script rebuilds each fixture and compares it with the raw bytes: equal except in
-   the labelled ranges. It prints offsets and counts only; the research note records, per fixture, the
-   public mint or program, the date, what was labelled and that the comparison held.
-4. The fixture scan gains a hex rule (s.10, A6) and the new public allowlist entries, each with its reason.
+How (the researcher's method, s.11: record, sanitize, verify, save):
+1. Record in the scratchpad only: one real transaction (base64 and meta) or account per case. Never in git.
+2. Sanitize with one deterministic map per fixture. Keep only keys on the reviewed public list (programs, public
+   mints, sysvars, protocol accounts derived from public seeds such as pump Global or a FeeConfig). Replace every
+   other 32-byte key by `synth(fixture, i)` = sha256("fomo-bot fixture v1" | fixture name | i), re-hashed until it is
+   on the ed25519 curve where the key signs, and re-derive every PDA from its synthetic seeds (curve from the
+   synthetic mint, ATAs, PumpSwap pool), so PDA checks still hold. Apply the same map wherever a key can hide: the
+   address list, every 32-byte window of instruction data, event payloads in `Program data:` lines (decode, replace,
+   re-encode), log lines, token-balance owners and mints, return data. Replace signatures, blockhash, slot, block
+   time and transaction index by synthetic values (review AD security 2). Shift user balances to a synthetic base,
+   keeping deltas; scale amounts in event payloads (point P7).
+3. Verify before saving: decode with the bot's own decoders before and after and require the same result apart from
+   keys; require that no original non-public key appears in any rendering (a raw 32-byte window at any offset,
+   base58, base64, hex); require every 32-byte key in the output to be public, `synth(...)` or a PDA of synthetic
+   seeds. The research note records, per fixture, the public mint or program, the date, what was replaced and that
+   the checks held (offsets and counts only).
+4. Save as `.ts` that builds bytes at run time (`buildMint`, `buildCurve`, `buildPool`, `buildTradeEventLine`,
+   `buildSimResult`), keys through a helper, program ids through allowlisted constants; a provenance line (venue,
+   instruction, "from a mainnet transaction, checked <date>"), never the signature or slot.
+5. The fixture scan gains the hex rule (A6) and the new public allowlist entries, each with its reason.
+6. A second source with no actor at all: simulations against program-owned accounts (curve token accounts, pool
+   vaults) with a deliberately wrong authority give real error shapes from real state (s.11's live #16).
 
 | Fixture | Source | Expected |
 |---|---|---|
-| FOMO notes: pump-curve leg, PumpSwap leg, DFlow-only, Jupiter-only, failed, truncated, signer non-trade | fresh recordings (U22, U27) | legs and completeness flags; DFlow's program is a label (UNVERIFIED id) |
-| pump create_v2 mint, mayhem `897tn...` | token-safety rows 15-16 | static checks pass; mayhem rejects |
+| FOMO notes: pump-curve leg, PumpSwap leg, DFlow-only, Jupiter-only, a CPMM SwapEvent, failed, truncated | fresh recordings (U22, U27) | legs and flags; DFlow's program a label (UNVERIFIED id); the CPMM and DFlow `40c6...` events never decoded |
+| TradeEvent payloads of 35 and 37 fields; BuyEvent, SellEvent | recordings, IDL `e244b35` | decoded; the 37-field one by its prefix rule |
+| curves of 150, 166, 206 bytes; one of 207 (synthetic) | s.11 live sizes | prefix decode, zero defaults; a zero creator is `creator-unreadable`; 207 is `layout-newer` |
+| Global (1,096 and 1,104 bytes), both FeeConfigs, GlobalConfig | s.11 live | the fee rules of s.5.10; block 0 tax at 0 |
+| pump create_v2 mint, 391 bytes, TLV `18:64 19:153` | s.11 live | static checks pass |
+| mayhem `897tn...` | token-safety rows 15-16 | `mayhem` |
 | Fartcoin (legacy SPL, curve complete) | row 21 | `curve-complete` on the curve; its PumpSwap pool path |
 | USDC | row 22 | `mint-authority` |
-| PYUSD | row 23 (authorities labelled) | `extension-rejected` (permanent delegate) |
-| BERN | row 37 (fee authority labelled) | `extension-rejected` (fee authority set) |
+| PYUSD, 866 bytes, TLV `3:32 12:32 1:108 4:65 16:129 14:64 18:64 19:174` | s.11 live (authorities labelled) | `extension-rejected` (permanent delegate, transfer hook) |
+| BERN, 278 bytes, TLV `1:108` | s.11 live (fee authority labelled) | `extension-rejected` (fee authority set) |
 | TUCAT (active freeze authority; no claim it is a scam) | row 39 | `freeze-authority` |
 | LIBRA (liquidity pulled with clean authorities) | row 38 | `venue-unsupported` and `metadata-mutable`: a static pass would not have been safety |
-| a pump.fun creator dump (curve states before and after) | researcher picks one public example (U28) | `creator-high` before; the reserve drop for Phase 4's exits |
-| a Token-2022 mint with a transfer hook | researcher (U28), else synthetic | `extension-rejected` |
-| holder lists (sizes 165, 170, an odd size, a sum short by 1) | synthetic from a recorded count | s.5.6 codes |
-| simulation answers: success (U15), instruction error, InvalidAccountForFee, 2,049 lines | U15's redacted shape; the rest synthetic from it | s.5.7 outcomes |
-| launch-slot pattern `5w3sGr...` | row 34 (buyers labelled) | same-slot and identical-size shares |
+| freeze honeypot (the BONKKILLER mechanism; its mint UNVERIFIED) | synthetic from s.11 | `freeze-authority`; a holder at state 2 and a sell ending `0x11` from SPL Token: `honeypot` |
+| permanent-delegate burn (the RED mechanism; mint UNVERIFIED) | synthetic TLV `12:32` | `extension-rejected` by the static check (the probe would pass: the burn comes later) |
+| default-frozen accounts | synthetic TLV `6:1` value 2 with a freeze authority | reject |
+| paused mint | synthetic sell ending `0x43` from Token-2022 | `honeypot` |
+| a pump.fun creator dump | synthetic from the mechanism (U28) | `creator-high` |
+| holder answers: plain 165, ATA 170, forced 174 and 182, a sum short by 1, too large | synthetic from s.11's sizes | s.5.6 codes |
+| simulation answers: success (U15), the owner-mismatch error (live #16), a hook failing inside Token-2022, truncated logs, 2,049 lines, pump 6094 then v2, PumpSwap 6021 | s.11's shapes; the rest synthetic from them | s.5.7 outcomes |
+| launch-slot pattern `5w3sGr...` | row 34 (buyers replaced) | same-slot and identical-size shares |
 
-The official IDL files are not committed (licence UNVERIFIED, TEST_PLAN s.6): tests compare our layouts with
-the IDL's hash and fields when the file is present locally.
+The official IDL files are not committed (licence UNVERIFIED, TEST_PLAN s.6): tests compare our layouts with the
+IDL's hash and fields when the file is present locally.
 
 ## 8. Failure modes of the new modules
 
-Fail closed: anything ambiguous is a reject or an incomplete window, never an entry. No row blocks or delays
-an exit: the exit path never calls safety, ingest or fomo.
+Fail closed: anything ambiguous is a reject or an incomplete window, never an entry. No row blocks or delays an
+exit: the exit path never calls safety, ingest or fomo, and the pool reader's exits read at P0.
 
 | What fails | Detected by | What the bot does |
 |---|---|---|
 | logsSubscribe refused, unacked, or ended unconfirmed | `live` < asked for 30 s | `logs-missing` gap, FOMO_SIGNAL, alert; recycle after 60 s, at most every 5 min |
-| the marker is not accepted (U19) | the same, from the first connect | as above; the signer constant after the researcher's check |
 | stream still over its share after a shed | `chargeStream` 60 s after the unsubscribes | recycle (3b), at most every 5 min |
-| notes lost (queue full, oversize, malformed, seq jump, new round or generation, shed ids) | gap ledger | the windows touched are incomplete; coverage audit; no crowdflow entry on them |
+| notes lost (queue full, oversize, malformed, seq jump, new round or generation, shed ids) | gap ledger | the windows touched are incomplete; coverage audit; no crowd-flow entry on them |
 | a note unreadable (clone, forged line) | TypeError in its try/catch | `note-unreadable` gap; the next note goes on |
 | duplicate note | sigTag set | dropped; `dedupe-overflow` gap if the set evicts a recent tag |
 | note ahead of the feed by 150, or behind | slot judgement | dropped and counted; `stale-note` gap |
 | truncated logs, unknown line, broken stack | parser | that trade incomplete or undecoded; DECODE rate falls |
 | unknown event discriminator in a pump frame | decoder | counted; five in 10 min: VENUE_CHANGED for the venue, alert |
-| pump.fun or PumpSwap redeployed | programData slot, every 10 min | VENUE_CHANGED, cached verdicts voided, alert |
-| pool to mint unknown | pool cache miss | leg mint null; trade incomplete; one batched read next tick |
-| anchors unreadable (shed at level 2, 429) | null readings two cycles | FOMO_SIGNAL (fail closed) |
-| FOMO rotates its signer, marker or fee account | anchor low, ratio moved, marker silent | FOMO_SIGNAL, alert asking for re-verification |
-| stream silently loses messages | audit coverage < 80% twice | FOMO_SIGNAL; < 95% degraded |
-| any read in a vet fails | ChainResult failure | `read-failed` reject, 30 s TTL; counted by FAILURE_RULES |
+| a longer event payload (fields appended) | decoder | decoded by its prefix, `newer` counted; info alert after five in 10 min |
+| an account longer than the newest known layout | prefix rule | at P0 or P1: `layout-newer`, VENUE_CHANGED, alert; at P3: null only |
+| pump.fun, PumpSwap, pump fees or Token-2022 redeployed | the vet's deploy-slot check (P1, 10 min) | VENUE_CHANGED, verdicts voided, alert; clears after a self-test (D4 (8)) |
+| fee recipients rotate again | `sell_v3` names none; v2 and PumpSwap read them live | a stale one gives an Anchor constraint error: `inconclusive`, the builder self-test counts it |
+| a custom-pair coin, a pool creator fee or virtual reserves not 0 | venue check | `quote-not-sol` / `fee-unexpected` reject |
+| pool to mint unknown | pool cache miss | leg pending; windows incomplete; one batched P3 read next tick |
+| a P3 read denied, shed, failed or timed out | the governor, the client | nothing counted; the leg stays pending, the audit ages, a shadow attempt fails; never a breaker |
+| a P3 burst | the P1 reserve | P3 refused first; a vet's and an entry's reads still find room (tested) |
+| a 429 or 403 met by any read | the governor | the method or provider closed for every priority (the provider's answer); PROVIDER_BLOCKED from the governor's state; counted in the soak |
+| baselines not yet learned | fewer than 2 hours of readings | `baselineReady` false: crowd flow waits; nothing else does |
+| FOMO rotates its signer, marker or fee account | marker silent, rate low, ratio moved | FOMO_SIGNAL, alert asking for re-verification |
+| stream silently loses messages | coverage under 80% in two successful audits | FOMO_SIGNAL; under 95% degraded |
+| no successful audit (P3 shed for long) | `auditAgeMs` | crowd flow waits (s.5.3); no breaker |
+| any read in a vet fails | ChainResult failure | `read-failed` reject, 30 s TTL; counted by FAILURE_RULES (P1) |
 | holder answer too large | `too-large` on getProgramAccounts (safety) | `holders-too-many` reject; never RPC_ERRORS |
-| holders do not add up to supply | sum check | `holders-sum-mismatch` reject |
-| creator unreadable where the layout has one | decoder | `creator-unreadable` reject |
-| unknown Token-2022 extension, bad TLV | raw parser | reject |
+| holders do not add up to supply (a dropped filter, a transfer between the queries) | sum check | `holders-sum-mismatch` reject |
+| creator unreadable or the zero key where the layout has one | decoder | `creator-unreadable` reject |
+| unknown Token-2022 extension, bad TLV, a bad COption tag | raw parser | reject |
+| probe: a Custom code without its program (truncated logs) | parser | `inconclusive`, next holder |
+| probe: cashback coin | 6094 from pump.fun | one `sell_v2`; on PumpSwap (6079) `inconclusive` |
+| probe: sells disabled on PumpSwap | 6021 | `venue-disabled`: entry reject, alert; held unchanged |
 | probe: no candidate, all inconclusive | s.5.7 | reject |
 | probe: a hook prints more than 2,048 lines | `lines` | `log-flood` reject (entries); nothing for a held position |
-| simulation success shape differs (U15) | strict decoder: `shape` | every probe `read-failed`: every buy rejected, RPC_ERRORS, alert; a small fix |
-| our sell builder broken | instruction errors on a venue, no pass in 30 min | VENUE_CHANGED; held positions are not stamped stuck |
+| our sell builder broken | builder errors on a venue, no pass in 30 min | VENUE_CHANGED; held positions are not stamped stuck |
+| a pool read never answers | the 6 s bound | null: a failed attempt with fees (paper), a not-run entry, a failed shadow attempt |
 | vet queue full | 20 waiting | `busy` reject, not cached |
 | a third-party address reaches a write | `assertNoAddress` | write refused, entry refused, `bug` alert |
 | an exception inside ingest or fomo | the tick's catch | DATA_STALE (entries off), `bug` alert; the stream and exits go on |
 | chainTime finalized slot above the feed | `ahead-of-feed` | no reading; one retry; stale after 10 min: entries off |
-| cluster check overdue 10 min | health | CLUSTER: entries off, exits go on |
+| cluster check overdue 10 min | the client's `needsClusterCheck` | CLUSTER: entries off, exits go on |
 | memory: too many mints or tags | caps (2,000 mints, 20,000 tags, 15 min) | eviction with a gap; bounded |
 
-## 9. Budgets per loop (ARCHITECTURE s.2 loops, s.6 caps per 10 s)
+## 9. Budgets per loop (ARCHITECTURE s.2 loops, s.6 caps per 10 s; s.5.11's reserves)
 
-| Loop | Cadence | Calls | Priority | Per 10 s (cap / P0 reserve) |
+| Loop | Cadence | Calls | Priority | Per 10 s (cap / P0 reserve / P1 reserve) |
 |---|---|---|---|---|
 | ingest drain, decode, flow | 250 ms; flow 5 s | none | - | - |
-| pool to mint, watched pools | 5 s, batched up to 100 | getMultipleAccounts | P3 | at most 2 (20 / 8) |
-| anchors and the stream audit | 2 min | getSignaturesForAddress x 3 | P3 | 0.25 (3 / 2: 1 non-P0) |
-| programData deploy slots | 10 min | getMultipleAccounts x 1 | P3 | 0.02 |
-| clock | 5 min (+ one retry) | getSlot finalized, getBlockTime | P0 | under 0.1 each (P0 only) |
+| pool to mint (the stream's PumpSwap legs) | 5 s, batched up to 100 | getMultipleAccounts | P3 `crowdflow` | at most 2 (20 / 8 / 6: 6 left for P2 to P4) |
+| anchors and the stream audit | 2 min | getSignaturesForAddress x 3 | P3 `anchors`, `audit` | 0.25 (3 / 2 / 0) |
+| clock | 5 min (+ one retry) | getSlot finalized, getBlockTime | P0 | under 0.1 each |
 | cluster, rent | hourly; once per size a day | getGenesisHash, rent | P0 | under 0.01 |
-| a vet | on demand, one at a time | gMA 1 + 1 per probe; gPA 1-2; simulate 1-3 | P1 | gPA 4 / 0; simulate 4 / 2 (2 non-P0): about one vet per 10 s at most |
-| decode audit | none until U18 | getTransaction | - | 0 |
-| stream | always | slotSubscribe + 1 logs | P0 / shared | about 54 KB/s, 83 at peak (s.1); signer +11% |
+| a vet | on demand, one at a time | gMA 1 + 1 per probe holder (+1 deploy check at most every 10 min); gPA 1 (SPL) or 2 (Token-2022); simulate 1 to 3 | P1 `safety` | gPA 4 / 0 / 4; simulate 4 / 2 / 2: about one vet per 10 s at most |
+| step 8's pool reads | entry 1; each buy attempt 1 (at most 3); each sell attempt 1; each shadow attempt 1 | getMultipleAccounts | P1, P0, P3 `twins` | within the gMA row's reserves |
+| decode audit | not built | getTransaction | - | 0 |
+| stream | always | slotSubscribe + 1 logs (the marker) | P0 / shared | 12.6 KiB/s at 1.68 notes/s on 2026-11-30 (one 40 s window, s.11); s.1's 54 KB/s, 83 at peak, at early-November rates stays the planning ceiling |
 
-Phase 4 adds the exit marks (P0, one batched getMultipleAccounts per 5 s) and the held re-probes (P0
-simulate, one per position per 5 minutes): both fit the P0 reserves above. P1 is never shed; if P1 is denied
-the vet rejects (`read-failed`) and nothing else waits. Degrade order unchanged (ARCHITECTURE s.6).
+Part 2 adds the exit marks (P0, one batched getMultipleAccounts per 5 s) and the held re-probes (P0 simulate, one
+per position per 5 minutes): both fit the P0 reserves above. P1 is never shed; if P1 is denied the vet rejects
+(`read-failed`) and nothing else waits. Degrade order unchanged (ARCHITECTURE s.6).
 
 ## 10. Architecture rules to add (tests/architecture/import-graph.test.ts), each with canaries
 
-- A1 `PURE` gains `fomo: []`, `ingest: []`, `safety: []`; `venues` gains `node:crypto` (`createHash` only,
-  for PDAs). Purity across imports holds (their ALLOWED lists name only pure folders). Canaries:
-  `setTimeout` in fomo/x.ts, `Date.now()` in safety/x.ts, `process` in ingest/x.ts, `createHmac` in venues/x.ts.
-- A2 `untrustedText` is imported at runtime by fomo/logs.ts only (a named static import); no namespace import
-  of chain/decode.ts outside chain/; no re-export. Canaries: safety/x.ts, app/x.ts, a namespace import, a
-  re-export from fomo/index.ts.
-- A3 the read client's `simulate` is called only in safety/probe.ts (typed rule on the member of a
-  `ReadClient`; execution/ adds its name in Phase 8). Canary: a call in ingest/x.ts.
-- A4 RESTRICTED_FILES: `app/tags.ts` and `app/data-plane.ts` by app/engine.ts only; `safety/probe-tx.ts` by
-  safety/probe.ts only; `fomo/addresses.ts` may be imported by fomo/, ingest/ and app/ only.
-- A5 execution/, exits/, risk/ and strategies/ import nothing from safety/, fomo/ or ingest/ at runtime
-  (strategies: types only). Canary: execution/x.ts importing safety/vet.ts.
-- A6 the fixture scan refuses runs of 64 or more hex characters outside its allowlist (closing review Z
-  security 4's hex gap), and its address allowlist gains each public Phase 3 address with its reason: the
-  pump.fun, PumpSwap, fee and Metaplex programs, Global, the two FeeConfigs, Token-2022, ATA, Jupiter v6,
-  FOMO's signer, marker and fee account (FOMO's infrastructure, not users), and each fixture mint of s.7.
-- A7 rule 6 (C14): type predicates and assertion signatures whose target is guard-like, calls whose generic
-  return is filled in as one, a module namespace that is one, and `any` flowing into a guard or a guarded
-  clock. A canary each.
+- A1 `PURE` gains `fomo: []`, `ingest: []`, `safety: []`; `venues` gains `node:crypto` (`createHash` only, for
+  PDAs). Purity across imports holds. Canaries: `setTimeout` in fomo/x.ts, `Date.now()` in safety/x.ts, `process` in
+  ingest/x.ts, `createHmac` in venues/x.ts.
+- A2 `untrustedText` is imported at runtime by ingest/logs.ts only (a named static import); no namespace import of
+  chain/decode.ts outside chain/; no re-export. Canaries: safety/probe.ts, fomo/x.ts, app/x.ts, a namespace import, a
+  re-export from ingest/index.ts.
+- A3 the read client's `simulate` is called only in safety/probe.ts (typed rule on the member of a `ReadClient`;
+  execution/ adds its name in Phase 8). Canary: a call in ingest/x.ts.
+- A4 RESTRICTED_FILES: `app/tags.ts`, `app/data-plane.ts` and `app/pool-reader.ts` by app/engine.ts and the process
+  entry only; `safety/probe-tx.ts` by safety/probe.ts only; `fomo/addresses.ts` by fomo/, ingest/ and app/ only.
+- A5 execution/, exits/, risk/ and strategies/ import nothing from safety/, fomo/ or ingest/ at runtime (strategies:
+  types only); safety/, fomo/ and ingest/ reach no storage/ file. Canaries: execution/x.ts importing safety/vet.ts,
+  safety/x.ts importing storage/repo-book.ts.
+- A6 the fixture scan refuses runs of 64 or more hex characters outside its allowlist (review Z security 4's hex
+  gap), and its address allowlist gains each public Phase 3 address with its reason: the pump.fun, PumpSwap, pump
+  fees and Metaplex programs and their ProgramData PDAs, Global, the two FeeConfigs, GlobalConfig, Token-2022, ATA,
+  Jupiter v6, FOMO's signer, marker and fee account (FOMO's infrastructure, not users), and each fixture mint of s.7.
+- A7 rule 6 (C14): type predicates and assertion signatures whose target is guard-like, calls whose generic return
+  is filled in as one, a module namespace that is one, and `any` flowing into a guard or a guarded clock.
 - A8 the literals of FOMO's three addresses appear only in fomo/addresses.ts (and the scan's allowlist).
+- A9 storage/repo-safety.ts and repo-flow.ts: a per-file write rule (each only inserts into its own tables, and
+  deletes past retention) and RUNTIME_IMPORTS_ONLY (codec.ts, repo-util.ts, schema-v4.ts, sqlite.ts), as
+  repo-shadow.ts has (ES s.36.1 item 4, s.36.2 item 4). Canaries as there.
+- A10 (3j) the brand rule's gaps of ES s.36.2 (a) to (f), each with its canaries.
 
 ## 11. The split
 
-Each sub-step: tests first, its own commit, a planted-bug run (a new runner in the scratchpad, as STATUS
-says), CHAIN_DESIGN-style "as built" notes in this file, TEST_PLAN s.3. Everything touches network access,
-safety or the money path's inputs, so D14 keeps both reviewers, one round every two sub-steps.
+Each sub-step: tests first, its own commit, a planted-bug run (a new runner in the scratchpad), "as built" notes in
+this file, TEST_PLAN s.3. Every sub-step keeps D14's full review (both reviewers, planted bugs): each touches the
+money path, network data or the owner's commands. **M** marks the money path (anything that decides, prices or
+gates an entry or an exit, or the storage it writes). Reviewed two at a time; each is sized for that.
 
-| Step | Contents | Tests to write first (P: planted bugs aimed here) | Needs |
-|---|---|---|---|
-| 3a | chain, core, risk and architecture amendments: `judged`, `lines`, `v1`, `classifyFailure`, `ahead-of-feed`, `assertNoAddress`, the input cap, `Tag` types, `CLUSTER`, rules A1-A8 | `judged` false without a feed slot (P); 'TOKEN' exactly for the three cases and nothing else (P); 2,049 lines is `lines`, 2,048 decodes (P); 0x81 is `v1`; `ahead-of-feed` at feed + 1, a reading at feed (P); the scan on nested values, keys, an allowed exact mint, a 32-byte value inside text, `UntrustedText` (P); the input cap; each rule's canaries | - |
-| 3b | ws.ts: the over-share recycle; the unconfirmed-end case | still over the share 60 s after the unsubscribes recycles, once per 5 min, with and without logs (P); under the share never (P); an unwanted ack with an unconfirmed end leaves `live` < asked (AF) | 3a |
-| Review 1 | 3a and 3b, both reviewers | | |
-| 3c | venues decoders, PDAs, sell instructions; ingest/pools.ts | exact size, owner and discriminator, a field out of range is null (P); `layoutHash` pinned; PDA vectors of phase0-token-safety row 19; replayed trades against the math, exact or pessimistic with the difference recorded (P); sell bytes unsigned v0 passing the local check (P); age by slot, null when not judged, a lower context slot refused (P); a null account is missing | U20-U23, U26 |
-| 3d | safety static checks, holders, creator, cost, cache, `safety` tunables (owner prompt for config/caps.ts) | every TLV type, an unknown type, bad lengths, the jsonParsed trap (P); each ALLOW-IF edge (P); holder sizes, sum off by one, `holders-too-many` as 'TOKEN' (P); creator unreadable (P); cost at both sizes; every s.7 mint fixture; an `error` check rejects (P); TTLs and `ruleVersion`; no probe means reject | 3c, U24, U25 |
-| Review 2 | 3c and 3d | | |
-| 3e | the sell probe | each pass condition removed in turn rejects or is inconclusive as s.5.7 says (P); instruction error: entry reject, held stuck only under a green self-test (P); three inconclusive then reject; `lines` (P); slot window; five instruction errors open VENUE_CHANGED; a property test that no output, event or error string holds the holder's address or a signature (P) | 3d, U15 |
-| 3f | fomo/logs.ts, trades.ts, flow.ts; ingest/notes.ts, gaps.ts; the tagger | the grammar and stack: nested calls, failures, truncation, unknown lines (P); event decoding and every completeness flag (P); tags differ across boot keys and expire at 15 min; dedupe across subs and generations (P); slot judgement (P); every gap code from its stats delta (P); a cloned line counted malformed, the next note decoded (P); two distinct lines deep-equal yet counted apart; windows, sybil shares, acceleration null when incomplete; replay 1x and 10x, duplicates and shuffles identical | 3c, U22, U27 |
-| Review 3 | 3e and 3f | | |
-| 3g | app/health.ts, chain-health.ts, data-plane.ts, the clock cadence, alerts | anchor rates and seeded baselines; each FOMO_SIGNAL rule opens and clears (P); DECODE; coverage audit; `logs-missing` alert and recycle (P); RPC_ERRORS at 20% and on a P0 denial, 'TOKEN' ignored (P); CLUSTER overdue (P); chainTime every 5 min into `time.note`, the retry; a buy refused right after `wall-mono-drift` (hard, P); every P0 rate within its cap; VENUE_CHANGED on a deploy slot change; the alert limiter; the data plane never calls `transaction` (P) | 3f, 3e |
-| 3h | storage migration 2 and its repos | STRICT tables with CHECKs (codes from fixed lists, amounts as canonical text); writers only in their repos (write rules); `assertNoAddress` at each write (P); retention (flow 30 days); the pinned migration hash; STORAGE's conditions before migration 2 (C37, ALTER refused) | 3d-3g |
-| Review 4 | 3g and 3h; then the 30-minute shadow (s.2.3) | | |
+| Step | M | Contents | Tests to write first (P: planted bugs aimed here) | Needs |
+|---|---|---|---|---|
+| 3a | M | chain and risk amendments: `judged`; `lines` and 'TOKEN'; `classifyFailure` by priority ('UNCOUNTED'); `ahead-of-feed`; the P1 reserve (limits.ts, budget.ts); the Token-2022 holder query form; `CLUSTER` in risk/blocks.ts | `judged` false without a feed slot (P); 'TOKEN' exactly for its three cases (P); 2,049 lines is `lines`, 2,048 decodes (P); every P3 and P4 failure kind 'UNCOUNTED', `our-bug` BUG at P3 (P); `ahead-of-feed` at feed + 1, a reading at feed (P); a P3 grant refused where it would take a P1 reserve while P1 is then granted (P); P0 grants unchanged at every cap; the no-dataSize form only in its exact shape (P); CLUSTER refuses entries and never an exit | - |
+| 3b | - | ws.ts recycle and the unconfirmed-end case; core/redact.ts `assertNoAddress`; core/tags.ts; ingest/logs.ts; rules A1 to A9 | over the share 60 s after the unsubscribes recycles, once per 5 min, with and without logs (P); under the share never (P); an unwanted ack with an unconfirmed end leaves `live` < asked (AF); the scan on nested values, keys, an allowed exact mint, a 32-byte value inside text, `UntrustedText` (P); the grammar: nested invokes, an end off the stack top breaks the note, truncation, unknown lines (P); the first `failed` line's program and Custom code, a failure inside a Token-2022 frame (P); two distinct lines deep-equal yet parsed apart; each rule's canaries | 3a; U27 |
+| R1 | | review of 3a and 3b, both reviewers | | |
+| 3c | M | venues/ account decoders (prefix rule), fees.ts, pda.ts (ProgramData too); ingest/pools.ts; app/pool-reader.ts | each layout at each known length, one byte short null, one byte long 'newer' (P); zero defaults, a zero creator null (P); wrong owner or discriminator null (P); fees from the live FeeConfig, block 0 tax at `createdAtSlot` and not after (P), PumpSwap's highest rate, a pool creator fee or virtual reserves refused (P); `quoteReserve` the real SOL reserve (C38, P); PDA vectors (row 19, s.11's six ProgramData); every non-null answer passes `checkedRead` (property); a read that never resolves is null at 6 s (P); a shed P3 read null and nothing counted (P); a context slot below `minSlot` or below the last null (C2) | 3a; U20, U21, U26 |
+| 3d | M | safety/mint.ts, policy.ts, holders.ts (with the creator's share); the `safety` tunables and bounds (the permission prompt for config/caps.ts) | every TLV type, an unknown type, bad lengths and padding, AccountType, the jsonParsed trap (P); COption tags other than 0 and 1 (P); each ALLOW-IF edge (P); SPL one query, Token-2022 two, a sum off by one (P), `too-large` as 'TOKEN' (P); vault exclusion; the creator's accounts summed; s.7's mint fixtures | 3c |
+| R2 | | review of 3c and 3d | | |
+| 3e | M | safety/cost.ts (`poolMinTrade`, the cost estimate), the deploy-slot check, vet.ts (no probe: reject), cache.ts; `entryVerdictOf` in app/data-plane.ts | a changed deploy slot rejects, opens VENUE_CHANGED and voids the venue (P); a creator unreadable or zero rejects (C31, P); cost at the minimum and the cap; `poolMinTrade` the smallest passing size (P); an `error` check rejects (P); TTLs, `ruleVersion`, `busy` never cached; `entryVerdictOf` null unless a fresh pass (P), `tokenAccountBytes` 165 and 170 (C39, P); a `creatorKey` through the real entry step and T1 | 3d |
+| 3f | M | safety/probe-tx.ts (`sell_v3`, `sell_v2`, PumpSwap `sell`, unsigned v0), probe.ts | each pass condition removed in turn rejects or is inconclusive (P); the attribution table, code by code with its program, a hook failing inside Token-2022, truncated logs (P); 6094 then one `sell_v2` (P); 6021 `venue-disabled`; held stuck only under a green self-test (P); three inconclusive then reject; `lines` (P); the slot window; five builder errors open VENUE_CHANGED; a program-owned payer refused (P); no holder address or signature in any output, event or error (property, P) | 3e; U23, U29 |
+| R3 | | review of 3e and 3f | | |
+| 3g | - | venues/events.ts; fomo/addresses.ts, trades.ts, flow.ts, anchors.ts, audit.ts (pure rules, baselines); ingest/notes.ts, gaps.ts; app/tags.ts | events by (program id, discriminator), a CPMM and a DFlow `40c6...` event never decoded (P); 35- and 37-field TradeEvents, `newer` (P); every completeness flag, `pending` legs (P); tags differ across boot keys and expire at 15 min; dedupe across subs and generations (P); slot judgement (P); every gap code from its stats delta (P); a cloned line is `note-unreadable`, the next note decoded (P); windows, sybil shares, acceleration null when incomplete; baselines learned, none before 2 hours (P); each FOMO_SIGNAL reason opens and clears from its evidence (P); replay 1x and 10x, duplicates and shuffles identical | 3b, 3c; U22 |
+| 3h | M | app/chain-health.ts, health.ts, data-plane.ts: counting by priority, breakers, the clock cadence, the health-loop alerts, the marker subscription | RPC_ERRORS at 20% of P0 to P2 results and on a P0 denial, 'TOKEN' and 'UNCOUNTED' ignored (P); a P3 failure, shed or timeout moves no breaker or counter (P); PROVIDER_BLOCKED and CLUSTER from the client's state (P); `logs-missing` alert and recycle (P); chainTime every 5 min into `time.note`, the retry; a buy refused right after `wall-mono-drift` (hard, P); every P0 rate within its cap; each health-loop alert (C52); the alert limiter; the data plane never calls `transaction` (P) | 3e, 3f, 3g |
+| R4 | | review of 3g and 3h; then the 30-minute shadow (s.2.3) | | |
+| 3i | M | storage migration 4 (`schema-v4.ts`), repo-safety.ts, repo-flow.ts | STRICT tables with CHECKs (codes from fixed lists, amounts as canonical text); writers only in their repos, rule A9 (P); `assertNoAddress` at each write (P); retention (flow 30 days); the pinned migration hash; the pre-migration copy check (C16 of 8a); no ALTER | 3e, 3g, 3h |
+| 3j | - | telegram/auth.ts: the runtime brand per kind (a WeakSet for owner updates, one for pairing claims; app/owner.ts refuses any other); the brand rule's gaps (a) to (f) (A10) | an update not made by `checkOwner` refused at the handler, a pairing claim refused as an owner update and the reverse (P); the canaries of ES s.36.2 (a) to (f): a .d.ts file, NewExpression and TaggedTemplateExpression, a generic predicate, an unrelated branded input, a handler cast, a predicate across kinds (P); the whole of src/ passes | - |
+| R5 | | review of 3i and 3j; then part 2's design | | |
 
 ## 12. UNVERIFIED, design points, owner questions
 
-UNVERIFIED, each with the check that settles it (researcher, scratchpad, read-only, redacted):
-- U15: the success shape of simulateTransaction: the first holder probe of a real pump.fun token; until then
-  the strict decoder refuses it and every buy is rejected.
-- U18: the v1 signature layout: SIMD-0385 and agave's v1 message code; until then no getTransaction audit.
-- U19: logsSubscribe with `mentions: [marker]` (not an account): subscribe for 2 minutes and compare the
-  notes with the marker's signatures page; fallback: the signer (works, s.9).
-- U20: the pump.fun curve, Global and FeeConfig layouts (fields, offsets, sizes, discriminators, `creator`,
-  the mayhem flag): the official IDL at a pinned commit, plus one live account decoded.
-- U21: the PumpSwap pool and global config layouts, `coin_creator`, and how a canonical pool is told apart:
-  the IDL plus one live pool. Until settled, the pool's fee is taken as the higher of tier and flat.
-- U22: the pump TradeEvent and PumpSwap Buy/SellEvent layouts and discriminators, and that each appears once
-  as a `Program data:` line: the IDLs plus recorded notes.
-- U23: the accounts and data of the current pump.fun and PumpSwap sell instructions (pump.fun changes often;
-  RISK_POLICY s.5's volume accumulator account included): the IDLs, checked by U15's probe.
-- U24, U25: holder account sizes on a pump.fun Token-2022 mint (counts by size) and the SPL Token holder
-  query on the public endpoint: one query each.
-- U26: each venue's exact rounding: replay 20 recorded trades per venue against venues/math.ts.
-- U27: the log-line grammar: agave's log collector and invoke-stack source at v4.4.x.
-- U28: a public pump.fun creator-dump example and a Token-2022 transfer-hook mint for the fixtures.
-- Carried: the anchors' hourly profile and ratios (one day, one 500 s window: MEDIUM) until our own week of
-  baselines; U16 (`confirmed` removal) and the fork residual.
+Settled by VERIFIED_FACTS s.11 (2026-11-30): U15 (the success shape, seen live), U18 (the v1 layout), U19 (the
+marker subscription), U24 and U25 (holder sizes and queries: the two-query form; a large legacy token's size is
+covered by `too-large`).
 
-Design points for the reviewers (no owner decision: they follow or tighten what was approved):
-- P1, launch-slot buyers: ARCHITECTURE s.5 excludes them from the probe, but Phase 3 cannot know them for a
-  token whose launch it did not see, and finding them means paging a token's whole history (too expensive
-  on the free endpoint). The design excludes them when known and always excludes the top 10 and the
-  creator. Why this is not a loosening: they matter only for a token that can treat insiders differently
-  (a hook, a freeze, a pause, a delegate), and the static checks already reject every such token. If a
-  reviewer disagrees, the strict alternative is "no probe, so reject" for every token whose launch was not
-  seen, which would stop crowd-flow entries almost entirely.
-- P2, `ahead-of-feed` with no margin (C16): fail closed; if the soak shows HTTP often a slot ahead of the
-  stream, a measured margin is its own reviewed change.
+Still UNVERIFIED, each with the check that settles it (researcher, scratchpad, read-only, redacted):
+- U20 (narrowed): the field offsets of BondingCurve below byte 166 (reserves, `complete`, `creator`, the mayhem
+  flag, `creator_fee_bps`) and of Global below 1,096, from the IDL at `e244b35`, recorded as a table, checked
+  against one live curve of each size (150, 166, 206). Before 3c is final.
+- U21 (narrowed): PumpSwap Pool offsets (`coin_creator`, `creator_fee_bps`, `virtual_quote_reserves`) from the IDL at
+  `e244b35`, and live Pool sizes (287 bytes is the IDL's; older pools shorter); which pools use `stable_fee_tiers`
+  and in which unit (MEDIUM), and the market-cap formula for the tiers (until then the highest rate, s.5.10); how
+  the canonical (migration) pool is derived (needed before part 2's exit loop, C40, not before 3c).
+- U22 (narrowed): the Borsh layouts of TradeEvent (37 fields), BuyEvent (40) and SellEvent from the IDLs, and that
+  each trade leg emits exactly one `Program data:` line in its venue's frame: the IDLs plus recorded notes. Before 3g
+  is final.
+- U23 (narrowed): the account order of `sell_v3`, `sell_v2` and PumpSwap `sell` from the IDL at `e244b35`
+  (discriminators and counts are recorded); proven by U29. Before 3f is final.
+- U26: each venue's exact rounding: replay 20 recorded trades per venue against venues/math.ts in the scratchpad;
+  the counts and the largest difference recorded (point P7). Before 3c is final.
+- U27 (narrowed): the exact `Program data:` and `Program return:` forms in agave's stable_log.rs at v4.4.x (the
+  other forms are seen live, s.10 and s.11). Before 3b is final; any other form is an unknown line meanwhile.
+- U28 (designed around): a public pump.fun creator-dump example (optional; the fixture is synthetic from the
+  mechanism); the BONKKILLER and RED mints (s.11: UNVERIFIED; fixtures synthetic). PYUSD (s.11, live) covers the
+  transfer-hook fixture.
+- U29 (new): a full sell probe live with the 3f builder: `sell_v3` on a pump.fun curve, `sell_v2` on a cashback
+  coin if one is found, PumpSwap `sell` on a pool, each with a real System-owned holder (never printed); and, where
+  a public example exists, a frozen-account (17), a paused-mint (67) and a hook failure, else synthetic from s.11's
+  shapes. Before 3f is final.
+- Carried: the FOMO rate over a whole day and the ratios (one window each, MEDIUM): no longer needed as numbers,
+  since baselines are learned (s.5.4); U16 (`confirmed` removal) and the fork residual; DFlow's program id.
 
-Owner questions: none for Phase 3. Nothing here loosens a rule. One permission prompt will come in 3d, to
-add the `safety` bounds to config/caps.ts; it adds limits and loosens none.
+Design points for the reviewers (no owner decision: each follows or tightens what was approved):
+- P1, launch-slot buyers: ARCHITECTURE s.5 excludes them from the probe, but Phase 3 cannot know them for a token
+  whose launch it did not see, and finding them means paging a token's whole history (too expensive on the free
+  endpoint). The design excludes them when known and always excludes the top 10 and the creator. Why this is not a
+  loosening: they matter only for a token that can treat insiders differently (a hook, a freeze, a pause, a
+  delegate), and the static checks already reject every such token. The strict alternative, "no probe, so reject"
+  for every token whose launch was not seen, would stop crowd-flow entries almost entirely.
+- P2, `ahead-of-feed` with no margin (C16): fail closed; if the soak shows HTTP often a slot ahead of the stream, a
+  measured margin is its own reviewed change.
+- P3, FOMO health without P3 breakers (C49): the old rules opened FOMO_SIGNAL when an anchor page was unreadable,
+  which ES s.36.1 now forbids. Health now rests on the stream (marker silent or low, decode) and on successful audits
+  only; a missing audit makes crowd flow wait through `auditAgeMs` (a strategy input, s.5.3) instead. Reviewers:
+  confirm this is as strict as before for entries (crowd flow cannot enter without a fresh audit) and looser only
+  in that a skipped audit no longer reads as a breaker.
+- P4, the window race (C45): the reader's 6 s bound ends every read well inside the attempt window, and a late
+  answer is already a failed, expired attempt. Racing the read against the window's end inside paper-exec would
+  change reviewed step 8 code for at most 6 s of earlier failure; not done unless a reviewer asks.
+- P5, provider state: PROVIDER_BLOCKED and CLUSTER read the client's own state (a 403 blocks every priority whatever
+  read met it), and `our-bug` is a code bug at any priority (the BUG latch is none of the four counters C49 names).
+- P6, PumpSwap's fee at the highest rate (s.5.10) until U21: paper slightly worse than reality on large pools, never
+  better.
+- P7, exact amounts (s.11's residual risk): the rounding replay of real trades runs in the scratchpad only, with
+  counts and the largest difference recorded; committed fixtures carry scaled or synthetic amounts. Stricter than
+  the research note's "exact amounts in math fixtures only".
+- P8, part 2: the run loop, the exit loop, the process entry and the Phase 3 commands get their own design after R5
+  (ENGINE_DESIGN places them in Phase 3; D22); part 1 leaves them every condition in s.6.
+- C15 (carried): a second clock provider cannot be built under D3 (one free provider); the owner is told plainly
+  in STATUS and the Phase 7 guide.
+- C36 (carried): the guard-hook fixes, due before the first run of part 2's process entry or Phase 4's local paper
+  run, whichever comes first, with the owner's approval prompts.
+- The 3d permission prompt: adding the `safety` bounds to config/caps.ts adds limits and loosens none; the owner
+  sees the prompt and its one-line explanation first.
 
-To ask before Phase 4's rug exits write the first creator ban (not now): should a creator ban survive a
-restart, kept as a keyed fingerprint that cannot be turned back into the address (D13 stays: no address is
-stored)? Recommended: yes. Until answered, bans last one run.
+Owner questions: none for part 1. Nothing here loosens a rule.
+
+To ask before Phase 4's rug exits write the first creator ban (not now): should a creator ban survive a restart,
+kept as a keyed fingerprint that cannot be turned back into the address (D13 stays: no address is stored)?
+Recommended: yes. Until answered, nothing writes a creator ban.
 
 For the owner to know (no decision):
-- Crowd flow sees full detail for only about half of FOMO trades (the pump.fun family: s.1), so the signal
-  leans toward those tokens.
+- Crowd flow sees full detail for only about half of FOMO trades (the pump.fun family: s.1), so the signal leans
+  toward those tokens.
+- After the very first start, crowd flow waits at least 2 hours while the bot learns FOMO's normal activity.
 - A token passing the static checks is not safe: every pump.fun coin passes them by construction.
 - The data server sees which holder wallet the bot simulates (as before, review AD).
-- Until the researcher confirms the marker works on the stream, the bot may listen to FOMO's signer instead
-  (about 11% more data).
+- Paper counts PumpSwap fees at their highest rate for now, so paper results on big pools are a little worse than
+  real ones would be.
+- A server that stays behind can still halt the bot in about 10 minutes (C15); only you can lift that halt.
+
+## 13. What changed on 2026-12-03 (for the reviewers)
+
+1. The "Pending (2026-11-30)" block is taken in and removed.
+2. U15, U18, U19, U24 and U25 settled; U20 to U23 and U27 narrowed; U28 designed around; U29 added (s.12).
+3. The stream subscribes FOMO's marker; the signer fallback and its trade filter are gone (s.5.1).
+4. Events and instructions keyed by (program id, discriminator); `40c6cde8260871e2` never used; DFlow and CPMM frames
+   decode nothing (s.5.2).
+5. The prefix rule for pump accounts (150, 166, 206-byte curves; Global 1,096 or 1,104), 'newer' fails closed;
+   event payloads decoded by their prefix with `newer` counted (s.3, s.5.2, s.5.4).
+6. Fees and reserves rewritten (s.5.10): the live FeeConfig, the block 0 tax, custom-pair and pool creator fees
+   refused, PumpSwap at its highest rate, effective reserves with `virtual_quote_reserves` 0.
+7. Holders: the two-query form for Token-2022, `holders-size-unsupported` removed, a no-dataSize query form in 3a
+   (s.5.6).
+8. The probe: `sell_v3`, one `sell_v2` on 6094, fee recipients read live, never a protocol account as payer,
+   attribution by the first `failed` line, `venue-disabled` and `curve-complete` outcomes (s.5.7).
+9. Health: baselines learned, none seeded from phase 0; FOMO_SIGNAL reasons changed (`rate-low`, no
+   `anchor-unreadable`); `baselineReady` and `auditAgeMs` in the snapshot; the deploy-slot check moved into the vet
+   at P1, Token-2022 included; VENUE_CHANGED clears after a self-test (s.5.3, s.5.4, s.5.5).
+10. v1: no 'v1' code; the decode audit left out by choice, its v1 rules recorded (s.5.2).
+11. CPMM's facts recorded for later; CPMM still unsupported (s.2.2).
+12. The fixture method replaced by the researcher's (synthetic keys on the curve, re-derived PDAs, the verify step);
+    exact amounts kept out of git (P7) (s.7).
+13. Step 8 fit: the real `PoolReader` (app/pool-reader.ts) with a 6 s bound; `entryVerdictOf` for app/entry-step.ts;
+    `SafetyVerdict` renamed `VetVerdict`; T1's creator is the per-boot tag; migration 4 (2 and 3 exist); no new
+    DecisionKind (a vet's record is its row); C32 met by 8b; `assertNoAddress` built on 8b's `addressLike` (s.3,
+    s.5.5, s.5.9, s.5.10).
+14. The budget's P1 reserve and `classifyFailure` by priority ('UNCOUNTED' for P3, P4); PROVIDER_BLOCKED and CLUSTER
+    from the client's state (s.5.4, s.5.11).
+15. Conditions C37 to C54 added from ENGINE_DESIGN and the storage reviews it carries; C15, C20, C21, C24, C32, C34
+    and C35 updated (s.6).
+16. The split: ten sub-steps (3a to 3j), five reviews, money path marked; 3j (the runtime brand and the brand
+    rule's gaps) added; part 2 named (s.2.2, s.11).
+17. The log parser moved from fomo/logs.ts to ingest/logs.ts so the probe can attribute failures; rule A2 follows;
+    rules A9 and A10 added; A4 and A5 widened (s.10).
+18. The vet's in-memory creator blocklist removed: bans are T1's and Phase 3 writes none (s.5.5, s.5.9).
+19. Health-loop alerts from the storage reviews (C52) and the P3 tally in /status (s.3, s.5.4).

@@ -212,14 +212,20 @@ Step 8, where it stands (2026-12-01):
      (DECISIONS.md D22).
 
 Phase 3, where it stands (2026-12-03):
-- First: bring docs/PHASE3_DESIGN.md up to VERIFIED_FACTS s.11 (its "Pending" list) and to step 8 as built, with every
-  Phase 3 condition of ENGINE_DESIGN (s.17, s.22.2, s.22.4, s.28.2, s.35, s.35.1, s.36, s.36.1, s.36.2) and CHAIN_DESIGN
-  (s.26 to s.37) in its s.6 with the sub-step that meets it. A fresh architect started this on 2026-12-03 in the
-  background (it edits only PHASE3_DESIGN.md). If PHASE3_DESIGN.md still has its "Pending (2026-11-30)" block, that
-  run did not finish: start a fresh architect with the same task.
-- Then: read the updated design (s.11, the split), tell the owner in one line only if it raises an owner question
-  (s.12), and build 3a, tests first, with D14's full review where it touches the money path; review every two
-  sub-steps with fresh risk-guardian and security-auditor agents.
+- Done (2026-12-03, a fresh architect; UNREVIEWED, its points go to review R1): docs/PHASE3_DESIGN.md brought up to
+  VERIFIED_FACTS s.11 and to step 8 as built. s.13 lists its 19 changes; s.6 holds every condition with its sub-step
+  (C37 to C54 new; C32 met; C21, C34, C35 settled); s.12: U15, U18, U19, U24, U25 settled, U20 to U23 and U27
+  narrowed but UNVERIFIED (each to be closed before its sub-step: U27 before 3b, U20, U21, U26 before 3c, U23 and the
+  new U29 before 3f, U22 before 3g), points P1 to P8 for the reviewers, no owner question for part 1. Part 2 (the
+  process entry, run loop, exit loop, /pause /kill /panic /sell) is placed in Phase 3 after R5, with its own design
+  (P8).
+- The split (s.11; every sub-step keeps D14's full review): 3a (chain and risk amendments: `judged`, 'TOKEN',
+  classifyFailure by priority, ahead-of-feed, the P1 reserve, the Token-2022 holder query form, CLUSTER) and 3b
+  (ws recycle, assertNoAddress, core/tags.ts, ingest/logs.ts, rules A1 to A9; needs U27): review R1; 3c and 3d
+  (the config/caps.ts permission prompt: limits added, none loosened): R2; 3e and 3f: R3; 3g and 3h: R4, then the
+  30-minute shadow run; 3i and 3j (the runtime brand per kind, the brand rule's gaps): R5; then part 2's design.
+- Next: 3a, tests first (s.11's row lists the tests; P marks the planted-bug targets), as built notes in
+  PHASE3_DESIGN.md, TEST_PLAN s.3, then 3b (first close U27 with the researcher), then review R1 with fresh agents.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
