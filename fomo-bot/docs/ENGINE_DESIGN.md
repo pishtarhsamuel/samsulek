@@ -2108,9 +2108,9 @@ first Phase 3 round):
    `globalThis.process` or `global['process']`) is flagged. So that the binding is seen by name, process is reached
    only through a named member: an alias, a destructuring, a spread, a hand-off or parentheses are flagged (the bare
    process rule), and node:process is imported only as `process` (a default or namespace import of that name), never
-   `binding` or `_linkedBinding` by name, never re-exported or imported dynamically. Canary: 41 bad shapes, 10 passing
-   ones (types, our own `binding` and `process` keys and destructurings, an assigned object literal, process by its
-   members, node:process as `process`). Written limits: a computed or concatenated key, and a value that already
+   `binding` or `_linkedBinding` by name, never re-exported or imported dynamically. Canary: 42 bad shapes, 12 passing
+   ones (types, our own `binding` and `process` keys and destructurings, an assigned object literal and one on the
+   left of `&&`, process by its members and in an interface's heritage, node:process as `process`). Written limits: a computed or concatenated key, and a value that already
    holds process from a caller. runtime-check.ts's comment, THREAT_MODEL.md and s.36.1 items 2 and 3 corrected (j).
    A difference for the reviewers: a passing case of review K's clock canary destructured process
    (`const { env, argv } = process` in a folder that is not pure); it now takes the members by name, since process is
@@ -2121,9 +2121,19 @@ first Phase 3 round):
    repo-orders, a dynamic import, a re-export, a case look-alike, a look-alike file name, a node: module), its real
    imports passing.
 
-Planted bugs: the run is in progress (2026-12-03).
+Planted bugs: 32 (2026-12-03): the reviewer's busy mutant (caught since the test change, surviving before it); each
+of node:module, node:repl and node:vm dropped, the module check off or on types too; node:process's re-export and
+dynamic rule off, without dynamic or without the plain 'process' specifier; each renamed-import check dropped, a
+renamed `binding` import; the destructured-key rule off, the pattern walk stopping at an array, a nested key or an
+object literal, the right side or any operator taken as a pattern; the own-member rule off or without `global`;
+_linkedBinding off; each exemption of the process value dropped, `globalThis.process` not a value or counted in a
+type; the bare-process and binding rules off; repo-shadow.ts allowed repo-flags.ts or not listed; `global` not a
+global object. 29 caught. The three survivors got cases (a re-export from the plain 'process' specifier; an object
+literal on the left of `&&`, a value; process through globalThis in an interface's heritage, a type); re-run 3 of 3.
+Simplified on the way: isGlobalObject names globalThis or global only (a chain or parentheses are flagged where they
+appear, by the own-member and bare-global rules).
 
-Checks: not yet run on these fixes as a whole.
+Checks: typecheck, lockfile, 2,383 of 2,383 with the coverage gate (99.75% lines); root pytest, ruff, mypy, the guard-hook tests.
 
 Conditions added (with s.36.1's):
 - Before the Phase 3 commands and parsers, with security (c): the brand rule's gaps of security 3 in the re-check, (a)

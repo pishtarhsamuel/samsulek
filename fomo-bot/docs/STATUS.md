@@ -204,7 +204,9 @@ Step 8, where it stands (2026-12-01):
      through its own members and destructured eval or Function keys; security 2, node:module, node:repl and node:vm in
      no folder, process.binding and _linkedBinding, process only through a named member, node:process only as
      `process`; security 4, repo-shadow.ts's runtime imports allow-listed; the comments and docs that overclaimed the
-     flag corrected. Planted bugs and full checks: in progress; the architecture rules are committed after them. Security 3 (the brand rule's gaps a to f) and (h)
+     flag corrected. Planted bugs 32, 29 caught, the three survivors got cases (re-run 3 of 3). Checks: typecheck,
+     lockfile, 2,383 of 2,383 with the coverage gate (99.75% lines); root pytest, ruff, mypy, the guard-hook tests.
+     Security 3 (the brand rule's gaps a to f) and (h)
      (the runtime brand per kind) are conditions before the Phase 3 commands (s.36.2).
      Step 8 is done, so the brief's Phase 2 is built: the next session (or this one) gives the owner a short Greek
      summary and waits for the owner's OK before Phase 3. Before 3a: bring PHASE3_DESIGN.md up to VERIFIED_FACTS s.11

@@ -189,11 +189,20 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
 };
 /**
  * Files that may import at runtime only the files listed (types are fine): the 2x shadow (step 8i, invariant 23) runs a
- * frozen plan and stores a shadow, so it never reaches the planner, T1, T2, T3, a token or the books. Compared in lower
- * case (a look-alike name on Windows or macOS is the same file); a node: module or a package is not listed, so none.
+ * frozen plan and stores a shadow, so it never reaches the planner, T1, T2, T3, a token or the books; its storage file
+ * imports only the storage plumbing, so it calls no other file's writer on its transaction (the per-file write rule
+ * sees only its own SQL: AK re-check, security 4). Compared in lower case (a look-alike name on Windows or macOS is the
+ * same file); a node: module or a package is not listed, so none.
  */
-const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, readonly string[]>> = {
-  'app/shadow-step.ts': ['execution/paper-exec.ts', 'execution/paper-model.ts', 'portfolio/shadow.ts', 'storage/repo-shadow.ts', 'app/faults.ts'],
+const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly string[]; readonly why: string }>> = {
+  'app/shadow-step.ts': {
+    files: ['execution/paper-exec.ts', 'execution/paper-model.ts', 'portfolio/shadow.ts', 'storage/repo-shadow.ts', 'app/faults.ts'],
+    why: 'it never builds a plan, gets a token or writes the books (invariant 23)',
+  },
+  'storage/repo-shadow.ts': {
+    files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v2.ts', 'storage/sqlite.ts'],
+    why: 'it calls no other writer on its transaction: the 2x shadow writes shadow_fills only (AK re-check, security 4)',
+  },
 };
 
 /**
@@ -307,6 +316,19 @@ const DOOR = 'reaches the network: only chain/http.ts, chain/ws-socket.ts and te
  */
 const CODEGEN_GLOBALS = new Set(['eval', 'Function']);
 const CODEGEN = 'makes code from text: no eval, Function or new Function anywhere in src/ (review AK, security 1; the start refuses without --disallow-code-generation-from-strings)';
+/**
+ * The doors to code from text that --disallow-code-generation-from-strings does not close (AK re-check, security 2):
+ * node:module (Module#_compile, register, registerHooks returning any source), node:repl (start runs what it reads),
+ * node:vm, and the contextify binding (process.binding, process._linkedBinding). Imported in no folder at runtime, the
+ * network files included, and the binding never named. So that process.binding is seen by name, process is reached only
+ * through a named member (never aliased, destructured, spread or handed on) and node:process is imported only as
+ * `process`. Limits, written: a computed or concatenated key, and a value that already holds process from a caller.
+ */
+const CODEGEN_MODULES = new Set(['module', 'repl', 'vm']);
+const CODEGEN_DOOR = 'makes code from text: node:module, node:repl and node:vm in no folder, and no process.binding or _linkedBinding (AK re-check, security 2: the code-generation flag does not stop these)';
+const PROCESS_IMPORT = 'node:process is imported only as `process` (a default or namespace import of that name), never binding or _linkedBinding by name, never re-exported or imported dynamically (AK re-check, security 2)';
+const BARE_PROCESS = 'a bare process (aliased, destructured, spread or handed on) reaches process.binding unseen: name its member (AK re-check, security 2)';
+const OWN_GLOBAL = 'the global object through its own member (globalThis.globalThis, global.global, globalThis.global) reaches every global past the named-member rules: name the member of globalThis or global directly (AK re-check, security 1)';
 /** Globals that reach the outside world, the clock or code generation: never named in pure code. */
 const AMBIENT = new Set([
   'process', 'globalThis', 'global', 'fetch', 'crypto', 'performance', 'WebSocket', 'XMLHttpRequest',
@@ -380,6 +402,48 @@ function isDeclarationName(node: ts.Identifier): boolean {
     ts.isImportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p) || ts.isExportSpecifier(p) ||
     ts.isLabeledStatement(p) || ts.isBreakOrContinueStatement(p)
   );
+}
+
+/** The member `a.b` or `a['b']` names, or null for a computed one. */
+function memberName(node: ts.PropertyAccessExpression | ts.ElementAccessExpression): string | null {
+  if (ts.isPropertyAccessExpression(node)) {
+    return node.name.text;
+  }
+  return ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : null;
+}
+
+/**
+ * globalThis or global by its name (AK re-check, security 1). Through its own member (`globalThis.globalThis`) or in
+ * parentheses it is flagged where it appears (the own-member and bare-global rules), so a chain needs no walk here.
+ */
+function isGlobalObject(e: ts.Expression): boolean {
+  return ts.isIdentifier(e) && (e.text === 'globalThis' || e.text === 'global');
+}
+
+/** A value that is process: the name (the global, or the import named so), or the member `process` of the global object. */
+function isProcessValue(node: ts.Node): boolean {
+  if (ts.isIdentifier(node)) {
+    return node.text === 'process' && !isPropertyName(node) && !isDeclarationName(node) && !inTypeContext(node);
+  }
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    return memberName(node) === 'process' && isGlobalObject(node.expression) && !inTypeContext(node);
+  }
+  return false;
+}
+
+/** The object or array literal is (part of) the left side of a destructuring assignment, not a value. */
+function inAssignmentPattern(literal: ts.Node): boolean {
+  let n = literal;
+  for (let p = n.parent; p !== undefined; n = p, p = p.parent) {
+    if (ts.isParenthesizedExpression(p) || ts.isArrayLiteralExpression(p) || ts.isObjectLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === n)) {
+      continue;
+    }
+    if (ts.isBinaryExpression(p)) {
+      return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === n;
+    }
+    return (ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === n;
+  }
+  return false;
 }
 
 /** Inside a `declare ...` statement or block: a promise about the outside, not a binding. */
@@ -495,9 +559,19 @@ export function checkSource(rel: string, text: string): string[] {
     const onlyImports = Object.hasOwn(RUNTIME_IMPORTS_ONLY, rel.toLowerCase()) ? RUNTIME_IMPORTS_ONLY[rel.toLowerCase()] : undefined;
     if (onlyImports !== undefined && !typeOnly) {
       const named = spec.startsWith('.') ? path.relative(SRC, path.resolve(SRC, path.dirname(rel), spec)).split(path.sep).join('/').toLowerCase() : spec;
-      if (!onlyImports.includes(named)) {
-        problems.push(`${rel}: may import at runtime only ${onlyImports.join(', ')} ("${spec}"): it never builds a plan, gets a token or writes the books (invariant 23)`);
+      if (!onlyImports.files.includes(named)) {
+        problems.push(`${rel}: may import at runtime only ${onlyImports.files.join(', ')} ("${spec}"): ${onlyImports.why}`);
       }
+    }
+    // AK re-check, security 2: modules that compile text (the flag does not stop them), in every folder, the network
+    // files included; types are erased
+    const codegenModule = (spec.startsWith('node:') ? spec.slice('node:'.length) : spec).split('/')[0] ?? '';
+    if (!typeOnly && CODEGEN_MODULES.has(codegenModule)) {
+      problems.push(`${rel}: ${spec} ${CODEGEN_DOOR}`);
+    }
+    // node:process only as `process`, so process.binding is seen by name: never re-exported or imported dynamically
+    if ((spec === 'node:process' || spec === 'process') && (reexport || dynamic) && !typeOnly) {
+      problems.push(`${rel}: ${PROCESS_IMPORT}`);
     }
     if ((spec === 'node:sqlite' || spec === 'sqlite') && (rel !== SQLITE_FILE || reexport)) {
       problems.push(`${rel}: only storage/sqlite.ts may import node:sqlite, types included, and it hands none of it on (everything else uses its checked wrapper)`);
@@ -585,6 +659,18 @@ export function checkSource(rel: string, text: string): string[] {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       checkSpecifier(node.moduleSpecifier.text, clause?.isTypeOnly === true);
+      // AK re-check, security 2: node:process only as `process`, never binding or _linkedBinding by name
+      const spec = node.moduleSpecifier.text;
+      if ((spec === 'node:process' || spec === 'process') && clause !== undefined && !clause.isTypeOnly) {
+        const named = clause.namedBindings;
+        const renamed =
+          (clause.name !== undefined && clause.name.text !== 'process') ||
+          (named !== undefined && ts.isNamespaceImport(named) && named.name.text !== 'process') ||
+          (named !== undefined && ts.isNamedImports(named) && named.elements.some((e) => !e.isTypeOnly && ['binding', '_linkedBinding'].includes((e.propertyName ?? e.name).text)));
+        if (renamed) {
+          problems.push(`${rel}: ${PROCESS_IMPORT}`);
+        }
+      }
       if (clause !== undefined && !clause.isTypeOnly && isReserve(node.moduleSpecifier.text)) {
         const named = clause.namedBindings;
         if (clause.name !== undefined || (named !== undefined && ts.isNamespaceImport(named))) {
@@ -742,6 +828,32 @@ export function checkSource(rel: string, text: string): string[] {
     // (`: Function`, `typeof eval`, an interface's `extends Function`) is erased: inTypeContext covers every such place
     if (ts.isIdentifier(node) && CODEGEN_GLOBALS.has(node.text) && !isPropertyName(node) && !inTypeContext(node)) {
       problems.push(`${rel}: ${node.text} ${CODEGEN}`);
+    }
+    // AK re-check, security 1: a key of a destructuring assignment names the member it takes (`({ Function: F } = o)`),
+    // unlike an object literal's key
+    if (ts.isIdentifier(node) && CODEGEN_GLOBALS.has(node.text) && ts.isPropertyAssignment(node.parent) && node.parent.name === node && inAssignmentPattern(node.parent.parent)) {
+      problems.push(`${rel}: ${node.text} ${CODEGEN}`);
+    }
+    // AK re-check, security 1: the global object through its own member is the global object, unnamed
+    if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && isGlobalObject(node.expression)) {
+      const member = memberName(node);
+      if (member === 'globalThis' || member === 'global') {
+        problems.push(`${rel}: ${OWN_GLOBAL}`);
+      }
+    }
+    // AK re-check, security 2: the contextify binding compiles text: _linkedBinding never named, process only through a
+    // named member and never its binding
+    if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === '_linkedBinding') {
+      problems.push(`${rel}: _linkedBinding ${CODEGEN_DOOR}`);
+    }
+    if (isProcessValue(node)) {
+      const p = node.parent;
+      const member = (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === node ? memberName(p) : null;
+      if (member === null) {
+        problems.push(`${rel}: ${BARE_PROCESS}`);
+      } else if (member === 'binding') {
+        problems.push(`${rel}: process.binding ${CODEGEN_DOOR}`);
+      }
     }
     const dotted = ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression);
     const indexed = ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression);
@@ -2301,7 +2413,8 @@ describe('architecture: imports and determinism', () => {
       ['execution/x.ts', "const s = new Intl.NumberFormat('en').format(5);"],
       ['execution/x.ts', "const d = new Intl.DateTimeFormat('en'); const s = d.format(new Date(0));"],
       // a folder that is not pure (execution/ is pure since step 8c: its canary is below)
-      ['ingest/x.ts', 'const { env, argv } = process; const home = env;'],
+      // by name: since the AK re-check (security 2) process is never destructured, in any folder (process.binding)
+      ['ingest/x.ts', 'const env = process.env; const argv = process.argv; const home = [env, argv];'],
       ['ingest/x.ts', "import { env } from 'node:process';"],
     ] as const) {
       assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
@@ -2555,6 +2668,83 @@ describe('architecture: imports and determinism', () => {
       ['app/x.ts', 'export const call = (f: Function): number => f.length;'],
       // an interface's heritage is a type too (a class's `extends Function` runs, and is flagged above)
       ['app/x.ts', 'export interface Callable extends Function { readonly tag: string }'],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  });
+
+  it('CANARY: the other doors to code from text (AK re-check, security 1 and 2): the global object through its own members, a destructured eval or Function, node:module, node:repl and node:vm in every folder, process.binding and _linkedBinding, a bare or renamed process', () => {
+    const own = 'through its own member';
+    const why = 'makes code from text';
+    const bare = 'a bare process';
+    const renamed = 'node:process is imported only as';
+    flaggedFor([
+      // security 1: the global object reached through its own members (none is a computed key)
+      ['app/x.ts', "export const f = globalThis.globalThis.Function('return 1');", own],
+      ['app/x.ts', "export const v = globalThis.global.eval('1');", own],
+      ['app/x.ts', "export const v = global.globalThis['eval']('1');", own],
+      ['app/x.ts', "export const g = globalThis['globalThis'];", own],
+      ['app/x.ts', "const g = globalThis.globalThis;\nexport const f = g.Function('return 1');", own],
+      ['app/x.ts', "let F: unknown = null;\n({ Function: F } = globalThis.globalThis);\nexport const f = F;", own],
+      // a destructured eval or Function key is the name itself (an object literal's key is not)
+      ['app/x.ts', "let F: unknown = null;\n({ Function: F } = globalThis.globalThis);\nexport const f = F;", why],
+      ['app/x.ts', 'let e: unknown = null;\n({ eval: e } = { eval: 1 });\nexport const v = e;', why],
+      ['app/x.ts', 'let F: unknown = null;\n({ a: { Function: F } } = { a: { Function: 1 } });\nexport const f = F;', why],
+      ['app/x.ts', 'let F: unknown = null;\n[{ Function: F }] = [{ Function: 1 }];\nexport const f = F;', why],
+      // security 2: node:module, node:repl and node:vm in every folder, the network files included; types are fine
+      ['app/x.ts', "import { Module } from 'node:module';\nexport const m = Module;", why],
+      ['app/x.ts', "import { register } from 'module';\nexport const r = register;", why],
+      ['cli/x.ts', "import { registerHooks } from 'node:module';\nexport const r = registerHooks;", why],
+      ['app/x.ts', "import * as repl from 'node:repl';\nexport const r = repl;", why],
+      ['ops/x.ts', "import { start } from 'repl';\nexport const s = start;", why],
+      ['chain/http.ts', "import { runInThisContext } from 'node:vm';\nexport const r = runInThisContext;", why],
+      ['telegram/transport.ts', "import vm from 'vm';\nexport const v = vm;", why],
+      ['app/x.ts', "export const m = async (): Promise<unknown> => import('node:module');", why],
+      ['app/x.ts', "export { register } from 'node:module';", why],
+      ['risk/x.ts', "import { register } from 'node:module';\nexport const r = register;", why],
+      // process.binding and _linkedBinding: the contextify binding compiles text
+      ['app/x.ts', "export const b = process.binding('contextify');", why],
+      ['app/x.ts', "export const b = process['binding']('contextify');", why],
+      ['app/x.ts', "export const b = globalThis.process.binding('contextify');", why],
+      ['app/x.ts', "export const b = global['process']['binding']('contextify');", why],
+      ['app/x.ts', "export const b = process._linkedBinding('x');", why],
+      ['app/x.ts', "export const b = process['_linkedBinding']('x');", why],
+      ['cli/x.ts', "import process from 'node:process';\nexport const b = process.binding('contextify');", why],
+      // process only through a named member: an alias, a destructuring, a spread or a hand-off reaches binding unseen
+      ['app/x.ts', "const p = process;\nexport const b = p.platform;", bare],
+      ['app/x.ts', "const { binding } = process;\nexport const b = binding;", bare],
+      ['app/x.ts', 'const { binding: b } = globalThis.process;\nexport const c = b;', bare],
+      ['app/x.ts', 'export const all = { ...process };', bare],
+      ['app/x.ts', 'const use = (x: unknown): unknown => x;\nexport const u = use(process);', bare],
+      ['app/x.ts', 'export const p = (process);', bare],
+      ['app/x.ts', 'export const p = globalThis.process;', bare],
+      // node:process only as `process`, never renamed, never binding by name, never re-exported
+      ['cli/x.ts', "import p from 'node:process';\nexport const b = p.platform;", renamed],
+      ['cli/x.ts', "import * as p from 'node:process';\nexport const b = p.platform;", renamed],
+      ['cli/x.ts', "import { binding } from 'node:process';\nexport const b = binding;", renamed],
+      ['cli/x.ts', "import { binding as b } from 'process';\nexport const c = b;", renamed],
+      ['cli/x.ts', "export { binding } from 'node:process';", renamed],
+      ['cli/x.ts', "export * from 'node:process';", renamed],
+      ['cli/x.ts', "export const p = async (): Promise<unknown> => import('node:process');", renamed],
+      ['cli/x.ts', "export * from 'process';", renamed], // without node:
+    ]);
+    // what passes: types, our own keys and destructurings named so, process by its members, node:process as `process`
+    for (const [rel, text] of [
+      ['app/x.ts', "import type { Module } from 'node:module';\nexport type M = Module;"],
+      ['app/x.ts', "import type { Context } from 'node:vm';\nexport type C = Context;"],
+      ['app/x.ts', "export const d = { binding: 'per-trade' };\nexport const b = d.binding;"],
+      ['app/x.ts', 'export const pick = (x: { readonly binding: string }): string => {\n  const { binding } = x;\n  return binding;\n};'],
+      ['app/x.ts', 'let a = 0;\n({ a } = { a: 1 });\nexport const v = a;'],
+      // an object literal assigned (the right side) is a value: its keys are only keys
+      ['app/x.ts', 'let o: unknown = null;\no = { eval: 1, Function: 2 };\nexport const v = o;'],
+      // on the left of an operator that is not an assignment, an object literal is a value too
+      ['app/x.ts', 'export const t = { Function: 1 } && { eval: 2 };'],
+      // process through globalThis in a type (an interface's heritage) is erased
+      ['app/x.ts', 'export interface Proc extends globalThis.process { readonly tag: string }'],
+      ['app/x.ts', 'export const o = { process: 1 };\nexport const v = o.process;'],
+      ['app/x.ts', "export const isWin = process.platform === 'win32';\nexport const g = globalThis.JSON;"],
+      ['storage/x.ts', "import process from 'node:process';\nexport const isWin = process.platform === 'win32';"],
+      ['app/x.ts', 'export type P = typeof process;'],
     ] as const) {
       assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
     }
@@ -2836,6 +3026,33 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       'export const f = [createPaperExecutor, PaperModelError, clampShadow, addShadowFill, classify];',
     ].join('\n');
     assert.deepEqual(checkSource('app/shadow-step.ts', allowed), []);
+  });
+
+  it('CANARY: the 2x shadow\'s storage file imports at runtime only the storage plumbing, so it calls no other writer on its transaction (AK re-check, security 4)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      ['storage/repo-shadow.ts', "import { setHalt } from './repo-flags.ts';\nexport const f = setHalt;", runs],
+      ['storage/repo-shadow.ts', "import { x } from './repo-day.ts';\nexport const f = x;", runs],
+      ['storage/repo-shadow.ts', "import { x } from './repo-config.ts';\nexport const f = x;", runs],
+      ['storage/repo-shadow.ts', "import { x } from './repo-audit.ts';\nexport const f = x;", runs],
+      ['storage/repo-shadow.ts', "import { x } from './repo-settle.ts';\nexport const f = x;", runs],
+      ['storage/repo-shadow.ts', "import { x } from './repo-orders.ts';\nexport const f = x;", runs],
+      ['storage/repo-shadow.ts', "export const load = async (): Promise<unknown> => import('./repo-flags.ts');", runs],
+      ['storage/repo-shadow.ts', "export { x } from './repo-flags.ts';", runs],
+      ['storage/repo-shadow.ts', "import { x } from './Repo-Flags.ts';\nexport const f = x;", runs], // case
+      ['storage/Repo-Shadow.ts', "import { x } from './repo-flags.ts';\nexport const f = x;", runs], // a look-alike name
+      ['storage/repo-shadow.ts', "import { readFileSync } from 'node:fs';\nexport const f = readFileSync;", runs],
+    ]);
+    const allowed = [
+      "import type { Lamports } from '../core/units.ts';",
+      "import type { OrderPlan } from '../risk/plan.ts';",
+      "import { amountParam } from './codec.ts';",
+      "import { expectChanges } from './repo-util.ts';",
+      "import { SCHEMA_V2_COPIES } from './schema-v2.ts';",
+      "import { StorageError, type Tx } from './sqlite.ts';",
+      'export const f = [amountParam, expectChanges, SCHEMA_V2_COPIES, StorageError];',
+    ].join('\n');
+    assert.deepEqual(checkSource('storage/repo-shadow.ts', allowed), []);
   });
 
   it('CANARY: the audit writers reach only their callers: the chain only its three files, the owner\'s only app/owner.ts and cli/, the server\'s only cli/, app/owner.ts only its wiring file; none is re-exported or imported dynamically (reviews P, Q)', () => {
