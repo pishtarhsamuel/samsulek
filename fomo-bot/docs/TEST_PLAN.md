@@ -1496,12 +1496,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      'node-version', its text); REQUIRED_EXEC_ARGV frozen and allowed; the child-process refusals for a missing flag, each
      refused for its own cause alone; a control: under the flag eval, Function, new Function and an import inside new
      Function throw EvalError, without it each runs;
-   - tests/architecture/import-graph.test.ts: eval and Function banned in every folder (a canary of 17 bad shapes, 4
+   - tests/architecture/import-graph.test.ts: eval and Function banned in every folder (a canary of 17 bad shapes, 6
      passing ones); the brand rule's predicates, assertion signatures, overloads, declare statements and augmentations,
      type-parameter defaults and inferred generic calls (canaries b33 to b45, a passing case for each); repo-shadow.ts
      only inserts into shadow_fills (8 cases); the virtual programs as ES modules with every passing file held to no
      diagnostics (its own canary).
-   - Planted bugs: the run is in progress (2026-12-03).
+   - Planted bugs: 41, 39 caught; the two survivors were one repeated exemption (removed) and the other's missing
+     cases (two added); re-run 2 of 2 (ENGINE_DESIGN s.36.1).
 
 ## 4. Property-based tests (fast-check)
 

@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-02 (late)
+Updated: 2026-12-03
 
 ## FIRST: make sure this is the newest handoff
 
@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 63%; Phase 2 left: review AK, of the AJ re-check fixes and 8i; then the Greek summary and the owner's OK for Phase 3). The plain-English
+percentage with every report (now: the whole build about 64%; Phase 2 left: the re-check of the review AK fixes; then the Greek summary and the owner's OK for Phase 3). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -188,37 +188,19 @@ Step 8, where it stands (2026-12-01):
      Checks: typecheck, lockfile, 2,377 of 2,377 with the coverage gate; root pytest, ruff, mypy, the guard-hook tests.
      Review AK (the AJ re-check fixes dde1248 and 8i ce0e9fd, fresh agents, 2026-12-02): both APPROVED WITH NOTES
      (REVIEWS.md "AK"; risk: 300,000 fuzzed trades, the shadow never above the real PnL; difference 2, the slippage
-     limit at the real price, accepted; risk 4 MEDIUM is a Phase 5 condition, the rest LOW). The fixes are all built
-     and committed, UNREVIEWED (the owner stopped the session of 2026-12-02 (late) before the planted-bug run):
-     - risk 1 (8f32c18): the shadow's store is one try (app/shadow-step.ts `store`: a busy database is not tried
-       again, the row is missing, the busy reported once); paper-step.test.ts "a busy database: one try only".
-     - security 1: core/runtime-check.ts REQUIRED_EXEC_ARGV (`--disallow-code-generation-from-strings`), a new
-       refusal 'code-generation' (after 'exec-argv', before 'node-version'); its unit tests, a child-process control
-       (under the flag eval, Function, new Function and an import inside new Function throw EvalError; without it they
-       run) and the guarded child refused for its own cause alone. The architecture test bans `eval` and `Function`
-       in every folder (CODEGEN_GLOBALS: names, and members of globalThis/global), with a canary (17 bad, 5 allowed).
-     - security 2: checkedUpdateProblems also flags type predicates and `asserts` signatures (unless the parameter is
-       already a checked update), bodiless signatures (overloads, abstract methods), `declare` statements (const,
-       function, class, global and module augmentation), type-parameter defaults, and generic calls whose result
-       carries the brand that neither the declared return nor any input carries (canaries b33 to b45; ok cases for
-       each). Method-parameter bivariance and depth > 6 are written down as limits (the doc comment): the runtime
-       WeakSet brand in telegram/auth.ts and app/owner.ts stays a condition before the Phase 3 commands.
-     - security 4: writeProblems: storage/repo-shadow.ts only inserts into shadow_fills (a canary of 8 cases).
-     - security 5: virtualProgram serves a virtual package.json `{"type":"module"}` and holds every virtual file to
-       no diagnostics except the ones a caller lists as bad (each caller passes its bad keys); a canary of its own.
-     Checks on these: typecheck; tests/architecture/import-graph.test.ts 56 of 56; runtime-check.test.ts 13 of 13.
-     The full suite has NOT been run on them yet.
-     - next: the planted-bug run (about 30 mutants; in the lost scratchpad they were: the store tries twice or does
-       not report; the flag not required, a look-alike counted as it, the list empty or unfrozen, its text without
-       the flag, its refusal after the version, a look-alike allowed; CODEGEN_GLOBALS without eval or Function, the
-       identifier or member rule off, without the property-name or type-position exemptions; each new brand rule off,
-       the predicate's parameter exception off, isAmbient dropped, `!fromInput`, mints vs carries, the receiver, the
-       declared-return check; the repo-shadow rule off or allowing updates; virtualProgram without the package.json,
-       without or with an inverted error list); then THREAT_MODEL.md line 73 (the flag is now required), full checks
-       (from fomo-bot/ typecheck, lockfile, test:coverage; root pytest, ruff, mypy, the guard-hook tests); ENGINE_DESIGN s.36.1
-       ("the review AK fixes and the conditions"), with every condition from both AK rows (security a to g, risk a to
-       g; risk 4 as Phase 5's mark-to-zero condition); TEST_PLAN s.3; HISTORY.md; commit; the AK re-check with the
-       same two agents if they can be resumed, else fresh ones, given the fix diff, s.36.1 and the AK rows.
+     limit at the real price, accepted; risk 4 MEDIUM is a Phase 5 condition, the rest LOW). The fixes are built and
+     committed, UNREVIEWED (ENGINE_DESIGN s.36.1, which also lists every AK condition; TEST_PLAN s.3 "Done in the
+     review AK fixes"): risk 1, the shadow's store is one try (8f32c18); security 1, the start check requires
+     `--disallow-code-generation-from-strings` and the architecture test bans eval and Function in all of src/;
+     security 2, the brand rule's predicates, assertion signatures, overloads, declare statements, defaults and
+     inferred generic calls; security 4, repo-shadow.ts only inserts into shadow_fills; security 5, the canaries'
+     virtual programs as ES modules with every passing file held to no diagnostics (101e87d); THREAT_MODEL.md (the flag
+     required). Planted bugs 41, 39 caught; the two survivors were one repeated exemption (removed) and the other's
+     missing passing cases (two added), re-run 2 of 2. Checks: typecheck, lockfile, 2,381 of 2,381 with the coverage
+     gate (99.75% lines); root pytest, ruff, mypy, the guard-hook tests.
+     - next: the AK re-check, fresh risk-guardian and security-auditor agents (the AK agents of 2026-12-02 cannot be
+       resumed from another session), in the background, given the fix diff (ce0e9fd..HEAD, src and tests), s.36.1
+       and the two AK rows; record their verdicts in REVIEWS.md ("AK re-check"); fix any note at once, tests first.
      Then step 8 is done: stop with a short Greek summary and wait for the owner's OK before Phase 3.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order

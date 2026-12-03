@@ -738,8 +738,9 @@ export function checkSource(rel: string, text: string): string[] {
         problems.push(`${rel}: ${owner}.${member} ${CODEGEN}`);
       }
     }
-    // review AK, security 1: in every folder, no eval and no Function, called, constructed, aliased or extended
-    if (ts.isIdentifier(node) && CODEGEN_GLOBALS.has(node.text) && !isPropertyName(node) && !inTypeContext(node) && !isTypePosition(node)) {
+    // review AK, security 1: in every folder, no eval and no Function, called, constructed, aliased or extended; a type
+    // (`: Function`, `typeof eval`, an interface's `extends Function`) is erased: inTypeContext covers every such place
+    if (ts.isIdentifier(node) && CODEGEN_GLOBALS.has(node.text) && !isPropertyName(node) && !inTypeContext(node)) {
       problems.push(`${rel}: ${node.text} ${CODEGEN}`);
     }
     const dotted = ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression);
@@ -2551,6 +2552,9 @@ describe('architecture: imports and determinism', () => {
       ['app/x.ts', 'export interface I { readonly eval: number; readonly Function: number }'],
       ['app/x.ts', 'export const pick = (o: { readonly Function: number }): number => o.Function;'],
       ['app/x.ts', 'export type Fn = Function;\nexport type E = typeof eval;'],
+      ['app/x.ts', 'export const call = (f: Function): number => f.length;'],
+      // an interface's heritage is a type too (a class's `extends Function` runs, and is flagged above)
+      ['app/x.ts', 'export interface Callable extends Function { readonly tag: string }'],
     ] as const) {
       assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
     }

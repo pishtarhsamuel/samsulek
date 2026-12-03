@@ -2009,7 +2009,7 @@ re-check):
    test bans `eval` and `Function` in every folder of src/ (CODEGEN_GLOBALS): as a name called, constructed, aliased,
    extended or handed to Reflect, and as a member of globalThis or global (dotted or `['Function']`); a key or member of
    our own objects, text and types pass. Canary: 17 bad shapes (the reviewer's probe in app/shadow-step.ts among them),
-   4 passing ones. Limit, written in the rule: a computed or concatenated key (`x.constructor`, `globalThis['Fun' +
+   6 passing ones (an interface's `extends Function` among them). Limit, written in the rule: a computed or concatenated key (`x.constructor`, `globalThis['Fun' +
    'ction']`) can still reach Function without naming it; the flag is the lock behind the tripwire.
 3. Security 2 (LOW): the CheckedUpdate brand rule also flags a type predicate or `asserts` signature to a type that
    carries the brand (also as a .filter callback) unless its parameter is already a checked update (a narrowing to one
@@ -2035,9 +2035,20 @@ re-check):
 Not fixed now, by the reviewers' own conditions: security 3 (the shadow runner's deps a type only: the entry builds them
 fresh), risk 2 to 4 (Phase 5 gate reporting) and the rest below.
 
-Planted bugs: the run is in progress (2026-12-03).
+Planted bugs: 41 over the fixes (2026-12-03): the store tried twice or not reporting; the flag not required, a
+look-alike counted as it, the list empty, unfrozen or the wrong flag, its text without the flag, its refusal after
+the version or reported as exec-argv, a look-alike allowed; CODEGEN_GLOBALS without eval or Function, the name or
+the member rule off, each exemption dropped; each new brand rule off, the predicate's parameter exception off or
+unchecked, isAmbient dropped, `!fromInput` or the declared-return check dropped, the receiver or the spread
+dropped, carries for mints; the repo-shadow rule off, or allowing updates, or any table; virtualProgram without its
+package.json or with a CommonJS one, its error list inverted, nothing held to no diagnostics, the diagnostics never
+asserted. 39 caught. The two survivors were the two type exemptions of the name rule, each dropped alone: one
+repeated the other (a type reference or `typeof` query is a type node, so inTypeContext already covers it), so
+isTypePosition was removed from the rule, and two passing cases were added that only inTypeContext covers (a
+parameter typed Function, an interface extending Function); re-run 2 of 2 (dropping inTypeContext, and narrowing it
+to a type reference or query).
 
-Checks: not yet run on these fixes as a whole.
+Checks: typecheck, lockfile, 2,381 of 2,381 with the coverage gate (99.75% lines); root pytest, ruff, mypy, the guard-hook tests.
 
 Conditions (both AK rows in full; with s.35, s.35.1 and s.36's):
 - The process entry and the run loop:
