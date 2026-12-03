@@ -198,9 +198,10 @@ Step 8, where it stands (2026-12-01):
      required). Planted bugs 41, 39 caught; the two survivors were one repeated exemption (removed) and the other's
      missing passing cases (two added), re-run 2 of 2. Checks: typecheck, lockfile, 2,381 of 2,381 with the coverage
      gate (99.75% lines); root pytest, ruff, mypy, the guard-hook tests.
-     - next: the AK re-check, fresh risk-guardian and security-auditor agents (the AK agents of 2026-12-02 cannot be
-       resumed from another session), in the background, given the fix diff (ce0e9fd..HEAD, src and tests), s.36.1
-       and the two AK rows; record their verdicts in REVIEWS.md ("AK re-check"); fix any note at once, tests first.
+     - the AK re-check started 2026-12-03 (fresh risk-guardian and security-auditor agents, in the background, given the
+       fix diff ce0e9fd..8561765, src and tests, s.36.1 and the two AK rows). If this session ended before their
+       verdicts are in REVIEWS.md ("AK re-check"), run it again with fresh agents: the brief was in the scratchpad
+       (lost); it is the list above. Then record the verdicts, fix any note at once, tests first.
      Then step 8 is done: stop with a short Greek summary and wait for the owner's OK before Phase 3.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
