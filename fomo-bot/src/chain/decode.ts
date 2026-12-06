@@ -588,7 +588,8 @@ export function decodeProgramAccounts(r: Json, query: ProgramQuery): Decoded<rea
       return SHAPE;
     }
     const account = readAccount(raw, q.slice);
-    if (account === null || account.owner !== q.program || account.space !== q.dataSize || account.data.length !== q.slice.length || !memcmpHolds(q, account.data)) {
+    const sized = 'dataSize' in q ? account?.space === q.dataSize : (account?.space ?? 0) >= q.minBytes; // step 3a: the extended accounts query
+    if (account === null || account.owner !== q.program || !sized || account.data.length !== q.slice.length || !memcmpHolds(q, account.data)) {
       return SHAPE; // a node that ignored a filter, or answered for another query
     }
     seen.add(pubkey);

@@ -385,12 +385,15 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       return fail({ kind: 'bad-response', code: checked.code });
     }
     const s = checked.slot;
+    /** The feed's slot the answer was judged against (step 3a, C2): null when it had no slot or the feed knew none. */
+    let judgedBy: bigint | null = null;
     if (s !== null) {
       if (minSent !== null && s < minSent) {
         emit('chain-stale', method);
         return fail({ kind: 'bad-response', code: 'went-back' }); // the node ignored our minContextSlot
       }
       const feed = o.slots.currentSlot();
+      judgedBy = feed;
       if (feed !== null && s + STALE_SLOTS < feed) {
         emit('chain-stale', method);
         return fail({ kind: 'stale', contextSlot: s });
@@ -404,7 +407,7 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
         return fail({ kind: 'bad-response', code: 'ahead' });
       }
       if (!tip) {
-        return Object.freeze({ ok: true, value: checked.value, contextSlot: null, latencyMs }); // a bare slot: no apiVersion
+        return Object.freeze({ ok: true, value: checked.value, contextSlot: null, latencyMs, judged: feed !== null }); // a bare slot: no apiVersion
       }
       o.slots.report('http', s);
       // the mark rises only as far as the feed has accepted (review X, risk 1)
@@ -417,7 +420,7 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       }
     }
     noteApiVersion(checked.apiVersion, method);
-    return Object.freeze({ ok: true, value: checked.value, contextSlot: s, latencyMs });
+    return Object.freeze({ ok: true, value: checked.value, contextSlot: s, latencyMs, judged: s !== null && judgedBy !== null });
   };
 
   /** A decoded bare value: no slot to check, no apiVersion. */
@@ -456,7 +459,7 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
   };
 
   /** No reading, before or instead of asking for the block time. */
-  const timeNone = (why: 'unjudged' | 'lagging'): ChainTimeReading => {
+  const timeNone = (why: 'unjudged' | 'lagging' | 'ahead-of-feed'): ChainTimeReading => {
     emit('chain-time-none', 'getBlockTime');
     return Object.freeze({ kind: 'none', why });
   };
@@ -492,7 +495,7 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     }
     cluster = 'verified';
     verifiedAtMs = o.mono.nowMs();
-    return Object.freeze({ ok: true, value: 'mainnet-beta', contextSlot: null, latencyMs: r.latencyMs });
+    return Object.freeze({ ok: true, value: 'mainnet-beta', contextSlot: null, latencyMs: r.latencyMs, judged: false });
   };
 
   const needsClusterCheck = (): boolean => {
@@ -561,6 +564,9 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       }
       if (s.value + CLOCK_LAG_SLOTS < feed) {
         return timeNone('lagging');
+      }
+      if (s.value > feed) {
+        return timeNone('ahead-of-feed'); // a finalized slot above the confirmed feed is no reading (step 3a, C16)
       }
       const t = await run(calls.blockTime(s.value), opts, (x) => bare(decodeBlockTime(x)), null);
       const wallAtMs = readWall(); // on receipt

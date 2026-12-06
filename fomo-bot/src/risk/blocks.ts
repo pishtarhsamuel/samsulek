@@ -21,6 +21,9 @@ export const BREAKER_NAMES = Object.freeze([
   'DECODE',
   'RPC_ERRORS',
   'PROVIDER_BLOCKED',
+  // step 3a (C7): entries off while the cluster check is overdue (10 minutes) or after a failed one; the health
+  // loop (3h) opens it from the read client's own state
+  'CLUSTER',
   'PRICE_DIVERGENCE',
   'VENUE_CHANGED',
   'CLOCK',

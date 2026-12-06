@@ -15,7 +15,7 @@ import type { ChainEvent } from '../../../src/chain/events.ts';
 import type { HttpOutcome, HttpRequest, HttpTransport } from '../../../src/chain/http.ts';
 import type { ReadMethod } from '../../../src/chain/limits.ts';
 import { MAINNET_GENESIS_HASH, PUBLIC_MAINNET } from '../../../src/chain/providers.ts';
-import type { ChainFailure, ChainResult, ProgramQuery } from '../../../src/chain/rpc.ts';
+import type { ChainFailure, ChainResult, ProgramQuery, SizedQuery } from '../../../src/chain/rpc.ts';
 import { base58Exact, base58Of, base64Of } from '../../../src/core/encode.ts';
 import { parseLossless, stringifyLossless, type Json } from '../../../src/core/json.ts';
 import { address, signature, type Address, type Signature } from '../../../src/core/solana.ts';
@@ -175,7 +175,7 @@ const value = <T>(r: ChainResult<T>): T => {
 };
 
 /** Token accounts of the mint key(1): the mint at 0, the slice 0..72. */
-const holders = (): ProgramQuery => ({ program: address(TOKEN_PROGRAM), dataSize: 165, slice: { offset: 0, length: 72 }, memcmp: [{ offset: 0, bytes: keyBytes(1) }] });
+const holders = (): SizedQuery => ({ program: address(TOKEN_PROGRAM), dataSize: 165, slice: { offset: 0, length: 72 }, memcmp: [{ offset: 0, bytes: keyBytes(1) }] });
 
 /** A synthetic unsigned legacy transaction: one zero signature, header [1, 0, 1], two keys, no instructions. */
 const unsigned = (): Uint8Array => Uint8Array.from([1, ...new Array<number>(64).fill(0), 1, 0, 1, 2, ...keyBytes(3), ...keyBytes(4), ...new Array<number>(32).fill(0), 0]);

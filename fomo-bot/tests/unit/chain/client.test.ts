@@ -175,7 +175,7 @@ function world(
 
 async function verified(o: Parameters<typeof world>[0] = {}): Promise<World> {
   const w = world(o);
-  assert.deepEqual(await w.client.verifyCluster(), { ok: true, value: 'mainnet-beta', contextSlot: null, latencyMs: 0 });
+  assert.deepEqual(await w.client.verifyCluster(), { ok: true, value: 'mainnet-beta', contextSlot: null, latencyMs: 0, judged: false });
   w.sent.length = 0;
   return w;
 }
@@ -989,5 +989,47 @@ describe('the type has no way to send (s.3)', () => {
       'verifyCluster',
     ]);
     assert.equal(w.client.provider, 'public-mainnet');
+  });
+});
+
+describe('step 3a: judged and ahead-of-feed (PHASE3_DESIGN s.3, C2, C16)', () => {
+  it('a result is judged only when it had a context slot and the feed knew a slot to judge it against (P)', async () => {
+    const w = await verified();
+    const known = await w.client.accounts([key(1)], P0);
+    assert.ok(known.ok && known.judged === true && known.contextSlot === FEED);
+    w.mono += 1_000;
+    w.feed = null; // a cold start, an outage: the answer's age is unknown
+    const blind = await w.client.accounts([key(1)], P0);
+    assert.ok(blind.ok && blind.judged === false && blind.contextSlot === FEED, 'still an answer, but no reading of its age');
+    w.mono += 1_000;
+    w.feed = FEED;
+    const fees = await w.client.priorityFees(key(2), P0);
+    assert.ok(fees.ok && fees.judged === false && fees.contextSlot === null, 'fees come by slot, with no context slot: never judged');
+    const again = await w.client.accounts([key(1)], P0);
+    assert.ok(again.ok && again.judged === true, 'judged again once the feed knows a slot');
+    // a value with no context slot is never judged: the cluster check, a bare slot of the finalized reads
+    const w2 = world();
+    const v = await w2.client.verifyCluster();
+    assert.ok(v.ok && v.judged === false);
+    w2.answer = withFinalized();
+    const h = await w2.client.finalizedBlockHeight(P0);
+    assert.ok(h.ok && h.judged === false, 'no context slot');
+    const s = await w2.client.slot(P0);
+    assert.ok(s.ok && s.judged === true, 'a confirmed slot is its own context');
+  });
+
+  it(`chainTime: a finalized slot above the feed's is no reading ('ahead-of-feed'); at the feed's slot it is one (P)`, async () => {
+    const w = await verified();
+    w.answer = withFinalized(FEED + 1n);
+    const before = w.events.length;
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'ahead-of-feed' });
+    assert.deepEqual(w.sent.map((x) => x.method), ['getSlot'], 'no block time asked for it');
+    assert.deepEqual(w.events.slice(before), [{ code: 'chain-time-none', provider: 'public-mainnet', method: 'getBlockTime' }]);
+    w.mono += 10_000;
+    w.answer = withFinalized(FEED);
+    assert.equal((await w.client.chainTime(CLOCK)).kind, 'time');
+    w.mono += 10_000;
+    w.answer = withFinalized(FEED + 150n); // within the client's ahead margin: once a reading, now refused
+    assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'ahead-of-feed' });
   });
 });

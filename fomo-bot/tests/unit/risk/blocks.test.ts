@@ -110,6 +110,12 @@ describe('every block reason is a code the database stores (found by step 8d: an
 });
 
 describe('breakers (s.8): blocked while open and during the quiet time after they close', () => {
+  it('CLUSTER (step 3a, C7): all entries off while the cluster check is overdue or failed; exits never pass through here', () => {
+    assert.ok((BREAKER_NAMES as readonly string[]).includes('CLUSTER'));
+    assert.deepEqual(blocks({ breakers: [{ name: 'CLUSTER', scope: { kind: 'all' }, until: null }] }), ['breaker:cluster']);
+    assert.deepEqual(blocks({ breakers: [{ name: 'CLUSTER', scope: { kind: 'all' }, until: null }] }, { strategy: 'momentum' }), ['breaker:cluster']);
+  });
+
   it('scope all blocks every entry; an open breaker has until = null', () => {
     assert.deepEqual(blocks({ breakers: [{ name: 'DATA_STALE', scope: { kind: 'all' }, until: null }] }), ['breaker:data_stale']);
   });

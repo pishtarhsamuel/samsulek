@@ -73,7 +73,8 @@ export type ChainFailure =
   | { readonly kind: 'rpc'; readonly code: number };
 
 export type ChainResult<T> =
-  | { readonly ok: true; readonly value: T; readonly contextSlot: Slot | null; readonly latencyMs: number }
+  /** judged: the answer had a context slot and the feed knew a slot it was judged against (step 3a, C2); else its age is unknown. */
+  | { readonly ok: true; readonly value: T; readonly contextSlot: Slot | null; readonly latencyMs: number; readonly judged: boolean }
   | { readonly ok: false; readonly failure: ChainFailure };
 
 /** An answer's outer layer: the result exactly as parsed (frozen, integers as bigints), or a failure. */
@@ -96,12 +97,30 @@ export interface Memcmp {
 }
 
 /** getProgramAccounts' one query shape (s.30.2): `dataSize` and 1 to 3 memcmp make at most 4 filters. */
-export interface ProgramQuery {
+/** The Token-2022 program (VERIFIED_FACTS, the token programs row): the only program a query without dataSize may name. */
+export const TOKEN_2022_PROGRAM: Address = address('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb');
+
+/** Every account of the program of exactly dataSize bytes that matches the memcmps. */
+export interface SizedQuery {
   readonly program: Address;
   readonly dataSize: number;
   readonly slice: DataSlice;
   readonly memcmp: readonly [Memcmp] | readonly [Memcmp, Memcmp] | readonly [Memcmp, Memcmp, Memcmp];
 }
+
+/**
+ * Step 3a (PHASE3_DESIGN s.5.6): the Token-2022 token accounts of one mint that carry extensions (166 bytes and more),
+ * which no dataSize can name: the mint at 0 and AccountType::Account ([2]) at 165, the slice 0..72. Only this exact
+ * shape; the decoder checks the owner, the size and the mint inside the slice of every account.
+ */
+export interface ExtendedAccountsQuery {
+  readonly program: Address;
+  readonly minBytes: 166;
+  readonly slice: DataSlice;
+  readonly memcmp: readonly [Memcmp, Memcmp];
+}
+
+export type ProgramQuery = SizedQuery | ExtendedAccountsQuery;
 
 export interface SignaturesQuery {
   readonly limit: number;
@@ -375,6 +394,9 @@ export function checkSignaturesQuery(q: SignaturesQuery): SignaturesQuery {
  * security 4). A bad query is a TypeError.
  */
 export function checkProgramQuery(q: ProgramQuery): ProgramQuery {
+  if (exactKeys(q, ['program', 'minBytes', 'slice', 'memcmp'])) {
+    return checkedExtendedQuery(q);
+  }
   if (!exactKeys(q, ['program', 'dataSize', 'slice', 'memcmp'])) {
     throw new TypeError('a program query is exactly {program, dataSize, slice, memcmp}');
   }
@@ -412,6 +434,44 @@ export function checkProgramQuery(q: ProgramQuery): ProgramQuery {
     throw new TypeError(`a query is narrow only with a memcmp of ${MEMCMP_NARROW_BYTES} bytes or more inside the slice`);
   }
   return frozen({ program, dataSize, slice, memcmp: frozen(memcmp) as unknown as ProgramQuery['memcmp'] });
+}
+
+const EXTENDED_MIN_BYTES = 166;
+const ACCOUNT_TYPE_OFFSET = 165;
+const ACCOUNT_TYPE_ACCOUNT = 2;
+const HOLDER_SLICE = 72;
+
+/** The one query without dataSize (step 3a), in its exact shape, frozen and copied; anything else a TypeError. */
+function checkedExtendedQuery(q: Readonly<Record<string, unknown>>): ProgramQuery {
+  const fail = (): never => {
+    throw new TypeError('a query without dataSize is only the Token-2022 extended accounts query, exactly');
+  };
+  const slice = q['slice'];
+  const memcmp = q['memcmp'];
+  if (q['program'] !== TOKEN_2022_PROGRAM || q['minBytes'] !== EXTENDED_MIN_BYTES || !exactKeys(slice, ['offset', 'length']) || slice['offset'] !== 0 || slice['length'] !== HOLDER_SLICE) {
+    return fail();
+  }
+  if (!Array.isArray(memcmp) || memcmp.length !== 2) {
+    return fail();
+  }
+  const [mint, type] = memcmp as unknown[];
+  if (!exactKeys(mint, ['offset', 'bytes']) || !exactKeys(type, ['offset', 'bytes'])) {
+    return fail();
+  }
+  const mintBytes = mint['bytes'];
+  const typeBytes = type['bytes'];
+  if (mint['offset'] !== 0 || !(mintBytes instanceof Uint8Array) || mintBytes.length !== MEMCMP_NARROW_BYTES) {
+    return fail();
+  }
+  if (type['offset'] !== ACCOUNT_TYPE_OFFSET || !(typeBytes instanceof Uint8Array) || typeBytes.length !== 1 || typeBytes[0] !== ACCOUNT_TYPE_ACCOUNT) {
+    return fail();
+  }
+  return frozen({
+    program: TOKEN_2022_PROGRAM,
+    minBytes: EXTENDED_MIN_BYTES,
+    slice: frozen({ offset: 0, length: HOLDER_SLICE }),
+    memcmp: frozen([frozen({ offset: 0, bytes: mintBytes.slice() }), frozen({ offset: ACCOUNT_TYPE_OFFSET, bytes: typeBytes.slice() })]) as unknown as ExtendedAccountsQuery['memcmp'],
+  });
 }
 
 /**
@@ -512,7 +572,8 @@ export const calls = Object.freeze({
   /** One narrow query (checkProgramQuery), always with its context (s.30.3). */
   programAccounts: (q: ProgramQuery, minContextSlot: Slot): RpcCall => {
     const c = checkProgramQuery(q);
-    const filters: Json[] = [frozen({ dataSize: c.dataSize })];
+    // the extended accounts query alone has no dataSize (step 3a): its two memcmps are its filters
+    const filters: Json[] = 'dataSize' in c ? [frozen({ dataSize: c.dataSize })] : [];
     for (const m of c.memcmp) {
       filters.push(frozen({ memcmp: frozen({ offset: m.offset, bytes: base64Of(m.bytes), encoding: 'base64' }) }));
     }

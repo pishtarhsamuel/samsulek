@@ -22,6 +22,7 @@ const ALLOWED: Readonly<Record<string, string>> = Object.freeze({
   '4uhcVJyU9pJkvQyS88uRDiswHXSCkY3zQawwpjk2NsNY': 'the testnet genesis hash (VERIFIED_FACTS s.9; the wrong-cluster tests)',
   So11111111111111111111111111111111111111112: 'the wrapped SOL mint',
   TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: 'the SPL Token program',
+  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb: 'the Token-2022 program (VERIFIED_FACTS, token programs; step 3a)',
   BPFLoaderUpgradeab1e11111111111111111111111: 'the upgradeable BPF loader (the SPL Token program account\'s owner)',
 });
 

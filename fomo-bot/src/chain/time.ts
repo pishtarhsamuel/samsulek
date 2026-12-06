@@ -10,8 +10,9 @@
 // - What the app does with no reading: only 'failed' carries a failure, which it counts by the client's
 //   FAILURE_RULES; 'null-time', 'not-readable' (a skipped or missing block, review Z risk 7),
 //   'implausible', 'unjudged' (the feed knew no slot to judge the answer against) and 'lagging' (the
-//   finalized slot too far below the feed) are no reading and nothing else (the guard's 10 minutes of no
-//   reading turn entries off). The last two are the client's (review AB).
+//   finalized slot too far below the feed) and 'ahead-of-feed' (a finalized slot above the feed's: step 3a, C16)
+//   are no reading and nothing else (the guard's 10 minutes of no reading turn entries off). The last three are
+//   the client's (review AB).
 import { MAX_TIMESTAMP_MS } from '../core/time.ts';
 import { slot as asSlot, type Slot } from '../core/solana.ts';
 import type { ChainFailure } from './rpc.ts';
@@ -25,7 +26,7 @@ export const CHAIN_TIME_RULES = Object.freeze({
 
 export type ChainTimeReading =
   | { readonly kind: 'time'; readonly slot: Slot; readonly blockTimeMs: number; readonly wallAtMs: number; readonly monoAtMs: number }
-  | { readonly kind: 'none'; readonly why: 'null-time' | 'not-readable' | 'implausible' | 'unjudged' | 'lagging' }
+  | { readonly kind: 'none'; readonly why: 'null-time' | 'not-readable' | 'implausible' | 'unjudged' | 'lagging' | 'ahead-of-feed' }
   | { readonly kind: 'none'; readonly why: 'failed'; readonly failure: ChainFailure };
 
 const MIN_SEC = BigInt(CHAIN_TIME_RULES.minBlockTimeMs / 1_000);
