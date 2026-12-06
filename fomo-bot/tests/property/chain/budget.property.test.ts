@@ -46,7 +46,14 @@ const opArb = (learning: boolean): fc.Arbitrary<Op> =>
 
 const tightenArb = fc.oneof(
   fc.constant(undefined),
-  fc.record({ totalCap: fc.constant(20), totalP0Reserve: fc.constant(8), dataCapBytes: fc.constant(4 * 1024 * 1024), dataP0ReserveBytes: fc.constant(1024 * 1024) }),
+  fc.record({
+    totalCap: fc.constant(20),
+    totalP0Reserve: fc.constant(8),
+    totalP1Reserve: fc.constantFrom(0, 4),
+    dataCapBytes: fc.constant(4 * 1024 * 1024),
+    dataP0ReserveBytes: fc.constant(1024 * 1024),
+    dataP1ReserveBytes: fc.constantFrom(0, 1024 * 1024),
+  }),
 );
 
 interface Run {
@@ -61,7 +68,11 @@ function check(ops: readonly Op[], tighten: Parameters<typeof createBudgetGovern
   const totalReserve = tighten?.totalP0Reserve ?? 27;
   const dataCap = tighten?.dataCapBytes ?? 50_000_000;
   const dataReserve = tighten?.dataP0ReserveBytes ?? 10_000_000;
+  const totalP1 = tighten?.totalP1Reserve ?? 12;
+  const dataP1 = tighten?.dataP1ReserveBytes ?? 8_388_608;
   const sharedLimit = dataCap - dataReserve;
+  /** P2 to P4: below P1 (PHASE3_DESIGN s.5.11). */
+  const lowOf = (p: Priority): boolean => p !== 'P0' && p !== 'P1';
   const grants: { readonly method: ReadMethod; readonly p: Priority; readonly at: number }[] = [];
   /** Settled and streamed bytes: P0's own or the shared part's. */
   const settled: { readonly at: number; readonly bytes: number; readonly p0: boolean }[] = [];
@@ -83,7 +94,7 @@ function check(ops: readonly Op[], tighten: Parameters<typeof createBudgetGovern
     if (op.kind === 'stream') {
       const over = gov.chargeStream(op.bytes);
       settled.push({ at: now, bytes: op.bytes, p0: false });
-      assert.equal(over, parts(now).shared > sharedLimit, 'over its share exactly when the shared part is');
+      assert.equal(over, parts(now).shared > sharedLimit - dataP1, 'over its share exactly when the shared part reaches into the P1 bytes');
       continue;
     }
     if (op.kind === 'settle') {
@@ -108,9 +119,18 @@ function check(ops: readonly Op[], tighten: Parameters<typeof createBudgetGovern
       assert.ok(run.windowHolds(op.method, null, now) <= (usage.get(op.method)?.cap ?? -1), `${op.method}: over its cap`);
       assert.ok(run.windowHolds(null, null, now) <= totalCap, 'over the total cap');
       assert.ok(open.length <= 6, 'more than 6 in flight');
+      assert.ok(!lowOf(op.p) || open.length <= 3, 'P2 to P4 left the P0 and P1 connections free');
       const need = Object.hasOwn(METHOD_TABLE, op.method) ? METHOD_TABLE[op.method].maxResponseBytes : 0;
       const seen = op.p === 'P0' ? before.p0 + Math.min(before.shared, sharedLimit) : before.p0 + before.shared;
-      assert.ok(seen + need <= (op.p === 'P0' ? dataCap : sharedLimit), `data over its limit for ${op.p}: ${seen} + ${need}`);
+      const limit = op.p === 'P0' ? dataCap : lowOf(op.p) ? sharedLimit - dataP1 : sharedLimit;
+      assert.ok(seen + need <= limit, `data over its limit for ${op.p}: ${seen} + ${need}`);
+      if (!learning && lowOf(op.p)) {
+        // the reserves never move without learning: P2 to P4 together never hold more than the room beside both
+        const low = grants.filter((x) => x.at > now - 10_000 && lowOf(x.p));
+        const rule = METHOD_TABLE[op.method];
+        assert.ok(low.filter((x) => x.method === op.method).length <= rule.capPer10s - rule.p0Reserve - rule.p1Reserve, `${op.method}: P2 to P4 took the P1 reserve`);
+        assert.ok(low.length <= totalCap - totalReserve - totalP1, 'P2 to P4 took the total P1 reserve');
+      }
       continue;
     }
     if (op.p === 'P0') {

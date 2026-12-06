@@ -499,14 +499,15 @@ describe('the budget: asked first, always settled', () => {
     assert.ok((await w.client.slot(P0)).ok);
   });
 
-  it("the caller's priority reaches the governor: P2 cannot take P0's reserve, and a shed level refuses P4 (review Z, risk 1)", async () => {
+  it("the caller's priority reaches the governor: P2 cannot take P0's or P1's reserve, and a shed level refuses P4 (review Z, risk 1; step 3a)", async () => {
     const w = await verified();
     const p2: CallOpts = { priority: 'P2', feature: 'crowdflow' };
-    for (let i = 0; i < 12; i += 1) {
-      assert.ok((await w.client.accounts([key(1)], p2)).ok, `P2 read ${i + 1} of the 12 that are not P0's`);
+    for (let i = 0; i < 6; i += 1) {
+      assert.ok((await w.client.accounts([key(1)], p2)).ok, `P2 read ${i + 1} of the 6 that are neither P0's nor P1's`);
     }
     const f = failed(await w.client.accounts([key(1)], p2));
-    assert.ok(f.kind === 'denied' && f.reason === 'method-cap', 'the 13th P2 read is refused');
+    assert.ok(f.kind === 'denied' && f.reason === 'method-cap', 'the 7th P2 read is refused');
+    assert.ok((await w.client.accounts([key(1)], { priority: 'P1', feature: 'safety' })).ok, "P1's reserve is still there for a vet");
     assert.ok((await w.client.accounts([key(1)], P0)).ok, "P0's reserve is still there for exits");
     // a 429 on another method raises the shed level to 1, which refuses P4
     w.answer = (s) => (s.method === 'getRecentPrioritizationFees' ? { kind: 'response', status: 429, rate: { ...NO_RATE, retryAfterSec: 30 }, bodyText: null, bytes: 0 } : fixtures(s, w));

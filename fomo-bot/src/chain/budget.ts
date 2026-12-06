@@ -3,7 +3,9 @@
 // reconciliation (P0) always find room. Sliding-window logs, not token buckets (R2): no window of any
 // alignment holds more than its cap. Buckets: each method and the total per 10 s, decoded bytes per
 // 30 s (a grant reserves its method's byte cap until it settles, R12), and requests in flight (R13).
-// A non-P0 grant must leave every bucket's P0 reserve free; P0 may use the whole cap. Data has two parts:
+// A non-P0 grant must leave every bucket's P0 reserve free; P0 may use the whole cap. Since 3a (PHASE3_DESIGN
+// s.5.11) a P2 to P4 grant also leaves every bucket's P1 reserve free, and the stream is over its share once it
+// reaches into the P1 bytes; P0 and P1 grants are as before. Data has two parts:
 // P0's own bytes, and the shared part (non-P0 bytes and the stream's, which arrive unasked). For P0 the
 // shared part counts at most the cap minus P0's reserve, so no stream flood and no other priority can
 // ever take P0's reserve (review Y, risk 1); `chargeStream` says when the stream is over its share, so
@@ -63,13 +65,24 @@ export interface BudgetGovernor {
 export interface Tightening {
   readonly totalCap?: number;
   readonly totalP0Reserve?: number;
+  readonly totalP1Reserve?: number;
   readonly dataCapBytes?: number;
   readonly dataP0ReserveBytes?: number;
+  readonly dataP1ReserveBytes?: number;
+}
+
+interface Limits {
+  readonly totalCap: number;
+  readonly totalP0Reserve: number;
+  readonly totalP1Reserve: number;
+  readonly dataCapBytes: number;
+  readonly dataP0ReserveBytes: number;
+  readonly dataP1ReserveBytes: number;
 }
 
 const R = BUDGET_RULES;
 
-function tightened(t: Tightening | undefined): { totalCap: number; totalP0Reserve: number; dataCapBytes: number; dataP0ReserveBytes: number } {
+function tightened(t: Tightening | undefined): Limits {
   const pick = (name: keyof Tightening, base: number): number => {
     const v = t?.[name];
     if (v === undefined) {
@@ -83,11 +96,13 @@ function tightened(t: Tightening | undefined): { totalCap: number; totalP0Reserv
   const limits = {
     totalCap: pick('totalCap', R.totalCap),
     totalP0Reserve: pick('totalP0Reserve', R.totalP0Reserve),
+    totalP1Reserve: pick('totalP1Reserve', R.totalP1Reserve),
     dataCapBytes: pick('dataCapBytes', R.dataCapBytes),
     dataP0ReserveBytes: pick('dataP0ReserveBytes', R.dataP0ReserveBytes),
+    dataP1ReserveBytes: pick('dataP1ReserveBytes', R.dataP1ReserveBytes),
   };
-  if (limits.totalP0Reserve > limits.totalCap || limits.dataP0ReserveBytes > limits.dataCapBytes) {
-    throw new TypeError('a P0 reserve is never above its cap');
+  if (limits.totalP0Reserve + limits.totalP1Reserve > limits.totalCap || limits.dataP0ReserveBytes + limits.dataP1ReserveBytes > limits.dataCapBytes) {
+    throw new TypeError('the P0 and P1 reserves together are never above their cap');
   }
   return limits;
 }
@@ -295,20 +310,22 @@ export function createBudgetGovernor(o: { readonly provider: ProviderId; readonl
       return deny('shed', lastTriggerMs + R.shedDecayMs, method, p);
     }
     const p0 = p === 'P0';
-    const methodLimit = p0 ? s.cap : s.cap - s.reserve;
+    // P2 to P4 leave the P1 reserve free too (PHASE3_DESIGN s.5.11); P1 grants are as before
+    const low = RANK[p] >= 2;
+    const methodLimit = p0 ? s.cap : s.cap - s.reserve - (low ? METHOD_TABLE[method].p1Reserve : 0);
     if (s.log.length + 1 > methodLimit) {
       return deny('method-cap', roomAt(s.log, methodLimit), method, p);
     }
-    const totalLimit = p0 ? limits.totalCap : limits.totalCap - limits.totalP0Reserve;
+    const totalLimit = p0 ? limits.totalCap : limits.totalCap - limits.totalP0Reserve - (low ? limits.totalP1Reserve : 0);
     if (total.length + 1 > totalLimit) {
       return deny('total-cap', roomAt(total, totalLimit), method, p);
     }
     const need = METHOD_TABLE[method].maxResponseBytes;
-    const dataLimit = p0 ? limits.dataCapBytes : sharedLimit;
+    const dataLimit = p0 ? limits.dataCapBytes : sharedLimit - (low ? limits.dataP1ReserveBytes : 0);
     if (dataSeen(dataParts(now), p0) + need > dataLimit) {
       return deny('data-cap', dataRoomAt(now, need, dataLimit, p0), method, p);
     }
-    const inFlightLimit = p0 ? R.maxInFlight : R.maxInFlight - R.inFlightP0Reserve;
+    const inFlightLimit = p0 ? R.maxInFlight : R.maxInFlight - R.inFlightP0Reserve - (low ? R.inFlightP1Reserve : 0);
     if (outstanding.size + 1 > inFlightLimit) {
       return deny('connections', now + 1_000, method, p);
     }
@@ -397,7 +414,7 @@ export function createBudgetGovernor(o: { readonly provider: ProviderId; readonl
     const now = tick();
     data.push({ at: now, bytes, p0: false }); // the shared part: never P0's reserve
     housekeep(now);
-    return dataParts(now).shared > sharedLimit;
+    return dataParts(now).shared > sharedLimit - limits.dataP1ReserveBytes;
   };
 
   const shedLevel = (): ShedLevel => {

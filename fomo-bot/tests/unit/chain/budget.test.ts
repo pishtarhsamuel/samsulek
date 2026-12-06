@@ -82,7 +82,8 @@ describe('the windows: per method, in all, data and connections', () => {
 
   it('non-P0 leaves each method\'s P0 reserve free, and P0 may use the whole cap', () => {
     const w = world();
-    use(w, 'getMultipleAccounts', 'P2', 12);
+    use(w, 'getMultipleAccounts', 'P2', 6);
+    use(w, 'getMultipleAccounts', 'P1', 6);
     denied(w.gov.acquire('getMultipleAccounts', 'P2'), 'method-cap');
     denied(w.gov.acquire('getMultipleAccounts', 'P1'), 'method-cap');
     use(w, 'getMultipleAccounts', 'P0', 8);
@@ -90,7 +91,7 @@ describe('the windows: per method, in all, data and connections', () => {
   });
 
   it('the total per 10 s keeps its P0 reserve (tightened here: the method caps add up to only 49 of 60)', () => {
-    const w = world({ totalCap: 10, totalP0Reserve: 4 });
+    const w = world({ totalCap: 10, totalP0Reserve: 4, totalP1Reserve: 0 });
     use(w, 'getMultipleAccounts', 'P2', 6);
     assert.equal(denied(w.gov.acquire('getRecentPrioritizationFees', 'P2'), 'total-cap'), START + 10_000);
     use(w, 'getSlot', 'P0', 4);
@@ -100,7 +101,7 @@ describe('the windows: per method, in all, data and connections', () => {
   });
 
   it('data: a grant reserves the method\'s byte cap, a settle puts the decoded bytes in its place for 30 s, and P0 keeps its reserve', () => {
-    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB });
+    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB, dataP1ReserveBytes: 0 });
     w.gov.settle(granted(w.gov.acquire('getProgramAccounts', 'P1')), { decodedBytes: 2 * MIB, status: 200, rate: null });
     const t0 = w.now();
     w.advance(1_000);
@@ -117,9 +118,9 @@ describe('the windows: per method, in all, data and connections', () => {
   });
 
   it('a data denial says when to try again: never for a method bigger than the whole budget, soon when only requests in flight hold it', () => {
-    const small = world({ dataCapBytes: MIB, dataP0ReserveBytes: 0 });
+    const small = world({ dataCapBytes: MIB, dataP0ReserveBytes: 0, dataP1ReserveBytes: 0 });
     assert.equal(denied(small.gov.acquire('getProgramAccounts', 'P1'), 'data-cap'), Number.POSITIVE_INFINITY); // 2 MiB never fits in 1 MiB
-    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB });
+    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB, dataP1ReserveBytes: 0 });
     for (let i = 0; i < 3; i += 1) {
       granted(w.gov.acquire('getMultipleAccounts', 'P2')); // 3 MiB reserved, nothing settled
     }
@@ -127,7 +128,7 @@ describe('the windows: per method, in all, data and connections', () => {
   });
 
   it('the stream\'s bytes count after receipt, for 30 s', () => {
-    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB });
+    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB, dataP1ReserveBytes: 0 });
     w.gov.chargeStream(3 * MIB);
     denied(w.gov.acquire('getMultipleAccounts', 'P2'), 'data-cap');
     granted(w.gov.acquire('getMultipleAccounts', 'P0'));
@@ -155,7 +156,7 @@ describe('the windows: per method, in all, data and connections', () => {
   });
 
   it("non-P0 HTTP bytes and stream bytes share one part: together they never take P0's reserve either", () => {
-    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB });
+    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB, dataP1ReserveBytes: 0 });
     w.gov.settle(granted(w.gov.acquire('getProgramAccounts', 'P1')), { decodedBytes: 2 * MIB, status: 200, rate: null });
     assert.equal(w.gov.chargeStream(512 * 1024), false, '2.5 of the shared 3 MiB');
     assert.equal(w.gov.chargeStream(10 * MIB), true);
@@ -165,7 +166,7 @@ describe('the windows: per method, in all, data and connections', () => {
   });
 
   it("a P0 data denial's retry time is when P0's own bytes age out, however much the stream sent after them", () => {
-    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB });
+    const w = world({ dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB, dataP1ReserveBytes: 0 });
     const t0 = w.now();
     w.gov.settle(granted(w.gov.acquire('getMultipleAccounts', 'P0')), { decodedBytes: MIB, status: 200, rate: null });
     w.advance(5_000);
@@ -176,10 +177,12 @@ describe('the windows: per method, in all, data and connections', () => {
     granted(w.gov.acquire('getMultipleAccounts', 'P0'));
   });
 
-  it('connections: at most 6 requests in flight, the last 2 only for P0; a settle frees one', () => {
+  it('connections: at most 6 requests in flight, the last 2 only for P0 and the one before them only for P0 and P1; a settle frees one', () => {
     const w = world();
-    const p2 = [0, 1, 2, 3].map(() => granted(w.gov.acquire('getMultipleAccounts', 'P2')));
+    const p2 = [0, 1, 2].map(() => granted(w.gov.acquire('getMultipleAccounts', 'P2')));
     denied(w.gov.acquire('getRecentPrioritizationFees', 'P2'), 'connections');
+    p2.push(granted(w.gov.acquire('getMultipleAccounts', 'P1')));
+    denied(w.gov.acquire('getMultipleAccounts', 'P1'), 'connections');
     const p0 = [0, 1].map(() => granted(w.gov.acquire('getMultipleAccounts', 'P0')));
     denied(w.gov.acquire('getSlot', 'P0'), 'connections');
     w.gov.settle(p0[0] as Ticket, OK);
@@ -188,6 +191,94 @@ describe('the windows: per method, in all, data and connections', () => {
       w.gov.settle(t, OK);
     }
     granted(w.gov.acquire('getRecentPrioritizationFees', 'P2')); // 2 P0 and this one in flight
+  });
+});
+
+describe('the P1 reserve (PHASE3_DESIGN s.5.11, step 3a): P2 to P4 leave the P0 and the P1 reserves free; P0 and P1 as before', () => {
+  it('per method: getMultipleAccounts gives P2 to P4 six, P1 six more, P0 the last eight', () => {
+    const w = world();
+    use(w, 'getMultipleAccounts', 'P3', 4);
+    use(w, 'getMultipleAccounts', 'P2', 2);
+    for (const p of ['P2', 'P3', 'P4'] as const) {
+      assert.equal(denied(w.gov.acquire('getMultipleAccounts', p), 'method-cap'), START + 10_000, p);
+    }
+    use(w, 'getMultipleAccounts', 'P1', 6);
+    denied(w.gov.acquire('getMultipleAccounts', 'P1'), 'method-cap');
+    use(w, 'getMultipleAccounts', 'P0', 8);
+    denied(w.gov.acquire('getMultipleAccounts', 'P0'), 'method-cap');
+  });
+
+  it('a method whose non-P0 room is all P1\'s is never granted to P2 to P4: simulateTransaction and getProgramAccounts', () => {
+    const w = world();
+    for (const m of ['simulateTransaction', 'getProgramAccounts'] as const) {
+      for (const p of ['P2', 'P3', 'P4'] as const) {
+        assert.equal(denied(w.gov.acquire(m, p), 'method-cap'), Number.POSITIVE_INFINITY, `${m} ${p}`);
+      }
+    }
+    use(w, 'simulateTransaction', 'P1', 2);
+    denied(w.gov.acquire('simulateTransaction', 'P1'), 'method-cap');
+    use(w, 'simulateTransaction', 'P0', 2);
+    use(w, 'getProgramAccounts', 'P1', 4);
+    denied(w.gov.acquire('getProgramAccounts', 'P1'), 'method-cap');
+  });
+
+  it('in all per 10 s: P2 to P4 stop at the cap less both reserves, P1 at the cap less P0\'s', () => {
+    const w = world({ totalCap: 18, totalP0Reserve: 4, totalP1Reserve: 6 });
+    use(w, 'getMultipleAccounts', 'P3', 5);
+    use(w, 'getRecentPrioritizationFees', 'P2', 2);
+    use(w, 'getSignaturesForAddress', 'P4', 1);
+    // 8 in all: P2 to P4 are stopped by the total, though getMultipleAccounts still has a 6th for them
+    assert.equal(denied(w.gov.acquire('getMultipleAccounts', 'P2'), 'total-cap'), START + 10_000);
+    use(w, 'getMultipleAccounts', 'P1', 6);
+    denied(w.gov.acquire('simulateTransaction', 'P1'), 'total-cap'); // 14 in all: P1 stops at 18 - 4
+    use(w, 'getSlot', 'P0', 4);
+    denied(w.gov.acquire('getSlot', 'P0'), 'total-cap');
+  });
+
+  it('data: P2 to P4 leave the P1 bytes free too; P1 may use the whole shared part', () => {
+    const w = world({ dataCapBytes: 10 * MIB, dataP0ReserveBytes: 2 * MIB, dataP1ReserveBytes: 3 * MIB });
+    const settleAt = (p: 'P1' | 'P3'): void => w.gov.settle(granted(w.gov.acquire('getMultipleAccounts', p)), { decodedBytes: MIB, status: 200, rate: null });
+    for (let i = 0; i < 5; i += 1) {
+      settleAt('P3');
+    }
+    denied(w.gov.acquire('getMultipleAccounts', 'P3'), 'data-cap'); // 5 MiB used of the 5 left beside both reserves
+    for (let i = 0; i < 3; i += 1) {
+      settleAt('P1');
+    }
+    denied(w.gov.acquire('getMultipleAccounts', 'P1'), 'data-cap'); // the shared 8 MiB used
+    granted(w.gov.acquire('getMultipleAccounts', 'P0'));
+  });
+
+  it("the stream is over its share once it would reach into the P1 bytes, so it sheds before a vet's reads are refused", () => {
+    const w = world({ dataCapBytes: 10 * MIB, dataP0ReserveBytes: 2 * MIB, dataP1ReserveBytes: 3 * MIB });
+    assert.equal(w.gov.chargeStream(5 * MIB), false, 'exactly the part beside both reserves');
+    denied(w.gov.acquire('getMultipleAccounts', 'P2'), 'data-cap');
+    assert.equal(w.gov.chargeStream(1), true, 'one byte into the P1 reserve');
+    granted(w.gov.acquire('getMultipleAccounts', 'P1')); // the P1 room is still there
+  });
+
+  it('in flight: P2 to P4 take at most 3 of the 6, P1 a 4th, P0 the last two', () => {
+    const w = world();
+    const held = [granted(w.gov.acquire('getMultipleAccounts', 'P3')), granted(w.gov.acquire('getMultipleAccounts', 'P4')), granted(w.gov.acquire('getMultipleAccounts', 'P2'))];
+    for (const p of ['P2', 'P3', 'P4'] as const) {
+      denied(w.gov.acquire('getRecentPrioritizationFees', p), 'connections');
+    }
+    held.push(granted(w.gov.acquire('simulateTransaction', 'P1')));
+    denied(w.gov.acquire('getProgramAccounts', 'P1'), 'connections');
+    held.push(granted(w.gov.acquire('getSlot', 'P0')), granted(w.gov.acquire('getSlot', 'P0')));
+    denied(w.gov.acquire('getSlot', 'P0'), 'connections');
+    for (const t of held) {
+      w.gov.settle(t, OK);
+    }
+  });
+
+  it('a cap learned below both reserves leaves P2 to P4 nothing and P1 what is left beside P0', () => {
+    const w = world();
+    // a header limit of 20 gives a cap of 10: 8 for P0, 2 for P1, none for P2 to P4
+    w.gov.settle(granted(w.gov.acquire('getMultipleAccounts', 'P0')), { decodedBytes: 10, status: 200, rate: rate({ methodLimit: 20 }) });
+    denied(w.gov.acquire('getMultipleAccounts', 'P3'), 'method-cap');
+    use(w, 'getMultipleAccounts', 'P1', 1);
+    denied(w.gov.acquire('getMultipleAccounts', 'P1'), 'method-cap');
   });
 });
 
@@ -348,7 +439,7 @@ describe('shedding and the P0 path', () => {
 
   it('a bucket over 80% for a minute raises the shed level once a minute and alerts; methods whose whole cap is P0\'s do not count', () => {
     const w = world();
-    const held = [0, 1, 2, 3, 4].map((i) => granted(w.gov.acquire('getMultipleAccounts', i < 4 ? 'P2' : 'P0'))); // 5 of 6 in flight
+    const held = (['P2', 'P2', 'P2', 'P1', 'P0'] as const).map((p) => granted(w.gov.acquire('getMultipleAccounts', p))); // 5 of 6 in flight
     assert.equal(w.gov.shedLevel(), 0);
     w.advance(30_000);
     assert.equal(w.gov.shedLevel(), 0);
@@ -416,12 +507,14 @@ describe('shedding and the P0 path', () => {
     const w = world();
     const t0 = w.now();
     for (let i = 0; i < 12; i += 1) {
-      use(w, 'getMultipleAccounts', 'P2'); // the 12 of the 20 that are not P0's, at t0, t0 + 100, ...
+      use(w, 'getMultipleAccounts', 'P1'); // the 12 of the 20 that are not P0's, at t0, t0 + 100, ...
       w.advance(100);
     }
     use(w, 'getMultipleAccounts', 'P0', 2); // P0 may go past them, to 14 in the window
-    // a 13th P2 grant needs the window at 11, so 3 must age out: the third oldest, at t0 + 200
-    assert.equal(denied(w.gov.acquire('getMultipleAccounts', 'P2'), 'method-cap'), t0 + 200 + 10_000);
+    // a 13th P1 grant needs the window at 11, so 3 must age out: the third oldest, at t0 + 200
+    assert.equal(denied(w.gov.acquire('getMultipleAccounts', 'P1'), 'method-cap'), t0 + 200 + 10_000);
+    // a P2 grant needs it at 5 (P1's 6 kept too), so 9 must age out: the ninth oldest, at t0 + 800
+    assert.equal(denied(w.gov.acquire('getMultipleAccounts', 'P2'), 'method-cap'), t0 + 800 + 10_000);
   });
 
   it('every P0 denial alerts, with the method and the priority', () => {
@@ -520,6 +613,11 @@ describe('refusals, tickets, the clock and the sink', () => {
     for (const bad of [{ totalCap: 61 }, { totalP0Reserve: 28 }, { dataCapBytes: 50_000_001 }, { dataP0ReserveBytes: 10_000_001 }, { totalCap: 10, totalP0Reserve: 11 }, { totalCap: -1 }, { totalCap: 1.5 }, { dataCapBytes: 1_000 }]) {
       assert.throws(() => world(bad), TypeError, JSON.stringify(bad));
     }
-    world({ totalCap: 0, totalP0Reserve: 0 });
+    // and the P1 reserves: never above their rules, never with the P0 reserve above the cap
+    for (const bad of [{ totalP1Reserve: 13 }, { dataP1ReserveBytes: 8_388_609 }, { totalCap: 10, totalP0Reserve: 4, totalP1Reserve: 7 }, { dataCapBytes: 4 * MIB, dataP0ReserveBytes: MIB }, { totalP1Reserve: -1 }]) {
+      assert.throws(() => world(bad), TypeError, JSON.stringify(bad));
+    }
+    world({ totalCap: 0, totalP0Reserve: 0, totalP1Reserve: 0 });
+    world({ totalCap: 10, totalP0Reserve: 4, totalP1Reserve: 6 });
   });
 });
