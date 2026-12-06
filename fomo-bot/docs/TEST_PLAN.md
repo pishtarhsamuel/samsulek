@@ -1512,6 +1512,25 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      dynamically); repo-shadow.ts's runtime imports allow-listed (11 bad shapes, its real imports passing); review K's
      clock canary takes process's members by name.
    - Planted bugs: 32, 29 caught; the three survivors got cases, re-run 3 of 3 (ENGINE_DESIGN s.36.2).
+   Done in step 3a (PHASE3_DESIGN.md s.14; UNREVIEWED, to review R1 with 3b), tests first:
+   - tests/unit/chain/limits.test.ts: the P1 reserves pinned (per method, 12 in all, each with P0's within the cap;
+     the totals, data and in-flight values; the reserves fit their caps together).
+   - tests/unit/chain/budget.test.ts: P2 to P4 leave the P1 room per method (getMultipleAccounts 6 + 6 + 8),
+     simulateTransaction and getProgramAccounts never for P2 to P4, in all, data, in flight, the stream over its share
+     one byte into the P1 bytes, a cap learned below both reserves, the tightening; existing tests moved to P1.
+   - tests/property/chain/budget.property.test.ts: with P1 reserves tightened or not, the stream's share, P2 to P4
+     never past 3 in flight nor into the P1 room per method and in all (without learning).
+   - tests/unit/chain/client-3a.test.ts: classifyFailure for every failure kind x method x feature x priority, the
+     cases one by one, TypeErrors.
+   - tests/unit/chain/decode-7h2.test.ts: 2,049 lines is 'lines' for a transaction and a simulation (lines unread),
+     'shape' when anything else is wrong too.
+   - tests/unit/chain/client.test.ts: `judged` with and without a feed, with and without a context slot; chainTime
+     'ahead-of-feed' at feed + 1 and at feed + 150, a reading at the feed's slot.
+   - tests/unit/chain/rpc-3a.test.ts: the extended accounts query on the wire, frozen and copied; 19 other shapes
+     refused, the sized form unchanged; the decoder takes 166, 170 and 302 bytes and refuses 165 bytes, another owner,
+     another mint or a short slice.
+   - tests/unit/risk/blocks.test.ts: CLUSTER blocks every entry.
+   - Planted bugs: 50, 49 caught; the survivor equivalent (PHASE3_DESIGN s.14).
 
 ## 4. Property-based tests (fast-check)
 

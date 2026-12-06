@@ -621,3 +621,10 @@ blocks; nothing can trade, and no key or account exists anywhere.
   setting does not stop (loading modules from text, the interactive console, an internal Node door), and keep the
   twin's storage file from calling any other storage code. Some deeper checks on fake Telegram messages are scheduled
   before the Phase 3 commands, as the reviewer asked. That completes step 8: Phase 2 is built.
+- Dec 6: Phase 3, part 3a: small changes to how the bot talks to the blockchain, before the safety checks are
+  built. Background reads (like the crowd-flow data) can no longer take the room a safety check needs right before
+  a pretend buy; a failure of a background read no longer counts toward the error alarms; a token whose test sale
+  writes far too many log lines is simply rejected, without blaming the data provider; every answer now says
+  whether its age could be checked; the clock check ignores a reading that is ahead of the live feed; the holder
+  check can now find every holder of a Token-2022 token; and a new alarm (CLUSTER) stops new buys if the bot
+  cannot confirm it is on the real Solana network. Next: part 3b, then both reviewers look at 3a and 3b together.

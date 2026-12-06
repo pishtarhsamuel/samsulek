@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-03
+Updated: 2026-12-06
 
 ## FIRST: make sure this is the newest handoff
 
@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 65%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22). The plain-English
+percentage with every report (now: the whole build about 66%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -224,8 +224,18 @@ Phase 3, where it stands (2026-12-03):
   (ws recycle, assertNoAddress, core/tags.ts, ingest/logs.ts, rules A1 to A9; needs U27): review R1; 3c and 3d
   (the config/caps.ts permission prompt: limits added, none loosened): R2; 3e and 3f: R3; 3g and 3h: R4, then the
   30-minute shadow run; 3i and 3j (the runtime brand per kind, the brand rule's gaps): R5; then part 2's design.
-- Next: 3a, tests first (s.11's row lists the tests; P marks the planted-bug targets), as built notes in
-  PHASE3_DESIGN.md, TEST_PLAN s.3, then 3b (first close U27 with the researcher), then review R1 with fresh agents.
+- 3a is built and committed, UNREVIEWED (2026-12-06, on `ccr-4107c249-tx54js`: a5fe721 the P1 reserve, 42123ec
+  classifyFailure and 'lines', d007c52 judged, ahead-of-feed, the Token-2022 extended accounts query and CLUSTER;
+  then the docs commit): PHASE3_DESIGN s.14 (seven differences for the reviewers), TEST_PLAN s.3 "Done in step 3a".
+  Planted bugs 50, 49 caught (the survivor equivalent, s.14). Checks: typecheck, lockfile, 2,402 of 2,402 with the coverage gate (99.75%
+  lines); the root checks not yet (see below).
+- Next: 3b (ws.ts recycle and the unconfirmed-end case; core/redact.ts `assertNoAddress`; core/tags.ts;
+  ingest/logs.ts; rules A1 to A9): first close U27 with the researcher (PHASE3_DESIGN s.12), then tests first
+  (s.11's row), then review R1 of 3a and 3b with fresh risk-guardian and security-auditor agents (D14), given the
+  diff from bce7224 and the open conditions (the AK re-check fixes, s.36.2, go to that round too).
+- FIRST in the next session: run the root checks (`uv run --offline pytest -p no:cacheprovider -q`,
+  `uv run --offline ruff check src tests`, `uv run --offline mypy`, `python3 -m unittest tests.test_guard_hook`):
+  on 2026-12-06 they were stopped by the owner's request before they reported (no Python file changed in 3a).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
@@ -266,7 +276,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ (closed: its fix c56554f re-checked, both APPROVED WITH NOTES); unreviewed since: the AJ re-check fixes (dde1248) and 8i, in review AK (closed: its fixes 8f32c18, 101e87d and 8561765 re-checked, both APPROVED WITH NOTES); unreviewed since: the AK re-check fixes (s.36.2, after d8f50d4). This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a), then on `ccr-7fe3c74d-jx6mo5` (the AJ re-check, 8i and review AK, from 0f054c3). The newest fully reviewed state, for the owner's fast-forward of the working line, is 8561765 (d8f50d4 adds only the handoff). The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ (closed: its fix c56554f re-checked, both APPROVED WITH NOTES); unreviewed since: the AJ re-check fixes (dde1248) and 8i, in review AK (closed: its fixes 8f32c18, 101e87d and 8561765 re-checked, both APPROVED WITH NOTES); unreviewed since: the AK re-check fixes (s.36.2, after d8f50d4). This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a), then on `ccr-7fe3c74d-jx6mo5` (the AJ re-check, 8i and review AK, from 0f054c3), then on `ccr-4107c249-tx54js` again (3a, from bce7224). The newest fully reviewed state, for the owner's fast-forward of the working line, is 8561765 (d8f50d4 adds only the handoff). The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then

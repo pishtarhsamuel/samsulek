@@ -1002,3 +1002,44 @@ For the owner to know (no decision):
     rules A9 and A10 added; A4 and A5 widened (s.10).
 18. The vet's in-memory creator blocklist removed: bans are T1's and Phase 3 writes none (s.5.5, s.5.9).
 19. Health-loop alerts from the storage reviews (C52) and the P3 tally in /status (s.3, s.5.4).
+
+## 14. As built in step 3a (2026-12-06; UNREVIEWED, to review R1 with 3b)
+
+Tests first, in three commits (a5fe721, 42123ec, d007c52): chain/limits.ts, budget.ts, decode.ts, rpc.ts, client.ts,
+time.ts and risk/blocks.ts, as s.3, s.5.6 and s.5.11 say, with these differences for the reviewers:
+1. The P1 reserve (s.5.11): the proposed values exactly (getMultipleAccounts 6, simulateTransaction 2,
+   getProgramAccounts 4, the rest 0; totalP1Reserve 12, inFlightP1Reserve 1, dataP1ReserveBytes 8,388,608). Two
+   things s.5.11 does not say: the stream is over its share once it reaches into the P1 bytes (so the stream sheds
+   before a vet's reads are refused for data); and a tightening (tests only) keeps both reserves within their cap
+   together (a TypeError otherwise), so the tests that tighten the data or total cap to test P0 now give P1 0. A cap
+   learned below both reserves leaves P2 to P4 nothing and P1 what is left beside P0 (the P1 reserve is not stored
+   per method, it is subtracted from what is learned). Existing tests that meant "not P0" now use P1 (the 80% rule,
+   the retry time of a full window, the client's priority test: P2 now reads 6 of getMultipleAccounts's 20, not 12).
+2. 'lines' (C29): only decodeTransaction and decodeSimulation return it, and only when the answer is otherwise
+   whole (with anything else wrong it stays 'shape', so a broken answer still counts for RPC_ERRORS at P0 to P2);
+   the lines of an over-long list are never read. The logs notification keeps 'shape' (the stream counts it as
+   malformed; 3b's ingest decides more).
+3. classifyFailure (C6, C49) checks in this order: our bug ('BUG' at any priority), then P3 and P4 ('UNCOUNTED'),
+   then 'TOKEN' (simulateTransaction or getTransaction with 'lines'; getProgramAccounts 'too-large' with feature
+   `safety`), then FAILURE_RULES. A failure kind or a call it does not know is a TypeError. It lives in
+   chain/client.ts next to FAILURE_RULES; nothing calls it yet (the counting client is 3h's).
+4. `judged` (C2): true when the answer had a context slot and the feed knew a slot when it was checked; a bare
+   finalized slot (chainTime's first read) is judged when the feed knew one; the cluster check, fees, rent, a
+   transaction and a block height without context are never judged.
+5. 'ahead-of-feed' (C16): a finalized slot above the feed's slot, checked after 'lagging', before the block time is
+   asked (nothing more is sent); at the feed's slot it is a reading. The client's own 150-slot ahead margin still
+   applies to every other read.
+6. The extended accounts query (s.5.6): a second interface (`ExtendedAccountsQuery`, `ProgramQuery` now their union;
+   the old one is `SizedQuery`), accepted only as {program: Token-2022, minBytes: 166, slice 0..72, memcmp: [the
+   32-byte mint at 0, [2] at 165]} in that order, frozen and copied; on the wire its two memcmps are the filters. The
+   decoder takes each account of at least 166 bytes owned by Token-2022 whose slice holds the mint; the [2] at 165
+   lies outside the slice and is the node's to apply (s.5.6's sum check catches a node that ignores it).
+   TOKEN_2022_PROGRAM is in chain/rpc.ts and the fixture scan's allowlist (a reviewed change).
+7. CLUSTER (C7): the breaker name in risk/blocks.ts, scope all, entries only (exits never pass through
+   entryBlocks; approveExit takes no breaker state). The health rule that opens it from the client's state is 3h's.
+
+Planted bugs: 50, 49 caught. The one survivor is equivalent: `judged` of the bare finalized slot (the run with
+`tip` false) is read by nobody, since only chainTime makes that run and it returns a ChainTimeReading built from the
+slot alone. Checks: typecheck, lockfile, 2,402 of 2,402 with the coverage gate (99.75% lines). The root checks
+(pytest, ruff, mypy, the guard-hook tests) were started and stopped by the owner's request before they reported; no
+Python file changed in 3a: run them at the start of the next session.
