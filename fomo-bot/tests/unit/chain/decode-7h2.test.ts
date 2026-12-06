@@ -15,7 +15,7 @@ import { signature, type Signature } from '../../../src/core/solana.ts';
 const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const U64_MAX = 18_446_744_073_709_551_615n;
 
-const refusedAs = <T>(d: Decoded<T>, code: 'shape' | 'count', what = ''): void => {
+const refusedAs = <T>(d: Decoded<T>, code: 'shape' | 'count' | 'lines', what = ''): void => {
   assert.deepEqual(d, { ok: false, code }, what);
   assert.ok(Object.isFrozen(d));
 };
@@ -321,9 +321,15 @@ describe('decodeTransaction: the meta (s.30.3)', () => {
     assert.equal(found(txText({}, { logMessages: 'null' })).meta.logs, null);
     const lines = (n: number): string => JSON.stringify(new Array<string>(n).fill(''));
     assert.equal(found(txText({}, { logMessages: lines(MAX_LOG_LINES) })).meta.logs?.length, 2_048);
-    refusedAs(tx(txText({}, { logMessages: lines(MAX_LOG_LINES + 1) })), 'shape', 'more log lines than any default node writes (VERIFIED_FACTS s.10)');
+    // more log lines than any default node writes (VERIFIED_FACTS s.10) is 'lines' (step 3a, C29: a refusal of the token,
+    // never the provider's fault), when nothing else is wrong; with anything else wrong it stays 'shape'
+    refusedAs(tx(txText({}, { logMessages: lines(MAX_LOG_LINES + 1) })), 'lines', 'a transaction with 2,049 lines');
+    refusedAs(tx(txText({}, { logMessages: JSON.stringify(new Array<number>(MAX_LOG_LINES + 1).fill(7)) })), 'lines', 'its lines are never read');
+    refusedAs(tx(txText({}, { logMessages: lines(MAX_LOG_LINES + 1), rewards: '{}' })), 'shape', 'over the cap and broken elsewhere');
     assert.equal(valueOf(decodeSimulation(sim(simValue({ logs: lines(MAX_LOG_LINES) })))).logs.length, 2_048);
-    refusedAs(decodeSimulation(sim(simValue({ logs: lines(MAX_LOG_LINES + 1) }))), 'shape', 'the same cap on a simulation');
+    refusedAs(decodeSimulation(sim(simValue({ logs: lines(MAX_LOG_LINES + 1) }))), 'lines', 'the same cap on a simulation');
+    refusedAs(decodeSimulation(sim(simValue({ logs: lines(MAX_LOG_LINES + 1), unitsConsumed: '-1' }))), 'shape', 'over the cap and broken elsewhere');
+    refusedAs(decodeSimulation(sim(simValue({ logs: lines(MAX_LOG_LINES + 1), accounts: '[]' }))), 'shape', 'over the cap and broken in the second check');
     for (const over of [{ logMessages: '[1]' }, { logMessages: '"x"' }, { rewards: '{}' }, { loadedAddresses: '{"writable":[]}' }, { loadedAddresses: '{"writable":["x"],"readonly":[]}' }] as Fields[]) {
       refusedAs(tx(txText({}, over)), 'shape', JSON.stringify(over));
     }

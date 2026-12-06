@@ -51,8 +51,11 @@ const I32_MIN = -(2n ** 31n);
 const I32_MAX = 2n ** 31n - 1n;
 const I63_MAX = (1n << 63n) - 1n;
 
-/** 'went-back' and 'ahead' are the read client's (an answer below the slot sent, or far above the feed). */
-export type BadResponseCode = 'content-type' | 'utf8' | 'json' | 'envelope' | 'id' | 'shape' | 'count' | 'went-back' | 'ahead';
+/**
+ * 'went-back' and 'ahead' are the read client's (an answer below the slot sent, or far above the feed); 'lines' a
+ * transaction or simulation with more than MAX_LOG_LINES log lines (step 3a: a refusal of the token, classifyFailure).
+ */
+export type BadResponseCode = 'content-type' | 'utf8' | 'json' | 'envelope' | 'id' | 'shape' | 'count' | 'went-back' | 'ahead' | 'lines';
 export type NotReadableCode = -32001 | -32004 | -32007 | -32009 | -32011 | -32014 | -32019;
 
 export type ChainFailure =

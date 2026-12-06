@@ -251,12 +251,16 @@ export interface SimResult {
   readonly returnData: ReturnData;
 }
 
-export type Decoded<T> = { readonly ok: true; readonly value: T; readonly context: RpcContext | null } | { readonly ok: false; readonly code: 'shape' | 'count' };
+/** 'lines': a transaction or a simulation otherwise whole, with more than MAX_LOG_LINES log lines (step 3a, C29). */
+export type Decoded<T> = { readonly ok: true; readonly value: T; readonly context: RpcContext | null } | { readonly ok: false; readonly code: 'shape' | 'count' | 'lines' };
 
 type Obj = Readonly<Record<string, Json>>;
 
 const SHAPE: Decoded<never> = Object.freeze({ ok: false, code: 'shape' });
 const COUNT: Decoded<never> = Object.freeze({ ok: false, code: 'count' });
+const LINES: Decoded<never> = Object.freeze({ ok: false, code: 'lines' });
+/** A list of more log lines than MAX_LOG_LINES: never read, the answer otherwise checked (step 3a). */
+const overLines = (v: Json | undefined): boolean => isList(v) && v.length > MAX_LOG_LINES;
 const ok = <T>(value: T, context: RpcContext | null = null): Decoded<T> => Object.freeze({ ok: true, value, context });
 
 function isList(v: Json | undefined): v is readonly Json[] {
@@ -768,7 +772,7 @@ function optionalU64(m: Obj, k: string): bigint | null | undefined {
 
 const META_KEYS = ['err', 'status', 'fee', 'preBalances', 'postBalances', 'innerInstructions', 'logMessages', 'preTokenBalances', 'postTokenBalances', 'rewards', 'loadedAddresses'] as const;
 
-function readMeta(v: Json | undefined): TxMeta | null {
+function readMeta(v: Json | undefined): TxMeta | 'lines' | null {
   const m = withKeys(v, META_KEYS);
   if (m === null) {
     return null;
@@ -791,11 +795,15 @@ function readMeta(v: Json | undefined): TxMeta | null {
   const computeUnits = optionalU64(m, 'computeUnitsConsumed');
   const costUnits = optionalU64(m, 'costUnits');
   const returnData = Object.hasOwn(m, 'returnData') ? (m['returnData'] === null ? undefined : readReturnData(m['returnData'])) : null;
-  if (err === undefined || !statusAgrees || !isU64(fee) || balances === null || tokens === null || (innerRaw !== null && inner === null) || (logsRaw !== null && logs === null)) {
+  const tooMany = overLines(logsRaw);
+  if (err === undefined || !statusAgrees || !isU64(fee) || balances === null || tokens === null || (innerRaw !== null && inner === null) || (logsRaw !== null && logs === null && !tooMany)) {
     return null;
   }
   if ((rewards !== null && !isList(rewards)) || loaded === null || computeUnits === undefined || costUnits === undefined || returnData === undefined) {
     return null;
+  }
+  if (tooMany) {
+    return 'lines';
   }
   return Object.freeze({ err, fee: lamports(fee), balances, tokens, logs, inner, computeUnits, loaded, costUnits, returnData });
 }
@@ -861,6 +869,9 @@ export function decodeTransaction(r: Json, asked: Signature): Decoded<TxLookup> 
   if (meta === null) {
     return SHAPE;
   }
+  if (meta === 'lines') {
+    return LINES;
+  }
   return ok(
     Object.freeze({
       found: true,
@@ -904,11 +915,15 @@ export function decodeSimulation(r: Json): Decoded<SimResult> {
   const balances = pre === null && post === null ? null : readBalances(pre, post);
   const tokens = readTokens(value['preTokenBalances'], value['postTokenBalances'], balances === null ? null : balances.pre.length);
   const returnData = readReturnData(value['returnData']);
-  if (err === undefined || logs === null || !isU64(units) || (fee !== null && !isU64(fee)) || (balances === null && !(pre === null && post === null)) || tokens === null || returnData === undefined) {
+  const tooMany = overLines(value['logs']);
+  if (err === undefined || (logs === null && !tooMany) || !isU64(units) || (fee !== null && !isU64(fee)) || (balances === null && !(pre === null && post === null)) || tokens === null || returnData === undefined) {
     return SHAPE;
   }
   if (value['accounts'] !== null || value['innerInstructions'] !== null || !isU32(value['loadedAccountsDataSize']) || !blockhashHolds(value['replacementBlockhash']) || readLoaded(value['loadedAddresses']) === null) {
     return SHAPE; // we ask for neither accounts nor inner instructions
+  }
+  if (logs === null) {
+    return LINES; // only the count of lines was wrong
   }
   const executed = fee !== null && (units > 0n || logs.length > 0);
   return ok(Object.freeze({ err, executed, logs, unitsConsumed: units, fee: fee === null ? null : lamports(fee), balances, tokens, returnData }), context);

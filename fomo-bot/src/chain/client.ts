@@ -154,6 +154,34 @@ export const FAILURE_RULES: Readonly<Record<ChainFailure['kind'], FailureRule>> 
   rpc: 'RPC_ERRORS',
 });
 
+/** What a failure means for the call that met it (step 3a; PHASE3_DESIGN s.3, C6, C29, C49). */
+export type FailureClass = FailureRule | 'TOKEN' | 'UNCOUNTED';
+
+/**
+ * 'BUG' for our own bug at any priority; 'UNCOUNTED' for every other P3 and P4 result (a shadow's or a crowd-flow
+ * read never feeds a breaker, venue health, staleness or an error counter: C49); 'TOKEN' (a refusal of this token,
+ * never a breaker) exactly for simulateTransaction or getTransaction refused for 'lines', and getProgramAccounts
+ * 'too-large' for the safety checks (a token with very many holders); else FAILURE_RULES. The app's counting
+ * client (3h) counts only what is a FailureRule.
+ */
+export function classifyFailure(f: ChainFailure, call: { readonly method: ReadMethod; readonly feature: Feature; readonly priority: Priority }): FailureClass {
+  if (f === null || typeof f !== 'object' || typeof f.kind !== 'string' || !Object.hasOwn(FAILURE_RULES, f.kind)) {
+    throw new TypeError('a failure of a kind the client makes');
+  }
+  if (call === null || typeof call !== 'object' || !Object.hasOwn(METHOD_TABLE, call.method) || !(FEATURES as readonly string[]).includes(call.feature) || !PRIORITIES.includes(call.priority)) {
+    throw new TypeError('a call is a read method, a feature and a priority');
+  }
+  if (f.kind === 'our-bug') {
+    return 'BUG';
+  }
+  if (call.priority === 'P3' || call.priority === 'P4') {
+    return 'UNCOUNTED';
+  }
+  const lines = f.kind === 'bad-response' && f.code === 'lines' && (call.method === 'simulateTransaction' || call.method === 'getTransaction');
+  const holders = f.kind === 'too-large' && call.method === 'getProgramAccounts' && call.feature === 'safety';
+  return lines || holders ? 'TOKEN' : FAILURE_RULES[f.kind];
+}
+
 /** The paper client: reads only. */
 export interface ReadClient {
   readonly provider: ProviderId;
