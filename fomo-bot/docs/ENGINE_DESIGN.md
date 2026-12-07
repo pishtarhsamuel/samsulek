@@ -2056,8 +2056,8 @@ Checks: typecheck, lockfile, 2,381 of 2,381 with the coverage gate (99.75% lines
 
 Conditions (both AK rows in full; with s.35, s.35.1 and s.36's):
 - The process entry and the run loop:
-  - security (a): the entry's start command gives `--disallow-code-generation-from-strings` and runs the start check
-    before anything else (built: the check requires it);
+  - security (a): the entry's start command gives `--disallow-code-generation-from-strings` and `--disable-sigusr1`
+    (PHASE3_DESIGN s.15.2) and runs the start check before anything else (built: the check requires both);
   - security (b), security 3: the entry builds the shadow runner's deps fresh and frozen, `{ db, clock, faults }` and exec
     parts without the issuer or any authority, never the whole engine; a canary that app/shadow-step.ts makes no
     assertion on its deps and uses no Reflect on them; `idle()` bounded by a timeout at shutdown;

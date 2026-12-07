@@ -566,7 +566,7 @@ extensions the mint's extensions force (s.11's table: 170 for every mint that ca
   1. a `lines` failure: `log-flood`, a reject of the token (entries); for a held position nothing changes;
   2. any other failure: `read-failed`, the vet ends (error, short TTL), counted by FAILURE_RULES (P1 or P0);
   3. `err` an InstructionError: its index is the top-level instruction; the logs (ingest/logs.ts) name the
-     program by the first `failed` line. Truncated logs or no `failed` line: `inconclusive`. Then:
+     program by the first `failed` line. Truncated or broken logs, or no `failed` line: `inconclusive` (C62). Then:
      - SPL Token or Token-2022 with Custom 17 (AccountFrozen), 37 (NonTransferable) or 67 (MintPaused), or a
        program that is neither a venue nor a token program failing inside a Token-2022 frame (the mint's transfer
        hook): `honeypot`, reject at once (entries). For a held position it means stuck only while the venue's
@@ -719,7 +719,7 @@ From step 8 (ES = ENGINE_DESIGN) and the storage reviews it carries (ST = STORAG
 | C49 | ES s.36.1 (d), (f) | P3 reads count in the budget and never displace a waiting P0 or P1 read; a P3 failure, shed or timeout never feeds a breaker, venue-health, staleness or RPC-failure counter; a slow read stalls only the shadow | 3a, 3c, 3h | the P1 reserve; 'UNCOUNTED'; FOMO health on stream evidence and successful audits only; the deploy check at P1 in the vet; 'newer' only from P0 and P1 (s.5.4) |
 | C50 | ES s.36.1 (c), s.36.2 | before the Phase 3 commands and parsers: the brand rule's gaps (a) to (f), and the runtime brand per kind (one WeakSet for owner updates, one for pairing claims; the owner handler refuses anything not in its set) | 3j | before any part 2 command or parser |
 | C51 | ES s.35, s.35.1, s.36.1 | the process entry's conditions (start check first, the code-generation flag, the token from the environment only, entries waiting for the first good poll, a restart counter, `down()` in the BuyGate and T1, the shadow runner's deps fresh and frozen, `idle()` bounded, `ShadowRunner.start` only from app/paper-step.ts) | part 2 | its design |
-| C52 | ST s.16.14 sec 4, risk B, N1; s.17.16 W1 sec 3 | the health loop alerts on an unknown slot with positions open (C63), on one slot channel only, on an expired refusal while the slot is known, on a stale money check | 3h | s.5.4 |
+| C52 | ST s.16.14 sec 4, risk B, N1; s.17.16 W1 sec 3 | the health loop alerts on an unknown slot with positions open (ST C63), on one slot channel only, on an expired refusal while the slot is known, on a stale money check | 3h | s.5.4 |
 | C53 | ST s.17.16 W1 risk 2, sec 4, W2 sec 3 | an observation before every `approveBuyTx`; the loop on contract 8's TimeGuard; `config-clock-behind` rate-limited | part 2 | the run loop |
 | C54 | ES s.9 (carried) | the exit loop's conditions (CD s.17 risk 2, s.25 risk 2; ST s.16.14 risks 6 to 8) and the owner's /sell exemption (review U) | part 2 | the exit loop and the commands |
 | C55 | R1 risk 2 | a provider that makes every simulation 'lines' or every holder query too large rejects every vet as 'TOKEN' unseen: count TOKEN per method, an info alert at a high rate | 3h | app/chain-health.ts |
@@ -729,6 +729,9 @@ From step 8 (ES = ENGINE_DESIGN) and the storage reviews it carries (ST = STORAG
 | C59 | R1 risk 6 | P3 may hold 3 in-flight slots for up to 5 s, leaving P1 one: a vet sends its reads one at a time, or a test shows a vet completing with three P3 reads held | 3e | safety/vet.ts |
 | C60 | R1 security 4 | A3 does not see a client erased to a wider type (Object.values, Object.entries, Reflect.get, a spread into a Record, a double cast): flag a value holding ReadClient's `simulate` where its contextual type does not hold it, outside chain/, with canaries for each shape | 3f (its first caller) | tests/architecture, A3 |
 | C61 | R1 security 5 | the address scan sees base58 only (s.5.9): every Phase 3 write also runs `assertNoSecrets` (3i); a property test that no payload, as base64, hex, bytes or a bigint, is encoded into anything 3g writes | 3g, 3i | app/ writers, storage/repo-flow.ts |
+| C62 | R1 re-check risk 1 | s.5.7 step 3 names truncated logs or no `failed` line, not broken logs: a probe reading the frames or the `err` index without `broken` could attribute a failure from a note the parser refused. s.5.7 reads "truncated or broken logs, or no failed line: `inconclusive`"; a test with a broken simulation note | 3f | safety/probe.ts |
+| C63 | R1 re-check risk 2 | a broken note's empty frames look like nothing invoked: 3g could call it 'other' or skip it and hide a venue change from DECODE and VENUE_CHANGED. `broken` is read first (family `unknown`, counted for DECODE); a test | 3g | s.5.2's family rule, s.8's DECODE row |
+| C64 | R1 re-check risk 3 | an `assertNoSecrets` refusal at a Phase 3 write acts as a refused address scan: no recorded verdict, no buy, the `bug` alert (s.5.9); a test | 3i | the writers of s.5.9 |
 
 ## 7. Fixtures from real mainnet data, with no person's address in them
 
@@ -856,7 +859,9 @@ per position per 5 minutes): both fit the P0 reserves above. P1 is never shed; i
   PDAs). Purity across imports holds. Canaries: `setTimeout` in fomo/x.ts, `Date.now()` in safety/x.ts, `process` in
   ingest/x.ts, `createHmac` in venues/x.ts.
 - A2 `untrustedText` is imported at runtime by ingest/logs.ts only (a named static import); no namespace, default or
-  dynamic import of chain/decode.ts anywhere, chain/ included (R1 security 3); no re-export. Canaries: safety/probe.ts,
+  dynamic import of chain/decode.ts anywhere, chain/ included (R1 security 3); no re-export. In decode.ts itself the
+  name appears only in its declaration, and the texts' map only in its declaration, `untrusted`'s `set` and
+  `untrustedText`'s `get` (R1 re-check, security 2). Canaries: safety/probe.ts,
   fomo/x.ts, app/x.ts, a namespace import (in chain/ too), a re-export from ingest/index.ts.
 - A3 the read client's `simulate` is called only in safety/probe.ts (typed rule on the member of a `ReadClient`;
   execution/ adds its name in Phase 8). Canary: a call in ingest/x.ts.
@@ -1183,3 +1188,41 @@ still scanned and its name is a short number, never address-like.
 
 Checks: typecheck, lockfile, 2,466 of 2,466 with the coverage gate (99.74% lines); the root checks pass (pytest
 1,880 passed and 185 skipped, ruff, mypy, the guard-hook tests; no Python file changed).
+
+### 15.2 The R1 re-check and its fixes (2026-12-07; UNREVIEWED, to review R2 with 3c and 3d)
+
+The R1 re-check (e68a39c..65da4f6; fresh agents, REVIEWS.md): both APPROVED WITH NOTES, so review R1 is closed. The
+risk-guardian's three notes (all LOW) are conditions C62 (3f: a broken simulation note is `inconclusive`), C63 (3g:
+`broken` read first, counted for DECODE) and C64 (3i: an `assertNoSecrets` refusal acts as a refused scan). The
+security-auditor's two notes (both LOW) are fixed at once, tests first (each canary seen failing first):
+1. Security 1, the doors still open, in tests/architecture and core/runtime-check.ts:
+   - Node built-ins come from an allowlist in every folder, the network files and core/clock.ts included: node:crypto,
+     fs, path, process, sqlite and util (pure folders allow less; node:sqlite stays storage/sqlite.ts's alone). Any
+     other at runtime is refused, whatever the form (named, namespace, default, dynamic, re-exported), so node:ffi
+     (native code), node:test (runs a file in this process), node:v8 (a heap snapshot holds every secret), node:wasi,
+     node:os, node:events and node:zlib are refused until a reviewed change adds one. Types are fine; an inline `type`
+     specifier is not a type-only import (type stripping keeps `import {} from ...`, which loads the module), a canary
+     says so. The two exceptions first drafted (a network file's own network modules, node:perf_hooks in
+     core/clock.ts) were dropped as dead: the network files import no Node module and sit in pure folders, and
+     core/clock.ts imports none; stricter, and a future need is a reviewed change.
+   - process._debugProcess, _debugEnd, kill, _kill, report and loadEnvFile are banned like binding and execve: as a
+     member of process, and as a named import from node:process.
+   - `--disable-sigusr1` is allowed and required at the start (a new refusal, 'debug-signal', after 'code-generation'
+     and before 'node-version'); the process entry's start command gives it (ENGINE_DESIGN s.36's condition (a)). A
+     control test, like the code-generation one: a child without the flag opens its debugger when this process calls
+     `process._debugProcess(pid)`; under the bot's flags it does not and runs on to a clean exit. Skipped on Windows,
+     where the attach does not go through SIGUSR1: whether the flag stops it there is unproven (the owner's PC; the
+     VPS is Linux). Only a process allowed to signal the bot (its own user, or root) could use this door at all.
+   - runtime-check.ts's comment and THREAT_MODEL no longer say the bans alone close these doors: they are a tripwire
+     on the source, not a lock at run time.
+2. Security 2, A2's definer: in chain/decode.ts `untrustedText` appears only as its own declaration's name, and the
+   module-private `TEXTS` map only in its declaration, as `TEXTS.set(...)` in `untrusted` and as `TEXTS.get(...)` in
+   `untrustedText`. Canaries: the reader handed out by another name, as a default, renamed in an export, in an object,
+   wrapped, or as text; a second reader of the map, the map handed out, `TEXTS['get']`, and a `set` that could forge a
+   line. The real decode.ts passes.
+3. Planted bugs (not finished when the owner stopped the session): 30, 28 caught (23 on the rules, 21 caught; 7 on
+   runtime-check.ts, all caught). Two survivors are open, both in decodeTextsUse: without `isDirectCallee(p)` a
+   `TEXTS.get` taken as a value inside untrustedText passes (needs a canary); without `p.expression !== id` nothing
+   changes, because a member named TEXTS is skipped by `isPropertyName` first (a repeated guard, to be removed).
+   Checks: typecheck, lockfile, 2,471 of 2,471 with the coverage gate (99.74% lines), then the architecture tests 70
+   of 70 after the last change; the root checks not yet run for this round.

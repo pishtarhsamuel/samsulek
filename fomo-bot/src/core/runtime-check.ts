@@ -21,21 +21,29 @@
 //   made from them (a dynamic import inside one included) cannot load a module past the import rules; the
 //   architecture test bans the names in all of src/, and the flag is the lock behind that tripwire for these only.
 //   It does not stop node:module, node:repl, node:vm or the contextify binding (process.binding, _linkedBinding),
-//   nor what runs code elsewhere: node:cluster, node:worker_threads, node:child_process, node:inspector,
-//   process.execve and process.dlopen. Those are closed by the architecture test's import and name bans alone, in
-//   every folder, the network files included (AK re-check, security 2; R1 security 2);
+//   nor what runs code elsewhere: node:cluster, node:worker_threads, node:child_process, node:inspector, node:ffi,
+//   node:test, process.execve and process.dlopen. The architecture test closes those it knows by name, and every
+//   other Node built-in by an allowlist (crypto, fs, path, process, sqlite and util), in every folder, the network
+//   files included (AK re-check, security 2; R1 security 2; R1 re-check, security 1): a tripwire on src/, not a lock
+//   at run time (a computed key could still reach a member);
+// - --disable-sigusr1 was not given (R1 re-check, security 1): without it any local process can open this one's
+//   debugger (SIGUSR1, or process._debugProcess(pid) from another Node) and run any code in it. Seen on Linux with
+//   Node 26.13.0; on Windows the attach goes another way and the flag's effect there is unproven;
 // - Node is not the version the research holds for (another version means the research is redone).
 // The refusal names the variables only, never a value. Pure: the entry point hands in process.env, process.execArgv
 // and process.version.
 
 export const NODE_VERSION = 'v26.13.0';
 /** The only Node flags the bot's start command may give, exactly as written. */
-export const ALLOWED_EXEC_ARGV: readonly string[] = Object.freeze(['--frozen-intrinsics', '--disallow-code-generation-from-strings']);
+export const ALLOWED_EXEC_ARGV: readonly string[] = Object.freeze(['--frozen-intrinsics', '--disallow-code-generation-from-strings', '--disable-sigusr1']);
+const CODEGEN_FLAG = '--disallow-code-generation-from-strings';
+const DEBUG_SIGNAL_FLAG = '--disable-sigusr1';
 /**
- * The Node flags the bot's start command must give (review AK, security 1): without the code-generation flag
- * a `new Function('return import(...)')` that slipped past the import rules would run. Each is also allowed.
+ * The Node flags the bot's start command must give, each also allowed: without the code-generation flag a
+ * `new Function('return import(...)')` that slipped past the import rules would run (review AK, security 1); without
+ * --disable-sigusr1 another local process could open the debugger (R1 re-check, security 1).
  */
-export const REQUIRED_EXEC_ARGV: readonly string[] = Object.freeze(['--disallow-code-generation-from-strings']);
+export const REQUIRED_EXEC_ARGV: readonly string[] = Object.freeze([CODEGEN_FLAG, DEBUG_SIGNAL_FLAG]);
 /** EX_CONFIG of sysexits: the runtime is set up wrong. */
 export const REFUSAL_EXIT_CODE = 78;
 
@@ -59,7 +67,7 @@ const VARIABLES = [
 /** Set to exactly this, the variable asks for what is the default anyway: verification on. */
 const TLS_VERIFY_ON = '1';
 
-export type RuntimeRefusal = (typeof VARIABLES)[number] | 'exec-argv' | 'code-generation' | 'node-version';
+export type RuntimeRefusal = (typeof VARIABLES)[number] | 'exec-argv' | 'code-generation' | 'debug-signal' | 'node-version';
 
 export interface RuntimeDescription {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -87,8 +95,11 @@ export function runtimeRefusals(r: RuntimeDescription): readonly RuntimeRefusal[
   if (!r.execArgv.every((a) => ALLOWED_EXEC_ARGV.includes(a))) {
     refusals.push('exec-argv');
   }
-  if (!REQUIRED_EXEC_ARGV.every((a) => r.execArgv.includes(a))) {
+  if (!r.execArgv.includes(CODEGEN_FLAG)) {
     refusals.push('code-generation');
+  }
+  if (!r.execArgv.includes(DEBUG_SIGNAL_FLAG)) {
+    refusals.push('debug-signal');
   }
   if (r.version !== NODE_VERSION) {
     refusals.push('node-version');
@@ -110,8 +121,9 @@ const WHY: Readonly<Record<RuntimeRefusal, string>> = Object.freeze({
   SSL_CERT_DIR: 'is set: other certificates could be trusted; unset it',
   OPENSSL_CONF: 'is set: the TLS library could be set up differently; unset it',
   NODE_USE_SYSTEM_CA: "is set: the system's certificate store would be trusted with the bot token; unset it",
-  'exec-argv': `a Node flag other than ${ALLOWED_EXEC_ARGV.join(' and ')} was given; start the bot with its own command`,
-  'code-generation': `Node was started without ${REQUIRED_EXEC_ARGV.join(' and ')}: code could be made from text; start the bot with its own command`,
+  'exec-argv': `a Node flag other than ${ALLOWED_EXEC_ARGV.join(', ')} was given; start the bot with its own command`,
+  'code-generation': `Node was started without ${CODEGEN_FLAG}: code could be made from text; start the bot with its own command`,
+  'debug-signal': `Node was started without ${DEBUG_SIGNAL_FLAG}: another program on this machine could open its debugger; start the bot with its own command`,
   'node-version': `Node is not ${NODE_VERSION}, the version the bot was checked on; install ${NODE_VERSION}`,
 });
 

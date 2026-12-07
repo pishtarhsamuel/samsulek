@@ -356,8 +356,26 @@ const CODEGEN = 'makes code from text: no eval, Function or new Function anywher
 const CODEGEN_MODULES = new Set(['module', 'repl', 'vm', 'cluster', 'worker_threads', 'child_process', 'inspector']);
 /** Members of process that compile text, run another program or load native code: never named (R1 security 2). */
 const PROCESS_CODEGEN_MEMBERS: ReadonlySet<string> = new Set(['binding', '_linkedBinding', 'execve', 'dlopen']);
+/**
+ * Members of process that open a debugger (_debugProcess and _debugEnd, of this process or any other; kill and _kill
+ * with SIGUSR1 do the same to a process started without --disable-sigusr1), write a report that holds the
+ * environment, or load an env file after the start check (R1 re-check, security 1): never named.
+ */
+const PROCESS_DOOR_MEMBERS: ReadonlySet<string> = new Set(['_debugProcess', '_debugEnd', 'kill', '_kill', 'report', 'loadEnvFile']);
+const PROCESS_DOOR =
+  'opens a debugger, signals a process, writes a report with the environment or loads an env file: no process._debugProcess, _debugEnd, kill, _kill, report or loadEnvFile (R1 re-check, security 1)';
+/**
+ * The Node built-ins any file may import at runtime (R1 re-check, security 1): an allowlist, not a denylist, so a
+ * module Node adds or one nobody thought of (node:ffi loads native code, node:test runs a file in this process,
+ * node:v8 writes a heap snapshot) is refused until reviewed. Pure folders allow less (PURE); node:sqlite is
+ * storage/sqlite.ts's alone. No exception: the network files use the fetch and WebSocket globals and import no Node
+ * module, and core/clock.ts imports none either; a file that needs one more is a reviewed change to this list.
+ * Types are erased: a type from any built-in is fine. Without `node:` a built-in is a package, and none is approved.
+ */
+const NODE_BUILTINS: ReadonlySet<string> = new Set(['crypto', 'fs', 'path', 'process', 'sqlite', 'util']);
+const NODE_BUILTIN_RULE = 'Node built-ins come only from the allowlist: node:crypto, fs, path, process, sqlite and util (R1 re-check, security 1)';
 const CODEGEN_DOOR = 'makes code from text or runs it elsewhere: node:module, node:repl, node:vm, node:cluster, node:worker_threads, node:child_process and node:inspector in no folder, and no process.binding, _linkedBinding, execve or dlopen (AK re-check, security 2; R1 security 2: the code-generation flag does not stop these)';
-const PROCESS_IMPORT = 'node:process is imported only as `process` (a default or namespace import of that name), never binding, _linkedBinding, execve or dlopen by name, never re-exported or imported dynamically (AK re-check, security 2; R1 security 2)';
+const PROCESS_IMPORT = 'node:process is imported only as `process` (a default or namespace import of that name), never binding, _linkedBinding, execve, dlopen, _debugProcess, _debugEnd, kill, _kill, report or loadEnvFile by name, never re-exported or imported dynamically (AK re-check, security 2; R1 security 2; R1 re-check, security 1)';
 const BARE_PROCESS = 'a bare process (aliased, destructured, spread or handed on) reaches process.binding unseen: name its member (AK re-check, security 2)';
 const OWN_GLOBAL = 'the global object through its own member (globalThis.globalThis, global.global, globalThis.global) reaches every global past the named-member rules: name the member of globalThis or global directly (AK re-check, security 1)';
 /**
@@ -369,7 +387,7 @@ const OWN_GLOBAL = 'the global object through its own member (globalThis.globalT
 const DECODE_FILE = 'chain/decode.ts';
 const LOG_READER = 'ingest/logs.ts';
 const LOG_TEXT_RULE =
-  'untrustedText is imported only by ingest/logs.ts, by name, and only called there; chain/decode.ts is never re-exported whole, nor imported anywhere (chain/ included) as a namespace, a default or dynamically (C28; PHASE3_DESIGN s.10, A2; R1 security 3)';
+  'untrustedText is imported only by ingest/logs.ts, by name, and only called there; chain/decode.ts names it only in its declaration and reads its texts (TEXTS) only there, is never re-exported whole, nor imported anywhere (chain/ included) as a namespace, a default or dynamically (C28; PHASE3_DESIGN s.10, A2; R1 security 3; R1 re-check, security 2)';
 /** Globals that reach the outside world, the clock or code generation: never named in pure code. */
 const AMBIENT = new Set([
   'process', 'globalThis', 'global', 'fetch', 'crypto', 'performance', 'WebSocket', 'XMLHttpRequest',
@@ -609,6 +627,11 @@ export function checkSource(rel: string, text: string): string[] {
     const codegenModule = (spec.startsWith('node:') ? spec.slice('node:'.length) : spec).split('/')[0] ?? '';
     if (!typeOnly && CODEGEN_MODULES.has(codegenModule)) {
       problems.push(`${rel}: ${spec} ${CODEGEN_DOOR}`);
+    } else if (!typeOnly && spec.startsWith('node:')) {
+      // R1 re-check, security 1: every other built-in from the allowlist, in every folder, the network files included
+      if (!NODE_BUILTINS.has(codegenModule)) {
+        problems.push(`${rel}: ${spec}: ${NODE_BUILTIN_RULE}`);
+      }
     }
     // node:process only as `process`, so process.binding is seen by name: never re-exported or imported dynamically
     if ((spec === 'node:process' || spec === 'process') && (reexport || dynamic) && !typeOnly) {
@@ -728,7 +751,7 @@ export function checkSource(rel: string, text: string): string[] {
         const renamed =
           (clause.name !== undefined && clause.name.text !== 'process') ||
           (named !== undefined && ts.isNamespaceImport(named) && named.name.text !== 'process') ||
-          (named !== undefined && ts.isNamedImports(named) && named.elements.some((e) => !e.isTypeOnly && PROCESS_CODEGEN_MEMBERS.has((e.propertyName ?? e.name).text)));
+          (named !== undefined && ts.isNamedImports(named) && named.elements.some((e) => !e.isTypeOnly && (PROCESS_CODEGEN_MEMBERS.has((e.propertyName ?? e.name).text) || PROCESS_DOOR_MEMBERS.has((e.propertyName ?? e.name).text))));
         if (renamed) {
           problems.push(`${rel}: ${PROCESS_IMPORT}`);
         }
@@ -919,6 +942,8 @@ export function checkSource(rel: string, text: string): string[] {
         problems.push(`${rel}: ${BARE_PROCESS}`);
       } else if (PROCESS_CODEGEN_MEMBERS.has(member)) {
         problems.push(`${rel}: process.${member} ${CODEGEN_DOOR}`);
+      } else if (PROCESS_DOOR_MEMBERS.has(member)) {
+        problems.push(`${rel}: process.${member} ${PROCESS_DOOR}`);
       }
     }
     const dotted = ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression);
@@ -956,7 +981,16 @@ export function checkSource(rel: string, text: string): string[] {
     if (ts.isIdentifier(node) && node.text === 'arguments' && !isPropertyName(node)) {
       problems.push(`${rel}: no "arguments" (it hands every argument on as any, past the typed rules)`);
     }
-    // A2 (C28): the log reader is named only where it is defined and where it is called, and only called there
+    // A2 (C28): the log reader is named only where it is defined and where it is called, and only called there; in
+    // its definer only as its own declaration's name, and the texts read only there (R1 re-check, security 2)
+    if (rel === DECODE_FILE && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'untrustedText') {
+      if (!(ts.isFunctionDeclaration(node.parent) && node.parent.name === node)) {
+        problems.push(`${rel}: untrustedText named outside its declaration: ${LOG_TEXT_RULE}`);
+      }
+    }
+    if (rel === DECODE_FILE && ts.isIdentifier(node) && node.text === 'TEXTS' && !isPropertyName(node) && !decodeTextsUse(node)) {
+      problems.push(`${rel}: TEXTS read outside untrustedText: ${LOG_TEXT_RULE}`);
+    }
     if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'untrustedText' && rel !== DECODE_FILE && !ts.isImportSpecifier(node.parent)) {
       if (rel !== LOG_READER) {
         problems.push(`${rel}: untrustedText named here: ${LOG_TEXT_RULE}`);
@@ -1668,6 +1702,36 @@ interface TypedRuleResult {
 
 /** The expression is the callee of a call: `f(...)` or `ns.f(...)`. */
 const isDirectCallee = (e: ts.Node): boolean => ts.isCallExpression(e.parent) && e.parent.expression === e;
+
+/** The name of the function a node is in: a function declaration's, or the variable's an arrow or function is assigned to. */
+const enclosingFunctionName = (n: ts.Node): string | null => {
+  for (let p: ts.Node | undefined = n.parent; p !== undefined; p = p.parent) {
+    if (ts.isFunctionDeclaration(p)) {
+      return p.name?.text ?? null;
+    }
+    if (ts.isArrowFunction(p) || ts.isFunctionExpression(p)) {
+      return ts.isVariableDeclaration(p.parent) && ts.isIdentifier(p.parent.name) ? p.parent.name.text : null;
+    }
+  }
+  return null;
+};
+
+/**
+ * A2 in chain/decode.ts (R1 re-check, security 2): the module-private TEXTS map is named in its declaration, in
+ * `untrusted` as `TEXTS.set(...)` and in `untrustedText` as `TEXTS.get(...)`, nowhere else: a second reader of the
+ * texts, or the map handed out, would read log lines past the one named reader.
+ */
+const decodeTextsUse = (id: ts.Identifier): boolean => {
+  const p = id.parent;
+  if (ts.isVariableDeclaration(p) && p.name === id) {
+    return true; // a declaration reads nothing: a shadowing one elsewhere is another map, its reads still held here
+  }
+  if (!ts.isPropertyAccessExpression(p) || p.expression !== id || !isDirectCallee(p)) {
+    return false;
+  }
+  const owner = enclosingFunctionName(id);
+  return (p.name.text === 'get' && owner === 'untrustedText') || (p.name.text === 'set' && owner === 'untrusted');
+};
 
 /**
  * The typed rules, with the type checker, so the wrapper's methods are told apart from a map's get:
@@ -3055,6 +3119,74 @@ describe('architecture: imports and determinism', () => {
       ['chain/http.ts', "import type { ChildProcess } from 'node:child_process';\nexport type C = ChildProcess;"],
       ['app/x.ts', "export const o = { execve: 1, dlopen: 2 };\nexport const v = o.execve + o.dlopen;"],
       ['app/x.ts', "export const isWin = process.platform === 'win32';"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  });
+
+  it('CANARY: Node built-ins come from an allowlist in every folder (R1 re-check, security 1): crypto, fs, path, process, sqlite and util; nothing else at runtime, with or without node:, whatever the form', () => {
+    const builtin = 'Node built-ins come only from the allowlist';
+    const pkg = 'is not approved';
+    flaggedFor([
+      // node:ffi loads native code; node:test runs a file in the same process; node:v8 writes a heap snapshot (every
+      // secret in memory); node:wasi, node:os, node:events and the rest are not reviewed for the bot
+      ['app/x.ts', "import { dlopen } from 'node:ffi';\nexport const d = dlopen;", builtin],
+      ['ops/x.ts', "import { run } from 'node:test';\nexport const r = run;", builtin],
+      ['storage/x.ts', "import { writeHeapSnapshot } from 'node:v8';\nexport const w = writeHeapSnapshot;", builtin],
+      ['config/x.ts', "import v8 from 'node:v8';\nexport const v = v8;", builtin],
+      ['app/x.ts', "import * as wasi from 'node:wasi';\nexport const w = wasi;", builtin],
+      ['cli/x.ts', "import { reporters } from 'node:test/reporters';\nexport const r = reporters;", builtin],
+      ['app/x.ts', "export const t = async (): Promise<unknown> => import('node:test');", builtin],
+      ['ops/x.ts', "export { getHeapSnapshot } from 'node:v8';", builtin],
+      ['ops/x.ts', "export * from 'node:ffi';", builtin],
+      ['app/x.ts', "import os from 'node:os';\nexport const o = os;", builtin],
+      ['app/x.ts', "import { EventEmitter } from 'node:events';\nexport const e = EventEmitter;", builtin],
+      ['storage/x.ts', "import { createGzip } from 'node:zlib';\nexport const z = createGzip;", builtin],
+      ['core/clock.ts', "import { monitorEventLoopDelay } from 'node:v8';\nexport const m = monitorEventLoopDelay;", builtin],
+      // inline type specifiers keep the import: type stripping leaves `import {} from 'node:events'`, which loads it
+      ['ops/x.ts', "import { type EventEmitter } from 'node:events';\nexport type E = EventEmitter;", builtin],
+      // without node: a built-in is a package, and no package is approved
+      ['app/x.ts', "import { writeHeapSnapshot } from 'v8';\nexport const w = writeHeapSnapshot;", pkg],
+      ['ops/x.ts', "import { run } from 'test';\nexport const r = run;", pkg],
+      ['app/x.ts', "import { readFileSync } from 'fs';\nexport const r = readFileSync;", pkg],
+    ]);
+    for (const [rel, text] of [
+      ['app/x.ts', "import { readFileSync } from 'node:fs';\nimport { readFile } from 'node:fs/promises';\nimport path from 'node:path';\nexport const f = [readFileSync, readFile, path.join];"],
+      ['ops/x.ts', "import { createHash } from 'node:crypto';\nimport { isDeepStrictEqual } from 'node:util';\nexport const f = [createHash, isDeepStrictEqual];"],
+      ['storage/x.ts', "import process from 'node:process';\nimport { posix } from 'node:path';\nexport const f = [process.platform, posix];"],
+      ['config/x.ts', "import { inspect } from 'node:util';\nexport const i = inspect;"],
+      // types are erased: a type from any built-in is fine
+      ['app/x.ts', "import type { HeapInfo } from 'node:v8';\nexport type H = HeapInfo;"],
+      ['ops/x.ts', "import type { EventEmitter } from 'node:events';\nexport type E = EventEmitter;"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  });
+
+  it('CANARY: process never opens a debugger, signals a process, writes a report or loads an env file (R1 re-check, security 1): _debugProcess, _debugEnd, kill, _kill, report and loadEnvFile never named', () => {
+    const door = 'opens a debugger, signals a process';
+    const renamed = 'node:process is imported only as';
+    flaggedFor([
+      // _debugProcess(pid) opens the inspector of any process, this one included; kill(pid, 'SIGUSR1') the same
+      ['app/x.ts', 'export const d = (): void => process._debugProcess(process.pid);', door],
+      ['cli/x.ts', "export const d = (): void => process['_debugProcess'](process.pid);", door],
+      ['app/x.ts', 'export const d = (): void => process._debugEnd();', door],
+      ['app/x.ts', "export const k = (): boolean => process.kill(process.pid, 'SIGUSR1');", door],
+      ['ops/x.ts', "export const k = (): boolean => globalThis.process['kill'](1, 'SIGUSR1');", door],
+      ['app/x.ts', 'export const k = (): unknown => process._kill;', door],
+      // a report holds the environment, where the secrets live; an env file loaded after the start check
+      ['app/x.ts', 'export const r = (): unknown => process.report.getReport();', door],
+      ['storage/x.ts', "export const r = (): unknown => process.report?.writeReport('r.json');", door],
+      ['cli/x.ts', 'export const l = (): void => process.loadEnvFile();', door],
+      ['cli/x.ts', "import process from 'node:process';\nexport const l = (): void => process.loadEnvFile('x');", door],
+      ['cli/x.ts', "import { kill } from 'node:process';\nexport const k = kill;", renamed],
+      ['cli/x.ts', "import { report as r } from 'process';\nexport const k = r;", renamed],
+      ['cli/x.ts', "import { loadEnvFile } from 'node:process';\nexport const l = loadEnvFile;", renamed],
+      ['cli/x.ts', "import { _debugProcess } from 'node:process';\nexport const d = _debugProcess;", renamed],
+    ]);
+    for (const [rel, text] of [
+      ['app/x.ts', "export const o = { kill: 1, report: 2, loadEnvFile: 3 };\nexport const v = o.kill + o.report + o.loadEnvFile;"],
+      ['app/x.ts', "export const p = process.pid;\nexport const w = process.platform === 'win32';"],
     ] as const) {
       assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
     }
@@ -4874,6 +5006,42 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       ['chain/x.ts', "import { decodeLogsResult, type UntrustedText } from './decode.ts'; export const f = (u: UntrustedText): unknown => [u, decodeLogsResult];"],
       ['chain/x.ts', "import type * as d from './decode.ts'; export type L = d.LogsResult;"],
     ]);
+  });
+
+  it('CANARY: A2 in its definer: chain/decode.ts names untrustedText only in its declaration and reads its texts only there (R1 re-check, security 2)', () => {
+    const why = 'untrustedText is imported only by ingest/logs.ts';
+    const texts = 'TEXTS read outside untrustedText';
+    const D = 'chain/decode.ts';
+    const BASE = [
+      'export interface UntrustedText { readonly tag: true }',
+      'const TEXTS = new WeakMap<UntrustedText, string>();',
+      'const untrusted = (text: string): UntrustedText => {',
+      '  const u = Object.freeze({ tag: true } as const);',
+      '  TEXTS.set(u, text);',
+      '  return u;',
+      '};',
+      'export function untrustedText(u: UntrustedText): string {',
+      '  const text = TEXTS.get(u);',
+      "  if (text === undefined) { throw new TypeError('x'); }",
+      '  return text;',
+      '}',
+      "export const one = untrusted('a');",
+    ].join('\n');
+    flaggedFor([
+      // the reader handed out under another name, as a default, in an object, or wrapped
+      [D, `${BASE}\nexport const read = untrustedText;`, why],
+      [D, `${BASE}\nexport default untrustedText;`, why],
+      [D, `${BASE}\nexport { untrustedText as read };`, why],
+      [D, `${BASE}\nexport const readers = { untrustedText };`, why],
+      [D, `${BASE}\nexport const read = (u: UntrustedText): string => untrustedText(u);`, why],
+      [D, `${BASE}\nexport const name = 'untrustedText';`, why],
+      // a second reader of the texts, or the map handed out
+      [D, `${BASE}\nexport const read = (u: UntrustedText): string | undefined => TEXTS.get(u);`, texts],
+      [D, `${BASE}\nexport const all = TEXTS;`, texts],
+      [D, `${BASE}\nexport const read = (u: UntrustedText): string | undefined => TEXTS['get'](u);`, texts],
+      [D, `${BASE}\nexport const forge = (u: UntrustedText): void => { TEXTS.set(u, 'x'); };`, texts],
+    ]);
+    allows([[D, BASE]]);
   });
 
   it("CANARY: A3, the read client's simulate is called only in safety/probe.ts, as client.simulate(...)", () => {

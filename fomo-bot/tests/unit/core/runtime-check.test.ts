@@ -30,7 +30,9 @@ const SRC = path.resolve(import.meta.dirname, '../../../src');
 
 /** The flag every start must give (review AK, security 1): code from text throws. */
 const CODEGEN_FLAG = '--disallow-code-generation-from-strings';
-const ok = { env: {}, execArgv: [CODEGEN_FLAG], version: NODE_VERSION };
+/** The other flag every start must give (R1 re-check, security 1): no process opens this one's debugger with SIGUSR1. */
+const DEBUG_FLAG = '--disable-sigusr1';
+const ok = { env: {}, execArgv: [CODEGEN_FLAG, DEBUG_FLAG], version: NODE_VERSION };
 /** The switches that weaken TLS or send requests elsewhere (review X security 1, CHAIN_DESIGN s.4; review AJ security 1). */
 const TLS_AND_PROXY = [
   'NODE_TLS_REJECT_UNAUTHORIZED',
@@ -51,10 +53,10 @@ describe('runtimeRefusals: what refuses a start', () => {
     assert.deepEqual(runtimeRefusals({ ...ok, env: { PATH: '/usr/bin', HOME: '/home/bot', NODE_ENV: 'production', NODE_DEBUG: '', NODE_OPTIONS: '' } }), [], 'set but empty is not set');
     assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [...ALLOWED_EXEC_ARGV] }), []);
     assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [...ALLOWED_EXEC_ARGV].reverse() }), [], 'in any order');
-    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [CODEGEN_FLAG, CODEGEN_FLAG] }), [], 'twice is still the flag');
-    assert.deepEqual(ALLOWED_EXEC_ARGV, ['--frozen-intrinsics', CODEGEN_FLAG]);
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [CODEGEN_FLAG, CODEGEN_FLAG, DEBUG_FLAG] }), [], 'twice is still the flag');
+    assert.deepEqual(ALLOWED_EXEC_ARGV, ['--frozen-intrinsics', CODEGEN_FLAG, DEBUG_FLAG]);
     assert.ok(Object.isFrozen(ALLOWED_EXEC_ARGV));
-    assert.deepEqual(REQUIRED_EXEC_ARGV, [CODEGEN_FLAG]);
+    assert.deepEqual(REQUIRED_EXEC_ARGV, [CODEGEN_FLAG, DEBUG_FLAG]);
     assert.ok(Object.isFrozen(REQUIRED_EXEC_ARGV));
     assert.ok(REQUIRED_EXEC_ARGV.every((f) => ALLOWED_EXEC_ARGV.includes(f)), 'every required flag is allowed');
     assert.equal(NODE_VERSION, 'v26.13.0');
@@ -81,6 +83,7 @@ describe('runtimeRefusals: what refuses a start', () => {
       'NODE_USE_ENV_PROXY',
       'exec-argv',
       'code-generation',
+      'debug-signal',
       'node-version',
     ]);
   });
@@ -126,17 +129,30 @@ describe('runtimeRefusals: what refuses a start', () => {
   });
 
   it('the code-generation flag is required, not only allowed (review AK, security 1): without it a `new Function` or eval that slipped past the import rules would run', () => {
-    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [] }), ['code-generation'], 'no flag at all');
-    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--frozen-intrinsics'] }), ['code-generation'], 'the other allowed flag alone');
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [DEBUG_FLAG] }), ['code-generation'], 'the other required flag alone');
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--frozen-intrinsics', DEBUG_FLAG] }), ['code-generation'], 'the other allowed flags alone');
     // a look-alike is a foreign flag and not the flag: both refusals
     for (const flag of [`${CODEGEN_FLAG}=1`, CODEGEN_FLAG.toUpperCase(), ` ${CODEGEN_FLAG}`, `${CODEGEN_FLAG} `, '--disallow-code-generation-from-string', '--allow-code-generation-from-strings']) {
-      assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [flag] }), ['exec-argv', 'code-generation'], JSON.stringify(flag));
+      assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [flag, DEBUG_FLAG] }), ['exec-argv', 'code-generation'], JSON.stringify(flag));
     }
-    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--inspect'] }), ['exec-argv', 'code-generation']);
-    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--inspect', CODEGEN_FLAG] }), ['exec-argv'], 'the flag given, a foreign one too');
-    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [], version: 'v27.0.0' }), ['code-generation', 'node-version'], 'after the flags, before the version');
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--inspect', DEBUG_FLAG] }), ['exec-argv', 'code-generation']);
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--inspect', CODEGEN_FLAG, DEBUG_FLAG] }), ['exec-argv'], 'the flags given, a foreign one too');
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [DEBUG_FLAG], version: 'v27.0.0' }), ['code-generation', 'node-version'], 'after the flags, before the version');
     const text = refusalText(['code-generation']);
     assert.ok(text.includes('code-generation') && text.includes(CODEGEN_FLAG), text);
+    assert.match(text, /^[\x20-\x7e\n]+$/);
+  });
+
+  it('--disable-sigusr1 is required too (R1 re-check, security 1): without it any local process opens the debugger with SIGUSR1 or process._debugProcess', () => {
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [CODEGEN_FLAG] }), ['debug-signal'], 'the code-generation flag alone');
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: ['--frozen-intrinsics', CODEGEN_FLAG] }), ['debug-signal']);
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [] }), ['code-generation', 'debug-signal'], 'no flag at all: both, in that order');
+    for (const flag of [`${DEBUG_FLAG}=1`, DEBUG_FLAG.toUpperCase(), ` ${DEBUG_FLAG}`, '--disable-sigusr2', '--enable-sigusr1', '--disable-sigusr']) {
+      assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [CODEGEN_FLAG, flag] }), ['exec-argv', 'debug-signal'], JSON.stringify(flag));
+    }
+    assert.deepEqual(runtimeRefusals({ ...ok, execArgv: [CODEGEN_FLAG], version: 'v27.0.0' }), ['debug-signal', 'node-version'], 'after the flags, before the version');
+    const text = refusalText(['debug-signal']);
+    assert.ok(text.includes('debug-signal') && text.includes(DEBUG_FLAG), text);
     assert.match(text, /^[\x20-\x7e\n]+$/);
   });
 
@@ -288,9 +304,12 @@ describe('the canary: real processes, a canary token, a local server (research s
       [{ NODE_OPTIONS: '--trace-env' }, ALLOWED_EXEC_ARGV, 'NODE_OPTIONS'],
       [{ NODE_USE_ENV_PROXY: '1' }, ALLOWED_EXEC_ARGV, 'NODE_USE_ENV_PROXY'],
       [{}, [...ALLOWED_EXEC_ARGV, '--trace-warnings'], 'exec-argv'],
-      // review AK, security 1: started without the flag (no flags at all, or only the other allowed one)
-      [{}, [], 'code-generation'],
-      [{}, ['--frozen-intrinsics'], 'code-generation'],
+      // review AK, security 1: started without the flag (only the other required one, or the other allowed ones)
+      [{}, [DEBUG_FLAG], 'code-generation'],
+      [{}, ['--frozen-intrinsics', DEBUG_FLAG], 'code-generation'],
+      // R1 re-check, security 1: started without --disable-sigusr1
+      [{}, [CODEGEN_FLAG], 'debug-signal'],
+      [{}, ['--frozen-intrinsics', CODEGEN_FLAG], 'debug-signal'],
     ];
     const before = requests;
     for (const [env, flags, name] of cases) {
@@ -333,6 +352,36 @@ describe('the canary: real processes, a canary token, a local server (research s
     const without = await run('codegen.mjs', {});
     assert.equal(without.code, 0, without.err);
     assert.equal(without.out, 'eval:ran:number,Function:ran:number,newFunction:ran:number,importInFunction:ran:object', 'without the flag each runs: the flag is what stops them');
+  });
+
+  it('the debug-signal control (R1 re-check, security 1): process._debugProcess(pid) opens another process\'s debugger; under --disable-sigusr1 it does not, and the process runs on (if this fails, Node changed: redo the research)', { timeout: 20_000 }, async (t) => {
+    if (process.platform === 'win32') {
+      // Windows attaches a debugger another way (no SIGUSR1): whether the flag stops it there is unproven (s.15.2)
+      t.skip('POSIX only: on Windows the attach does not go through SIGUSR1');
+      return;
+    }
+    /** A child that waits 1.5 s; after 300 ms this process asks it to open its debugger; true when it began to. */
+    const attach = (flags: readonly string[]): Promise<{ readonly code: number | null; readonly opened: boolean }> =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [...flags, '-e', 'setTimeout(() => {}, 1500)'], { env: { PATH: process.env['PATH'] ?? '' }, stdio: ['ignore', 'ignore', 'pipe'] });
+        let err = '';
+        child.stderr.on('data', (c: Buffer) => (err += c.toString('utf8')));
+        child.on('error', reject);
+        const timer = setTimeout(() => {
+          if (child.pid !== undefined) {
+            (process as unknown as { _debugProcess(pid: number): void })._debugProcess(child.pid);
+          }
+        }, 300);
+        // 'Starting inspector' too: a busy port 9229 still shows that the attach began
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          resolve({ code, opened: err.includes('Debugger listening') || err.includes('Starting inspector') });
+        });
+      });
+    const without = await attach([]);
+    assert.deepEqual(without, { code: 0, opened: true }, 'without the flag the debugger opens: the flag is what stops it');
+    const under = await attach(REQUIRED_EXEC_ARGV);
+    assert.deepEqual(under, { code: 0, opened: false }, 'under the flags: no debugger, and the signal does not end the process');
   });
 
   it('the TLS controls (if openssl is here to make a throwaway certificate): plain fetch refuses a self-signed server, and reaches it under NODE_TLS_REJECT_UNAUTHORIZED=0 or NODE_EXTRA_CA_CERTS', { timeout: 30_000 }, async (t) => {

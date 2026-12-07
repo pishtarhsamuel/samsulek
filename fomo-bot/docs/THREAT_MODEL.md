@@ -70,15 +70,20 @@ Process hygiene: core dumps off (`ulimits core 0`); start-up refuses `--heapsnap
 `core/runtime-check.ts`, ENGINE_DESIGN s.30): every entry point that can reach the network refuses to start
 when NODE_DEBUG (Node's fetch then prints every request path, the bot token included: VERIFIED_FACTS s.12),
 NODE_DEBUG_NATIVE, NODE_OPTIONS or NODE_USE_ENV_PROXY is set and non-empty, when any Node flag outside
-`--frozen-intrinsics` and `--disallow-code-generation-from-strings` was given, when
+`--frozen-intrinsics`, `--disallow-code-generation-from-strings` and `--disable-sigusr1` was given, when
 `--disallow-code-generation-from-strings` was not given (review AK, security 1: required, so `eval`, `Function`,
 `new Function` and the async and generator Function constructors throw before running, and code made by them cannot
 import a module past the import rules; the architecture test also bans the names in all of src/. The flag does not
 stop node:module, node:repl, node:vm or the contextify binding, nor what runs code elsewhere (node:cluster,
-node:worker_threads, node:child_process, node:inspector, `process.execve`, `process.dlopen`): the architecture test
-bans those imports in every folder, the network files included, and `process.binding`, `_linkedBinding`, `execve`
-and `dlopen` by name, process only through a named member: AK re-check, security 2; R1 security 2), or under any
-Node but v26.13.0;
+node:worker_threads, node:child_process, node:inspector, node:ffi, node:test, `process.execve`, `process.dlopen`):
+the architecture test bans those imports in every folder, the network files included, allows no other Node built-in
+but node:crypto, fs, path, process, sqlite and util (an allowlist: node:v8's heap snapshot is refused too), and bans
+`process.binding`, `_linkedBinding`, `execve`, `dlopen`, `_debugProcess`, `_debugEnd`, `kill`, `_kill`, `report` and
+`loadEnvFile` by name, process only through a named member: AK re-check, security 2; R1 security 2; R1 re-check,
+security 1; a tripwire on the source, not a lock at run time), when `--disable-sigusr1` was not given (R1 re-check,
+security 1: without it a process allowed to signal the bot, its own user or root, opens its debugger with SIGUSR1 or
+`process._debugProcess`; seen stopped on Linux, unproven on Windows, where the attach goes another way), or under
+any Node but v26.13.0;
 the refusal names the variable, never its value. Tests and any command
 Claude runs never load the secrets: `tests/setup/no-secrets.ts`, loaded with `node --import`
 before every test file and inherited by child processes, makes the loader throw, like the root

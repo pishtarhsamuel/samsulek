@@ -644,3 +644,11 @@ blocks; nothing can trade, and no key or account exists anywhere.
   spaces; and one comment claimed too much (a flooding data node is not stopped by the reconnect: the bot then simply
   refuses every buy, which is safe, and an alarm on repeated reconnects comes in a later part). Two more notes are
   scheduled for the parts that first need them. Next: both reviewers re-check these fixes, then part 3c.
+- Dec 7, the R1 re-check: both reviewers approved the fixes, so review R1 is closed. Their small notes: three are
+  scheduled for the parts that need them (how the safety check and the crowd-flow reader treat a log the reader could
+  not follow, and what happens when a record holds something that looks like a secret). Fixed at once: the code checks
+  now allow only six named parts of Node (files, paths, cryptography, the process, the database, utilities) and refuse
+  everything else, so a part Node adds later cannot slip through; the bot will refuse to start unless Node is told to
+  ignore the signal that lets another program on the same computer open a debugger inside it (checked on Linux; not
+  yet on Windows); and the file that reads log lines may not hand that reader out under another name. Part 3c has
+  started: the researcher is checking the exact layout of pump.fun's and PumpSwap's records and how each rounds.

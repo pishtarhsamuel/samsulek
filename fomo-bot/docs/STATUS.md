@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 67%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, R1 fixed 2026-12-07). The plain-English
+percentage with every report (now: the whole build about 67%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -250,8 +250,27 @@ Phase 3, where it stands (2026-12-03):
   and dropped. 4 and 5 are conditions C60 (A3's erasure shapes, before 3f) and C61 (the limit in s.5.9;
   assertNoSecrets at every Phase 3 write, 3i; a 3g property test). Planted bugs 35, 34 caught, the survivor
   equivalent. Checks: typecheck, lockfile, 2,466 of 2,466 with the coverage gate (99.74% lines); the root checks.
-- Next: the R1 re-check of e68a39c..(this commit) with fresh risk-guardian and security-auditor agents (the R1 agents
-  were in another session). If both approve, 3c and 3d, the researcher first on U20, U21 and U26 (PHASE3_DESIGN s.12).
+  Committed as 65da4f6.
+- The R1 re-check (e68a39c..65da4f6, fresh agents, 2026-12-07): both APPROVED WITH NOTES (REVIEWS.md); review R1 is
+  closed. Risk 1 to 3 (LOW) are conditions C62 (3f), C63 (3g), C64 (3i); C62's wording is already in s.5.7 step 3.
+  Security 1 and 2 (LOW) are fixed, tests first (PHASE3_DESIGN s.15.2; UNREVIEWED, to review R2 with 3c and 3d): Node
+  built-ins from an allowlist in every folder (crypto, fs, path, process, sqlite, util); process._debugProcess,
+  _debugEnd, kill, _kill, report and loadEnvFile banned; `--disable-sigusr1` allowed and required by the start check
+  (refusal 'debug-signal'; a POSIX control test, skipped on Windows, where it is unproven); A2 in chain/decode.ts
+  (untrustedText only in its declaration, TEXTS only in its declaration, `untrusted`'s set and `untrustedText`'s get).
+  Checks: typecheck, lockfile, 2,471 of 2,471 with the coverage gate (99.74% lines); after one later small change
+  (decodeTextsUse: a declaration always passes) the architecture tests 70 of 70. The root checks were not run for
+  this round (no Python file changed): run them before the next commit.
+- FIRST in the next session (the owner stopped this one mid-step, 2026-12-07):
+  1. Planted bugs for s.15.2: 30 run (23 on the rules, 7 on runtime-check.ts), 28 caught. Two survivors are open, in
+     tests/architecture/import-graph.test.ts decodeTextsUse: [22] without `isDirectCallee(p)`, `TEXTS.get` taken as a
+     value (not called) inside untrustedText passes: add a canary; [23] without `p.expression !== id`, TEXTS as a
+     member name is still skipped by `isPropertyName` before decodeTextsUse: the guard only repeats it, remove it (and
+     re-run). Then write the planted-bug line in s.15.2 and TEST_PLAN, run the full and root checks, commit.
+  2. 3c: the researcher on U20, U21 and U26 (PHASE3_DESIGN s.12). It was started and stopped by the owner's stop
+     before writing anything: start it again from the brief in s.12 (offset tables from the pump IDL at `e244b35` or
+     newer, checked on live curves of 150, 166 and 206 bytes and on Pools; U26's replay of about 20 trades per venue
+     and side against venues/math.ts; no address or signature recorded). Then 3c and 3d, tests first; review R2.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
