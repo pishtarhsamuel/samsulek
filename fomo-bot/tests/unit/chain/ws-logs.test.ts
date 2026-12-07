@@ -871,3 +871,186 @@ describe('the node shares one subscription id per address (VERIFIED_FACTS s.10)'
     assert.deepEqual(w.client.drainLogs(5).map((n) => n.logs.length), [2_048]);
   });
 });
+
+// Step 3b (PHASE3_DESIGN s.11; C23, C24): review AE risk 3 and its re-check, review AF risk 4 and security 5.
+// A subscription live at the node but not mapped here (an ack that never came, a refused id, an end never
+// confirmed) keeps sending after a shed: when the stream is still over its share a minute after the run of
+// over-share messages began (the shed's unsubscribes; without logs, the first over-share message), the socket
+// is recycled, at most once in 5 minutes. Written before the code.
+describe('the share recycle (C23) and an address left off by an unconfirmed end (C24, review AF)', () => {
+  /** n seconds of slotNotifications, each charged over the share (the stream's own flood). */
+  const over = (w: World, n: number): void => {
+    w.overShare = true;
+    seconds(w, n);
+  };
+
+  it('with logs: still over the share 60 s after the shed recycles the socket, once; 59 s does not (P)', () => {
+    assert.equal(STREAM_RULES.shareRecycleMs, 60_000);
+    assert.equal(STREAM_RULES.shareRecycleEveryMs, 300_000);
+    const w = logsLive();
+    w.overShare = true;
+    w.last().h.message(note(SLOT)); // the shed: its unsubscribes go out now
+    const socket = w.last();
+    over(w, 59);
+    assert.equal(w.client.state(), 'live', '59 s over the share: not yet');
+    assert.equal(count(w, 'chain-ws-share-recycle'), 0);
+    over(w, 1);
+    assert.equal(w.client.state(), 'backoff');
+    assert.ok(socket.terminated);
+    assert.deepEqual(w.codes().slice(-2), ['chain-ws-down', 'chain-ws-share-recycle']);
+    assert.equal(w.client.stats().shareRecycles, 1);
+    assert.equal(count(w, 'chain-ws-logs-shed'), 1, 'one shed: the recycle is no second shed');
+    assert.equal(w.client.stats().logs.shedding, true, 'the logs stay off until 5 minutes under the share');
+  });
+
+  it('without logs a flood is not only counted: 60 s over the share recycles too (review AE re-check) (P)', () => {
+    const w = slotLive({ logs: undefined });
+    w.overShare = true;
+    w.last().h.message(note(SLOT)); // the run begins
+    over(w, 59);
+    assert.equal(w.client.state(), 'live');
+    over(w, 1);
+    assert.equal(w.client.state(), 'backoff');
+    assert.deepEqual(w.codes(), ['chain-ws-up', 'chain-ws-down', 'chain-ws-share-recycle']);
+    assert.equal(w.client.stats().shareRecycles, 1);
+    assert.equal(w.client.stats().logs.shedding, false, 'nothing to shed');
+  });
+
+  it('under the share never: ten minutes under, or a run broken by one under-share message, recycles nothing (P)', () => {
+    const w = logsLive();
+    seconds(w, 600);
+    assert.equal(w.client.state(), 'live');
+    const r = logsLive();
+    r.overShare = true;
+    r.last().h.message(note(SLOT)); // the shed and the run begin
+    over(r, 30);
+    r.overShare = false;
+    seconds(r, 1); // under the share at t0 + 31 s: the run ends
+    over(r, 60); // a new run from its first message at t0 + 32 s: 59 s old at its last, t0 + 91 s
+    assert.equal(r.client.state(), 'live');
+    assert.equal(count(r, 'chain-ws-share-recycle'), 0);
+    over(r, 1); // 60 s since the new run's first over-share message
+    assert.equal(r.client.state(), 'backoff');
+    assert.equal(r.client.stats().shareRecycles, 1);
+  });
+
+  it("a run is one socket's: a socket that ends mid-run leaves the next one no run to inherit (P)", () => {
+    const w = slotLive({ logs: undefined });
+    w.overShare = true;
+    w.last().h.message(note(SLOT)); // a run begins at t0
+    over(w, 40);
+    w.last().h.closed(); // the socket ends 40 s into the run: no share recycle
+    assert.equal(w.client.state(), 'backoff');
+    assert.equal(w.client.stats().shareRecycles, 0);
+    w.advance(1_000); // the backoff (jitter 0: 1 s)
+    w.last().h.open();
+    w.last().h.message(ack(7)); // over the share: this socket's run begins here, at t0 + 41 s
+    over(w, 59);
+    assert.equal(w.client.state(), 'live', "59 s of this socket's run, 100 s since the first socket's run began");
+    assert.equal(w.client.stats().shareRecycles, 0);
+    over(w, 1);
+    assert.equal(w.client.state(), 'backoff');
+    assert.equal(w.client.stats().shareRecycles, 1);
+  });
+
+  it('at most once in 5 minutes: a new run on the next socket recycles only when 5 minutes have passed since the last (P)', () => {
+    const w = slotLive({ logs: undefined });
+    w.overShare = true;
+    w.last().h.message(note(SLOT));
+    over(w, 60); // the first recycle, at t
+    const t = w.now;
+    assert.equal(w.client.stats().shareRecycles, 1);
+    w.advance(1_000); // the backoff (jitter 0: 1 s)
+    w.last().h.open();
+    w.last().h.message(ack(7)); // over the share: a new run begins
+    while (w.now - t < 299_000) {
+      over(w, 1);
+    }
+    assert.equal(w.client.state(), 'live', 'over 60 s and more, but within 5 minutes of the last recycle');
+    assert.equal(w.client.stats().shareRecycles, 1);
+    over(w, 1); // 300 s since the last recycle, the run older than 60 s
+    assert.equal(w.client.state(), 'backoff');
+    assert.equal(w.client.stats().shareRecycles, 2);
+    assert.equal(count(w, 'chain-ws-share-recycle'), 2);
+    // a recycle ends its run: the next one is timed from its own first over-share message
+    const r = slotLive({ logs: undefined });
+    r.overShare = true;
+    r.last().h.message(note(SLOT));
+    over(r, 60);
+    const u = r.now;
+    r.overShare = false;
+    r.advance(1_000);
+    r.last().h.open();
+    r.last().h.message(ack(7));
+    while (r.now - u < 250_000) {
+      seconds(r, 1);
+    }
+    over(r, 59); // the new run is 58 s old at u + 309 s: 5 minutes have passed, 60 s of the run have not
+    assert.equal(r.client.state(), 'live');
+    over(r, 2);
+    assert.equal(r.client.state(), 'backoff');
+    assert.equal(r.client.stats().shareRecycles, 2);
+  });
+
+  it('an address left off by an ack whose end the node never confirmed: live stays below the addresses asked, its notes are late, and a recycle maps both again (C24, review AF) (P)', () => {
+    const w = logsLive(); // A 70, B 71
+    w.overShare = true;
+    w.last().h.message(note(SLOT)); // shed: 70 and 71 unsubscribed by requests 4 and 5
+    w.overShare = false;
+    w.last().h.message('{"jsonrpc":"2.0","result":true,"id":4}'); // 70's end confirmed, 71's never answered
+    seconds(w, 301); // back: requests 6 (A) and 7 (B)
+    w.overShare = true;
+    w.last().h.message(note(SLOT + 400n)); // shed again before their acks: both unwanted
+    w.overShare = false;
+    w.last().h.message(ack(70, 6)); // A's id again after its confirmed end: ended again (request 8)
+    w.last().h.message(ack(71, 7)); // B's, its end still unconfirmed: refused, not ended twice
+    w.last().h.message('{"jsonrpc":"2.0","result":true,"id":8}');
+    seconds(w, 301); // back again: requests 9 (A) and 10 (B)
+    assert.deepEqual(w.last().sent.slice(-2), [logsSub(9, A), logsSub(10, B)]);
+    w.last().h.message(ack(70, 9)); // A's, confirmed ended: A's again
+    w.last().h.message(ack(71, 10)); // the node's live id for B, never confirmed ended: refused again
+    const st = w.client.stats();
+    assert.deepEqual([st.state, st.logs.shedding, st.logs.live], ['live', false, 1], 'one live of the two asked: what the logs-missing rule reads (3h)');
+    w.last().h.message(logsNote(71)); // B's subscription still sends: late, never queued
+    w.last().h.message(logsNote(70));
+    assert.deepEqual(w.client.drainLogs(5).map((n) => n.sub), [0]);
+    assert.ok(w.client.stats().logs.late >= 1);
+    seconds(w, 60);
+    assert.equal(w.client.stats().logs.live, 1, 'it stays so while nothing recycles');
+    // the recycle (3h's on logs-missing, or the share recycle) starts a generation that maps both
+    w.client.recycle();
+    w.advance(1_000);
+    w.last().h.open();
+    w.last().h.message(ack(7));
+    assert.deepEqual(w.last().sent, [SUBSCRIBE, logsSub(2, A), logsSub(3, B)]);
+    w.last().h.message(ack(70, 2));
+    w.last().h.message(ack(71, 3));
+    assert.equal(w.client.stats().logs.live, 2);
+  });
+
+  it('the share recycle covers that case too: B left off and its notes pushing the stream over the share for 60 s recycles, and the logs return on the next socket (P)', () => {
+    const w = logsLive();
+    w.overShare = true;
+    w.last().h.message(note(SLOT));
+    w.overShare = false;
+    w.last().h.message('{"jsonrpc":"2.0","result":true,"id":4}');
+    seconds(w, 301);
+    w.last().h.message(ack(70, 6));
+    w.last().h.message(ack(71, 7)); // refused: 71's end unconfirmed
+    assert.equal(w.client.stats().logs.live, 1);
+    w.overShare = true; // B's unmapped subscription floods: a shed, then 60 s over
+    w.last().h.message(logsNote(71));
+    over(w, 60);
+    assert.equal(w.client.state(), 'backoff');
+    assert.equal(w.client.stats().shareRecycles, 1);
+    w.overShare = false;
+    w.advance(1_000);
+    w.last().h.open();
+    w.last().h.message(ack(7));
+    seconds(w, 300); // 5 minutes under: the logs come back on this socket
+    assert.deepEqual(w.last().sent.slice(1), [logsSub(2, A), logsSub(3, B)]);
+    w.last().h.message(ack(70, 2));
+    w.last().h.message(ack(71, 3));
+    assert.equal(w.client.stats().logs.live, 2);
+  });
+});

@@ -1531,6 +1531,26 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      another mint or a short slice.
    - tests/unit/risk/blocks.test.ts: CLUSTER blocks every entry.
    - Planted bugs: 50, 49 caught; the survivor equivalent (PHASE3_DESIGN s.14).
+   Done in step 3b (PHASE3_DESIGN.md s.15; UNREVIEWED, to review R1 with 3a), tests first:
+   - tests/unit/chain/ws-logs.test.ts: the share recycle (C23) with and without logs at 59 and 60 s, under the share
+     never (ten minutes under, a run broken by one under-share message), at most once in 5 minutes across sockets, a
+     recycle ending its run, a run ending with its socket; an address left off by an unconfirmed end (C24, review
+     AF): `live` below the number asked, late notes, a recycle mapping both; the share recycle in that case.
+     ws.test.ts: the rules pinned.
+   - tests/unit/core/redact-address.test.ts: the scan on nested values, keys, the exact allowed mint or pool and the
+     same inside text, a 32-byte value inside text, bigints, UntrustedText, non-plain values, getters, symbol keys,
+     holes, hidden properties, an Array subclass, 16 and 17 deep, 8,191 and 8,192 values, a long sparse array, the label
+     and the allow list.
+   - tests/unit/core/tags.test.ts: s.3's construction (22 characters, isIdText, never address-like or a hex run;
+     property), a string is no Tag (types), the module exports nothing.
+   - tests/unit/ingest/logs.test.ts: the U27 grammar (nested invokes, ends off the stack top, depth canonical and at
+     most 9, open frames, lines outside a frame, truncation and the lines after it, unknown lines and near misses,
+     data parts, returns, consumed and consumption), the first failure with its Custom code and a hook inside
+     Token-2022, two deep-equal lines parsed apart (C28), TypeErrors, a frozen answer with its own copies.
+   - tests/architecture/import-graph.test.ts and fixture-scan.test.ts: rules A1 to A9 with their canaries (A3 and A7
+     typed), A3 on the real src/; the 64-hex scan and FOMO's addresses in one file.
+   - Planted bugs: 52, 42 caught; the control, four survivors got tests, four repeated checks removed, one guard kept
+     with its reason (PHASE3_DESIGN s.15); re-run 6 of 6.
 
 ## 4. Property-based tests (fast-check)
 

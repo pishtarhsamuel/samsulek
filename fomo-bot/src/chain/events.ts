@@ -36,6 +36,8 @@ export type ChainEventCode =
   | 'chain-ws-logs-shed'
   /** 5 minutes under the share since: the logs subscriptions are asked for again. */
   | 'chain-ws-logs-back'
+  /** Still over the share 60 s on: the stream ended its socket itself, at most once in 5 minutes (C23, step 3b). */
+  | 'chain-ws-share-recycle'
   | 'chain-time-none';
 
 export interface ChainEvent {

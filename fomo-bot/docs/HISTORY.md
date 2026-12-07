@@ -628,3 +628,11 @@ blocks; nothing can trade, and no key or account exists anywhere.
   whether its age could be checked; the clock check ignores a reading that is ahead of the live feed; the holder
   check can now find every holder of a Token-2022 token; and a new alarm (CLUSTER) stops new buys if the bot
   cannot confirm it is on the real Solana network. Next: part 3b, then both reviewers look at 3a and 3b together.
+- Dec 6-7: Phase 3, part 3b. First the researcher settled the last open question about the exact form of the log
+  lines a Solana transaction writes. Then, tests first: one strict reader of those log lines (it tells which program
+  ran inside which, and which one failed and with what error code, and refuses anything that does not fit); a check
+  that stops any wallet address of another person from being saved, logged or sent, run before every Phase 3 record;
+  the shape of the short throw-away labels that stand in for other people's addresses while the bot runs; and a fix
+  in the live data connection: if it keeps receiving more data than its share for a full minute, even after dropping
+  the extra log feeds, it now reconnects (at most once in 5 minutes). New code checks keep each piece in its place:
+  only the safety check may run test sales, only the log reader may read log text, FOMO's addresses live in one file.

@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-06
+Updated: 2026-12-07
 
 ## FIRST: make sure this is the newest handoff
 
@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 66%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06). The plain-English
+percentage with every report (now: the whole build about 66%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -229,13 +229,18 @@ Phase 3, where it stands (2026-12-03):
   then the docs commit): PHASE3_DESIGN s.14 (seven differences for the reviewers), TEST_PLAN s.3 "Done in step 3a".
   Planted bugs 50, 49 caught (the survivor equivalent, s.14). Checks: typecheck, lockfile, 2,402 of 2,402 with the coverage gate (99.75%
   lines); the root checks not yet (see below).
-- Next: 3b (ws.ts recycle and the unconfirmed-end case; core/redact.ts `assertNoAddress`; core/tags.ts;
-  ingest/logs.ts; rules A1 to A9): first close U27 with the researcher (PHASE3_DESIGN s.12), then tests first
-  (s.11's row), then review R1 of 3a and 3b with fresh risk-guardian and security-auditor agents (D14), given the
-  diff from bce7224 and the open conditions (the AK re-check fixes, s.36.2, go to that round too).
-- FIRST in the next session: run the root checks (`uv run --offline pytest -p no:cacheprovider -q`,
-  `uv run --offline ruff check src tests`, `uv run --offline mypy`, `python3 -m unittest tests.test_guard_hook`):
-  on 2026-12-06 they were stopped by the owner's request before they reported (no Python file changed in 3a).
+- The root checks stopped on 2026-12-06 were run at the start of the 2026-12-06/07 session: all pass (pytest 1,880
+  passed and 185 skipped, ruff, mypy, the guard-hook tests 47 of 47).
+- U27 is settled (2026-12-06, the researcher; VERIFIED_FACTS s.11; PHASE3_DESIGN s.5.2 and s.12).
+- 3b is built and committed, UNREVIEWED (2026-12-07, on `ccr-76f9eb15-25ges0`): the share recycle (C23) and the
+  unconfirmed-end case (C24) in chain/ws.ts; `assertNoAddress` in core/redact.ts; core/tags.ts (types only);
+  ingest/logs.ts (the U27 grammar); venues/programs.ts; rules A1 to A9 (import-graph and fixture-scan tests).
+  PHASE3_DESIGN s.15 (the differences for the reviewers), TEST_PLAN s.3 "Done in step 3b". Planted bugs 52, 42
+  caught: the control, four got tests, four repeated checks removed, one guard kept with its reason; re-run 6 of 6.
+  Checks: typecheck, lockfile, 2,459 of 2,459 with the coverage gate (99.74% lines); the root checks.
+- Next: review R1 of 3a and 3b with fresh risk-guardian and security-auditor agents (D14), given the diff
+  d8f50d4..HEAD (the AK re-check fixes of ENGINE_DESIGN s.36.2, the design update bce7224, 3a and 3b) and the open
+  conditions; their verdicts in REVIEWS.md, the fixes in PHASE3_DESIGN; then 3c and 3d (U20, U21 and U26 first).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

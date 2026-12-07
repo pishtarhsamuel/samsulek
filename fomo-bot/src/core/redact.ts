@@ -17,7 +17,7 @@
 // - addressLike, the address scan (D13): a run of 32 or more base58 characters, or text over the cap.
 // Words of one or two letters (list labels) neither count nor break a run (review AG, security 12).
 import { BIP39_ENGLISH } from './bip39-english.ts';
-import { base58Of, base64Of, base64UrlOf, hexOf } from './encode.ts';
+import { base58Exact, base58Of, base64Of, base64UrlOf, hexOf } from './encode.ts';
 import { isOwnId } from './ids.ts';
 
 export type SecretKind =
@@ -177,6 +177,119 @@ export function addressLike(text: string): boolean {
   }
   // longer than the secret filter reads: address-like, unread (fail closed; review AG, security 11)
   return text.length > MAX_SCAN_CHARS || BASE58_RUN.test(text);
+}
+
+// ---------------------------------------------------------------- the address scan of plain data (step 3b)
+
+/** The scan's bounds (PHASE3_DESIGN s.5.9; C22): containers deep, values and keys in all, and the record's own addresses. */
+export const ADDRESS_SCAN_RULES = Object.freeze({ maxDepth: 16, maxValues: 8_192, maxAllow: 4 });
+
+/** 'address': a string looks like one; 'not-plain': something the scan cannot see into; 'too-large': too deep or too many values. */
+export type AddressProblem = 'address' | 'not-plain' | 'too-large';
+
+export class AddressError extends Error {
+  readonly problem: AddressProblem;
+
+  constructor(what: string, problem: AddressProblem) {
+    super(`${what}: refused by the address scan (${problem})`);
+    this.name = 'AddressError';
+    this.problem = problem;
+  }
+}
+
+/** A caller's label: a fixed code-like text, never data (the error repeats it). */
+const SCAN_LABEL = /^[a-z][a-z0-9:._ -]{0,63}$/;
+
+/** Walks plain data; the first problem, or null. `seen` counts every container, key and value against maxValues. */
+function addressProblem(v: unknown, allow: ReadonlySet<string>, depth: number, seen: { n: number }): AddressProblem | null {
+  seen.n += 1;
+  if (seen.n > ADDRESS_SCAN_RULES.maxValues) {
+    return 'too-large';
+  }
+  if (typeof v === 'string') {
+    return allow.has(v) || !addressLike(v) ? null : 'address';
+  }
+  if (typeof v === 'bigint') {
+    return addressLike(v.toString()) ? 'address' : null; // its decimal digits, as any writer prints them
+  }
+  if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
+    return null;
+  }
+  if (typeof v !== 'object') {
+    return 'not-plain'; // undefined, a symbol, a function
+  }
+  if (depth >= ADDRESS_SCAN_RULES.maxDepth) {
+    return 'too-large'; // a cycle ends here too
+  }
+  if (Object.getOwnPropertySymbols(v).length > 0) {
+    return 'not-plain';
+  }
+  const proto: unknown = Object.getPrototypeOf(v);
+  const isArray = Array.isArray(v);
+  if (isArray ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) {
+    return 'not-plain'; // bytes, a map, a set, a date, a class instance, a log line (UntrustedText)
+  }
+  const length = isArray ? (v as readonly unknown[]).length : 0;
+  if (isArray && seen.n + length > ADDRESS_SCAN_RULES.maxValues) {
+    return 'too-large'; // before listing a long array's names
+  }
+  const names = Object.getOwnPropertyNames(v); // the hidden ones too
+  if (isArray && names.length !== length + 1) {
+    return 'not-plain'; // a hole, or a property beside the elements
+  }
+  for (const name of names) {
+    if (isArray && name === 'length') {
+      continue;
+    }
+    if (!isArray) {
+      // a key counts like a value, and the record's own addresses are never a key
+      seen.n += 1;
+      if (seen.n > ADDRESS_SCAN_RULES.maxValues) {
+        return 'too-large';
+      }
+      if (addressLike(name)) {
+        return 'address';
+      }
+    }
+    // a getter or setter has no value: it reads as undefined, never plain (a getter could answer differently each time)
+    const problem = addressProblem(Object.getOwnPropertyDescriptor(v, name)?.value, allow, depth + 1, seen);
+    if (problem !== null) {
+      return problem;
+    }
+  }
+  return null;
+}
+
+/**
+ * The address scan of plain data (PHASE3_DESIGN s.5.9, step 3b; C22, D13), run before every Phase 3 write, log line
+ * and alert: every string in `value`, a key included, and every bigint's digits go through addressLike, except a
+ * string that is exactly one of `allow` (the record's own mint or pool, at most 4 canonical addresses; never a key).
+ * Only plain data passes: numbers, booleans, null, strings, bigints, and arrays and objects of them (Array's or
+ * Object's prototype or none, own data properties only, hidden ones scanned too, no symbol keys, no holes). Anything
+ * else is 'not-plain', a log line (UntrustedText) among them; deeper than 16 containers or more than 8,192 values and
+ * keys in all (each counted every time it is reached) is 'too-large'. Throws an AddressError naming `what` (a fixed
+ * label of the caller) and the problem, never the text; a bad `allow` or label is a TypeError that repeats neither.
+ * Limit, written down: a Proxy passes for the object it wraps (pure code cannot tell one); the storage codec, which
+ * refuses proxies, is the lock at the write.
+ */
+export function assertNoAddress(value: unknown, allow: readonly string[], what: string): void {
+  if (typeof what !== 'string' || !SCAN_LABEL.test(what) || addressLike(what)) {
+    throw new TypeError("the address scan's label is a fixed code-like text (lower case, at most 64 characters)");
+  }
+  if (!Array.isArray(allow) || allow.length > ADDRESS_SCAN_RULES.maxAllow) {
+    throw new TypeError(`the address scan allows a list of at most ${ADDRESS_SCAN_RULES.maxAllow} addresses`);
+  }
+  const own = new Set<string>();
+  for (const a of allow as readonly unknown[]) {
+    if (typeof a !== 'string' || base58Exact(a, 32) === null) {
+      throw new TypeError('the address scan allows canonical 32-byte addresses only');
+    }
+    own.add(a);
+  }
+  const problem = addressProblem(value, own, 0, { n: 0 });
+  if (problem !== null) {
+    throw new AddressError(what, problem);
+  }
 }
 
 // ---------------------------------------------------------------- the text of a Telegram message

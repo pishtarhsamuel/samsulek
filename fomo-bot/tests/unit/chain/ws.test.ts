@@ -581,6 +581,8 @@ describe('backoff, flapping and stop', () => {
       logsBytesPerLine: 96,
       logsBytesPerNote: 512,
       logsShedMs: 300_000,
+      shareRecycleMs: 60_000,
+      shareRecycleEveryMs: 300_000,
     });
     assert.ok(Object.isFrozen(STREAM_RULES));
   });

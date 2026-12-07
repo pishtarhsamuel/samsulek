@@ -32,6 +32,10 @@
 // - Over the share every logs subscription is unsubscribed (`chain-ws-logs-shed`), and one acknowledged
 //   meanwhile too; late notifications of those ids are dropped silently. Only after 5 minutes under the
 //   share, on any generation, are they asked for again (`chain-ws-logs-back`) (review AA, risk 5).
+// Step 3b (PHASE3_DESIGN s.6, C23): a run of messages charged over the share on one socket (from its first, which
+// sheds the logs, to one 60 s later, none under the share between), logs or not, ends the socket as a failure
+// (`chain-ws-share-recycle`), at most once in 5 minutes: a flood the shed did not stop (the slot feed's, or a logs
+// subscription whose end the node never confirmed, review AF) cannot hold the stream over its share.
 import type { MonoClock, Timers } from '../core/clock.ts';
 import { parseLossless, type Json } from '../core/json.ts';
 import { address, type Address, type Signature, type Slot } from '../core/solana.ts';
@@ -71,6 +75,13 @@ export const STREAM_RULES = Object.freeze({
   logsBytesPerNote: 512,
   /** Over the share, the logs stay off until this long under it (review AA, risk 5). */
   logsShedMs: 300_000,
+  /**
+   * Over the share this long (every message on the socket charged over it, from the run's first to its latest), the
+   * stream ends its socket itself, logs or not (C23, review AE re-check)...
+   */
+  shareRecycleMs: 60_000,
+  /** ...at most once in this long. */
+  shareRecycleEveryMs: 300_000,
 });
 
 export interface SocketHandlers {
@@ -118,6 +129,8 @@ export interface StreamStats {
   readonly lastSlotAtMs: number | null;
   /** Messages charged while the shared part of the data bucket was over its share. */
   readonly overShare: number;
+  /** Sockets the stream ended itself for staying over the share (C23). */
+  readonly shareRecycles: number;
   readonly dropped: { readonly oversize: number; readonly binary: number; readonly malformed: number; readonly unknownSub: number };
   readonly logs: LogsStats;
 }
@@ -293,6 +306,10 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   let shedding = false;
   /** While shedding: the first message charged under the share since the last one over it. */
   let underSinceMs: number | null = null;
+  /** C23: the first message of this socket's current run charged over the share; null after one under it, at a new socket and at a share recycle. */
+  let overSinceMs: number | null = null;
+  let shareRecycledAtMs: number | null = null;
+  let shareRecycles = 0;
   const queue: LogsNote[] = [];
   /** Each queued note's estimated heap, and their sum. */
   const queueBytes: number[] = [];
@@ -438,11 +455,35 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     return true;
   };
 
-  /** What chargeStream said: over the share, the logs are shed until 5 minutes under it (review AA, risk 5). */
+  /**
+   * What chargeStream said: over the share, the logs are shed until 5 minutes under it (review AA, risk 5); still over
+   * it 60 s on, the socket is ended (C23).
+   */
   const share = (g: number, over: boolean): void => {
+    const now = o.mono.nowMs();
     if (over) {
       overShare += 1;
+      overSinceMs ??= now;
+    } else {
+      overSinceMs = null;
     }
+    shedOrBack(g, over, now);
+    // C23 (review AE re-check): a shed that did not bring the stream under its share (a flood on the slot feed, or on a
+    // logs subscription the node never confirmed ended, review AF) is ended with the socket, at most once in 5 minutes
+    const run = overSinceMs === null ? 0 : now - overSinceMs;
+    const due = run >= R.shareRecycleMs && (shareRecycledAtMs === null || now - shareRecycledAtMs >= R.shareRecycleEveryMs);
+    // the message handler already passes only this socket's messages; this check keeps a socket that shedOrBack ended
+    // (a refused send) from being ended twice, which cannot meet `due` today (a shed comes at a run's first message)
+    if (due && g === generation && (state === 'connecting' || state === 'subscribing' || state === 'live')) {
+      shareRecycledAtMs = now; // the socket's run ends with it: the next socket's connect() starts none
+      shareRecycles += 1;
+      fail(g);
+      emit('chain-ws-share-recycle');
+    }
+  };
+
+  /** The logs' part of share(): shed when over, back after 5 minutes under. */
+  const shedOrBack = (g: number, over: boolean, now: number): void => {
     if (logs.length === 0) {
       return; // nothing to shed
     }
@@ -469,7 +510,6 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     if (!shedding) {
       return;
     }
-    const now = o.mono.nowMs();
     if (underSinceMs === null) {
       underSinceMs = now;
       return;
@@ -675,6 +715,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     requests = new Map();
     nextId = FIRST_LOGS_ID;
     state = 'connecting';
+    overSinceMs = null; // C23: a run over the share is one socket's
     if (again) {
       reconnects += 1;
       const now = o.mono.nowMs();
@@ -717,6 +758,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
         reconnects,
         lastSlotAtMs,
         overShare,
+        shareRecycles,
         dropped: Object.freeze({ ...dropped }),
         logs: Object.freeze({
           live: state === 'live' ? logSubs.size : 0,

@@ -186,6 +186,17 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
   'core/clock.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry hands the clocks in)' },
+  // Phase 3 (PHASE3_DESIGN s.10, A4): the per-boot tagger (it holds the boot key), the data plane and the pool reader
+  // are made once, by the engine or the process entry; the probe's transaction builder only from the probe; FOMO's
+  // addresses only where FOMO's activity is read (fomo/, ingest/) and wired (app/)
+  'app/tags.ts': { allows: (rel) => rel === 'app/engine.ts' || rel.startsWith('cli/'), who: 'app/engine.ts and cli/ (one boot key per process, A4)' },
+  'app/data-plane.ts': { allows: (rel) => rel === 'app/engine.ts' || rel.startsWith('cli/'), who: 'app/engine.ts and cli/ (one data plane per process, A4)' },
+  'app/pool-reader.ts': { allows: (rel) => rel === 'app/engine.ts' || rel.startsWith('cli/'), who: 'app/engine.ts and cli/ (one pool reader per process, A4)' },
+  'safety/probe-tx.ts': { allows: (rel) => rel === 'safety/probe.ts', who: 'safety/probe.ts (the sell probe builds its unsigned transactions, A4)' },
+  'fomo/addresses.ts': {
+    allows: (rel) => rel.startsWith('fomo/') || rel.startsWith('ingest/') || rel.startsWith('app/'),
+    who: "fomo/, ingest/ and app/ (FOMO's addresses, A4 and A8)",
+  },
 };
 /**
  * Files that may import at runtime only the files listed (types are fine): the 2x shadow (step 8i, invariant 23) runs a
@@ -202,6 +213,16 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
   'storage/repo-shadow.ts': {
     files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v2.ts', 'storage/sqlite.ts'],
     why: 'it calls no other writer on its transaction: the 2x shadow writes shadow_fills only (AK re-check, security 4)',
+  },
+  // Phase 3 (PHASE3_DESIGN s.10, A9; ES s.36.1 item 4, s.36.2 item 4): the safety verdicts and the crowd flow write
+  // their own tables of migration 4 (3i) and call no other writer on their transaction
+  'storage/repo-safety.ts': {
+    files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v4.ts', 'storage/sqlite.ts'],
+    why: 'it calls no other writer on its transaction: the safety record writes its own tables only (A9)',
+  },
+  'storage/repo-flow.ts': {
+    files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v4.ts', 'storage/sqlite.ts'],
+    why: 'it calls no other writer on its transaction: the crowd flow writes its own tables only (A9)',
   },
 };
 
@@ -270,7 +291,7 @@ const PURE_FILES: Readonly<Record<string, readonly string[]>> = {
 /** Pure folders and the only Node built-ins each may import (core/clock.ts and core/rng.ts excepted). */
 const PURE: Readonly<Record<string, readonly string[]>> = {
   core: [],
-  venues: [],
+  venues: ['node:crypto'], // Phase 3 (A1): PDAs and ProgramData addresses are sha256 (PURE_CRYPTO: createHash only)
   portfolio: [],
   strategies: [],
   exits: [],
@@ -280,6 +301,11 @@ const PURE: Readonly<Record<string, readonly string[]>> = {
   // step 8g (ENGINE_DESIGN s.1.2): the decoder and the owner check are pure; the pairing code's sha256 and its
   // constant-time compare (PURE_CRYPTO); the transport is handed its timers, as chain/'s is
   telegram: ['node:crypto'],
+  // Phase 3 (PHASE3_DESIGN s.10, A1): FOMO's rules, the notes' readers and the safety checks are pure; the clients,
+  // clocks, tags and storage are handed in by app/. venues/ derives PDAs with sha256 (PURE_CRYPTO: createHash only)
+  fomo: [],
+  ingest: [],
+  safety: [],
 };
 /**
  * Pure folders that may import even less of node:crypto than CRYPTO_ALLOWED (step 8c, ENGINE_DESIGN s.1.2): the
@@ -288,6 +314,7 @@ const PURE: Readonly<Record<string, readonly string[]>> = {
 const PURE_CRYPTO: Readonly<Record<string, ReadonlySet<string>>> = {
   execution: new Set(['createHmac']),
   telegram: new Set(['createHash', 'timingSafeEqual']),
+  venues: new Set(['createHash']),
 };
 /**
  * The only files that reach the network (step 7, CHAIN_DESIGN s.10 rules 1 and 2), each with the only
@@ -329,6 +356,16 @@ const CODEGEN_DOOR = 'makes code from text: node:module, node:repl and node:vm i
 const PROCESS_IMPORT = 'node:process is imported only as `process` (a default or namespace import of that name), never binding or _linkedBinding by name, never re-exported or imported dynamically (AK re-check, security 2)';
 const BARE_PROCESS = 'a bare process (aliased, destructured, spread or handed on) reaches process.binding unseen: name its member (AK re-check, security 2)';
 const OWN_GLOBAL = 'the global object through its own member (globalThis.globalThis, global.global, globalThis.global) reaches every global past the named-member rules: name the member of globalThis or global directly (AK re-check, security 1)';
+/**
+ * C28 (PHASE3_DESIGN s.10, A2): a log line's text is read in one place. chain/decode.ts hands log lines out as
+ * UntrustedText; only ingest/logs.ts imports untrustedText, by name and under that name, and it only calls it. No file
+ * names it otherwise or re-exports chain/decode.ts whole, and outside chain/ nothing imports chain/decode.ts as a
+ * namespace, a default or dynamically (each would hand the reader on unseen). Types are fine everywhere.
+ */
+const DECODE_FILE = 'chain/decode.ts';
+const LOG_READER = 'ingest/logs.ts';
+const LOG_TEXT_RULE =
+  'untrustedText is imported only by ingest/logs.ts, by name, and only called there; chain/decode.ts is never re-exported whole, nor imported outside chain/ as a namespace, a default or dynamically (C28; PHASE3_DESIGN s.10, A2)';
 /** Globals that reach the outside world, the clock or code generation: never named in pure code. */
 const AMBIENT = new Set([
   'process', 'globalThis', 'global', 'fetch', 'crypto', 'performance', 'WebSocket', 'XMLHttpRequest',
@@ -611,6 +648,10 @@ export function checkSource(rel: string, text: string): string[] {
         problems.push(`${rel}: import "${spec}" leaves src/`);
         return;
       }
+      // A2: the log reader's module as a whole value outside chain/
+      if (dynamic && target.toLowerCase() === DECODE_FILE && folder.toLowerCase() !== 'chain') {
+        problems.push(`${rel}: chain/decode.ts imported dynamically: ${LOG_TEXT_RULE}`);
+      }
       if (pure !== undefined && !typeOnly && CLOCK_FILES.has(target.toLowerCase())) {
         problems.push(`${rel}: pure code may import ${target} only as types (time and randomness are passed in)`);
       }
@@ -654,11 +695,28 @@ export function checkSource(rel: string, text: string): string[] {
   const isReserve = (spec: string): boolean =>
     folder !== 'risk' && spec.startsWith('.') && path.relative(SRC, path.resolve(SRC, path.dirname(rel), spec)).split(path.sep).join('/').toLowerCase() === 'risk/reserve.ts';
   const BUDGET_RULE = 'positionExitBudget stays inside risk/ (C2): the reserve holds it, nothing spends it';
+  /** A relative specifier's file under src/, in lower case (Windows and macOS ignore case), or null for anything else. */
+  const fileOf = (spec: string): string | null =>
+    spec.startsWith('.') ? path.relative(SRC, path.resolve(SRC, path.dirname(rel), spec)).split(path.sep).join('/').toLowerCase() : null;
 
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       checkSpecifier(node.moduleSpecifier.text, clause?.isTypeOnly === true);
+      // A2 (C28): untrustedText by name into ingest/logs.ts only; the module as a whole value inside chain/ only
+      if (clause !== undefined && !clause.isTypeOnly && fileOf(node.moduleSpecifier.text) === DECODE_FILE) {
+        const named = clause.namedBindings;
+        if (folder.toLowerCase() !== 'chain' && (clause.name !== undefined || (named !== undefined && ts.isNamespaceImport(named)))) {
+          problems.push(`${rel}: chain/decode.ts imported as a namespace or a default: ${LOG_TEXT_RULE}`);
+        }
+        if (named !== undefined && ts.isNamedImports(named)) {
+          for (const e of named.elements) {
+            if (!e.isTypeOnly && (e.propertyName ?? e.name).text === 'untrustedText' && (rel !== LOG_READER || e.propertyName !== undefined)) {
+              problems.push(`${rel}: untrustedText imported here: ${LOG_TEXT_RULE}`);
+            }
+          }
+        }
+      }
       // AK re-check, security 2: node:process only as `process`, never binding or _linkedBinding by name
       const spec = node.moduleSpecifier.text;
       if ((spec === 'node:process' || spec === 'process') && clause !== undefined && !clause.isTypeOnly) {
@@ -698,6 +756,10 @@ export function checkSource(rel: string, text: string): string[] {
       checkSpecifier(node.moduleSpecifier.text, node.isTypeOnly, true);
       if (isCrypto(node.moduleSpecifier) && !node.isTypeOnly) {
         problems.push(`${rel}: node:crypto may not be re-exported`);
+      }
+      // A2: `export *` and `export * as ns` hand untrustedText on with the rest
+      if (!node.isTypeOnly && fileOf(node.moduleSpecifier.text) === DECODE_FILE && (node.exportClause === undefined || ts.isNamespaceExport(node.exportClause))) {
+        problems.push(`${rel}: chain/decode.ts re-exported whole: ${LOG_TEXT_RULE}`);
       }
     } else if (ts.isImportEqualsDeclaration(node)) {
       problems.push(`${rel}: "import x = require()" is not allowed`);
@@ -889,6 +951,14 @@ export function checkSource(rel: string, text: string): string[] {
     // `arguments` hands every argument on as any: a database handle among them would pass the typed rules unseen (review Q re-check, security R2)
     if (ts.isIdentifier(node) && node.text === 'arguments' && !isPropertyName(node)) {
       problems.push(`${rel}: no "arguments" (it hands every argument on as any, past the typed rules)`);
+    }
+    // A2 (C28): the log reader is named only where it is defined and where it is called, and only called there
+    if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'untrustedText' && rel !== DECODE_FILE && !ts.isImportSpecifier(node.parent)) {
+      if (rel !== LOG_READER) {
+        problems.push(`${rel}: untrustedText named here: ${LOG_TEXT_RULE}`);
+      } else if (!ts.isIdentifier(node) || !isDirectCallee(node)) {
+        problems.push(`${rel}: untrustedText handed on, not called: ${LOG_TEXT_RULE}`);
+      }
     }
     // the wrapper over a connection that is already open is for the fault-injection tests: no source file uses it
     if (rel !== SQLITE_FILE && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'wrapConnection') {
@@ -1160,6 +1230,11 @@ const OPENING_WHERE = sqlTokens("id = ? AND status = 'opening'");
 /** T3's writer (step 8a; ENGINE_DESIGN s.3 step 5) and the 2x-cost shadow's (step 8i). */
 const SETTLE_FILE = 'storage/repo-settle.ts';
 const SHADOW_FILE = 'storage/repo-shadow.ts';
+/** A9: the tables each Phase 3 record file may write, empty until migration 4 (3i) names them (no write passes). */
+const OWN_TABLES: Readonly<Record<string, readonly string[]>> = {
+  'storage/repo-safety.ts': [],
+  'storage/repo-flow.ts': [],
+};
 const POSITION_STATUSES: readonly string[] = ['opening', 'open', 'exiting', 'closed', 'stuck'];
 /** The position moves T3 makes, from>to: a buy settles or is abandoned, a sell or a close lands or adds its fee. */
 const SETTLE_MOVES: readonly string[] = ['opening>open', 'opening>closed', 'open>open', 'open>exiting', 'open>closed', 'exiting>exiting', 'exiting>closed'];
@@ -1348,6 +1423,12 @@ function writeProblems(rel: string, sql: string): string[] {
     // else, even a table whose rule accepts any repo file (halt reasons, entry bans) or a table added later
     if (rel === SHADOW_FILE && (w.table !== 'shadow_fills' || w.kind !== 'insert')) {
       out.push(`${rel}: repo-shadow.ts only inserts into shadow_fills (review AK, security 4): the 2x shadow writes no other table and changes no row`);
+    }
+    // A9 (PHASE3_DESIGN s.10): Phase 3's two record files, per file like the shadow's: each inserts into its own tables
+    // and deletes past retention, nothing else; until migration 4 names the tables (3i), no write passes (fail closed)
+    const own = Object.hasOwn(OWN_TABLES, rel) ? OWN_TABLES[rel] : undefined;
+    if (own !== undefined && (w.table === null || !own.includes(w.table) || w.kind === 'update')) {
+      out.push(`${rel}: ${rel.slice('storage/'.length)} only inserts into its own tables and deletes past retention (A9): ${own.length === 0 ? 'none until migration 4 names them (3i)' : own.join(', ')}`);
     }
     if (w.table === null) {
       out.push(`${rel}: write to a table named plainly (the write rules could not read this one)`);
@@ -2195,6 +2276,8 @@ export interface TimeGuardResult {
   readonly assertions: number;
   /** Object literals and classes checked. */
   readonly shapes: number;
+  /** Calls whose result type was checked (A7). */
+  readonly calls: number;
 }
 
 const TIME_GUARD_FILE = 'app/time-guard.ts';
@@ -2207,9 +2290,14 @@ const TIME_GUARD_RULE = 'only app/time-guard.ts mints a guarded clock or makes a
  *   through an alias, an intersection or a union member counts);
  * - no object literal whose own type is a TimeGuard (any object with trusted(now): boolean), or whose
  *   contextual type carries the brand or is one (a fake guard, or a raw clock under an assertion);
- * - no class whose instances are one, or carry the brand.
- * A tripwire for mistakes like the other rules (a Proxy or Reflect could still build one): review is
- * the guard there. With RESTRICTED_FILES, only app/engine.ts makes the one guard.
+ * - no class whose instances are one, or carry the brand;
+ * - (C14; PHASE3_DESIGN s.10, A7) no type predicate or assertion signature whose target is one, unless its parameter is
+ *   already one (a narrowing: every member of its type but null and undefined is one); no call whose result is one while
+ *   its declared return type is not and no input of it (an argument, a callback's result, the receiver) holds one (a
+ *   generic filled in as one, from the context or an explicit type argument); no module whose exports make one, and no
+ *   namespace import or export that is one; no value of type any, or holding any, where one is expected at any depth.
+ * Depth is limited (6) and each type is looked at once. A tripwire for mistakes like the other rules (a Proxy or Reflect
+ * could still build one): review is the guard there. With RESTRICTED_FILES, only app/engine.ts makes the one guard.
  */
 export function timeGuardProblems(program: ts.Program, srcRoot: string): TimeGuardResult {
   const checker = program.getTypeChecker();
@@ -2218,13 +2306,14 @@ export function timeGuardProblems(program: ts.Program, srcRoot: string): TimeGua
   const problems: string[] = [];
   let assertions = 0;
   let shapes = 0;
+  let calls = 0;
   const guardFile = program.getSourceFiles().find((sf) => relOf(sf) === TIME_GUARD_FILE);
   const declared = (name: string): ts.InterfaceDeclaration | undefined =>
     guardFile?.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === name);
   const clockDecl = declared('GuardedClock');
   const guardDecl = declared('TimeGuard');
   if (clockDecl === undefined || guardDecl === undefined) {
-    return { problems: [`${TIME_GUARD_FILE}: declares GuardedClock and TimeGuard (the rule has nothing to check against)`], assertions, shapes };
+    return { problems: [`${TIME_GUARD_FILE}: declares GuardedClock and TimeGuard (the rule has nothing to check against)`], assertions, shapes, calls };
   }
   const guardType = checker.getTypeAtLocation(guardDecl.name);
   /** The type carries GuardedClock's brand, or is a TimeGuard; unions and intersections member by member. */
@@ -2238,12 +2327,78 @@ export function timeGuardProblems(program: ts.Program, srcRoot: string): TimeGua
     const branded = checker.getPropertiesOfType(t).some((p) => (p.declarations ?? []).some((d) => d.parent === clockDecl));
     return branded || checker.isTypeAssignableTo(t, guardType);
   };
+  /** The types one level inside: union and intersection members, type arguments, property and index signature types. */
+  const inside = (t: ts.Type): readonly ts.Type[] => {
+    if (t.isUnionOrIntersection()) {
+      return t.types;
+    }
+    if ((t.flags & ts.TypeFlags.Object) === 0) {
+      return [];
+    }
+    const args = ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0 ? checker.getTypeArguments(t as ts.TypeReference) : [];
+    return [...args, ...checker.getPropertiesOfType(t).map((p) => checker.getTypeOfSymbol(p)), ...checker.getIndexInfosOfType(t).map((i) => i.type)];
+  };
+  /** `test` holds for the type or for one inside it, down to a depth of 6, each type looked at once. */
+  const deep = (test: (t: ts.Type) => boolean) => {
+    const walk = (t: ts.Type, depth: number, seen: Set<ts.Type>): boolean => {
+      if (seen.has(t)) {
+        return false;
+      }
+      seen.add(t);
+      return test(t) || (depth < 6 && inside(t).some((x) => walk(x, depth + 1, seen)));
+    };
+    return (t: ts.Type): boolean => walk(t, 0, new Set());
+  };
+  // never is assignable to everything: inside another type it holds no guard (an assertion to never is still refused, below)
+  const holdsGuard = deep((t) => (t.flags & ts.TypeFlags.Never) === 0 && isGuardish(t));
+  const holdsAny = deep((t) => (t.flags & ts.TypeFlags.Any) !== 0);
+  /** Holds one, or is a function or constructor that returns a value holding one (a callback, a factory). */
+  const yields = (t: ts.Type): boolean => holdsGuard(t) || [...t.getCallSignatures(), ...t.getConstructSignatures()].some((s) => holdsGuard(s.getReturnType()));
+  /** Every member of the type but null and undefined is one (and there is one): a narrowing makes nothing new. */
+  const alreadyGuard = (t: ts.Type): boolean => {
+    const members = (t.isUnion() ? t.types : [t]).filter((m) => (m.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) === 0);
+    return members.length > 0 && members.every(isGuardish);
+  };
   for (const sf of program.getSourceFiles()) {
     const rel = relOf(sf);
     if (!inSrc(rel) || sf.isDeclarationFile || rel === TIME_GUARD_FILE) {
       continue;
     }
+    // A7: a module whose exports make a guard (`export function trusted(...)`) stands in for it, however it is imported
+    const moduleSymbol = checker.getSymbolAtLocation(sf);
+    if (moduleSymbol !== undefined && isGuardish(checker.getTypeOfSymbol(moduleSymbol))) {
+      problems.push(`${rel}: a module whose exports make a time guard or a guarded clock: ${TIME_GUARD_RULE}`);
+    }
     const visit = (node: ts.Node): void => {
+      if ((ts.isNamespaceImport(node) || ts.isNamespaceExport(node)) && isGuardish(checker.getTypeAtLocation(node.name))) {
+        problems.push(`${rel}: a module namespace that is a time guard or a guarded clock: ${TIME_GUARD_RULE}`);
+      }
+      if (ts.isTypePredicateNode(node) && node.type !== undefined && holdsGuard(checker.getTypeFromTypeNode(node.type))) {
+        // `x is TimeGuard` or `asserts x is GuardedClock` (also as a .filter callback): only a narrowing of a value that is
+        // already one makes nothing new
+        const sig = node.parent;
+        const name = node.parameterName;
+        const param = ts.isIdentifier(name) && ts.isFunctionLike(sig) ? sig.parameters.find((p) => ts.isIdentifier(p.name) && p.name.text === name.text) : undefined;
+        if (param === undefined || !alreadyGuard(checker.getTypeAtLocation(param))) {
+          problems.push(`${rel}: a type predicate or assertion signature that makes a time guard or a guarded clock: ${TIME_GUARD_RULE}`);
+        }
+      }
+      if (ts.isCallExpression(node)) {
+        calls += 1;
+        // a generic filled in as a guard (`id<TimeGuard>(x)`, or `id(x)` where one is expected): the guard came from the
+        // context alone, not from what the call was given
+        const sig = checker.getResolvedSignature(node);
+        const decl = sig?.getDeclaration();
+        if (sig !== undefined && decl !== undefined && holdsGuard(sig.getReturnType())) {
+          const declaredSig = checker.getSignatureFromDeclaration(decl);
+          const callee = node.expression;
+          const receiver = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee) ? [callee.expression] : [];
+          const fromInput = [...node.arguments, ...receiver].some((a) => yields(checker.getTypeAtLocation(a)));
+          if (declaredSig !== undefined && !holdsGuard(declaredSig.getReturnType()) && !fromInput) {
+            problems.push(`${rel}: a generic call that makes a time guard or a guarded clock from nothing: ${TIME_GUARD_RULE}`);
+          }
+        }
+      }
       if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
         assertions += 1;
         if (isGuardish(checker.getTypeFromTypeNode(node.type))) {
@@ -2263,12 +2418,126 @@ export function timeGuardProblems(program: ts.Program, srcRoot: string): TimeGua
         if (instances.some(isGuardish)) {
           problems.push(`${rel}: a class whose instances are a time guard or a guarded clock: ${TIME_GUARD_RULE}`);
         }
+      } else if (ts.isExpression(node) && !inTypeContext(node) && holdsAny(checker.getTypeAtLocation(node))) {
+        // A7: JSON.parse, Reflect.get and the like returned, assigned, passed or put where a guard is expected, at any depth
+        const contextual = checker.getContextualType(node);
+        if (contextual !== undefined && holdsGuard(contextual)) {
+          problems.push(`${rel}: a value of type any where a time guard or a guarded clock is expected: ${TIME_GUARD_RULE}`);
+        }
       }
       ts.forEachChild(node, visit);
     };
     visit(sf);
   }
-  return { problems, assertions, shapes };
+  return { problems, assertions, shapes, calls };
+}
+
+/** The files that may call the read client's simulate (A3): the sell probe; execution/ adds its file in Phase 8. */
+const SIMULATE_CALLERS: ReadonlySet<string> = new Set(['safety/probe.ts']);
+const SIMULATE_RULE = "the read client's simulate is called only in safety/probe.ts, as client.simulate(...) (PHASE3_DESIGN s.10, A3)";
+
+/** What the simulate rule saw (A3). */
+export interface SimulateResult {
+  readonly problems: string[];
+  /** Direct calls of ReadClient.simulate in the allowed files. */
+  readonly calls: number;
+  /** Values that hold ReadClient.simulate whose destination was checked. */
+  readonly clients: number;
+}
+
+/**
+ * A3 (PHASE3_DESIGN s.10): the read client's simulate runs a transaction against the chain (CHAIN_DESIGN s.30.3), so
+ * only the sell probe calls it, as `client.simulate(...)`:
+ * - every reference to ReadClient's own simulate member (chain/client.ts), wherever it comes from (a Pick, a spread, a
+ *   sub-interface), is the callee of a direct call in an allowed file;
+ * - outside chain/, a member named simulate of any type is the same (no look-alike interface stands in), and the name
+ *   is not written as text or taken by [] or destructuring;
+ * - a value holding ReadClient's simulate goes to no slot whose simulate is another (a look-alike type would hand it on).
+ * A tripwire like the other typed rules: Reflect with a computed key, or a Proxy, could still reach it; review is the
+ * guard there, and the paper client simulates only an unsigned transaction (chain/rpc.ts checks it again).
+ */
+export function simulateProblems(program: ts.Program, srcRoot: string): SimulateResult {
+  const checker = program.getTypeChecker();
+  const relOf = (sf: ts.SourceFile): string => path.relative(srcRoot, sf.fileName).split(path.sep).join('/');
+  const inSrc = (rel: string): boolean => !rel.startsWith('..') && !path.isAbsolute(rel);
+  const problems: string[] = [];
+  let calls = 0;
+  let clients = 0;
+  const clientFile = program.getSourceFiles().find((sf) => relOf(sf) === 'chain/client.ts');
+  const readClient = clientFile?.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === 'ReadClient');
+  const member = readClient?.members.find((m) => m.name !== undefined && ts.isIdentifier(m.name) && m.name.text === 'simulate');
+  if (member === undefined) {
+    return { problems: ['chain/client.ts: declares ReadClient with its simulate member (the rule has nothing to check against)'], calls, clients };
+  }
+  const isSimulate = (s: ts.Symbol | undefined): boolean => (s?.declarations ?? []).includes(member);
+  /** The type has ReadClient's simulate, member by member for unions and intersections. */
+  const holds = (t: ts.Type): boolean => (t.isUnionOrIntersection() ? t.types.some(holds) : isSimulate(t.getProperty('simulate')));
+  /** The type has a simulate that is not ReadClient's (a look-alike slot). */
+  const lookAlike = (t: ts.Type): boolean => {
+    if (t.isUnionOrIntersection()) {
+      return t.types.some(lookAlike);
+    }
+    const p = t.getProperty('simulate');
+    return p !== undefined && !isSimulate(p);
+  };
+  /** The type a destructuring pattern takes apart: the value it is given, or the parameter's own type. */
+  const destructured = (pattern: ts.ObjectBindingPattern): ts.Type | undefined => {
+    const owner = pattern.parent;
+    if (ts.isVariableDeclaration(owner)) {
+      return owner.initializer === undefined ? undefined : checker.getTypeAtLocation(owner.initializer);
+    }
+    return ts.isParameter(owner) || ts.isBindingElement(owner) ? checker.getTypeAtLocation(owner) : undefined;
+  };
+  for (const sf of program.getSourceFiles()) {
+    const rel = relOf(sf);
+    if (!inSrc(rel) || sf.isDeclarationFile) {
+      continue;
+    }
+    const may = SIMULATE_CALLERS.has(rel);
+    const inChain = rel.startsWith('chain/');
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertyAccessExpression(node) && node.name.text === 'simulate') {
+        const ours = isSimulate(checker.getSymbolAtLocation(node.name));
+        if (ours && may && isDirectCallee(node)) {
+          calls += 1;
+        } else if (ours) {
+          problems.push(`${rel}: ReadClient's simulate taken as a value or called here: ${SIMULATE_RULE}`);
+        } else if (!inChain) {
+          problems.push(`${rel}: a member named simulate that is not ReadClient's, outside chain/ (a look-alike): ${SIMULATE_RULE}`);
+        }
+      } else if (ts.isElementAccessExpression(node)) {
+        const key = node.argumentExpression;
+        const named = ts.isStringLiteralLike(key) && key.text === 'simulate';
+        if (named || (!ts.isStringLiteralLike(key) && !ts.isNumericLiteral(key) && holds(checker.getTypeAtLocation(node.expression)))) {
+          problems.push(`${rel}: simulate reached by []: ${SIMULATE_RULE}`);
+        }
+      } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+        const key = node.propertyName ?? node.name;
+        const plain = ts.isIdentifier(key) || ts.isStringLiteralLike(key);
+        const type = destructured(node.parent);
+        const ofClient = type !== undefined && holds(type);
+        if ((plain && key.text === 'simulate' && (ofClient || !inChain)) || (ofClient && (!plain || node.dotDotDotToken !== undefined))) {
+          problems.push(`${rel}: simulate taken off a read client (destructuring, a computed key or a rest): ${SIMULATE_RULE}`);
+        }
+      } else if (ts.isStringLiteralLike(node) && node.text === 'simulate' && !inChain && !ts.isElementAccessExpression(node.parent) && !inTypeContext(node)) {
+        problems.push(`${rel}: the name simulate written as text outside chain/ (Reflect.get and the like): ${SIMULATE_RULE}`);
+      } else if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'simulate' && !inChain) {
+        problems.push(`${rel}: a member named simulate taken or made by shorthand outside chain/: ${SIMULATE_RULE}`);
+      } else if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) && node.name.text === 'simulate' && inAssignmentPattern(node.parent)) {
+        problems.push(`${rel}: simulate taken off a value by a destructuring assignment: ${SIMULATE_RULE}`);
+      }
+      if (ts.isExpression(node) && !inTypeContext(node) && holds(checker.getTypeAtLocation(node))) {
+        clients += 1;
+        const contextual = checker.getContextualType(node);
+        if (contextual !== undefined && lookAlike(contextual)) {
+          problems.push(`${rel}: a read client handed to a type whose simulate is another: ${SIMULATE_RULE}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return { problems, calls, clients };
 }
 
 /**
@@ -2412,10 +2681,10 @@ describe('architecture: imports and determinism', () => {
     for (const [rel, text] of [
       ['execution/x.ts', "const s = new Intl.NumberFormat('en').format(5);"],
       ['execution/x.ts', "const d = new Intl.DateTimeFormat('en'); const s = d.format(new Date(0));"],
-      // a folder that is not pure (execution/ is pure since step 8c: its canary is below)
+      // a folder that is not pure (execution/ is pure since step 8c, ingest/ since 3b: their canaries are below)
       // by name: since the AK re-check (security 2) process is never destructured, in any folder (process.binding)
-      ['ingest/x.ts', 'const env = process.env; const argv = process.argv; const home = [env, argv];'],
-      ['ingest/x.ts', "import { env } from 'node:process';"],
+      ['ops/x.ts', 'const env = process.env; const argv = process.argv; const home = [env, argv];'],
+      ['ops/x.ts', "import { env } from 'node:process';"],
     ] as const) {
       assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
     }
@@ -2770,12 +3039,12 @@ describe('architecture: imports and determinism', () => {
       ['execution/x.ts', "const s = new Intl.DateTimeFormat('en').format(0);"],
       ['portfolio/x.ts', 'export function f(Buffer: number): number { return Buffer + 1; }'], // a real local shadow
       ['portfolio/x.ts', 'interface Shape { area: number } export class Sq implements Shape { area = 1; }'],
-      ['ingest/x.ts', "const v = process.env['HOME']; const a = process.argv[2];"], // not pure (execution/ is since 8c)
-      ['ingest/x.ts', 'const t = setTimeout(() => 1, 5);'],
+      ['ops/x.ts', "const v = process.env['HOME']; const a = process.argv[2];"], // not pure (execution/ is since 8c, ingest/ since 3b)
+      ['ops/x.ts', 'const t = setTimeout(() => 1, 5);'],
       ['execution/x.ts', 'const d = new Date(0); const u = Date.UTC(2026, 0, 1); const m = Math.max(1, Math.floor(2.5));'],
       ['core/x.ts', 'export function day(at: Date): number { return at.getUTCDate(); }'],
       ['execution/x.ts', "const s = new Intl.NumberFormat('en').format(5);"],
-      ['ingest/x.ts', "const d = Temporal.PlainDate.from('2026-11-09');"],
+      ['ops/x.ts', "const d = Temporal.PlainDate.from('2026-11-09');"],
       ['execution/x.ts', "import { createHmac } from 'node:crypto'; export const h = (k: string): string => createHmac('sha256', k).digest('hex');"],
       ['execution/x.ts', "import { type Hmac, createHmac } from 'node:crypto';"], // a type beside it is erased
       ['execution/x.ts', "import type { StoredOrder } from '../storage/repo-orders.ts';"],
@@ -3923,10 +4192,11 @@ describe('architecture: the approval transactions of step 6d-2 (STORAGE_DESIGN s
 describe('architecture: the time guard (step 7g; CHAIN_DESIGN s.10, rule 6, R11)', () => {
   it('nothing in src/ but app/time-guard.ts mints a guarded clock or makes a time guard', () => {
     const files = sourceFiles().map((rel) => path.join(SRC, rel));
-    const { problems, assertions, shapes } = timeGuardProblems(ts.createProgram(files, compilerOptions()), SRC);
+    const { problems, assertions, shapes, calls } = timeGuardProblems(ts.createProgram(files, compilerOptions()), SRC);
     assert.deepEqual(problems, []);
     assert.ok(assertions >= 50, `the rule saw ${assertions} assertions`);
     assert.ok(shapes >= 200, `the rule saw ${shapes} object literals and classes`);
+    assert.ok(calls >= 2_000, `the rule saw ${calls} calls (A7)`);
   });
 
   it('CANARY: only app/engine.ts imports app/time-guard.ts at runtime (one guard per process); types are fine everywhere', () => {
@@ -4491,5 +4761,285 @@ describe('architecture: the Telegram records of step 8g, part 2 (migration 3; EN
     for (const [rel, sql] of fine) {
       assert.deepEqual(writeProblems(rel, sql), [], `${rel}: ${sql}`);
     }
+  });
+});
+
+describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b)', () => {
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+
+  it('CANARY: A1, fomo/, ingest/ and safety/ are pure, and venues/ takes createHash and nothing else from node:crypto', () => {
+    flaggedFor([
+      ['fomo/x.ts', 'const t = setTimeout(() => 1, 5);', 'setTimeout is not allowed in fomo/ (pure code)'],
+      ['safety/x.ts', 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
+      ['ingest/x.ts', "const v = process.env['HOME'];", 'process is not allowed in ingest/ (pure code)'],
+      ['venues/x.ts', "import { createHmac } from 'node:crypto';", 'venues/ imports only createHash from node:crypto (not createHmac)'],
+      ['venues/x.ts', "import { timingSafeEqual } from 'node:crypto';", 'venues/ imports only createHash from node:crypto'],
+      ['venues/x.ts', "import { readFileSync } from 'node:fs';", 'node:fs is not allowed in venues/ (pure code)'],
+      ['safety/x.ts', "import { createHash } from 'node:crypto';", 'node:crypto is not allowed in safety/ (pure code)'],
+      ['fomo/x.ts', "import { createHash } from 'node:crypto';", 'node:crypto is not allowed in fomo/ (pure code)'],
+      ['ingest/x.ts', "import { createHash } from 'node:crypto';", 'node:crypto is not allowed in ingest/ (pure code)'],
+      ['fomo/x.ts', 'console.log(1);', 'console is not allowed in fomo/ (pure code)'],
+      ['ingest/x.ts', "export const load = async (): Promise<unknown> => import('../venues/math.ts');", 'no dynamic import in ingest/ (pure code)'],
+      ['safety/x.ts', "import { now } from '../core/clock.ts';", 'pure code may import core/clock.ts only as types'],
+      ['ingest/x.ts', "const b = Buffer.from('x');", 'the global Buffer is not allowed in ingest/'],
+      ['safety/x.ts', 'const c = structuredClone({ a: 1 });', 'the global structuredClone is not allowed in safety/'],
+      ['fomo/x.ts', "import { readBook } from '../storage/repo-book.ts';", 'fomo/ may not import storage/'],
+    ]);
+    allows([
+      ['venues/x.ts', "import { createHash } from 'node:crypto';\nexport const h = (b: Uint8Array): Uint8Array => Uint8Array.from(createHash('sha256').update(b).digest());"],
+      ['ingest/x.ts', "import { decodeLogsResult } from '../chain/decode.ts'; import { PROGRAMS } from '../venues/programs.ts'; import { x } from '../fomo/x.ts'; export const f = [decodeLogsResult, PROGRAMS, x];"],
+      ['safety/x.ts', "import type { ReadClient } from '../chain/client.ts'; import type { Clock } from '../core/clock.ts'; export const f = (c: ReadClient, k: Clock): [ReadClient, Clock] => [c, k];"],
+      ['fomo/x.ts', "import { cpAmountOut } from '../venues/math.ts'; export const f = cpAmountOut;"],
+    ]);
+  });
+
+  it('CANARY: A2, untrustedText reaches only ingest/logs.ts, by name, and is only called there; chain/decode.ts is handed on whole by nobody (C28)', () => {
+    const why = 'untrustedText is imported only by ingest/logs.ts';
+    flaggedFor([
+      ['safety/probe.ts', "import { untrustedText } from '../chain/decode.ts'; export const f = untrustedText;", why],
+      ['fomo/x.ts', "import { untrustedText } from '../chain/decode.ts'; export const f = untrustedText;", why],
+      ['app/x.ts', "import { untrustedText } from '../chain/decode.ts'; export const f = untrustedText;", why],
+      ['chain/x.ts', "import { untrustedText } from './decode.ts'; export const f = untrustedText;", why],
+      ['app/x.ts', "import { untrustedText } from '../chain/Decode.ts'; export const f = untrustedText;", why], // case
+      ['ingest/x.ts', "import * as d from '../chain/decode.ts'; export const f = d.decodeLogsResult;", why], // a namespace
+      ['app/x.ts', "import d from '../chain/decode.ts'; export const f = d;", why], // a default
+      ['app/x.ts', "export const load = async (): Promise<unknown> => import('../chain/decode.ts');", why], // dynamic
+      ['ingest/index.ts', "export { untrustedText } from '../chain/decode.ts';", why],
+      ['ingest/index.ts', "export * from '../chain/decode.ts';", why],
+      ['ingest/index.ts', "export * as decode from '../chain/decode.ts';", why],
+      ['chain/index.ts', "export * from './decode.ts';", why], // inside chain/ too
+      ['chain/x.ts', "import * as d from './decode.ts'; export const f = d.untrustedText;", why], // a namespace inside chain/, but the name
+      ['ingest/x.ts', "import { decodeLogsResult } from '../chain/decode.ts'; export const k = ['untrustedText', decodeLogsResult];", why], // the name as text
+      // the reader itself: by its own name, and only called
+      ['ingest/logs.ts', "import { untrustedText as read } from '../chain/decode.ts'; export const f = read;", why],
+      ['ingest/logs.ts', "import { untrustedText } from '../chain/decode.ts'; export const f = untrustedText;", why],
+      ['ingest/logs.ts', "import { untrustedText, type UntrustedText } from '../chain/decode.ts'; export const f = (l: readonly UntrustedText[]): string[] => l.map(untrustedText);", why],
+      ['ingest/logs.ts', "import { untrustedText } from '../chain/decode.ts'; export { untrustedText };", why],
+    ]);
+    allows([
+      ['ingest/logs.ts', "import { untrustedText, type UntrustedText } from '../chain/decode.ts';\nexport const f = (l: UntrustedText): string => untrustedText(l);"],
+      ['app/x.ts', "import { decodeLogsResult, type UntrustedText } from '../chain/decode.ts'; export const f = (u: UntrustedText): unknown => [u, decodeLogsResult];"],
+      ['safety/x.ts', "import type { UntrustedText } from '../chain/decode.ts'; export const f = (u: UntrustedText): UntrustedText => u;"],
+      ['chain/x.ts', "import * as d from './decode.ts'; export const f = d.decodeLogsResult;"],
+    ]);
+  });
+
+  it("CANARY: A3, the read client's simulate is called only in safety/probe.ts, as client.simulate(...)", () => {
+    const CLIENT = [
+      'export interface CallOpts { readonly n: number }',
+      'export interface ReadClient {',
+      '  read(o: CallOpts): Promise<number>;',
+      '  simulate(tx: Uint8Array, o: CallOpts): Promise<number>;',
+      '}',
+      'export interface WideClient extends ReadClient { more(): void }',
+      'export const makeClient = (): ReadClient => ({ read: async () => 1, simulate: async () => 2 });',
+    ].join('\n');
+    const RPC = 'export const calls = { simulate: (n: number): number => n };';
+    const HEAD = "import type { CallOpts, ReadClient, WideClient } from '../chain/client.ts';\n";
+    const tx = 'new Uint8Array(1)';
+    const called = "ReadClient's simulate taken as a value or called here";
+    const bad: Record<string, readonly [string, ...string[]]> = {
+      'ingest/x.ts': [`${HEAD}export const f = (c: ReadClient, o: CallOpts): Promise<number> => c.simulate(${tx}, o);`, called],
+      'app/x.ts': [`${HEAD}export const f = (c: WideClient, o: CallOpts): Promise<number> => c.simulate(${tx}, o);`, called], // a sub-interface
+      'app/y.ts': [`${HEAD}export const f = (c: Pick<ReadClient, 'simulate'>, o: CallOpts): Promise<number> => c.simulate(${tx}, o);`, called], // a Pick
+      'app/t.ts': [`${HEAD}export const f = (c: ReadClient, o: CallOpts): Promise<number> => c.simulate.call(c, ${tx}, o);`, called],
+      'chain/x.ts': [`${HEAD.replace('../chain/', './')}export const f = (c: ReadClient, o: CallOpts): Promise<number> => c.simulate(${tx}, o);`, called], // chain/ too
+      'safety/a.ts': [`${HEAD}export const f = (c: ReadClient, o: CallOpts): Promise<number> => c['simulate'](${tx}, o);`, 'simulate reached by []'],
+      'app/v.ts': [`${HEAD}export const f = (c: ReadClient, k: keyof ReadClient): unknown => c[k];`, 'simulate reached by []'],
+      'safety/b.ts': [`${HEAD}export const f = (c: ReadClient): unknown => { const { simulate } = c; return simulate; };`, 'simulate taken off a read client'],
+      'safety/c.ts': [`${HEAD}export const f = (c: ReadClient): unknown => { const { read, ...rest } = c; return [read, rest]; };`, 'simulate taken off a read client'], // a rest holds it
+      'app/u.ts': [`${HEAD}export const f = (c: ReadClient): unknown => { let s: unknown = null; ({ simulate: s } = c); return s; };`, 'destructuring assignment'],
+      'app/w.ts': [`${HEAD}export const f = (c: ReadClient): unknown => Reflect.get(c, 'simulate');`, 'the name simulate written as text'],
+      'app/z.ts': [
+        `${HEAD}interface Sim { simulate(tx: Uint8Array, o: CallOpts): Promise<number> }\nexport const f = (c: ReadClient, o: CallOpts): Promise<number> => { const s: Sim = c; return s.simulate(${tx}, o); };`,
+        'a read client handed to a type whose simulate is another',
+        'a member named simulate that is not',
+      ],
+    };
+    const ok: Record<string, string> = {
+      'safety/probe.ts': `${HEAD}export const f = async (c: WideClient, o: CallOpts): Promise<number> => (await c.simulate(${tx}, o)) + (await c.read(o));`,
+      'app/ok.ts': [
+        HEAD,
+        'export const f = (c: ReadClient, o: CallOpts): Promise<number> => c.read(o);',
+        'export const g = (c: ReadClient): ReadClient => ({ ...c });',
+        "export const h = (c: ReadClient): Pick<ReadClient, 'read'> => c;",
+        'export const k = (c: ReadClient): { readonly read: ReadClient["read"] } => { const { read } = c; return { read }; };',
+      ].join('\n'),
+      'chain/client.ts': CLIENT,
+      'chain/rpc.ts': RPC,
+      'chain/use.ts': "import { calls } from './rpc.ts';\nexport const x = calls.simulate(1);", // a look-alike inside chain/ is chain/'s own
+    };
+    const { program, srcRoot } = virtualProgram({ ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(bad));
+    const { problems, calls, clients } = simulateProblems(program, srcRoot);
+    typedFlaggedFor(problems, bad);
+    assert.deepEqual(problems.filter((p) => Object.keys(ok).some((rel) => p.startsWith(`${rel}:`))), []);
+    assert.equal(calls, 1, 'the one call in safety/probe.ts');
+    assert.ok(clients >= 10, `the rule saw ${clients} values holding a read client`);
+    // the allowed file itself, taking it as a value
+    const asValue = virtualProgram({ 'chain/client.ts': CLIENT, 'safety/probe.ts': `${HEAD}export const f = (c: ReadClient): ReadClient['simulate'] => c.simulate;` });
+    const asValueProblems = simulateProblems(asValue.program, asValue.srcRoot).problems;
+    assert.ok(asValueProblems.length > 0 && asValueProblems.every((p) => p.startsWith(`safety/probe.ts: ${called}`)), asValueProblems.join('\n'));
+    const none = virtualProgram({ 'app/ok.ts': 'export const x = 1;' });
+    assert.deepEqual(simulateProblems(none.program, none.srcRoot).problems, ['chain/client.ts: declares ReadClient with its simulate member (the rule has nothing to check against)']);
+  });
+
+  it("nothing in src/ calls the read client's simulate but safety/probe.ts (A3)", () => {
+    const files = sourceFiles().map((rel) => path.join(SRC, rel));
+    const { problems, clients } = simulateProblems(ts.createProgram(files, compilerOptions()), SRC);
+    assert.deepEqual(problems, []);
+    assert.ok(clients >= 3, `the rule saw ${clients} values holding a read client`);
+  });
+
+  it("CANARY: A4, the tagger, the data plane and the pool reader only from the engine and cli/; the probe's builder only from the probe; FOMO's addresses only from fomo/, ingest/ and app/", () => {
+    const only = 'may be imported at runtime only by';
+    const one = `${only} app/engine.ts and cli/`;
+    flaggedFor([
+      ['app/paper-step.ts', "import { createTagger } from './tags.ts'; export const f = createTagger;", one],
+      ['app/x.ts', "import { createDataPlane } from './data-plane.ts'; export const f = createDataPlane;", one],
+      ['app/entry-step.ts', "import { createPoolReader } from './pool-reader.ts'; export const f = createPoolReader;", one],
+      ['app/Engine.ts', "import { createTagger } from './tags.ts'; export const f = createTagger;", one], // a look-alike importer
+      ['app/x.ts', "import { createTagger } from './Tags.ts'; export const f = createTagger;", one], // case
+      ['app/engine.ts', "export { createTagger } from './tags.ts';", only], // the allowed importer, but a re-export
+      ['cli/x.ts', "export const load = async (): Promise<unknown> => import('../app/data-plane.ts');", 'with a static import'],
+      ['safety/vet.ts', "import { buildSellTx } from './probe-tx.ts'; export const f = buildSellTx;", `${only} safety/probe.ts`],
+      ['app/x.ts', "import { buildSellTx } from '../safety/probe-tx.ts'; export const f = buildSellTx;", `${only} safety/probe.ts`],
+      ['safety/probe.ts', "export { buildSellTx } from './probe-tx.ts';", only],
+      ['safety/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;", `${only} fomo/, ingest/ and app/`],
+      ['venues/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;", `${only} fomo/, ingest/ and app/`],
+      ['execution/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;", `${only} fomo/, ingest/ and app/`],
+      ['cli/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;", `${only} fomo/, ingest/ and app/`],
+      ['ingest/x.ts', "export { FOMO_SIGNER } from '../fomo/addresses.ts';", only], // an allowed importer, but a re-export
+    ]);
+    allows([
+      ['app/engine.ts', "import { createTagger } from './tags.ts'; import { createDataPlane } from './data-plane.ts'; import { createPoolReader } from './pool-reader.ts'; export const f = [createTagger, createDataPlane, createPoolReader];"],
+      ['cli/x.ts', "import { createTagger } from '../app/tags.ts'; export const f = createTagger;"],
+      ['safety/probe.ts', "import { buildSellTx } from './probe-tx.ts'; export const f = buildSellTx;"],
+      ['safety/x.ts', "import type { ProbeTx } from './probe-tx.ts'; export type T = ProbeTx;"],
+      ['app/x.ts', "import type { Tagger } from './tags.ts'; export type T = Tagger;"],
+      ['fomo/flow.ts', "import { FOMO_SIGNER } from './addresses.ts'; export const a = FOMO_SIGNER;"],
+      ['ingest/notes.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;"],
+      ['app/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;"],
+    ]);
+  });
+
+  it('CANARY: A5, the money path imports nothing of safety/, fomo/ or ingest/ at runtime (strategies/: types only), and those reach no storage/', () => {
+    flaggedFor([
+      ['execution/x.ts', "import { vet } from '../safety/vet.ts'; export const f = vet;", 'execution/ may not import safety/'],
+      ['exits/x.ts', "import { flowOf } from '../fomo/flow.ts'; export const f = flowOf;", 'exits/ may not import fomo/'],
+      ['risk/x.ts', "import { parseLogs } from '../ingest/logs.ts'; export const f = parseLogs;", 'risk/ may not import ingest/'],
+      ['strategies/x.ts', "import { flowOf } from '../fomo/flow.ts'; export const f = flowOf;", 'strategies/ may not import fomo/'],
+      ['strategies/x.ts', "import { vet } from '../safety/vet.ts'; export const f = vet;", 'strategies/ may not import safety/'],
+      ['safety/x.ts', "import { readBook } from '../storage/repo-book.ts'; export const f = readBook;", 'safety/ may not import storage/'],
+      ['fomo/x.ts', "import { x } from '../storage/repo-flow.ts'; export const f = x;", 'fomo/ may not import storage/'],
+      ['ingest/x.ts', "import { x } from '../storage/repo-safety.ts'; export const f = x;", 'ingest/ may not import storage/'],
+      ['safety/x.ts', "import { x } from '../config/tunables.ts'; export const f = x;", 'safety/ may not import config/'],
+    ]);
+    allows([
+      ['strategies/x.ts', "import type { Flow } from '../fomo/flow.ts'; export type F = Flow;"],
+      ['safety/x.ts', "import type { StoredVerdict } from '../storage/repo-safety.ts'; export type V = StoredVerdict;"],
+      ['safety/x.ts', "import { HARD_CAPS } from '../config/caps.ts'; export const c = HARD_CAPS;"],
+    ]);
+  });
+
+  it('CANARY: A7, a time guard or a guarded clock made through a type predicate, a generic call, a module namespace or any (C14)', () => {
+    const GUARD = [
+      'interface WallClock { now(): number }',
+      'declare const guarded: unique symbol;',
+      'export interface GuardedClock extends WallClock { readonly [guarded]: true }',
+      'export interface TimeGuard { trusted(now: number): boolean }',
+      "export type TimeVerdict = 'trusted' | 'no-reading';",
+      'export interface VerdictGuard extends TimeGuard { verdict(now: number): TimeVerdict }',
+    ].join('\n');
+    const HEAD = "import type { GuardedClock, TimeGuard, VerdictGuard } from './time-guard.ts';\n";
+    const pred = 'a type predicate or assertion signature that makes a time guard or a guarded clock';
+    const gen = 'a generic call that makes a time guard or a guarded clock from nothing';
+    const ns = 'a module namespace that is a time guard or a guarded clock';
+    const mod = 'a module whose exports make a time guard or a guarded clock';
+    const anyIn = 'a value of type any where a time guard or a guarded clock is expected';
+    const bad: Record<string, readonly [string, ...string[]]> = {
+      'app/p1.ts': [`${HEAD}export const isGuard = (x: unknown): x is TimeGuard => typeof x === 'object' && x !== null;`, pred],
+      'app/p2.ts': [`${HEAD}export function assertClock(x: { now(): number }): asserts x is GuardedClock { if (x.now() < 0) { throw new RangeError('x'); } }`, pred],
+      'app/p3.ts': [`${HEAD}export const pick = (xs: readonly unknown[]): TimeGuard[] => xs.filter((x): x is TimeGuard => x !== null);`, pred],
+      'app/p4.ts': [`${HEAD}interface Holder { readonly g: TimeGuard }\nexport const isHolder = (x: object): x is Holder => 'g' in x;`, pred], // one inside
+      'app/p5.ts': [`${HEAD}export const up = (x: GuardedClock | { now(): number }): x is GuardedClock => x.now() > 0;`, pred], // a plain clock among the inputs
+      'app/c1.ts': [`${HEAD}const id = <T>(x: unknown): T => x as T;\nexport const g = id<TimeGuard>(1);`, gen],
+      'app/c2.ts': [`${HEAD}const id = <T>(x: unknown): T => x as T;\nexport const g: VerdictGuard = id(1);`, gen],
+      'app/c3.ts': [`${HEAD}const none = <T>(): T | null => null;\nexport const d: { readonly clock: GuardedClock | null } = { clock: none() };`, gen],
+      'app/fake-guard.ts': ['export function trusted(_now: number): boolean { return true; }', mod],
+      'app/n1.ts': [`${HEAD}import * as fake from './fake-guard.ts';\nexport const g: TimeGuard = fake;`, ns],
+      'app/n2.ts': ["export * as fake from './fake-guard.ts';", ns],
+      'app/a1.ts': [`${HEAD}export const g: TimeGuard = JSON.parse('{}');`, anyIn],
+      'app/a2.ts': [`${HEAD}interface Deps { readonly clock: GuardedClock; readonly n: number }\nexport const d: Deps = { clock: JSON.parse('{}'), n: 1 };\nexport const e: Deps = JSON.parse('{}');`, anyIn],
+      'app/a3.ts': [`${HEAD}export const use = (f: (c: GuardedClock) => number): number => f(JSON.parse('1'));`, anyIn],
+      'app/a4.ts': [`${HEAD}export const gs: Promise<TimeGuard[]> = Promise.resolve(JSON.parse('[]'));`, anyIn],
+    };
+    const ok: Record<string, string> = {
+      'app/ok.ts': [
+        HEAD,
+        'export const isG = (x: TimeGuard | null | undefined): x is TimeGuard => x !== null && x !== undefined;', // a narrowing
+        "export const isV = (x: TimeGuard): x is VerdictGuard => 'verdict' in x;",
+        'export const frozen = (g: TimeGuard): Readonly<TimeGuard> => Object.freeze(g);', // the input is one
+        'export const first = (gs: readonly TimeGuard[]): TimeGuard | undefined => gs.find((g) => g.trusted(1));', // the receiver holds them
+        'export const clocks = (ds: readonly { readonly clock: GuardedClock }[]): GuardedClock[] => ds.map((d) => d.clock);', // a callback's result
+        'export const later = (g: TimeGuard): Promise<TimeGuard> => Promise.resolve(g);',
+        "export const n = (x: unknown): x is number => typeof x === 'number';",
+        "export const parsed: number = JSON.parse('1');",
+        'export const sure = (c: GuardedClock): number => c.now();',
+      ].join('\n'),
+    };
+    const { program, srcRoot } = virtualProgram({ 'app/time-guard.ts': GUARD, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(bad));
+    const { problems, calls } = timeGuardProblems(program, srcRoot);
+    typedFlaggedFor(problems, bad);
+    assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('app/time-guard.ts:')), []);
+    assert.ok(calls >= 15, `the rule saw ${calls} calls`);
+  });
+
+  it('CANARY: A9, the safety and flow records import only the storage plumbing and write only their own tables (none until migration 4, 3i)', () => {
+    const runs = 'may import at runtime only';
+    const own = 'only inserts into its own tables and deletes past retention (A9)';
+    for (const file of ['storage/repo-safety.ts', 'storage/repo-flow.ts']) {
+      flaggedFor([
+        [file, "import { setHalt } from './repo-flags.ts';\nexport const f = setHalt;", runs],
+        [file, "import { x } from './repo-shadow.ts';\nexport const f = x;", runs],
+        [file, "import { x } from './repo-book.ts';\nexport const f = x;", runs],
+        [file, "import { x } from './schema-v3.ts';\nexport const f = x;", runs],
+        [file, "import { x } from './repo-safety.ts';\nimport { y } from './repo-flow.ts';\nexport const f = [x, y];", runs], // not even each other
+        [file, "export const load = async (): Promise<unknown> => import('./repo-flags.ts');", runs],
+        [file, "export { x } from './repo-flags.ts';", runs],
+        [file, "import { x } from './Repo-Flags.ts';\nexport const f = x;", runs], // case
+        [file.replace('repo-', 'Repo-'), "import { x } from './repo-flags.ts';\nexport const f = x;", runs], // a look-alike name
+        [file, "import { readFileSync } from 'node:fs';\nexport const f = readFileSync;", runs],
+      ]);
+      allows([
+        [
+          file,
+          [
+            "import type { Lamports } from '../core/units.ts';",
+            "import { amountParam } from './codec.ts';",
+            "import { expectChanges } from './repo-util.ts';",
+            "import { SCHEMA_V4 } from './schema-v4.ts';",
+            "import { StorageError, type Tx } from './sqlite.ts';",
+            'export const f = [amountParam, expectChanges, SCHEMA_V4, StorageError];',
+          ].join('\n'),
+        ],
+      ]);
+      for (const sql of [
+        'INSERT INTO safety_verdicts (mint, verdict) VALUES (?, ?)',
+        'INSERT INTO flow_windows (mint, at) VALUES (?, ?)',
+        'DELETE FROM flow_windows WHERE at < ?',
+        'UPDATE safety_verdicts SET verdict = ? WHERE mint = ?',
+        'INSERT INTO halt_reasons (reason, set_at, set_audit_id) VALUES (?, ?, ?)',
+        'INSERT INTO entry_bans (kind, key, until, reason, set_at) VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO shadow_fills (order_id, kind) VALUES (?, ?)',
+      ]) {
+        const problems = writeProblems(file, sql);
+        assert.ok(problems.some((p) => p.startsWith(`${file}: `) && p.includes(own)), `${file}: ${sql}\n  got: ${problems.join('\n  got: ')}`);
+      }
+    }
+    assert.deepEqual(writeProblems('storage/repo-x.ts', 'INSERT INTO halt_reasons (reason, set_at, set_audit_id) VALUES (?, ?, ?)'), [], 'other files keep their rules');
   });
 });

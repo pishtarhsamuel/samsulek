@@ -57,8 +57,8 @@ Used as recorded:
   first `failed` line; the token, Anchor and venue error codes; public honeypot and rug mechanisms; the fixture
   method (record, sanitize, verify, save) and its residual risk.
 
-Still open (s.12): U20 to U23 and U27 narrowed to small checks, U26 (rounding), U28 designed around, U29 (a full
-sell probe live, new). DFlow's program id stays UNVERIFIED (s.1; s.11 does not record it): no code names it, and
+Still open (s.12): U20 to U23 narrowed to small checks, U26 (rounding), U28 designed around, U29 (a full sell probe
+live, new). U27 settled on 2026-12-06 (VERIFIED_FACTS s.11; s.5.2 and s.15). DFlow's program id stays UNVERIFIED (s.1; s.11 does not record it): no code names it, and
 fixtures carry it as a label.
 
 ## 2. Placement, scope and Definition of Done
@@ -362,12 +362,17 @@ sequenceDiagram
 
 ### 5.2 ingest/logs.ts and fomo/trades.ts
 
-- Grammar (agave's stable_log.rs and the live answers of s.10 and s.11; U27 for the two forms not yet seen):
+- Grammar (agave's stable_log.rs and the live answers of s.10 and s.11; U27 settled 2026-12-06, VERIFIED_FACTS s.11):
   `Program <id> invoke [n]`, `Program <id> success`, `Program <id> failed: <error>` (a Custom error as `custom
-  program error: 0x<hex>`), `Program <id> consumed ...`, `Program log: ...`, `Program data: <base64 parts>`,
-  `Program return: ...`, `Log truncated`. Anything else is an unknown line: counted, and that note is not decoded. A
-  success or failure for a program not on top of the stack breaks the note (no legs). `Log truncated` marks it
-  truncated: legs before it count, the trade is incomplete, and no failure can be attributed.
+  program error: 0x<hex>`), `Program <id> consumed <n> of <m> compute units`, `Program log: ...`, `Program data:
+  <base64 parts>`, `Program return: <id> <base64>`, `Program consumption: <n> units remaining`, `Log truncated`.
+  From U27: data parts are joined by exactly one space, each canonical padded base64; a return names the frame on
+  top of the stack and holds 1 to 1,024 bytes; invoke depth is at most 9 (SIMD-0268's bound; 5 without it, whose
+  activation is UNVERIFIED, so 9 is the safe side); the collector can still add shorter lines after `Log
+  truncated`, so nothing after it is read. Anything else is an unknown line: counted, and that note is not decoded.
+  A success, failure or `consumed` for a program not on top of the stack, a depth that is not the stack's plus one,
+  or a frame line outside every frame breaks the note (no legs). `Log truncated` marks it truncated: legs before it
+  count, the trade is incomplete, and no failure can be attributed. As built: s.15.
 - One parser for stream notes and simulation logs alike: it returns frames (program, depth, top-level index, the
   decoded `Program data:` payloads) and the FIRST `failed` line's program, its depth inside a Token-2022 frame and
   its Custom code (s.11: a failing CPI ends its callers with the same error, each level logging `failed`, so the
@@ -905,8 +910,8 @@ Still UNVERIFIED, each with the check that settles it (researcher, scratchpad, r
   (discriminators and counts are recorded); proven by U29. Before 3f is final.
 - U26: each venue's exact rounding: replay 20 recorded trades per venue against venues/math.ts in the scratchpad;
   the counts and the largest difference recorded (point P7). Before 3c is final.
-- U27 (narrowed): the exact `Program data:` and `Program return:` forms in agave's stable_log.rs at v4.4.x (the
-  other forms are seen live, s.10 and s.11). Before 3b is final; any other form is an unknown line meanwhile.
+- U27 settled (2026-12-06): VERIFIED_FACTS s.11 rows "U27: the `Program data:` and `Program return:` forms" and
+  "Other log lines the runtime writes" (agave v4.4.2 = v4.4.0). s.5.2 now holds what they add (step 3b).
 - U28 (designed around): a public pump.fun creator-dump example (optional; the fixture is synthetic from the
   mechanism); the BONKKILLER and RED mints (s.11: UNVERIFIED; fixtures synthetic). PYUSD (s.11, live) covers the
   transfer-hook fixture.
@@ -1042,4 +1047,77 @@ Planted bugs: 50, 49 caught. The one survivor is equivalent: `judged` of the bar
 `tip` false) is read by nobody, since only chainTime makes that run and it returns a ChainTimeReading built from the
 slot alone. Checks: typecheck, lockfile, 2,402 of 2,402 with the coverage gate (99.75% lines). The root checks
 (pytest, ruff, mypy, the guard-hook tests) were started and stopped by the owner's request before they reported; no
-Python file changed in 3a: run them at the start of the next session.
+Python file changed in 3a: run them at the start of the next session. Run on 2026-12-06 at the start of 3b: all pass
+(s.15).
+
+## 15. As built in step 3b (2026-12-07; UNREVIEWED, to review R1 with 3a)
+
+U27 was closed first (VERIFIED_FACTS s.11, s.5.2 above). Tests first, as s.11 lists them, then the code: chain/ws.ts
+and events.ts (C23, C24), core/redact.ts `assertNoAddress` (C22), core/tags.ts, ingest/logs.ts (C26, C28),
+venues/programs.ts, and rules A1 to A9 (tests/architecture/). No new dependency. Differences for the reviewers:
+1. The share recycle (C23). A run is the messages one socket charges over the share, from the first (the one that
+   sheds the logs) with none under the share between. When a message of the run comes 60 s after its first, the
+   stream ends the socket as a failure and sends `chain-ws-share-recycle`, logs or not, at most once in 5 minutes
+   (timed from the last share recycle, across sockets); `stats().shareRecycles` counts them. A message under the
+   share, a new socket and a share recycle each end the run. The run is read at messages only: a socket that falls
+   silent is the stall rule's (5 s). One test was corrected while building: "under the share never" timed its second
+   run from the under-share message while the four other tests, and s.6 ("60 s after a shed"), time it from the first
+   over-share message; it now expects the recycle at that message + 60 s (one second later than it said).
+2. C24 (review AF) is tested in `stats()` only, as s.6 assigns it: an ack for an address whose end the node never
+   confirmed is refused, so `logs.live` stays below the number asked and that subscription's notes are counted late;
+   a recycle (3h's, or the share recycle) maps both again. The `logs-missing` alert and recycle are 3h's.
+3. `assertNoAddress(value, allow, what)` takes a third argument: a fixed label of the caller (lower case, at most 64
+   characters, never address-like), which the AddressError names with the problem ('address', 'not-plain',
+   'too-large'), never the text. ADDRESS_SCAN_RULES: 16 containers deep, 8,192 values and keys in all (each counted
+   every time it is reached), at most 4 allowed addresses, each a canonical 32-byte address; an allowed address is
+   never accepted as a key. Plain data only: Array's or Object's prototype or none, own data properties (a getter is
+   refused), hidden ones scanned too, no symbol keys, no holes; a bigint's decimal digits are scanned. Written limit:
+   a Proxy passes for the object it wraps (pure code cannot tell one); the storage codec, which refuses proxies, is
+   the lock at the write.
+4. core/tags.ts holds types only (Tag, TagDomain, Tagger), and a test pins that it exports nothing at run time. s.3's
+   construction is checked in the test file (22 characters, T1's isIdText, never address-like, never a hex run);
+   app/tags.ts is 3g's.
+5. ingest/logs.ts, `parseLogs(lines)`, as s.5.2 with: a Frame also counts its odd data lines (`oddData`: zero parts,
+   an empty part or several parts; never an event); `topIndex` is the frame's position among the `invoke [1]` lines,
+   not the instruction index; parsing stops at the first break (a broken note is read for nothing); a Custom code is
+   read only in canonical form (`0x0`, or no leading zero, at most 8 hex digits); more than MAX_LOG_LINES lines, a
+   hole or a value decode.ts did not make is a TypeError. Raw lines in a failed note are counted as unknown lines; what
+   the probe makes of them is 3f's decision.
+6. venues/programs.ts lists the program ids the parser names (pump, PumpSwap, pump fees, SPL Token, Token-2022,
+   System, ATA, Jupiter v6), each from VERIFIED_FACTS; Token-2022's id also stays in chain/rpc.ts (3a's holder query).
+7. The rules, as s.10 with:
+   - A1: the existing allow-case tests that used ingest/x.ts for process.env, setTimeout and Temporal now use
+     ops/x.ts (ingest/ is pure now).
+   - A2 also refuses a dynamic import of chain/decode.ts outside chain/, `export *` and `export * as` from it, and the
+     name `untrustedText` anywhere but decode.ts and ingest/logs.ts's named import, which must keep its name and is
+     only ever the callee of a direct call.
+   - A3 is a typed rule on the `simulate` member of chain/client.ts's ReadClient: every reference to it is the callee
+     of a direct call in safety/probe.ts. Outside chain/ it also refuses any member named `simulate` used otherwise
+     (a look-alike interface), `['simulate']` and computed keys on a client, destructuring it (rests and computed
+     keys too), the text 'simulate' outside types, a shorthand `simulate`, and a client handed to a slot whose
+     `simulate` is another. A tripwire like the other typed rules: Reflect with a computed key or a Proxy could still
+     reach it. On today's src/ it checks 3 clients and finds no call.
+   - A4: "the process entry" is cli/.
+   - A6: the hex scan is case-insensitive and unbounded (any run of 64 or more), with five allowed sha256 values, each
+     with its reason (the BIP39 list, VERSION_TABLE_SQL, SCHEMA_V1, PINNED_V2, PINNED_V3). The address allowlist holds
+     the programs of item 6 and FOMO's three addresses; the ProgramData PDAs, Global, the FeeConfigs, GlobalConfig,
+     Metaplex and s.7's mints come with the sub-step that first writes them (3c to 3g), each a reviewed change.
+   - A7 also refuses a module symbol whose exports make a time guard or a guarded clock; a type predicate that only
+     narrows a value already typed as one is allowed.
+   - A9 fails closed: each repo's own tables are an empty list until migration 4 names them (3i), so any insert or
+     delete in repo-safety.ts or repo-flow.ts is refused now.
+
+Planted bugs: 52, 42 caught. Of the 10 survivors, one was the runner's no-op control. Four got tests: a `consumed` line
+with a leading zero is an unknown line; an Array subclass (whose toJSON could write an address) or an array without a
+prototype is 'not-plain'; an array longer than the budget is 'too-large' before its names are listed, a sparse one
+too; a run is one socket's (a socket that ends 40 s into a run leaves the next none). Four were checks that only
+repeated another, now removed: the return's length check before decoding (base64Strict checks the size first), the
+copy of each payload (base64Strict's array is already new), the scan's explicit getter check (an accessor has no
+value and reads as undefined, never plain), and the run's reset at a share recycle (the socket's later messages are
+dropped, and the next socket's connect() resets the run). One kept with its reason written in ws.ts: the generation
+and state check before a share recycle repeats the message handler's, except after a shed whose send was refused,
+which cannot meet `due` (a shed comes at a run's first message). Re-run 6 of 6 (the four tests' mutants, and the
+removed checks' replacements: the strict decode's bound, a getter read).
+
+Checks: typecheck, lockfile, 2,459 of 2,459 with the coverage gate (99.74% lines); the root checks pass (pytest
+1,880 passed and 185 skipped, ruff, mypy, the guard-hook tests 47 of 47; no Python file changed in 3b).

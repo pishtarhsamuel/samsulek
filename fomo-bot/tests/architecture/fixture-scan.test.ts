@@ -2,8 +2,10 @@
 // creator's address can get into the code or its tests. Every base58 text in src/ and tests/ that is the
 // canonical form of exactly 32 or 64 bytes (an address, a hash, a signature) must be on this allowlist,
 // each entry with what it is. Synthetic keys are built from bytes at run time and are not literals.
-// A change to the allowlist is a reviewed change. What the scan cannot see: an address written as hex,
-// base64 or a byte list; reviewers check fixtures for those.
+// A change to the allowlist is a reviewed change. Runs of 64 or more base64 characters and of 64 or more hex
+// characters (a 32-byte value written as hex: review Z, security 4) need an allowlist entry too (PHASE3_DESIGN
+// s.10, A6), and FOMO's three addresses appear only in src/fomo/addresses.ts (A8). What the scan cannot see:
+// an address written as a byte list, or a literal split in parts; reviewers check fixtures for those.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -24,7 +26,51 @@ const ALLOWED: Readonly<Record<string, string>> = Object.freeze({
   TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: 'the SPL Token program',
   TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb: 'the Token-2022 program (VERIFIED_FACTS, token programs; step 3a)',
   BPFLoaderUpgradeab1e11111111111111111111111: 'the upgradeable BPF loader (the SPL Token program account\'s owner)',
+  // step 3b (PHASE3_DESIGN s.10, A6): the programs of venues/programs.ts (VERIFIED_FACTS s.3); the PDAs, Metaplex and
+  // the fixture mints of s.7 join in the sub-step that first names them (3c to 3g)
+  '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P': 'the pump.fun bonding-curve program (VERIFIED_FACTS s.3)',
+  pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA: 'the PumpSwap AMM program (VERIFIED_FACTS s.3)',
+  pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ: 'the pump fees program (VERIFIED_FACTS s.3)',
+  ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL: 'the Associated Token Account program (VERIFIED_FACTS, token programs)',
+  JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4: 'the Jupiter v6 program (VERIFIED_FACTS s.3)',
+  // FOMO's infrastructure, not its users (VERIFIED_FACTS s.1 rows 1 to 10; A8: only in src/fomo/addresses.ts)
+  AgmLJBMDCqWynYnQiPCuj9ewsNNsBJXyzoUhD9LJzN51: "FOMO's signer and fee payer (FOMO's own key, not a user's)",
+  jitodontfront1111111111111111111TradeonFomo: "FOMO's trade marker (a Jito anti-sandwich tag, no real account)",
+  HrTf9CzXR1dRH4Sof5QrpmGWwpwAf3qZzwCsEjQpXcSq: "FOMO's fee account (a USDC token account of FOMO's)",
 });
+
+/**
+ * A8 (PHASE3_DESIGN s.10): FOMO's three addresses are written in one file, so that every use of them goes through
+ * fomo/addresses.ts (restricted to fomo/, ingest/ and app/ by rule A4). This scan's own allowlist names them too.
+ */
+const ONLY_IN: Readonly<Record<string, string>> = Object.freeze({
+  AgmLJBMDCqWynYnQiPCuj9ewsNNsBJXyzoUhD9LJzN51: 'src/fomo/addresses.ts',
+  jitodontfront1111111111111111111TradeonFomo: 'src/fomo/addresses.ts',
+  HrTf9CzXR1dRH4Sof5QrpmGWwpwAf3qZzwCsEjQpXcSq: 'src/fomo/addresses.ts',
+});
+const THIS_FILE = 'tests/architecture/fixture-scan.test.ts';
+
+/**
+ * A run of 64 or more hex digits, in either case (A6; review Z, security 4): 32 bytes written as hex is an address
+ * the base58 scan cannot see. Each allowed run is a pinned sha256 with its reason.
+ */
+const HEX_RUN = /[0-9A-Fa-f]{64,}/g;
+const ALLOWED_HEX: Readonly<Record<string, string>> = Object.freeze({
+  '2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda': 'the sha256 of the BIP39 English word list (core/bip39-english.ts)',
+  e74dddd168d5fe818c52787f501e947d7a0a9b9da8565d41fe7e13f35d1ba5fb: 'the sha256 of the migrations version table (VERSION_TABLE_SQL)',
+  '5f3c8cd49cbfcc718d4dc4d53cc3f52a08ed751556af5a838a5121ec117ed864': 'the sha256 of migration 1 (SCHEMA_V1)',
+  '9d07c7094edd71f84b69454c10ff95fea0fb6ee4da24e36abeeadb57a63c3c23': 'the sha256 of migration 2 (PINNED_V2)',
+  '0ed0f9b99ef56ff8602d88c118b89ac01408c897ef42b3036313910ee3846102': 'the sha256 of migration 3 (PINNED_V3)',
+});
+
+function hexRuns(text: string): string[] {
+  return [...new Set([...text.matchAll(HEX_RUN)].map((m) => m[0]))];
+}
+
+/** FOMO's addresses found in a file other than the one that may hold them (A8). */
+function misplaced(rel: string, text: string): string[] {
+  return base58Literals(text).filter((t) => Object.hasOwn(ONLY_IN, t) && ONLY_IN[t] !== rel && rel !== THIS_FILE);
+}
 
 /** A run of base58 characters that is not part of a longer one. */
 const CANDIDATE = /(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,88}(?![1-9A-HJ-NP-Za-km-z])/g;
@@ -68,11 +114,12 @@ function base58Literals(text: string): string[] {
   return [...found];
 }
 
-/** What a text holds that neither allowlist names: base58 addresses, hashes and signatures, and long base64 runs. */
+/** What a text holds that no allowlist names: base58 addresses, hashes and signatures, and long base64 and hex runs. */
 function unknownLiterals(text: string): string[] {
   const base58 = base58Literals(text).filter((t) => !Object.hasOwn(ALLOWED, t));
   const base64 = base64Runs(text).filter((t) => !Object.hasOwn(ALLOWED_BASE64, t));
-  return [...base58, ...base64];
+  const hex = hexRuns(text).filter((t) => !Object.hasOwn(ALLOWED_HEX, t));
+  return [...base58, ...base64, ...hex];
 }
 
 describe('the fixture scan: only allowlisted addresses, hashes, signatures and base64 in src/ and tests/', () => {
@@ -85,6 +132,36 @@ describe('the fixture scan: only allowlisted addresses, hashes, signatures and b
     assert.ok(all.length > 100, 'the scan sees the tree');
     const unknown = all.flatMap((f) => unknownLiterals(readFileSync(f, 'utf8')).map((t) => `${relative(ROOT, f)}: ${t.slice(0, 24)}... (${t.length} characters)`));
     assert.deepEqual(unknown, [], 'use synthetic keys and bytes built at run time (base58Of, base64Of); add a real value only if it is a public program, mint or cluster hash, with its reason; never paste a recorded answer');
+    const rel = (f: string): string => relative(ROOT, f).split('\\').join('/');
+    const astray = all.flatMap((f) => misplaced(rel(f), readFileSync(f, 'utf8')).map((t) => `${rel(f)}: ${t}`));
+    assert.deepEqual(astray, [], "FOMO's addresses are written only in src/fomo/addresses.ts (A8): import them from there");
+  });
+
+  it('CANARY: a hex run of 64 or more digits is refused unless it is a pinned hash (A6; review Z, security 4)', () => {
+    const hex32 = [...Uint8Array.from({ length: 32 }, (_v, i) => (i * 29 + 3) & 255)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    assert.equal(hex32.length, 64);
+    assert.deepEqual(unknownLiterals(`const k = '${hex32}';`), [hex32], 'an address written as hex');
+    assert.deepEqual(unknownLiterals(`const k = '${hex32.toUpperCase()}';`), [hex32.toUpperCase()], 'in upper case');
+    assert.deepEqual(unknownLiterals(`const k = '-${hex32}${hex32.slice(0, 8)}-';`), [`${hex32}${hex32.slice(0, 8)}`], 'as one run');
+    assert.deepEqual(hexRuns(`const k = 'x${hex32}_';`), [hex32], 'inside a longer word too (the base64 scan sees that word as well)');
+    assert.deepEqual(unknownLiterals(`const k = '${hex32.slice(0, 63)}';`), [], '63 digits are below the line');
+    for (const pinned of Object.keys(ALLOWED_HEX)) {
+      assert.deepEqual(unknownLiterals(`expect('${pinned}')`), [], pinned);
+      assert.ok(/^[0-9a-f]{64}$/.test(pinned), 'each pinned hash is a sha256 in lower-case hex');
+    }
+  });
+
+  it("CANARY: FOMO's three addresses only in src/fomo/addresses.ts, other allowlisted addresses anywhere (A8)", () => {
+    const [signer, marker, fee] = Object.keys(ONLY_IN);
+    assert.ok(signer !== undefined && marker !== undefined && fee !== undefined);
+    for (const t of [signer, marker, fee]) {
+      assert.ok(Object.hasOwn(ALLOWED, t), 'each is on the allowlist, with its reason');
+      assert.deepEqual(misplaced('src/app/x.ts', `const a = '${t}';`), [t]);
+      assert.deepEqual(misplaced('tests/unit/fomo/flow.test.ts', `"${t}"`), [t], 'a test imports them too');
+      assert.deepEqual(misplaced('src/fomo/addresses.ts', `export const A = '${t}';`), []);
+      assert.deepEqual(misplaced('src/fomo/Addresses.ts', `export const A = '${t}';`), [t], 'a look-alike name is another file');
+    }
+    assert.deepEqual(misplaced('src/app/x.ts', "const p = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';"), []);
   });
 
   it('CANARY: the allowlists let their own entries through and nothing else', () => {
