@@ -74,9 +74,11 @@ NODE_DEBUG_NATIVE, NODE_OPTIONS or NODE_USE_ENV_PROXY is set and non-empty, when
 `--disallow-code-generation-from-strings` was not given (review AK, security 1: required, so `eval`, `Function`,
 `new Function` and the async and generator Function constructors throw before running, and code made by them cannot
 import a module past the import rules; the architecture test also bans the names in all of src/. The flag does not
-stop node:module, node:repl, node:vm or the contextify binding: the architecture test bans those imports in every
-folder and `process.binding` and `_linkedBinding` by name, process only through a named member: AK re-check,
-security 2), or under any Node but v26.13.0;
+stop node:module, node:repl, node:vm or the contextify binding, nor what runs code elsewhere (node:cluster,
+node:worker_threads, node:child_process, node:inspector, `process.execve`, `process.dlopen`): the architecture test
+bans those imports in every folder, the network files included, and `process.binding`, `_linkedBinding`, `execve`
+and `dlopen` by name, process only through a named member: AK re-check, security 2; R1 security 2), or under any
+Node but v26.13.0;
 the refusal names the variable, never its value. Tests and any command
 Claude runs never load the secrets: `tests/setup/no-secrets.ts`, loaded with `node --import`
 before every test file and inherited by child processes, makes the loader throw, like the root

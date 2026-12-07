@@ -606,6 +606,12 @@ Phase 4's T1 caller accepts only a pass of the same pool and venue whose `expire
   columns). `UntrustedText` is no plain data and is refused. Run at every Phase 3 write: verdict rows, flow minutes,
   baselines, health lines, alerts. A refused write refuses the entry (no recorded verdict, no buy) and raises the
   `bug` alert. The 64 KiB input cap of the secret filter was built in 8b (C32).
+- The scan's limit, written down (R1 security 5): it sees base58 text only. An address written as base64 or hex
+  text, as bytes (a Uint8Array is not plain data and is refused, but a list of numbers is plain) or as a bigint whose
+  decimal digits are not a base58 run of 32 passes it. A note's `Frame.data` holds traders' addresses as raw bytes, so
+  no payload may reach a write in any form: the reader of a payload (3g) keeps only the typed fields it decodes, and a
+  property test holds that no payload, encoded in any of those forms, appears in what 3g writes (C61). Every Phase 3
+  write runs `assertNoSecrets` on its stored text as well (3i, C61), as every step 8 write does.
 - T1's creator is `verdict.creatorKey` (a 22-character tag, which passes T1's `isIdText`; T1 never stores it), never
   the address (ENGINE s.22.2: the entry step's request is never logged beyond T1's own rows).
 - Creator bans: Phase 3 writes none. The first writer is Phase 4's rug exits, after the owner's answer on how a ban
@@ -717,10 +723,12 @@ From step 8 (ES = ENGINE_DESIGN) and the storage reviews it carries (ST = STORAG
 | C53 | ST s.17.16 W1 risk 2, sec 4, W2 sec 3 | an observation before every `approveBuyTx`; the loop on contract 8's TimeGuard; `config-clock-behind` rate-limited | part 2 | the run loop |
 | C54 | ES s.9 (carried) | the exit loop's conditions (CD s.17 risk 2, s.25 risk 2; ST s.16.14 risks 6 to 8) and the owner's /sell exemption (review U) | part 2 | the exit loop and the commands |
 | C55 | R1 risk 2 | a provider that makes every simulation 'lines' or every holder query too large rejects every vet as 'TOKEN' unseen: count TOKEN per method, an info alert at a high rate | 3h | app/chain-health.ts |
-| C56 | R1 risk 3 | the over-the-share signal also counts P1's HTTP bytes, so a share recycle can come from load it cannot fix: share recycles counted in the shadow and the soak, an alert on repeats | 3h | app/health.ts |
+| C56 | R1 risk 3, security 6 | the over-the-share signal also counts P1's HTTP bytes, so a share recycle can come from load it cannot fix; and a node that floods every socket holds the stream over its share almost all the time despite the recycle (fails closed: P1 to P4 starve, vets refused): share recycles counted in the shadow and the soak, an alert on 2 or more share recycles in 15 minutes | 3h | app/health.ts |
 | C57 | R1 risk 4 | a failure with `insideToken2022` is the hook's, whatever program it names: it never feeds the builder self-test, VENUE_CHANGED or venue-disabled | 3f | s.5.7's attribution |
 | C58 | R1 risk 5 | RISK_POLICY s.8 gains the CLUSTER row (scope all entries, when it opens and clears): a limit added, none loosened | 3h | RISK_POLICY |
 | C59 | R1 risk 6 | P3 may hold 3 in-flight slots for up to 5 s, leaving P1 one: a vet sends its reads one at a time, or a test shows a vet completing with three P3 reads held | 3e | safety/vet.ts |
+| C60 | R1 security 4 | A3 does not see a client erased to a wider type (Object.values, Object.entries, Reflect.get, a spread into a Record, a double cast): flag a value holding ReadClient's `simulate` where its contextual type does not hold it, outside chain/, with canaries for each shape | 3f (its first caller) | tests/architecture, A3 |
+| C61 | R1 security 5 | the address scan sees base58 only (s.5.9): every Phase 3 write also runs `assertNoSecrets` (3i); a property test that no payload, as base64, hex, bytes or a bigint, is encoded into anything 3g writes | 3g, 3i | app/ writers, storage/repo-flow.ts |
 
 ## 7. Fixtures from real mainnet data, with no person's address in them
 
@@ -847,9 +855,9 @@ per position per 5 minutes): both fit the P0 reserves above. P1 is never shed; i
 - A1 `PURE` gains `fomo: []`, `ingest: []`, `safety: []`; `venues` gains `node:crypto` (`createHash` only, for
   PDAs). Purity across imports holds. Canaries: `setTimeout` in fomo/x.ts, `Date.now()` in safety/x.ts, `process` in
   ingest/x.ts, `createHmac` in venues/x.ts.
-- A2 `untrustedText` is imported at runtime by ingest/logs.ts only (a named static import); no namespace import of
-  chain/decode.ts outside chain/; no re-export. Canaries: safety/probe.ts, fomo/x.ts, app/x.ts, a namespace import, a
-  re-export from ingest/index.ts.
+- A2 `untrustedText` is imported at runtime by ingest/logs.ts only (a named static import); no namespace, default or
+  dynamic import of chain/decode.ts anywhere, chain/ included (R1 security 3); no re-export. Canaries: safety/probe.ts,
+  fomo/x.ts, app/x.ts, a namespace import (in chain/ too), a re-export from ingest/index.ts.
 - A3 the read client's `simulate` is called only in safety/probe.ts (typed rule on the member of a `ReadClient`;
   execution/ adds its name in Phase 8). Canary: a call in ingest/x.ts.
 - A4 RESTRICTED_FILES: `app/tags.ts`, `app/data-plane.ts` and `app/pool-reader.ts` by app/engine.ts and the process
@@ -1066,7 +1074,10 @@ venues/programs.ts, and rules A1 to A9 (tests/architecture/). No new dependency.
    stream ends the socket as a failure and sends `chain-ws-share-recycle`, logs or not, at most once in 5 minutes
    (timed from the last share recycle, across sockets); `stats().shareRecycles` counts them. A message under the
    share, a new socket and a share recycle each end the run. The run is read at messages only: a socket that falls
-   silent is the stall rule's (5 s). One test was corrected while building: "under the share never" timed its second
+   silent is the stall rule's (5 s). What it does (corrected after R1, security 6): it clears what a new socket does
+   not carry over, above all a logs subscription whose end the node never confirmed (C24). It does not stop a node
+   that floods every socket: with one recycle in 5 minutes such a node keeps the stream over its share almost all the
+   time. That fails closed (P0 keeps its room, P1 to P4 starve, every vet is refused); 3h alerts on repeats (C56). One test was corrected while building: "under the share never" timed its second
    run from the under-share message while the four other tests, and s.6 ("60 s after a shed"), time it from the first
    over-share message; it now expects the recycle at that message + 60 s (one second later than it said).
 2. C24 (review AF) is tested in `stats()` only, as s.6 assigns it: an ack for an address whose end the node never
@@ -1127,3 +1138,48 @@ removed checks' replacements: the strict decode's bound, a getter read).
 
 Checks: typecheck, lockfile, 2,459 of 2,459 with the coverage gate (99.74% lines); the root checks pass (pytest
 1,880 passed and 185 skipped, ruff, mypy, the guard-hook tests 47 of 47; no Python file changed in 3b).
+
+### 15.1 The R1 fixes (2026-12-07; UNREVIEWED, to the R1 re-check)
+
+Review R1 (d8f50d4..e68a39c, REVIEWS.md): both reviewers APPROVED WITH NOTES. Each fix below came with its tests
+first (each seen failing before the code), then a planted-bug run. No new dependency.
+1. Risk 1 (MEDIUM; 51cf7d6): a broken note yields no frame and no failure, only its counts (ingest/logs.ts). Before,
+   a failure attributed before a caller's end with another id, or frames with payloads before a skipped depth, still
+   came out of a note the parser had called broken: 3f could have read such a failure as a honeypot, 3g decoded its
+   legs. Planted bugs 4 of 4.
+2. Security 1 (core/redact.ts): an array's only names are its canonical indexes below its length and `length`. One
+   hole beside one extra key kept the count of names at length + 1, so the count alone passed it and the extra key's
+   name was never scanned (its value was). Now any other name is 'not-plain', whatever it is: an address, a word,
+   '01', '1.0', '-0', '+1', ' 1', '4294967295' (not an index), 'NaN'. The count stays for a hole alone.
+3. Security 2 (tests/architecture, core/runtime-check.ts's comment, THREAT_MODEL): node:cluster, node:worker_threads,
+   node:child_process and node:inspector join node:module, node:repl and node:vm in no folder at runtime, the network
+   files included (worker_threads, child_process and inspector were allowed in the three network files, cluster in
+   every folder that is not pure). process.execve and process.dlopen join binding and _linkedBinding in the process
+   rule: never a member of process, never imported by name from node:process. Canaries for each, with and without
+   `node:`, by name, namespace, default, dynamically and re-exported; types still pass.
+4. Security 3 (A2): chain/decode.ts is imported as a namespace, a default or dynamically nowhere, chain/ included
+   (chain/ could take the module whole and hand the reader on). Today's chain/ imports it by name only (client.ts,
+   ws.ts). Canaries in chain/, a mixed-case path among them; a type-only namespace import still passes.
+5. Security 6 (chain/ws.ts's header, s.15 item 1): the overclaim corrected. The share recycle clears what a new
+   socket does not carry over (a logs subscription whose end was never confirmed, C24); it does not stop a node that
+   floods every socket, which keeps the stream over its share almost all the time. That fails closed (P0 keeps its
+   room, P1 to P4 starve, every vet is refused). 3h alerts on 2 or more share recycles in 15 minutes: merged into C56.
+6. Security 7 (ingest/logs.ts, core/encode.ts): only a `Program data:` line of one part is decoded. The parts of any
+   other line (several parts, an event being one) are checked as canonical padded base64 by the new
+   `base64Canonical` (no decode, nothing kept) and dropped, so the line is odd data or breaks the note as before. A
+   property test (20,000 runs) holds `base64Canonical(t)` equal to `base64Strict(t, t.length) !== null` over valid
+   encodings, one-character changes and random text; the result of every line is unchanged. Measured on one note with
+   a 256 KiB line of spaces (a scratch script, Node 26.13.0, not a test): the old parts took about 97 ms and 60 MiB
+   of heap for that line; parseLogs now takes about 14 ms with no measurable growth (0.1 MiB). A stream note is at
+   most 65,536 characters (STREAM_RULES.maxMessageChars), so about a quarter of that there.
+7. Security 4 and 5 are conditions: C60 (A3 cannot see a client erased to a wider type: before 3f, its first
+   caller) and C61 (the scan sees base58 only: the limit written in s.5.9; `assertNoSecrets` at every Phase 3 write,
+   3i; a 3g property test that no payload, in any encoding, reaches a write).
+
+Planted bugs: 35 (23 in redact.ts, encode.ts and logs.ts; 12 in the architecture rules), 34 caught. The survivor is
+equivalent, its reason written in redact.ts: `Number(name) > length` for `>=` lets a name equal to the length pass,
+which no real array can hold as its own (defining it raises the length); a proxy could report one, but its value is
+still scanned and its name is a short number, never address-like.
+
+Checks: typecheck, lockfile, 2,466 of 2,466 with the coverage gate (99.74% lines); the root checks pass (pytest
+1,880 passed and 185 skipped, ruff, mypy, the guard-hook tests; no Python file changed).

@@ -154,6 +154,24 @@ describe('assertNoAddress: only plain data (the scan must see all of it)', () =>
     }
   });
 
+  it('an array\'s names are its indexes below its length and `length`, nothing else: a hole beside an extra key is refused, whatever the key (R1 security 1) (P)', () => {
+    // one hole and one extra key keep the count of names at length + 1, so a count alone cannot see them
+    const holed = (name: string, value: unknown): unknown[] => {
+      const a: unknown[] = [1, 2, 3];
+      delete a[1];
+      Object.defineProperty(a, name, { value, enumerable: false, writable: true, configurable: true });
+      assert.equal(Object.getOwnPropertyNames(a).length, a.length + 1, 'the count is unchanged');
+      return a;
+    };
+    for (const name of [MINT, 'more', '01', '1.0', '-0', '+1', ' 1', '4294967295', 'NaN', 'Infinity']) {
+      assert.equal(problemOf(holed(name, 'x')), 'not-plain', name.length > 20 ? 'an address as the key' : name);
+      assert.equal(problemOf({ list: holed(name, 0) }), 'not-plain', `nested: ${name.length > 20 ? 'an address' : name}`);
+    }
+    // the canonical indexes of a whole array pass, a long one included
+    assert.equal(problemOf(Array.from({ length: 12 }, (_v, i) => i)), null);
+    assert.equal(problemOf([]), null);
+  });
+
   it('a hidden (non-enumerable) property is scanned like any other', () => {
     const hidden = Object.defineProperty({ n: 1 }, 'h', { value: MINT, enumerable: false });
     assert.equal(problemOf(hidden), 'address');

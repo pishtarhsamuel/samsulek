@@ -195,6 +195,20 @@ describe('parseLogs: `Program data:` and `Program return:` (U27, VERIFIED_FACTS 
     assert.deepEqual([p.broken, p.unknownLines], [false, 0], 'odd data is still well formed');
   });
 
+  it('a line of many parts is odd data, each part still checked, none kept: 256 KiB of spaces, or of empty and short parts (R1 security 7) (P)', () => {
+    const spaces = `Program data: ${' '.repeat(256 * 1_024)}`;
+    const shortParts = `Program data: ${Array.from({ length: 50_000 }, (_v, i) => (i % 3 === 0 ? '' : 'AQ==')).join(' ')}`;
+    for (const line of [spaces, shortParts]) {
+      const p = parse([invoke(PUMP, 1), line, data(bytes(5)), ok(PUMP)]);
+      assert.deepEqual([p.broken, p.unknownLines], [false, 0]);
+      assert.deepEqual(shape(p), [{ program: 'pump', depth: 1, topIndex: 0, data: [[5]], oddData: 1 }]);
+    }
+    // one bad part among the many, first, in the middle or last, breaks the note
+    for (const bad of [`AR== ${' '.repeat(1_000)}`, `${' '.repeat(500)}_-8=${' '.repeat(500)}`, `${'AQ== '.repeat(1_000)}AQ`]) {
+      assert.equal(parse([invoke(X, 1), `Program data: ${bad}`, ok(X)]).broken, true);
+    }
+  });
+
   it('every part is checked: one that is not canonical padded base64 breaks the note, in any position (P)', () => {
     for (const bad of ['Program data: AQ', 'Program data: AQ==x', 'Program data: _-8=', 'Program data: AR==', `Program data: AQ== AQ`, 'Program data: AQ==\tAg==']) {
       assert.equal(parse([invoke(X, 1), bad, ok(X)]).broken, true, bad);

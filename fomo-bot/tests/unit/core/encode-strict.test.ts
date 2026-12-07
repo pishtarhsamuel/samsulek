@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import fc from 'fast-check';
-import { base58Exact, base58Of, base58Upto, base64Of, base64Strict } from '../../../src/core/encode.ts';
+import { base58Exact, base58Of, base58Upto, base64Canonical, base64Of, base64Strict } from '../../../src/core/encode.ts';
 
 const bytes = (...b: number[]): Uint8Array => Uint8Array.from(b);
 
@@ -108,6 +108,43 @@ describe('base64Strict: canonical padded base64 of at most N bytes, or null', ()
     }
     for (const n of [-1, 1.5, Number.NaN]) {
       assert.throws(() => base64Strict('QQ==', n), TypeError);
+    }
+  });
+});
+
+describe('base64Canonical: the check of base64Strict without decoding (R1 security 7)', () => {
+  it('agrees with base64Strict on every text: canonical padded base64 of any size, nothing kept (P)', () => {
+    const odd = fc.constantFrom('A', 'Q', 'R', 'g', 'w', 'x', '+', '/', '=', '-', '_', ' ', '\t', '\n', '\u00e9', '0', '9');
+    const text = fc.oneof(
+      fc.uint8Array({ maxLength: 40 }).map((b) => base64Of(b)),
+      fc.uint8Array({ minLength: 1, maxLength: 40 }).chain((b) =>
+        fc.tuple(fc.nat({ max: base64Of(b).length }), odd).map(([i, c]) => {
+          const t = base64Of(b);
+          return t.slice(0, i) + c + t.slice(i + 1); // one character changed, or one added at the end
+        }),
+      ),
+      fc.array(odd, { maxLength: 12 }).map((cs) => cs.join('')),
+    );
+    fc.assert(
+      fc.property(text, (t) => {
+        assert.equal(base64Canonical(t), base64Strict(t, t.length) !== null, JSON.stringify(t));
+      }),
+      { numRuns: 20_000 },
+    );
+  });
+
+  it('the edges: empty is canonical, stray bits, padding inside or alone, base64url, whitespace, a bad length', () => {
+    for (const good of ['', 'QQ==', 'QUI=', 'QUJD', 'Pz8/', 'AAAAAA==', base64Of(new Uint8Array(1_024).fill(255))]) {
+      assert.equal(base64Canonical(good), true, good);
+    }
+    for (const bad of ['QR==', 'QUJ=', '====', 'A===', 'QQ=A', '=QQ=', 'QQ', 'QUI', '_-8=', 'Pz8 ', ' Pz8', 'QQ==QQ==', 'QQ==\n']) {
+      assert.equal(base64Canonical(bad), false, JSON.stringify(bad));
+    }
+  });
+
+  it('reads text only', () => {
+    for (const notText of [undefined, null, 1, 1n, {}, ['QQ==']] as unknown[]) {
+      assert.throws(() => base64Canonical(notText as string), TypeError);
     }
   });
 });

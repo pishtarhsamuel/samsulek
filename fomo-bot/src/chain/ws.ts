@@ -34,8 +34,10 @@
 //   share, on any generation, are they asked for again (`chain-ws-logs-back`) (review AA, risk 5).
 // Step 3b (PHASE3_DESIGN s.6, C23): a run of messages charged over the share on one socket (from its first, which
 // sheds the logs, to one 60 s later, none under the share between), logs or not, ends the socket as a failure
-// (`chain-ws-share-recycle`), at most once in 5 minutes: a flood the shed did not stop (the slot feed's, or a logs
-// subscription whose end the node never confirmed, review AF) cannot hold the stream over its share.
+// (`chain-ws-share-recycle`), at most once in 5 minutes. It clears what a new socket does not carry over (a logs
+// subscription whose end the node never confirmed, review AF). It does not stop a node that floods every socket: such
+// a node keeps the stream over its share almost all the time, recycle or not (R1 security 6). That fails closed: P0
+// keeps its room, P1 to P4 starve and every vet is refused; 3h alerts on 2 or more share recycles in 15 minutes (C56).
 import type { MonoClock, Timers } from '../core/clock.ts';
 import { parseLossless, type Json } from '../core/json.ts';
 import { address, type Address, type Signature, type Slot } from '../core/solana.ts';

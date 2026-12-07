@@ -346,26 +346,30 @@ const CODEGEN = 'makes code from text: no eval, Function or new Function anywher
 /**
  * The doors to code from text that --disallow-code-generation-from-strings does not close (AK re-check, security 2):
  * node:module (Module#_compile, register, registerHooks returning any source), node:repl (start runs what it reads),
- * node:vm, and the contextify binding (process.binding, process._linkedBinding). Imported in no folder at runtime, the
- * network files included, and the binding never named. So that process.binding is seen by name, process is reached only
+ * node:vm, and the contextify binding (process.binding, process._linkedBinding); and the doors that run code elsewhere
+ * (R1 security 2): node:cluster, node:worker_threads (a Worker runs any file or, with eval, any text), node:child_process,
+ * node:inspector (Runtime.evaluate), process.execve (replaces the process with another program) and process.dlopen
+ * (loads native code). Imported in no folder at runtime, the network files included, and the members never named. So that process.binding is seen by name, process is reached only
  * through a named member (never aliased, destructured, spread or handed on) and node:process is imported only as
  * `process`. Limits, written: a computed or concatenated key, and a value that already holds process from a caller.
  */
-const CODEGEN_MODULES = new Set(['module', 'repl', 'vm']);
-const CODEGEN_DOOR = 'makes code from text: node:module, node:repl and node:vm in no folder, and no process.binding or _linkedBinding (AK re-check, security 2: the code-generation flag does not stop these)';
-const PROCESS_IMPORT = 'node:process is imported only as `process` (a default or namespace import of that name), never binding or _linkedBinding by name, never re-exported or imported dynamically (AK re-check, security 2)';
+const CODEGEN_MODULES = new Set(['module', 'repl', 'vm', 'cluster', 'worker_threads', 'child_process', 'inspector']);
+/** Members of process that compile text, run another program or load native code: never named (R1 security 2). */
+const PROCESS_CODEGEN_MEMBERS: ReadonlySet<string> = new Set(['binding', '_linkedBinding', 'execve', 'dlopen']);
+const CODEGEN_DOOR = 'makes code from text or runs it elsewhere: node:module, node:repl, node:vm, node:cluster, node:worker_threads, node:child_process and node:inspector in no folder, and no process.binding, _linkedBinding, execve or dlopen (AK re-check, security 2; R1 security 2: the code-generation flag does not stop these)';
+const PROCESS_IMPORT = 'node:process is imported only as `process` (a default or namespace import of that name), never binding, _linkedBinding, execve or dlopen by name, never re-exported or imported dynamically (AK re-check, security 2; R1 security 2)';
 const BARE_PROCESS = 'a bare process (aliased, destructured, spread or handed on) reaches process.binding unseen: name its member (AK re-check, security 2)';
 const OWN_GLOBAL = 'the global object through its own member (globalThis.globalThis, global.global, globalThis.global) reaches every global past the named-member rules: name the member of globalThis or global directly (AK re-check, security 1)';
 /**
  * C28 (PHASE3_DESIGN s.10, A2): a log line's text is read in one place. chain/decode.ts hands log lines out as
  * UntrustedText; only ingest/logs.ts imports untrustedText, by name and under that name, and it only calls it. No file
- * names it otherwise or re-exports chain/decode.ts whole, and outside chain/ nothing imports chain/decode.ts as a
- * namespace, a default or dynamically (each would hand the reader on unseen). Types are fine everywhere.
+ * names it otherwise or re-exports chain/decode.ts whole, and nothing imports chain/decode.ts as a namespace, a default
+ * or dynamically, chain/ included (each would hand the reader on unseen; R1 security 3). Types are fine everywhere.
  */
 const DECODE_FILE = 'chain/decode.ts';
 const LOG_READER = 'ingest/logs.ts';
 const LOG_TEXT_RULE =
-  'untrustedText is imported only by ingest/logs.ts, by name, and only called there; chain/decode.ts is never re-exported whole, nor imported outside chain/ as a namespace, a default or dynamically (C28; PHASE3_DESIGN s.10, A2)';
+  'untrustedText is imported only by ingest/logs.ts, by name, and only called there; chain/decode.ts is never re-exported whole, nor imported anywhere (chain/ included) as a namespace, a default or dynamically (C28; PHASE3_DESIGN s.10, A2; R1 security 3)';
 /** Globals that reach the outside world, the clock or code generation: never named in pure code. */
 const AMBIENT = new Set([
   'process', 'globalThis', 'global', 'fetch', 'crypto', 'performance', 'WebSocket', 'XMLHttpRequest',
@@ -648,8 +652,8 @@ export function checkSource(rel: string, text: string): string[] {
         problems.push(`${rel}: import "${spec}" leaves src/`);
         return;
       }
-      // A2: the log reader's module as a whole value outside chain/
-      if (dynamic && target.toLowerCase() === DECODE_FILE && folder.toLowerCase() !== 'chain') {
+      // A2: the log reader's module as a whole value, in any folder (R1 security 3: chain/ could hand it on too)
+      if (dynamic && target.toLowerCase() === DECODE_FILE) {
         problems.push(`${rel}: chain/decode.ts imported dynamically: ${LOG_TEXT_RULE}`);
       }
       if (pure !== undefined && !typeOnly && CLOCK_FILES.has(target.toLowerCase())) {
@@ -703,10 +707,10 @@ export function checkSource(rel: string, text: string): string[] {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       checkSpecifier(node.moduleSpecifier.text, clause?.isTypeOnly === true);
-      // A2 (C28): untrustedText by name into ingest/logs.ts only; the module as a whole value inside chain/ only
+      // A2 (C28): untrustedText by name into ingest/logs.ts only; the module never as a whole value (R1 security 3)
       if (clause !== undefined && !clause.isTypeOnly && fileOf(node.moduleSpecifier.text) === DECODE_FILE) {
         const named = clause.namedBindings;
-        if (folder.toLowerCase() !== 'chain' && (clause.name !== undefined || (named !== undefined && ts.isNamespaceImport(named)))) {
+        if (clause.name !== undefined || (named !== undefined && ts.isNamespaceImport(named))) {
           problems.push(`${rel}: chain/decode.ts imported as a namespace or a default: ${LOG_TEXT_RULE}`);
         }
         if (named !== undefined && ts.isNamedImports(named)) {
@@ -717,14 +721,14 @@ export function checkSource(rel: string, text: string): string[] {
           }
         }
       }
-      // AK re-check, security 2: node:process only as `process`, never binding or _linkedBinding by name
+      // AK re-check, security 2: node:process only as `process`, never binding, _linkedBinding, execve or dlopen by name
       const spec = node.moduleSpecifier.text;
       if ((spec === 'node:process' || spec === 'process') && clause !== undefined && !clause.isTypeOnly) {
         const named = clause.namedBindings;
         const renamed =
           (clause.name !== undefined && clause.name.text !== 'process') ||
           (named !== undefined && ts.isNamespaceImport(named) && named.name.text !== 'process') ||
-          (named !== undefined && ts.isNamedImports(named) && named.elements.some((e) => !e.isTypeOnly && ['binding', '_linkedBinding'].includes((e.propertyName ?? e.name).text)));
+          (named !== undefined && ts.isNamedImports(named) && named.elements.some((e) => !e.isTypeOnly && PROCESS_CODEGEN_MEMBERS.has((e.propertyName ?? e.name).text)));
         if (renamed) {
           problems.push(`${rel}: ${PROCESS_IMPORT}`);
         }
@@ -913,8 +917,8 @@ export function checkSource(rel: string, text: string): string[] {
       const member = (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === node ? memberName(p) : null;
       if (member === null) {
         problems.push(`${rel}: ${BARE_PROCESS}`);
-      } else if (member === 'binding') {
-        problems.push(`${rel}: process.binding ${CODEGEN_DOOR}`);
+      } else if (PROCESS_CODEGEN_MEMBERS.has(member)) {
+        problems.push(`${rel}: process.${member} ${CODEGEN_DOOR}`);
       }
     }
     const dotted = ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression);
@@ -3019,6 +3023,43 @@ describe('architecture: imports and determinism', () => {
     }
   });
 
+  it('CANARY: the doors that run code elsewhere (R1 security 2): node:cluster, worker_threads, child_process and inspector in no folder, the network files included; process.execve and process.dlopen never named', () => {
+    const why = 'makes code from text';
+    const renamed = 'node:process is imported only as';
+    flaggedFor([
+      // a non-pure folder, with or without node:, by name, namespace, default, dynamically or re-exported
+      ['app/x.ts', "import cluster from 'node:cluster';\nexport const c = cluster;", why],
+      ['cli/x.ts', "import { fork } from 'cluster';\nexport const f = fork;", why],
+      ['ops/x.ts', "export const c = async (): Promise<unknown> => import('node:cluster');", why],
+      ['storage/x.ts', "export { setupPrimary } from 'node:cluster';", why],
+      // the network files are no exception any more
+      ['chain/http.ts', "import { Worker } from 'node:worker_threads';\nexport const w = Worker;", why],
+      ['chain/ws-socket.ts', "import { spawn } from 'node:child_process';\nexport const s = spawn;", why],
+      ['telegram/transport.ts', "import * as inspector from 'node:inspector';\nexport const i = inspector;", why],
+      ['chain/http.ts', "import { Session } from 'inspector/promises';\nexport const s = Session;", why],
+      ['telegram/transport.ts', "import { execFile } from 'child_process';\nexport const e = execFile;", why],
+      ['chain/ws-socket.ts', "export * from 'node:worker_threads';", why],
+      ['app/x.ts', "import { Worker } from 'worker_threads';\nexport const w = Worker;", why],
+      // process.execve replaces the process with another program; process.dlopen loads native code
+      ['app/x.ts', "export const e = (): void => process.execve('/bin/sh');", why],
+      ['cli/x.ts', "export const e = (): void => process['execve']('/bin/sh');", why],
+      ['app/x.ts', "export const d = (m: { exports: unknown }): void => process.dlopen(m, 'x.node');", why],
+      ['app/x.ts', "export const d = (m: { exports: unknown }): void => globalThis.process['dlopen'](m, 'x.node');", why],
+      ['cli/x.ts', "import process from 'node:process';\nexport const e = (): void => process.execve('/bin/sh');", why],
+      ['cli/x.ts', "import { execve } from 'node:process';\nexport const e = execve;", renamed],
+      ['cli/x.ts', "import { dlopen as d } from 'process';\nexport const e = d;", renamed],
+    ]);
+    // types are erased; our own keys of those names are only keys
+    for (const [rel, text] of [
+      ['app/x.ts', "import type { Worker } from 'node:worker_threads';\nexport type W = Worker;"],
+      ['chain/http.ts', "import type { ChildProcess } from 'node:child_process';\nexport type C = ChildProcess;"],
+      ['app/x.ts', "export const o = { execve: 1, dlopen: 2 };\nexport const v = o.execve + o.dlopen;"],
+      ['app/x.ts', "export const isWin = process.platform === 'win32';"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  });
+
   it('allows type-only imports, same-folder imports, listed edges and fixed instants', () => {
     const cases: [string, string][] = [
       ['strategies/x.ts', "import type { Plan } from '../execution/planner.ts';"],
@@ -4797,7 +4838,7 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
     ]);
   });
 
-  it('CANARY: A2, untrustedText reaches only ingest/logs.ts, by name, and is only called there; chain/decode.ts is handed on whole by nobody (C28)', () => {
+  it('CANARY: A2, untrustedText reaches only ingest/logs.ts, by name, and is only called there; chain/decode.ts is handed on whole by nobody, inside chain/ too (C28; R1 security 3)', () => {
     const why = 'untrustedText is imported only by ingest/logs.ts';
     flaggedFor([
       ['safety/probe.ts', "import { untrustedText } from '../chain/decode.ts'; export const f = untrustedText;", why],
@@ -4813,6 +4854,12 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       ['ingest/index.ts', "export * as decode from '../chain/decode.ts';", why],
       ['chain/index.ts', "export * from './decode.ts';", why], // inside chain/ too
       ['chain/x.ts', "import * as d from './decode.ts'; export const f = d.untrustedText;", why], // a namespace inside chain/, but the name
+      // R1 security 3: chain/ could hand the module on whole too, so no namespace, default or dynamic import there either
+      ['chain/x.ts', "import * as d from './decode.ts'; export const f = d.decodeLogsResult;", why],
+      ['chain/x.ts', "import * as d from './decode.ts'; export const all = d;", why],
+      ['chain/x.ts', "import d from './decode.ts'; export const f = d;", why],
+      ['chain/x.ts', "export const load = async (): Promise<unknown> => import('./decode.ts');", why],
+      ['chain/x.ts', "import * as d from './Decode.ts'; export const all = d;", why], // case
       ['ingest/x.ts', "import { decodeLogsResult } from '../chain/decode.ts'; export const k = ['untrustedText', decodeLogsResult];", why], // the name as text
       // the reader itself: by its own name, and only called
       ['ingest/logs.ts', "import { untrustedText as read } from '../chain/decode.ts'; export const f = read;", why],
@@ -4824,7 +4871,8 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       ['ingest/logs.ts', "import { untrustedText, type UntrustedText } from '../chain/decode.ts';\nexport const f = (l: UntrustedText): string => untrustedText(l);"],
       ['app/x.ts', "import { decodeLogsResult, type UntrustedText } from '../chain/decode.ts'; export const f = (u: UntrustedText): unknown => [u, decodeLogsResult];"],
       ['safety/x.ts', "import type { UntrustedText } from '../chain/decode.ts'; export const f = (u: UntrustedText): UntrustedText => u;"],
-      ['chain/x.ts', "import * as d from './decode.ts'; export const f = d.decodeLogsResult;"],
+      ['chain/x.ts', "import { decodeLogsResult, type UntrustedText } from './decode.ts'; export const f = (u: UntrustedText): unknown => [u, decodeLogsResult];"],
+      ['chain/x.ts', "import type * as d from './decode.ts'; export type L = d.LogsResult;"],
     ]);
   });
 

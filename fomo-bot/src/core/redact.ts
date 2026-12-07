@@ -197,6 +197,9 @@ export class AddressError extends Error {
   }
 }
 
+/** An array index in canonical form: an array's only names are these, below its length, and `length`. */
+const ARRAY_INDEX = /^(?:0|[1-9][0-9]{0,15})$/;
+
 /** A caller's label: a fixed code-like text, never data (the error repeats it). */
 const SCAN_LABEL = /^[a-z][a-z0-9:._ -]{0,63}$/;
 
@@ -238,10 +241,15 @@ function addressProblem(v: unknown, allow: ReadonlySet<string>, depth: number, s
     return 'not-plain'; // a hole, or a property beside the elements
   }
   for (const name of names) {
-    if (isArray && name === 'length') {
-      continue;
-    }
-    if (!isArray) {
+    if (isArray) {
+      if (name === 'length') {
+        continue;
+      }
+      // (a name equal to the length cannot be an array's own: defining it raises the length; a proxy's value is scanned)
+      if (!ARRAY_INDEX.test(name) || Number(name) >= length) {
+        return 'not-plain'; // a property beside the elements that a hole kept the count for (R1 security 1)
+      }
+    } else {
       // a key counts like a value, and the record's own addresses are never a key
       seen.n += 1;
       if (seen.n > ADDRESS_SCAN_RULES.maxValues) {
@@ -265,7 +273,8 @@ function addressProblem(v: unknown, allow: ReadonlySet<string>, depth: number, s
  * and alert: every string in `value`, a key included, and every bigint's digits go through addressLike, except a
  * string that is exactly one of `allow` (the record's own mint or pool, at most 4 canonical addresses; never a key).
  * Only plain data passes: numbers, booleans, null, strings, bigints, and arrays and objects of them (Array's or
- * Object's prototype or none, own data properties only, hidden ones scanned too, no symbol keys, no holes). Anything
+ * Object's prototype or none, own data properties only, hidden ones scanned too, no symbol keys, no holes; an array's
+ * only names are its canonical indexes below its length and `length`). Anything
  * else is 'not-plain', a log line (UntrustedText) among them; deeper than 16 containers or more than 8,192 values and
  * keys in all (each counted every time it is reached) is 'too-large'. Throws an AddressError naming `what` (a fixed
  * label of the caller) and the problem, never the text; a bad `allow` or label is a TypeError that repeats neither.

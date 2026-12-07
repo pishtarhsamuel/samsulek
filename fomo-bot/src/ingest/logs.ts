@@ -9,7 +9,8 @@
 // - `Program log: ...`, `Program data: <parts>`, `Program return: <id> <base64>` and `Program consumption: <n> units
 //   remaining` are written inside a frame only: outside one the note is broken. Data parts are joined by exactly one
 //   space, each canonical padded base64 (an empty part is empty data); a line of exactly one non-empty part is one
-//   payload, any other (zero parts, an empty part, several parts) is odd data, counted in its frame. A return names
+//   payload, any other (zero parts, an empty part, several parts) is odd data, counted in its frame; only a line of
+//   one part is decoded, the parts of the others are checked and dropped (R1 security 7). A return names
 //   the top frame and holds 1 to 1,024 bytes (empty data is never written).
 // - `Log truncated`: the collector's limit; later shorter lines can still follow it (U27), so nothing after it is
 //   read. Frames open then do not break the note, and no failure is attributed.
@@ -22,7 +23,7 @@
 // id is not kept. Raw lines in a failed note are counted as unknown lines; the probe's rules for them are 3f's.
 // No text leaves the parser: the answer holds program names, numbers and its own copies of the payloads.
 import { untrustedText, MAX_LOG_LINES, type UntrustedText } from '../chain/decode.ts';
-import { base58Exact, base64Strict } from '../core/encode.ts';
+import { base58Exact, base64Canonical, base64Strict } from '../core/encode.ts';
 import { PROGRAMS, type KnownProgram } from '../venues/programs.ts';
 
 export type { KnownProgram } from '../venues/programs.ts';
@@ -84,17 +85,26 @@ interface Open {
   oddData: number;
 }
 
-/** The parts of a `Program data:` line: each canonical padded base64 (an empty part is empty data), or null. */
-function dataParts(rest: string): Uint8Array[] | null {
-  const out: Uint8Array[] = [];
-  for (const part of rest.split(' ')) {
-    const bytes = base64Strict(part, part.length);
-    if (bytes === null) {
+/**
+ * A `Program data:` line: its payload when it is one non-empty part; 'odd' for one empty part or several parts (an
+ * event is one part), each still checked as canonical padded base64 but never decoded or kept (R1 security 7: a line
+ * of 256 KiB of spaces once made about 262k empty arrays); null when a part is not canonical.
+ */
+function dataLine(rest: string): Uint8Array | 'odd' | null {
+  if (!rest.includes(' ')) {
+    const bytes = base64Strict(rest, rest.length);
+    return bytes === null ? null : bytes.length > 0 ? bytes : 'odd';
+  }
+  for (let start = 0; ; ) {
+    const end = rest.indexOf(' ', start);
+    if (!base64Canonical(end < 0 ? rest.slice(start) : rest.slice(start, end))) {
       return null;
     }
-    out.push(bytes);
+    if (end < 0) {
+      return 'odd';
+    }
+    start = end + 1;
   }
-  return out;
 }
 
 /** `<id> <rest>` with a canonical 32-byte base58 id, or null. */
@@ -139,13 +149,13 @@ export function parseLogs(lines: readonly UntrustedText[]): ParsedLogs {
       continue;
     }
     if (text.startsWith('Program data: ')) {
-      const parts = dataParts(text.slice('Program data: '.length));
-      if (top === undefined || parts === null) {
+      const payload = dataLine(text.slice('Program data: '.length));
+      if (top === undefined || payload === null) {
         broken = true;
-      } else if (parts.length === 1 && parts[0] !== undefined && parts[0].length > 0) {
-        top.data.push(parts[0]);
-      } else {
+      } else if (payload === 'odd') {
         top.oddData += 1;
+      } else {
+        top.data.push(payload);
       }
       continue;
     }

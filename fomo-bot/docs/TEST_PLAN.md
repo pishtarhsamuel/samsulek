@@ -1551,6 +1551,18 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      typed), A3 on the real src/; the 64-hex scan and FOMO's addresses in one file.
    - Planted bugs: 52, 42 caught; the control, four survivors got tests, four repeated checks removed, one guard kept
      with its reason (PHASE3_DESIGN s.15); re-run 6 of 6.
+   Done in the review R1 fixes (PHASE3_DESIGN.md s.15.1; UNREVIEWED, to the R1 re-check), tests first:
+   - tests/unit/ingest/logs.test.ts: a broken note yields no frame and no failure, whatever came before the break, its
+     unknown lines still counted (risk 1); a data line of 256 KiB of spaces or of 50,000 empty and short parts is odd
+     data, one bad part first, in the middle or last breaks the note (security 7).
+   - tests/unit/core/encode-strict.test.ts: base64Canonical equal to base64Strict's verdict (property, 20,000 runs),
+     its edges and its TypeError; encode.test.ts: the exports pinned.
+   - tests/unit/core/redact-address.test.ts: an array with a hole beside an extra key of ten shapes (an address, a word,
+     non-canonical and out-of-range indexes), alone and nested (security 1).
+   - tests/architecture/import-graph.test.ts: canaries for node:cluster, worker_threads, child_process and inspector in
+     every folder and the network files, process.execve and dlopen as members and named imports (security 2); A2's
+     namespace, default and dynamic imports of chain/decode.ts inside chain/ (security 3).
+   - Planted bugs: 35, 34 caught, the survivor equivalent (its reason in redact.ts and s.15.1).
 
 ## 4. Property-based tests (fast-check)
 

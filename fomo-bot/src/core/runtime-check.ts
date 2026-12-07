@@ -20,8 +20,10 @@
 //   new Function (and the async and generator Function constructors) throw an EvalError before running, so code
 //   made from them (a dynamic import inside one included) cannot load a module past the import rules; the
 //   architecture test bans the names in all of src/, and the flag is the lock behind that tripwire for these only.
-//   It does not stop node:module, node:repl, node:vm or the contextify binding (process.binding): those are closed
-//   by the architecture test's import and name bans alone (AK re-check, security 2);
+//   It does not stop node:module, node:repl, node:vm or the contextify binding (process.binding, _linkedBinding),
+//   nor what runs code elsewhere: node:cluster, node:worker_threads, node:child_process, node:inspector,
+//   process.execve and process.dlopen. Those are closed by the architecture test's import and name bans alone, in
+//   every folder, the network files included (AK re-check, security 2; R1 security 2);
 // - Node is not the version the research holds for (another version means the research is redone).
 // The refusal names the variables only, never a value. Pure: the entry point hands in process.env, process.execArgv
 // and process.version.

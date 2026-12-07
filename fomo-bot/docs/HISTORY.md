@@ -636,3 +636,11 @@ blocks; nothing can trade, and no key or account exists anywhere.
   in the live data connection: if it keeps receiving more data than its share for a full minute, even after dropping
   the extra log feeds, it now reconnects (at most once in 5 minutes). New code checks keep each piece in its place:
   only the safety check may run test sales, only the log reader may read log text, FOMO's addresses live in one file.
+- Dec 7, review R1 (parts 3a and 3b): both reviewers approved, with notes. Fixed, tests first: a log the reader
+  cannot follow now gives nothing at all (before, an error in it could have been taken for a scam token's); the check
+  that keeps other people's addresses out of the bot's records can no longer be fooled by a list with a gap and a
+  hidden extra name; the code checks now also ban the ways Node could run code in another process or thread, or load
+  native code; the log reader no longer builds a quarter of a million empty pieces when a hostile node sends a line of
+  spaces; and one comment claimed too much (a flooding data node is not stopped by the reconnect: the bot then simply
+  refuses every buy, which is safe, and an alarm on repeated reconnects comes in a later part). Two more notes are
+  scheduled for the parts that first need them. Next: both reviewers re-check these fixes, then part 3c.

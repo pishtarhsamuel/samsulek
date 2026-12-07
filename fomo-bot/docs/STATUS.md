@@ -21,7 +21,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 66%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07). The plain-English
+percentage with every report (now: the whole build about 67%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, R1 fixed 2026-12-07). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -241,17 +241,17 @@ Phase 3, where it stands (2026-12-03):
 - Review R1 (d8f50d4..e68a39c) is done: both APPROVED WITH NOTES (REVIEWS.md, 2026-12-07). Risk 1 (MEDIUM, a broken
   note still returned frames and a failure) is fixed, tests first (planted bugs 4 of 4; the full suite passes); risk
   2 to 6 are conditions C55 to C59 in PHASE3_DESIGN s.6 (3e, 3f, 3h); P3 accepted with a Phase 4 condition (s.12).
-- FIRST in the next session: fix the security-auditor's R1 notes, tests first (REVIEWS.md, the R1 security row):
-  1 redact.ts, an array's names must be its indexes and length (a hole plus an extra key passes today); 2 node:cluster,
-  worker_threads, child_process and inspector in no folder (network files included), process.execve and
-  process.dlopen in the process rule, canaries, runtime-check.ts's comment; 3 A2: no namespace or default import of
-  chain/decode.ts in chain/ either, a canary; 6 correct the overclaim in ws.ts's header and s.15 item 1 (merge its
-  3h alert, 2 or more share recycles in 15 minutes, into C56); 7 logs.ts dataParts: decode only a line of one part,
-  check the others without keeping them. Record as conditions: 4 (A3's erasure shapes, before 3f, the first caller)
-  and 5 (the scan sees base58 only: write the limit in s.5.9; assertNoSecrets at every Phase 3 write, 3i; a 3g
-  property test that no payload is encoded into a write). Then a planted-bug run on the fixes, write s.15.1 (R1
-  fixes) in PHASE3_DESIGN, commit, and the R1 re-check with the same two reviewers. Then 3c and 3d (U20, U21 and U26
-  first).
+- The security-auditor's R1 notes are fixed, tests first (2026-12-07, PHASE3_DESIGN s.15.1; UNREVIEWED, to the R1
+  re-check): 1 redact.ts, an array's names only its canonical indexes below its length and `length`; 2 node:cluster,
+  worker_threads, child_process and inspector in no folder (the network files included), process.execve and dlopen in
+  the process rule, canaries, runtime-check.ts's comment and THREAT_MODEL; 3 A2, no namespace, default or dynamic
+  import of chain/decode.ts in chain/ either; 6 the ws.ts header and s.15 item 1 corrected, its alert merged into C56;
+  7 logs.ts decodes only a data line of one part, the others checked by the new `base64Canonical` (core/encode.ts)
+  and dropped. 4 and 5 are conditions C60 (A3's erasure shapes, before 3f) and C61 (the limit in s.5.9;
+  assertNoSecrets at every Phase 3 write, 3i; a 3g property test). Planted bugs 35, 34 caught, the survivor
+  equivalent. Checks: typecheck, lockfile, 2,466 of 2,466 with the coverage gate (99.74% lines); the root checks.
+- Next: the R1 re-check of e68a39c..(this commit) with fresh risk-guardian and security-auditor agents (the R1 agents
+  were in another session). If both approve, 3c and 3d, the researcher first on U20, U21 and U26 (PHASE3_DESIGN s.12).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
@@ -292,7 +292,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ (closed: its fix c56554f re-checked, both APPROVED WITH NOTES); unreviewed since: the AJ re-check fixes (dde1248) and 8i, in review AK (closed: its fixes 8f32c18, 101e87d and 8561765 re-checked, both APPROVED WITH NOTES); unreviewed since: the AK re-check fixes (s.36.2, after d8f50d4). This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a), then on `ccr-7fe3c74d-jx6mo5` (the AJ re-check, 8i and review AK, from 0f054c3), then on `ccr-4107c249-tx54js` again (3a, from bce7224). The newest fully reviewed state, for the owner's fast-forward of the working line, is 8561765 (d8f50d4 adds only the handoff). The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ (closed: its fix c56554f re-checked, both APPROVED WITH NOTES); unreviewed since: the AJ re-check fixes (dde1248) and 8i, in review AK (closed: its fixes 8f32c18, 101e87d and 8561765 re-checked, both APPROVED WITH NOTES); unreviewed since: the AK re-check fixes (s.36.2, after d8f50d4). This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a), then on `ccr-7fe3c74d-jx6mo5` (the AJ re-check, 8i and review AK, from 0f054c3), then on `ccr-4107c249-tx54js` again (3a, from bce7224), then on `ccr-76f9eb15-25ges0` (3b and review R1, to 51cf7d6), then on `ccr-b67b75ef-9wt6mh` (the R1 fixes, from 51cf7d6). The newest fully reviewed state, for the owner's fast-forward of the working line, is 8561765 (d8f50d4 adds only the handoff). The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then

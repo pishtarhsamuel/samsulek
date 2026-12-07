@@ -212,3 +212,26 @@ export function base64Strict(text: string, maxBytes: number): Uint8Array | null 
   }
   return base64Of(out) === text ? out : null; // the re-encoding refuses stray bits in the last character
 }
+
+/**
+ * True when `text` is canonical padded base64 of any size, as base64Strict reads it, without decoding or keeping
+ * anything (R1 security 7: the parts of a log line that are only checked). The tests hold it to base64Strict.
+ */
+export function base64Canonical(text: string): boolean {
+  if (typeof text !== 'string') {
+    throw new TypeError('base64Canonical takes a string');
+  }
+  if (text.length % 4 !== 0) {
+    return false;
+  }
+  const pad = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
+  let last = 0;
+  for (let i = 0; i < text.length - pad; i += 1) {
+    last = BASE64.indexOf(text.charAt(i)); // '=' is not in the alphabet: padding inside is refused
+    if (last < 0) {
+      return false;
+    }
+  }
+  // the bits of the last character past the data: 4 under two '=', 2 under one; canonical when they are zero
+  return pad === 0 || (last & (pad === 2 ? 15 : 3)) === 0;
+}
