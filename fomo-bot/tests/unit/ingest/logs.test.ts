@@ -122,6 +122,25 @@ describe('parseLogs: the grammar', () => {
     assert.equal(parse([]).broken, false, 'no lines: nothing ran (a fee-payer failure, say)');
   });
 
+  it('a broken note yields nothing: no frame, no payload and no failure, whatever came before the break (s.5.2; R1 risk 1) (P)', () => {
+    const custom = 'custom program error: 0x11';
+    const cases = [
+      // a failure attributed, then a caller's end with another id
+      [invoke(PUMP, 1), data(bytes(1)), invoke(X, 2), failed(X, custom), failed(Y, custom)],
+      // frames left open without truncation, a payload and a failure inside
+      [invoke(PUMP, 1), data(bytes(1)), invoke(X, 2), failed(X, custom)],
+      // a skipped depth after a whole frame
+      [invoke(PUMP, 1), data(bytes(1)), ok(PUMP), invoke(X, 2)],
+    ];
+    for (const lines of cases) {
+      const p = parse([...lines, 'raw text']);
+      assert.equal(p.broken, true, lines.join(' | '));
+      assert.deepEqual([p.frames, p.firstFailure], [[], null], lines.join(' | '));
+    }
+    const counted = parse(['raw text', invoke(X, 2)]);
+    assert.deepEqual([counted.broken, counted.unknownLines], [true, 1], 'unknown lines before the break are still counted');
+  });
+
   it('`Log truncated`: legs before it count, the frames stay open without breaking, no failure can be attributed (P)', () => {
     const p = parse([invoke(PUMP, 1), data(bytes(1, 2)), invoke(X, 2), failed(X, 'custom program error: 0x10'), 'Log truncated']);
     assert.equal(p.truncated, true);

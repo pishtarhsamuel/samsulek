@@ -14,6 +14,7 @@
 // - `Log truncated`: the collector's limit; later shorter lines can still follow it (U27), so nothing after it is
 //   read. Frames open then do not break the note, and no failure is attributed.
 // - Anything else (a raw builtin message, a near miss of a form) is an unknown line: counted only.
+// A broken note yields no frame and no failure (s.5.2: no legs; review R1, risk 1): only its counts.
 // The first `failed` line names the program the error came from (a failing CPI ends each caller with the same error):
 // its program, its top-level index (its position among the `invoke [1]` lines, not the instruction index), whether a
 // Token-2022 frame is among its callers (a transfer hook), and its Custom code (`custom program error: 0x<hex>` in
@@ -58,12 +59,12 @@ export interface LogFailure {
 }
 
 export interface ParsedLogs {
-  /** In invoke order. */
+  /** In invoke order; none when broken. */
   readonly frames: readonly Frame[];
-  /** The first `failed` line; null without one, and always null when truncated. */
+  /** The first `failed` line; null without one, and always null when truncated or broken. */
   readonly firstFailure: LogFailure | null;
   readonly truncated: boolean;
-  /** The stack did not hold: read nothing from this note. Parsing stops at the first break. */
+  /** The stack did not hold: frames and firstFailure are then empty. Parsing stops at the first break. */
   readonly broken: boolean;
   readonly unknownLines: number;
 }
@@ -204,6 +205,10 @@ export function parseLogs(lines: readonly UntrustedText[]): ParsedLogs {
   }
   if (!truncated && !broken && stack.length > 0) {
     broken = true;
+  }
+  if (broken) {
+    // the stack did not hold: no frame, payload or failure of this note is read (s.5.2: no legs; R1 risk 1)
+    return Object.freeze({ frames: Object.freeze([]), firstFailure: null, truncated, broken, unknownLines });
   }
   return Object.freeze({
     frames: Object.freeze(

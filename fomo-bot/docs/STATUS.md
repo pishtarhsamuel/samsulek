@@ -238,9 +238,20 @@ Phase 3, where it stands (2026-12-03):
   PHASE3_DESIGN s.15 (the differences for the reviewers), TEST_PLAN s.3 "Done in step 3b". Planted bugs 52, 42
   caught: the control, four got tests, four repeated checks removed, one guard kept with its reason; re-run 6 of 6.
   Checks: typecheck, lockfile, 2,459 of 2,459 with the coverage gate (99.74% lines); the root checks.
-- Next: review R1 of 3a and 3b with fresh risk-guardian and security-auditor agents (D14), given the diff
-  d8f50d4..HEAD (the AK re-check fixes of ENGINE_DESIGN s.36.2, the design update bce7224, 3a and 3b) and the open
-  conditions; their verdicts in REVIEWS.md, the fixes in PHASE3_DESIGN; then 3c and 3d (U20, U21 and U26 first).
+- Review R1 (d8f50d4..e68a39c) is done: both APPROVED WITH NOTES (REVIEWS.md, 2026-12-07). Risk 1 (MEDIUM, a broken
+  note still returned frames and a failure) is fixed, tests first (planted bugs 4 of 4; the full suite passes); risk
+  2 to 6 are conditions C55 to C59 in PHASE3_DESIGN s.6 (3e, 3f, 3h); P3 accepted with a Phase 4 condition (s.12).
+- FIRST in the next session: fix the security-auditor's R1 notes, tests first (REVIEWS.md, the R1 security row):
+  1 redact.ts, an array's names must be its indexes and length (a hole plus an extra key passes today); 2 node:cluster,
+  worker_threads, child_process and inspector in no folder (network files included), process.execve and
+  process.dlopen in the process rule, canaries, runtime-check.ts's comment; 3 A2: no namespace or default import of
+  chain/decode.ts in chain/ either, a canary; 6 correct the overclaim in ws.ts's header and s.15 item 1 (merge its
+  3h alert, 2 or more share recycles in 15 minutes, into C56); 7 logs.ts dataParts: decode only a line of one part,
+  check the others without keeping them. Record as conditions: 4 (A3's erasure shapes, before 3f, the first caller)
+  and 5 (the scan sees base58 only: write the limit in s.5.9; assertNoSecrets at every Phase 3 write, 3i; a 3g
+  property test that no payload is encoded into a write). Then a planted-bug run on the fixes, write s.15.1 (R1
+  fixes) in PHASE3_DESIGN, commit, and the R1 re-check with the same two reviewers. Then 3c and 3d (U20, U21 and U26
+  first).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

@@ -716,6 +716,11 @@ From step 8 (ES = ENGINE_DESIGN) and the storage reviews it carries (ST = STORAG
 | C52 | ST s.16.14 sec 4, risk B, N1; s.17.16 W1 sec 3 | the health loop alerts on an unknown slot with positions open (C63), on one slot channel only, on an expired refusal while the slot is known, on a stale money check | 3h | s.5.4 |
 | C53 | ST s.17.16 W1 risk 2, sec 4, W2 sec 3 | an observation before every `approveBuyTx`; the loop on contract 8's TimeGuard; `config-clock-behind` rate-limited | part 2 | the run loop |
 | C54 | ES s.9 (carried) | the exit loop's conditions (CD s.17 risk 2, s.25 risk 2; ST s.16.14 risks 6 to 8) and the owner's /sell exemption (review U) | part 2 | the exit loop and the commands |
+| C55 | R1 risk 2 | a provider that makes every simulation 'lines' or every holder query too large rejects every vet as 'TOKEN' unseen: count TOKEN per method, an info alert at a high rate | 3h | app/chain-health.ts |
+| C56 | R1 risk 3 | the over-the-share signal also counts P1's HTTP bytes, so a share recycle can come from load it cannot fix: share recycles counted in the shadow and the soak, an alert on repeats | 3h | app/health.ts |
+| C57 | R1 risk 4 | a failure with `insideToken2022` is the hook's, whatever program it names: it never feeds the builder self-test, VENUE_CHANGED or venue-disabled | 3f | s.5.7's attribution |
+| C58 | R1 risk 5 | RISK_POLICY s.8 gains the CLUSTER row (scope all entries, when it opens and clears): a limit added, none loosened | 3h | RISK_POLICY |
+| C59 | R1 risk 6 | P3 may hold 3 in-flight slots for up to 5 s, leaving P1 one: a vet sends its reads one at a time, or a test shows a vet completing with three P3 reads held | 3e | safety/vet.ts |
 
 ## 7. Fixtures from real mainnet data, with no person's address in them
 
@@ -935,7 +940,8 @@ Design points for the reviewers (no owner decision: each follows or tightens wha
   which ES s.36.1 now forbids. Health now rests on the stream (marker silent or low, decode) and on successful audits
   only; a missing audit makes crowd flow wait through `auditAgeMs` (a strategy input, s.5.3) instead. Reviewers:
   confirm this is as strict as before for entries (crowd flow cannot enter without a fresh audit) and looser only
-  in that a skipped audit no longer reads as a breaker.
+  in that a skipped audit no longer reads as a breaker. R1 (risk-guardian): accepted only if Phase 4 makes a fresh
+  successful audit a hard entry condition of crowd flow, with a test (a condition for Phase 4's crowd-flow strategy).
 - P4, the window race (C45): the reader's 6 s bound ends every read well inside the attempt window, and a late
   answer is already a failed, expired attempt. Racing the read against the window's end inside paper-exec would
   change reviewed step 8 code for at most 6 s of earlier failure; not done unless a reviewer asks.
