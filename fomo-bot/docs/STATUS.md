@@ -24,7 +24,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 67%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07). The plain-English
+percentage with every report (now: the whole build about 68%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -278,9 +278,18 @@ Phase 3, where it stands (2026-12-03):
   `virtual_quote_reserves` in the quote reserve, the fee rule by canonical pool and live mint supply, block 0 tax
   now 100 bps, per-part fee ceilings) and found two math.ts errors that favour the bot (a PumpSwap sell's fee on the
   input instead of the output, up to 11 bps; `curveSell` 1 lamport). No paper trade has run, so nothing was affected.
-- Next: the architect writes PHASE3_DESIGN s.16 (the 3c design update from s.13, including how the two math fixes
-  change reviewed code: execution/paper-model.ts and PoolRead's fee); then 3c tests first (the math fixes first),
-  3d; review R2.
+- PHASE3_DESIGN s.16 is written (2026-12-08, the architect; UNREVIEWED, to review R2; edits marked "(s.16)" in s.3,
+  s.5.10, s.6 C65 to C76, s.8, s.11, s.12): the chain's exact rules in venues/math.ts with fees as parts; a read
+  carries candidate fee sets (the chain's own among them) and the fill takes the worst (s.16.1 reason 1: exact-in is
+  not monotone in a part; checked by hand: a 5,065-lamport curve budget gets 5,001 at 0/95/30, 5,002 at 0/96/30);
+  the plan and T1 keep one total; the 2x shadow doubles each part and is held to the 1x result. Pools priced on
+  vault + signed `virtual_quote_reserves`, canonical WSOL pools only, tier from the live mint supply. Design points
+  P9 to P22 for the reviewers (P16: `PoolReader.read` takes the mint; P20: a pool's first read is two calls). No
+  owner question; the owner is told that paper now charges the real PumpSwap fee (0.30% to 1.20%), not always 1.25%.
+- Next: 3c-1 (s.16.1 and s.16.5): the math fixes in reviewed code, tests first against an independent reference of
+  the chain's rules (every amount 0 to 50,000 for each live fee set), then C65's replay of the saved trades (the
+  researcher's scratchpad data is lost with this session: C65 records anew if needed). Then 3c-2 (needs C67's
+  public curve and pool first), 3c-3, 3d; review R2 part by part.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

@@ -123,20 +123,35 @@ type Tag = string & { readonly u: 'tag' };
 type TagDomain = 'user' | 'sig' | 'creator';   // bootKey: 32 bytes from core/rng.ts, per boot, never stored or logged
 interface Tagger { tag(domain: TagDomain, bytes: Uint8Array): Tag }   // 22 characters: passes T1's isIdText (s.5.9)
 
-// ---- venues/ (pure). Decoders take the account's owner and bytes. Prefix rule (s.11): a length from the oldest to
-// the newest known layout decodes, missing trailing fields read as 0 / false / the zero key; longer than the newest
-// known layout is 'newer' (fail closed, s.5.4); a wrong owner or discriminator, a shorter length, a field out of
-// range: null.
+// ---- venues/ (pure). Decoders take the account's owner and bytes. The length rules per account are s.16.2's
+// table (s.16): a curve of 150 to 206 B decodes as the longest layout that fits when the bytes past it are 0; a pool
+// of 287 to 301 B when bytes 287 on are 0; Global (1,104), GlobalConfig (949) and FeeConfig (4,097) at their exact
+// length. Data past the newest known content, or a longer account, is 'newer' (fail closed, s.5.4); a wrong owner or
+// discriminator, a shorter length, data in a partial field, a bool not 0 or 1, a field out of range: null.
 type Decoded<T> = T | 'newer' | null;
 interface CurveAccount { virtualQuote: Lamports; virtualToken: TokenUnits; realQuote: Lamports; realToken: TokenUnits;
-  supply: TokenUnits; complete: boolean; mayhem: boolean; creator: Address | null;   // the zero key reads as null
-  creatorFeeBps: number; createdAtSlot: Slot | null; bytes: number }                  // 150, 166 or 206 today (U20)
-interface PumpGlobal { block0TaxBps: number; feeRecipients: readonly Address[] }       // 1,096 or 1,104 bytes
-interface SwapPool { baseMint: Address; quoteMint: Address; baseVault: Address; quoteVault: Address;
-  coinCreator: Address | null; creatorFeeBps: number; virtualQuoteReserves: bigint; bytes: number }  // U21
-interface SwapGlobalConfig { protocolFeeRecipients: readonly Address[] }                // 8 today, 949 bytes
-interface FeeSchedule { flat: FeeTier; exotic: FeeTier; tiers: readonly FeeTier[]; stableTiers: readonly FeeTier[] }
-// FeeTier as in venues/math.ts (lp, protocol, creator bps); tier thresholds kept, unused until U21 (s.5.10)
+  supply: TokenUnits; complete: boolean; mayhem: boolean; cashback: boolean;
+  creator: Address | null;                  // the zero key reads as null
+  quoteMint: Address | null;                // (s.16) null: the zero key, SOL; anything else is refused 'quote-not-sol'
+  creatorFeeBps: Bps; createdAtSlot: Slot | null /* 0 reads as null: no tax */; bytes: number }  // 150 to 206 (s.16)
+interface PumpGlobal { block0TaxBps: Bps; feeRecipients: readonly Address[] }          // exactly 1,104 bytes (s.16)
+interface SwapPool { index: number; creator: Address | null /* canonical: the pool-authority PDA */; baseMint: Address;
+  quoteMint: Address; baseVault: Address; quoteVault: Address; coinCreator: Address | null; mayhem: boolean;
+  virtualQuoteReserves: bigint /* signed i128 (s.16) */; creatorFeeBps: Bps; protocolFees: bigint; creatorFees: bigint;
+  bytes: number }                                                                      // 287 to 301 (s.16)
+interface SwapGlobalConfig { disableFlags: number; protocolFeeRecipients: readonly Address[] }  // 949 bytes
+interface FeeConfigAccount { flat: FeeParts; tiers: readonly FeeTier[]; stableTiers: readonly FeeTier[];
+  exotic: FeeParts }                        // (s.16) 4,097 bytes; FeeParts and FeeTier as in venues/math.ts (s.16.1)
+// venues/spl.ts (s.16): base layouts only (3d's safety/mint.ts parses the extensions)
+interface MintBase { program: 'spl' | 'token-2022'; supply: TokenUnits; decimals: number }
+interface TokenAccountBase { program: 'spl' | 'token-2022'; mint: Address; owner: Address; amount: TokenUnits }
+// venues/pda.ts (s.16): pure bigint ed25519 test, createHash for sha256
+function isOnCurve(key: Uint8Array): boolean;
+function findPda(seeds: readonly Uint8Array[], program: Address): { address: Address; bump: number };
+// curvePda(mint), poolAuthorityPda(mint), canonicalPoolPda(mint, quote), feeConfigPda(program), programDataPda(program)
+// venues/fees.ts (s.16.3): candidate fee sets; the chain's own set is always among them
+interface FeeCandidates { near: readonly FeeParts[]; all: readonly FeeParts[] }
+const FEE_RULES = Object.freeze({ bandBps: 300, bigTradeBps: 100, maxReadFeeBps: 4_999, maxCandidates: 128 });
 type VenueEvent =                     // keyed by (program id, discriminator), never by the discriminator alone
   | { kind: 'pump-trade'; mint: Address; user: Address; isBuy: boolean; lamports: Lamports; tokens: TokenUnits;
       newer: boolean }                // newer: the payload is longer than the known layout (decoded by its prefix)
@@ -154,11 +169,19 @@ interface ParsedLogs { frames: readonly Frame[]; firstFailure: LogFailure | null
 function parseLogs(lines: readonly LogLine[]): ParsedLogs;
 
 // ---- ingest/pools.ts (pure) and app/pool-reader.ts: step 8's PoolReader and PoolRead (execution/paper-model.ts)
-type PoolRefusal = 'venue-unsupported' | 'missing' | 'newer' | 'malformed' | 'quote-not-sol' | 'fee-unexpected';
-function poolKeys(venue: Venue, pool: string): readonly Address[];   // one getMultipleAccounts (s.5.10)
-function poolReadOf(want: { venue: Venue; pool: string; mint: string }, contextSlot: Slot,
+// (s.16) PoolRead after 3c-1: { venue, pool, mint, contextSlot, quoteReserve /* the REAL payable SOL */,
+//   effectiveQuote: Lamports | null /* PumpSwap Q, null on a curve */, tokenReserve, fees: FeeCandidates,
+//   feeConfigSlot, curve }; PoolReader.read(want: ReadTarget, minSlot, priority) (s.16.1, point P16)
+type PoolRefusal = 'venue-unsupported' | 'missing' | 'newer' | 'malformed' | 'quote-not-sol' | 'fee-unexpected'
+  | 'not-canonical' | 'wrong-mint' | 'venue-disabled';                                  // (s.16) the last three
+interface PoolKeysLearned { pool: Address; baseMint: Address; quoteMint: Address; baseVault: Address;
+  quoteVault: Address }                    // (s.16) from the pool account itself; memory only, at most 256 pools
+function poolKeys(want: ReadTarget, learned: PoolKeysLearned | null): readonly Address[] | 'wrong-mint';
+  // (s.16) curve: [curve, curve FeeConfig, Global] after curvePda(mint) == pool; PumpSwap: [pool] to learn, then
+  // [pool, base vault, quote vault, base mint, FeeConfig, GlobalConfig] (s.16.3)
+function poolReadOf(want: ReadTarget, contextSlot: Slot,
   accounts: readonly (Account | null)[]): PoolRead | PoolRefusal;
-const POOL_READ_RULES = Object.freeze({ boundMs: 6_000 });
+const POOL_READ_RULES = Object.freeze({ boundMs: 6_000, keyCache: 256 });              // (s.16) keyCache
 function createPoolReader(o: { client: ReadClient; timers: Timers; mono: MonoClock;
   venues: VenueNotes /* 'newer' seen at P0 or P1 only: s.5.4 */ }): PoolReader;   // never throws; null on failure
 
@@ -206,7 +229,8 @@ type RejectCode = 'venue-unsupported' | 'venue-changed' | 'layout-newer' | 'quot
   | 'metadata-unreadable' | 'mayhem' | 'too-young' | 'liquidity-low' | 'holders-sum-mismatch' | 'holders-too-many'
   | 'top10-high' | 'creator-high' | 'creator-unreadable' | 'cost-rule' | 'probe-honeypot' | 'probe-mismatch'
   | 'probe-loss-high' | 'probe-no-holder' | 'probe-inconclusive' | 'probe-log-flood' | 'probe-venue-disabled'
-  | 'read-failed' | 'stale-read' | 'busy' | 'internal';
+  | 'read-failed' | 'stale-read' | 'busy' | 'internal'
+  | 'venue-disabled';   // (s.16) PoolRefusal 'venue-disabled'; 'not-canonical' and 'wrong-mint' map to 'venue-unsupported' (C71)
 interface CheckResult { name: SafetyCheck; result: 'pass' | 'reject' | 'error'; code: RejectCode | null;
   numbers: Readonly<Record<string, number | string>> }   // string = decimal digits of a bigint; passes assertNoAddress
 interface VetVerdict { mint: Address; venue: Venue; pool: Address; verdict: 'pass' | 'reject'; checkedAt: UtcMs;
@@ -619,6 +643,10 @@ Phase 4's T1 caller accepts only a pass of the same pool and venue whose `expire
 
 ### 5.10 Venue fees, reserves and the pool reader (venues/fees.ts, ingest/pools.ts, app/pool-reader.ts)
 
+(s.16) Superseded by s.16.3 where they differ: non-zero `virtualQuoteReserves` are read (Q = vault + the signed
+value), PumpSwap fees come from the exact tier as candidate sets (no highest-rate rule), only canonical WSOL pools
+are read, the pool read includes the base mint, and `quoteReserve` is the real payable SOL. The rest below stands.
+
 - One `getMultipleAccounts` per read (`poolKeys`): a curve: [curve, curve FeeConfig, Global]; a pool: [pool, base
   vault, quote vault, PumpSwap FeeConfig, GlobalConfig]. All at one context slot, so `feeConfigSlot` = the read's
   context slot.
@@ -733,6 +761,23 @@ From step 8 (ES = ENGINE_DESIGN) and the storage reviews it carries (ST = STORAG
 | C63 | R1 re-check risk 2 | a broken note's empty frames look like nothing invoked: 3g could call it 'other' or skip it and hide a venue change from DECODE and VENUE_CHANGED. `broken` is read first (family `unknown`, counted for DECODE); a test | 3g | s.5.2's family rule, s.8's DECODE row |
 | C64 | R1 re-check risk 3 | an `assertNoSecrets` refusal at a Phase 3 write acts as a refused address scan: no recorded verdict, no buy, the `bug` alert (s.5.9); a test | 3i | the writers of s.5.9 |
 
+From the 3c design update (s.16; VERIFIED_FACTS s.13):
+
+| # | Source | Condition | Step | How it is met |
+|---|---|---|---|---|
+| C65 | s.16.1 | the researcher's saved replays (73 PumpSwap sells, 31 PumpSwap exact-in buys, 24 curve sells, 20 curve exact-in buys) re-run on the new math.ts in the scratchpad: equal on every one; counts only (P7) | 3c-1 | recorded in 3c-1's "as built" notes before R2 |
+| C66 | s.16.1 | ENGINE_DESIGN s.4 ("Price", "Own impact", "2x shadow") and TEST_PLAN s.4 row 8 and s.9 rewritten to the exact rules, the candidates, the haircut and the shadow held to 1x; "inverse exact" removed | 3c-1 | the same change as the code |
+| C67 | s.16.2 | pda.ts vectors from outside the code: VERIFIED_FACTS s.3's protocol PDAs with their bumps (253 and 255), s.11's six ProgramData, RFC 8032 public keys; the researcher records one public coin's curve PDA and canonical pool (for example s.7's Fartcoin) with their live owner and discriminator | 3c-2 | before 3c-2 is final; each address added to A6's allowlist with its reason |
+| C68 | s.16.3 | pool-read refusals counted per code ('newer', 'not-canonical', 'wrong-mint', 'fee-unexpected', 'venue-disabled', 'malformed') and how often `near` holds 2 or more sets; a 'newer' pool or curve at P0 or P1 opens VENUE_CHANGED with an alert | 3c-3; 3h; s.2.3 item 5 | the reader's counters; the 30-minute shadow records them |
+| C69 | s.16.1 | an exact-out buy (curve `buy_v3`, PumpSwap `buy`) used by any builder gets its exact function (s.13's rules) and its reference first; never a gross-up like the removed `cpAmountIn` | Phase 8 (or the first caller) | tests first, against the reference |
+| C70 | s.16.3 | Raydium CPMM, when built: its rounding replayed first; its own exact functions and reference; reserves net of the fee counters (s.11) | the step that builds CPMM | as 3c-1 |
+| C71 | s.16.3 | safety/cost.ts (the estimate, `poolMinTrade`) and the liquidity checks use the exact functions on the read's candidates (the worst) and `quoteReserve` (real payable), never `effectiveQuote`; the vet maps 'not-canonical' and 'wrong-mint' to `venue-unsupported` and 'venue-disabled' to `venue-disabled` | 3e | tests in 3e |
+| C72 | s.16.3 | the paper fill does not model Token-2022 transfer fees or hooks: an entry needs the vet's pass, whose static checks reject every amount-changing extension (3d's policy); a test that a TransferFeeConfig mint never reaches a plan | 3d, 3e | through the real entry step |
+| C73 | s.16.3, C40 | a migrated position's exit pool is the canonical pool PDA of its mint (pda.ts), checked against the position's record; a non-canonical pool is never an exit pool | part 2 | the exit loop |
+| C74 | VERIFIED_FACTS s.13 | non-SOL TradeEvents carry their amounts in `quote_amount` and the `quote` reserves (`sol_*` 0); the mayhem agent's zero-fee trades and multi-hop legs are never read as a pool's price or a normal trade | 3g | the event decoder's tests |
+| C75 | s.16.3 | before any non-WSOL quote is read (none planned): the stable tiers verified live on a USDC-quoted pool, their units, and the exotic rule | the step that adds it | the researcher first |
+| C76 | s.16.2 | the probe reads protocol fee recipients from the decoded Global and GlobalConfig (3c-2), and a set `disable_flags` means no PumpSwap probe (`venue-disabled`) | 3f | safety/probe-tx.ts |
+
 ## 7. Fixtures from real mainnet data, with no person's address in them
 
 Who: the researcher records, in the scratchpad only, read-only and paced under s.9's budget; the test-engineer turns
@@ -807,7 +852,7 @@ exit: the exit path never calls safety, ingest or fomo, and the pool reader's ex
 | an account longer than the newest known layout | prefix rule | at P0 or P1: `layout-newer`, VENUE_CHANGED, alert; at P3: null only |
 | pump.fun, PumpSwap, pump fees or Token-2022 redeployed | the vet's deploy-slot check (P1, 10 min) | VENUE_CHANGED, verdicts voided, alert; clears after a self-test (D4 (8)) |
 | fee recipients rotate again | `sell_v3` names none; v2 and PumpSwap read them live | a stale one gives an Anchor constraint error: `inconclusive`, the builder self-test counts it |
-| a custom-pair coin, a pool creator fee or virtual reserves not 0 | venue check | `quote-not-sol` / `fee-unexpected` reject |
+| a custom-pair coin (s.16: a pool creator fee and non-zero virtual reserves are now read, s.16.3's table) | venue check | `quote-not-sol` reject |
 | pool to mint unknown | pool cache miss | leg pending; windows incomplete; one batched P3 read next tick |
 | a P3 read denied, shed, failed or timed out | the governor, the client | nothing counted; the leg stays pending, the audit ages, a shadow attempt fails; never a breaker |
 | a P3 burst | the P1 reserve | P3 refused first; a vet's and an entry's reads still find room (tested) |
@@ -894,9 +939,11 @@ gates an entry or an exit, or the storage it writes). Reviewed two at a time; ea
 | 3a | M | chain and risk amendments: `judged`; `lines` and 'TOKEN'; `classifyFailure` by priority ('UNCOUNTED'); `ahead-of-feed`; the P1 reserve (limits.ts, budget.ts); the Token-2022 holder query form; `CLUSTER` in risk/blocks.ts | `judged` false without a feed slot (P); 'TOKEN' exactly for its three cases (P); 2,049 lines is `lines`, 2,048 decodes (P); every P3 and P4 failure kind 'UNCOUNTED', `our-bug` BUG at P3 (P); `ahead-of-feed` at feed + 1, a reading at feed (P); a P3 grant refused where it would take a P1 reserve while P1 is then granted (P); P0 grants unchanged at every cap; the no-dataSize form only in its exact shape (P); CLUSTER refuses entries and never an exit | - |
 | 3b | - | ws.ts recycle and the unconfirmed-end case; core/redact.ts `assertNoAddress`; core/tags.ts; ingest/logs.ts; rules A1 to A9 | over the share 60 s after the unsubscribes recycles, once per 5 min, with and without logs (P); under the share never (P); an unwanted ack with an unconfirmed end leaves `live` < asked (AF); the scan on nested values, keys, an allowed exact mint, a 32-byte value inside text, `UntrustedText` (P); the grammar: nested invokes, an end off the stack top breaks the note, truncation, unknown lines (P); the first `failed` line's program and Custom code, a failure inside a Token-2022 frame (P); two distinct lines deep-equal yet parsed apart; each rule's canaries | 3a; U27 |
 | R1 | | review of 3a and 3b, both reviewers | | |
-| 3c | M | venues/ account decoders (prefix rule), fees.ts, pda.ts (ProgramData too); ingest/pools.ts; app/pool-reader.ts | each layout at each known length, one byte short null, one byte long 'newer' (P); zero defaults, a zero creator null (P); wrong owner or discriminator null (P); fees from the live FeeConfig, block 0 tax at `createdAtSlot` and not after (P), PumpSwap's highest rate, a pool creator fee or virtual reserves refused (P); `quoteReserve` the real SOL reserve (C38, P); PDA vectors (row 19, s.11's six ProgramData); every non-null answer passes `checkedRead` (property); a read that never resolves is null at 6 s (P); a shed P3 read null and nothing counted (P); a context slot below `minSlot` or below the last null (C2) | 3a; U20, U21, U26 |
-| 3d | M | safety/mint.ts, policy.ts, holders.ts (with the creator's share); the `safety` tunables and bounds (the permission prompt for config/caps.ts) | every TLV type, an unknown type, bad lengths and padding, AccountType, the jsonParsed trap (P); COption tags other than 0 and 1 (P); each ALLOW-IF edge (P); SPL one query, Token-2022 two, a sum off by one (P), `too-large` as 'TOKEN' (P); vault exclusion; the creator's accounts summed; s.7's mint fixtures | 3c |
-| R2 | | review of 3c and 3d | | |
+| 3c-1 | M | (s.16) the math fixes in reviewed step 8 code: venues/math.ts (FeeParts, the four exact chain rules, five functions removed); execution/paper-model.ts (PoolRead's candidate fee sets, `effectiveQuote`, `read(want, ...)`, checkedRead, exactOut, fillQuote: worst candidate, plan excess as a haircut, payout cap, the shadow per part and held to 1x); the four call sites; C66's docs | s.16.5's 3c-1 row: the reference of s.13 importing nothing from src/; equality property and exhaustive 0 to 50,000 per live set; the 5,065-lamport vector; every fill at most the reference at every candidate; the shadow never better on any amount (P throughout); then C65's replay | U26 (settled, s.13) |
+| 3c-2 | M | (s.16) venues/pump-curve.ts, fee-config.ts, pumpswap.ts, spl.ts, pda.ts (ProgramData too) | s.16.5's 3c-2 row: each length rule of s.16.2 at its edges, i128, bools, zero keys, owners and discriminators, FeeConfig Vecs and tail, base layouts, PDA vectors (C67) (P throughout) | 3c-1; U20, U21 (settled, s.13); C67 |
+| 3c-3 | M | (s.16) venues/fees.ts; ingest/pools.ts; app/pool-reader.ts | s.16.5's 3c-3 row: curve and PumpSwap candidates, canonical only, market cap from the live supply, the 3% band at its edges, Q and `quoteReserve`, refusals; `quoteReserve` the real SOL reserve (C38); every non-null answer passes `checkedRead` (property, C46); 6 s bound over both reads (C45); shed P3 null (C48, C49); below `minSlot` or the last slot null (C2) (P throughout) | 3c-2 |
+| 3d | M | safety/mint.ts, policy.ts, holders.ts (with the creator's share); the `safety` tunables and bounds (the permission prompt for config/caps.ts) | every TLV type, an unknown type, bad lengths and padding, AccountType, the jsonParsed trap (P); COption tags other than 0 and 1 (P); each ALLOW-IF edge (P); SPL one query, Token-2022 two, a sum off by one (P), `too-large` as 'TOKEN' (P); vault exclusion; the creator's accounts summed; s.7's mint fixtures | 3c-2 (venues/spl.ts) (s.16) |
+| R2 | | review of 3c-1, 3c-2, 3c-3 and 3d in one round, part by part in that order, each its own commit range (s.16) | | |
 | 3e | M | safety/cost.ts (`poolMinTrade`, the cost estimate), the deploy-slot check, vet.ts (no probe: reject), cache.ts; `entryVerdictOf` in app/data-plane.ts | a changed deploy slot rejects, opens VENUE_CHANGED and voids the venue (P); a creator unreadable or zero rejects (C31, P); cost at the minimum and the cap; `poolMinTrade` the smallest passing size (P); an `error` check rejects (P); TTLs, `ruleVersion`, `busy` never cached; `entryVerdictOf` null unless a fresh pass (P), `tokenAccountBytes` 165 and 170 (C39, P); a `creatorKey` through the real entry step and T1 | 3d |
 | 3f | M | safety/probe-tx.ts (`sell_v3`, `sell_v2`, PumpSwap `sell`, unsigned v0), probe.ts | each pass condition removed in turn rejects or is inconclusive (P); the attribution table, code by code with its program, a hook failing inside Token-2022, truncated logs (P); 6094 then one `sell_v2` (P); 6021 `venue-disabled`; held stuck only under a green self-test (P); three inconclusive then reject; `lines` (P); the slot window; five builder errors open VENUE_CHANGED; a program-owned payer refused (P); no holder address or signature in any output, event or error (property, P) | 3e; U23, U29 |
 | R3 | | review of 3e and 3f | | |
@@ -965,7 +1012,8 @@ Design points for the reviewers (no owner decision: each follows or tightens wha
 - P5, provider state: PROVIDER_BLOCKED and CLUSTER read the client's own state (a 403 blocks every priority whatever
   read met it), and `our-bug` is a code bug at any priority (the BUG latch is none of the four counters C49 names).
 - P6, PumpSwap's fee at the highest rate (s.5.10) until U21: paper slightly worse than reality on large pools, never
-  better.
+  better. (s.16) Superseded by P12 and P14: U21 is settled, and fees are the exact tier as candidate sets.
+- P9 to P22: the 3c design update's points, s.16.4.
 - P7, exact amounts (s.11's residual risk): the rounding replay of real trades runs in the scratchpad only, with
   counts and the largest difference recorded; committed fixtures carry scaled or synthetic amounts. Stricter than
   the research note's "exact amounts in math fixtures only".
@@ -990,8 +1038,9 @@ For the owner to know (no decision):
 - After the very first start, crowd flow waits at least 2 hours while the bot learns FOMO's normal activity.
 - A token passing the static checks is not safe: every pump.fun coin passes them by construction.
 - The data server sees which holder wallet the bot simulates (as before, review AD).
-- Paper counts PumpSwap fees at their highest rate for now, so paper results on big pools are a little worse than
-  real ones would be.
+- (s.16) Paper now counts the real PumpSwap fee (0.30% to 1.20% on bigger pools), not always the highest 1.25%: paper
+  results on big pools look a little better than under the old rule, still never better than a real trade. Pools not
+  made by pump.fun's own migration are refused.
 - A server that stays behind can still halt the bot in about 10 minutes (C15); only you can lift that halt.
 
 ## 13. What changed on 2026-12-03 (for the reviewers)
@@ -1233,3 +1282,426 @@ security-auditor's two notes (both LOW) are fixed at once, tests first (each can
    (`names.TEXTS`). Re-run 3 of 3 (the two above and decodeTextsUse without its owner check).
    Checks after them (2026-12-08): typecheck, lockfile, 2,471 of 2,471 with the coverage gate (99.74% lines); root
    pytest (1,880 passed, 185 skipped), ruff, mypy, the guard-hook tests 47 of 47.
+
+## 16. The 3c design update after VERIFIED_FACTS s.13 (2026-12-08; UNREVIEWED, to review R2)
+
+Architect, 2026-12-08. Design only, no code. Facts used: VERIFIED_FACTS s.13 and `docs/research/phase3c-venues.md`
+([p3c]); where s.13 and s.11 differ, s.13 wins. Code read for it: venues/math.ts, execution/paper-model.ts (PoolRead,
+PoolReader, checkedRead, swapOn, curveAfter, exactOut, fillQuote, the shadow's doubling), execution/paper-exec.ts,
+portfolio/shadow.ts, core/units.ts, risk/plan.ts, risk/recheck.ts, execution/planner.ts, app/entry-step.ts,
+app/exit-step.ts, app/shadow-step.ts, app/decisions.ts. s.3, s.5.10, s.6, s.8, s.11 and s.12 are edited to match,
+each edit marked "(s.16)". Where this section and s.5.10 differ, this section wins.
+
+What changes, in one paragraph: the venue math becomes the chain's exact rules (four functions), and the fee reaches
+it as parts (lp, protocol with any block 0 tax, creator), never as one total. A pool read carries a short list of
+candidate fee sets. The chain's own set is always among them, and the fill takes the worst one. The plan and T1 keep
+one total. PumpSwap pools are read with their signed `virtual_quote_reserves`. The fee tier comes from the live mint
+supply. Only canonical pools are read. No limit in config/caps.ts or config/risk.yaml changes, and no paper floor
+in HARD_CAPS changes.
+
+### 16.1 The math fixes (3c-1: reviewed step 8 code, first and separate)
+
+The two findings (s.13): (a) paper-model.ts prices a PumpSwap sell with the fee taken from the input; the chain takes
+it from the output (bot-favourable on 61 of 73 sells, up to 1.43 bps live, 11 bps at 10% of the reserve in a sweep).
+(b) `curveSell` rounds one ceiling over the summed rate; the chain rounds each part on its own (1 lamport
+bot-favourable on 12 of 24). Also, `curveBuy` and `cpAmountOut` exact-in give more than the chain on budgets of at
+most 12,160 lamports (curve) and below 16,880 to 333,000 base units (PumpSwap). `cpAmountIn` is 1 to 2 units below
+the chain's debit on small amounts. 3c-1 fixes all of them before any decoder uses the math. No paper trade has run,
+so no stored result changes.
+
+**The rules as functions (venues/math.ts).** D = 10,000. Each part is rounded up on its own. Every function checks its
+inputs (reserves positive u64, amounts u64, each part a whole number of bps, the parts' total at most 9,999) and
+throws AmountError otherwise, as math.ts does today.
+
+```ts
+// venues/math.ts (3c-1). FeeTier becomes FeeParts plus its threshold.
+interface FeeParts { readonly lpBps: Bps; readonly protocolBps: Bps /* block 0 tax included, one ceiling */;
+  readonly creatorBps: Bps }
+interface SellResult { readonly gross: bigint; readonly fee: bigint; readonly net: bigint }  // net = gross - fee
+interface BuyResult { readonly out: bigint; readonly fee: bigint; readonly spent: bigint }   // spent: the venue's debit, <= budget
+function partFees(amount: bigint, f: FeeParts): bigint;   // ceil(a x lp / D) + ceil(a x protocol / D) + ceil(a x creator / D)
+
+// pump.fun curve (lpBps must be 0: the chain's lp rounding on a curve is unverified, AmountError otherwise)
+function curveSellExact(s: CurveState, tokensIn: TokenUnits, f: FeeParts): SellResult;
+//   gross = floor(t x vq / (vt + t)); fee = min(gross, partFees(gross, f))
+function curveBuyExactQuoteIn(s: CurveState, budget: Lamports, f: FeeParts): BuyResult;
+//   budget 0: all 0. net = floor((budget - 1) x D / (D + protocol + creator)); fee = partFees(net, f);
+//   c = budget - fee; out = c <= 1 ? 0 : min(realToken, floor((c - 1) x vt / (vq + c - 1))); spent = budget
+
+// PumpSwap (Q = the effective quote reserve, base = the base vault)
+function swapSellExact(q: bigint, base: bigint, baseIn: bigint, f: FeeParts): SellResult;
+//   gross = floor(Q x b / (base + b)); fee = min(gross, partFees(gross, f))         (fee on the OUTPUT)
+function swapBuyExactQuoteIn(q: bigint, base: bigint, budget: bigint, f: FeeParts): BuyResult;
+//   net0 = floor(budget x D / (D + lp + protocol + creator)); fee = partFees(net0, f);
+//   net = net0 - max(0, net0 + fee - budget); out = net <= 1 ? 0 : floor(base x (net - 1) / (Q + net - 1));
+//   spent = net + fee
+
+// kept: curveState, CurveCompleteError, minOut, totalFeeBps, selectFeeTier, marketCapLamports (they agree with the
+// SDK on 132 of 132). Removed: cpAmountOut, cpAmountIn, impactBpsCeil, curveBuy, curveSell (no caller after 3c-1).
+```
+
+`fee = min(gross, ...)` on a sell: the chain cannot pay out less than 0. For a sale so small that the ceilings pass
+its gross, paper gives net 0 (the tokens are gone, nothing comes back). That is worse than the chain's likely error,
+which keeps the tokens. Exact-out buys are not built: nothing calls `cpAmountIn` today, and its rounding is
+bot-favourable on small amounts. Its first caller (a live builder using `buy_v3` or PumpSwap `buy`) writes the exact
+function and its reference first (C69).
+
+**Per-part fees: candidate sets, not a bound on one total.** The decision is to carry the parts, as a list of
+candidate sets, through PoolRead and checkedRead. The plan and T1 keep one total. Reasons:
+1. The rules are not monotone in a part on exact-in buys. Raising a part can lower the summed ceilings by 1, because
+   the net it is taken on falls by 1. Worked example: budget 5,065 lamports on a curve; at 0/95/30, net = 5,001,
+   fees 48 + 16 = 64, the curve gets 5,001; at 0/96/30, net = 5,000, fees 48 + 15 = 63, the curve gets 5,002 (one
+   lamport more, about 35,700 more tokens on a fresh curve). So "a set at least as high, part by part" is not
+   provably never better on every amount, and neither is "the highest total". This kills the s.5.10 rule (the
+   highest rate in the table) as a proof, though not as a practice.
+2. One total plus a slack (sum of ceilings <= ceiling of the sum + 2) is provable for sells. For exact-in buys it
+   needs a slack argued rule by rule, it is never exact, and it still needs the parts to know which total the chain
+   uses. Rejected: harder to prove, and less exact.
+3. The minimum over a list that contains the chain's own set is never better than the chain, by definition. The
+   list is short: one set almost always (s.16.3), two near a tier threshold, the whole table only for a large trade.
+   The proof is two lines (below).
+4. The plan keeps one total (`feeBps`). Putting parts in OrderPlan would change the plan hash, its stored text
+   (storage/plan-text.ts), the approval and T1's re-check, all reviewed. T1's check needs no parts: it compares the
+   plan's fee with risk's own quote of the same read ('fee-config-mismatch'). Both are one number from one read:
+   `quoteFeeBps(read)` = the highest total among `read.fees.near`. The fill re-reads and prices on the read's parts.
+   It never builds parts from the plan's total.
+
+**The fill (execution/paper-model.ts), in order:**
+1. Candidates: `read.fees.near`. On PumpSwap, when the trade is large (100 x (overlay quoteAdded + quoteRemoved + the
+   trade's quote) > the read's effective quote, i.e. over 1%), use `read.fees.all`. The trade's quote is the budget
+   for a buy, and for a sell the gross on the 1x reserves after the overlay (it does not depend on the fee). On a
+   curve, near = all.
+2. Reserves: the read moved by the overlay, as today, and halved in the shadow. PumpSwap prices on `effectiveQuote`
+   (Q) and `tokenReserve`. The curve prices on `curve` (virtual), with `realToken` as the cap.
+3. Price every candidate with the exact function. Take the worst: the fewest tokens for a buy, the least net for a
+   sell. On a tie, take the larger fee.
+4. Payout cap: a sell whose gross passes `quoteReserve` after the overlay (halved in the shadow) gives no fill
+   ('bad-reserves'). For PumpSwap that is the docs' rule ("the sell side may only pay out of vault - protocol_fees -
+   creator_fees", [p3c] s.4; not replayed). On a curve it is the real SOL reserve (unverified, and pessimistic either
+   way: point P19).
+5. The plan's fee: excess = max(0, plan.feeBps - the highest total among the candidates used). The output loses it
+   as a haircut, out' = floor(out x (D - excess) / D), instead of being priced at a higher fee (reason 1 above: a
+   higher fee is not provably lower; a haircut is). For a sell, net' and venueFee = gross - net'. For a buy, fewer
+   tokens.
+6. Competition, as today: floor(out' x (D - competitionBps) / D).
+7. venueFee: a buy's is budget - net (curve: the part fees; PumpSwap: the part fees plus any unspent remainder,
+   which paper charges because the fill spends the plan's whole `inAmount`). A sell's is gross - net'. The overlay is
+   unchanged (ENGINE s.4 "Own impact": a buy adds in - venueFee, a sell removes out + venueFee). One known
+   pessimism stays: PumpSwap's lp fee stays in the pool on chain, while the overlay removes it.
+8. The 2x shadow (k = 2): every part of every candidate doubled, reserves halved, the excess haircut
+   min(9,999, 2 x excess), competition doubled. Then the result is **held to the 1x result on the same read and
+   overlay**: out the lower, venueFee the higher. A 1x no-fill is a shadow no-fill. Doubling per part (not the total)
+   keeps each part at least its 1x value. The hold makes "never better than 1x" true on every amount by
+   construction, whatever the non-monotone unit does (clampShadow in portfolio/shadow.ts still holds every stored
+   fill as before).
+9. checkedRead refuses ('bad-read') a read with any candidate total above 4,999 bps (FEE_RULES.maxReadFeeBps), so a
+   doubled part never needs a cap (the highest live total is 225 bps on a curve in its creation slot, 325 bps in
+   theory on a pool). The plan's fee keeps its 9,999 bound.
+
+`exactOut(side, amount, read, overlay)` (the engine's quote for the plan) loses its fee argument. It applies steps
+1 to 4 at k = 1 with no excess and no competition, so the plan's expected output and its 1x fill price the same way.
+
+**Every caller:**
+
+| Caller | Today | After 3c-1 |
+|---|---|---|
+| venues/math.ts | one fee per call | FeeParts; the four exact functions; five functions removed |
+| execution/paper-model.ts | `PoolRead.feeBps {buy, sell}`; readFee; swapOn on cpAmountOut / curveBuy / curveSell; fee = min(9,999, k x max(plan, read)) | `PoolRead.fees {near, all}`, `effectiveQuote`; checkedRead checks the lists; swapOn on the candidates; steps 1 to 9 above; `quoteFeeBps(read)` exported |
+| PoolReader | `read(pool, venue, minSlot, priority)` | `read(want: ReadTarget, minSlot, priority)`: the reader gets the mint (s.16.3) |
+| execution/paper-exec.ts | read by pool and venue | read by the plan's venue, pool and mint; fillQuote call unchanged |
+| app/entry-step.ts, app/exit-step.ts | `feeBps = read.feeBps.buy / .sell`; exactOut with it | quote fee = `quoteFeeBps(read)`; exactOut without a fee; `poolRealSolReserve = read.quoteReserve` (stricter on PumpSwap: s.16.3) |
+| app/shadow-step.ts | atP3 wrapper over the old signature | the same wrapper over `read(want, ...)` |
+| risk/recheck.ts, risk/approve.ts, execution/planner.ts, app/decisions.ts, storage/plan-text.ts | one total | unchanged |
+| portfolio/shadow.ts | clampShadow, shadowTrade | unchanged |
+| tests | fake readers, math and paper-model unit and property tests, entry and exit step tests | rewritten to the new shapes; the reference of s.13 (below) |
+| docs | ENGINE_DESIGN s.4 "Price", "Own impact", "2x shadow"; TEST_PLAN s.4 row 8, s.9 | rewritten in the same change (C66) |
+
+**Invariant 8 on every amount, and how it is shown.** Claim: a 1x fill (and the engine's quote) never gives more
+out, or a lower fee, than the chain would on the same reserves and fee config. Proof:
+1. Each exact function equals the chain's rule: (a) a test-only reference, tests/reference/venue-chain.ts, written
+   by the test-engineer from VERIFIED_FACTS s.13's text alone, importing nothing from src/ (a test rule, with a
+   canary); (b) property tests (fast-check, 1,000 cases in CI, 10,000 nightly) with every field equal to the
+   reference. Reserves come from 1 to 2^64 - 1 and from 1 to 1,000; parts from the live sets and random parts with
+   any part 0; amounts are biased to 0 to 400,000 (every crossover of s.13) and also span the full u64 range;
+   (c) exhaustively, every amount from 0 to 50,000 for each live set (0/95/30, 0/195/30, 2/93/30, 20/5/95,
+   20/5/30, 20/5/5, 25/5/0) on a fresh, a mid and a late curve and on a small and a large pool; (d) the
+   researcher's saved replays (73 PumpSwap sells, 31 exact-in buys, 24 curve sells, 20 curve exact-in buys) re-run
+   on the new math.ts in the scratchpad: equal on every one, counts recorded (C65; P7: no amount in git).
+2. The chain's set is among the candidates: by s.16.3's selection rules (the band, the large-trade rule, the
+   variants), each with unit tests. A property test holds that, for a random market cap and any trade and overlay
+   that move Q by at most 1%, the tier at the market cap before AND after the trade is in `near`.
+3. The worst over the candidates is at most the value at the chain's set. The haircut, the payout cap and
+   competition only lower it. A property test holds that every fill out is at most the reference at every candidate
+   used, and every fee at least.
+4. The shadow is held to the 1x on the same read (step 8). Property: every field of the shadow is at most as good,
+   on all amounts.
+Removed from invariant 8: "inverse exact" (cpAmountIn goes). Added: "equal to the reference of the chain's rules".
+
+Planted-bug targets for 3c-1: the sell fee from the input; one ceiling over the sum; the "- 1" in either exact-in
+rule; the excess adjustment in PumpSwap exact-in; floor and ceiling swapped in a gross; best of the candidates
+instead of worst; the first candidate only; the 1% rule off by one or on the overlay-free Q; the haircut skipped or
+its sign wrong; the shadow doubling the total; the shadow not held to 1x; the payout cap on net instead of gross, or
+skipped in the shadow; checkedRead accepting an empty list, `near` not inside `all`, a total of 5,000, or a PumpSwap
+read without `effectiveQuote`; the quote fee as the lowest total; the reference importing src/.
+
+### 16.2 The decoders (3c-2)
+
+Pure, in venues/: `pump-curve.ts` (BondingCurve, Global), `fee-config.ts` (FeeConfig, both programs), `pumpswap.ts`
+(Pool, GlobalConfig), `spl.ts` (the base layouts of a mint and a token account, new; 3d's safety/mint.ts builds its
+TLV parse on it) and `pda.ts`. Each takes the owner and the bytes and returns `Decoded<T>`. Borsh is strict: a bool
+that is not 0 or 1 is null. A zero key reads as null where s.3 says so.
+
+| Account | Owner, discriminator | Decodes | 'newer' | null |
+|---|---|---|---|---|
+| BondingCurve | pump.fun, `17b7f83760d8ac60` | 150 to 206 B: the longest of the 150, 166 and 206 B layouts that fits, when every byte past it is 0 | longer than 206 B (none seen) | shorter than 150 B; a non-zero byte past the layout used (151 to 165 B, 167 to 205 B: a part of a known field holds data) |
+| Global | pump.fun, `a7e8e8b1c86c727f` | exactly 1,104 B; `initialized` 1 | longer than 1,104 B | shorter, 1,096 B included (point P17); `block0_tax_bps` above 10,000 |
+| FeeConfig (curve, PumpSwap) | pump fees, `8f3492bbdb7b4c9b` | exactly 4,097 B; flat, the two Vecs (u32 count, 40 B a tier), exotic; every byte after the content 0 | longer than 4,097 B, or a non-zero byte after the content | shorter; a count whose items pass the end; more than 64 tiers in a Vec; a threshold above 2^64 - 1; a part above 10,000 |
+| PumpSwap Pool | PumpSwap, `f19a6d0411b16dbc` | 287 to 301 B, every byte from 287 on 0 | longer than 301 B, or a non-zero byte from 287 on | shorter than 287 B |
+| PumpSwap GlobalConfig | PumpSwap, `95089ccaa0fcb0d9` | exactly 949 B | longer | shorter |
+| Mint (base layout, `spl.ts`) | SPL Token or Token-2022 | SPL exactly 82 B; Token-2022 82 B, or 166 B and more with byte 165 = 1 (Mint); `is_initialized` 1; supply at 36..44 | - (extensions are 3d's) | anything else; supply 0 |
+| Token account (base layout, `spl.ts`) | SPL Token or Token-2022 | SPL exactly 165 B; Token-2022 165 B, or more with byte 165 = 2 (Account); mint 0..32, owner 32..64, amount 64..72, state 108 = 1 | - | anything else; state other than 1 (a frozen vault cannot trade) |
+
+Why:
+- The 151 B curve: byte 150 is the first byte of `post_complete_base_out`, not a field boundary. Read as 0, it is
+  exactly what the docs' prefix rule gives for an absent field. Any non-zero byte in a part of a field cannot be read,
+  so it is null. The same rule covers legacy lengths not yet seen (only 8 legacy curves were seen, all graduated).
+  Past 206 B, nothing is known: 'newer', fail closed.
+- Pool tails: 57 of 63 live pools are 300 or 301 B, the 13 or 14 extra bytes 0 on all. No public IDL has a field
+  there. A zero tail means the same as no tail under the docs' rule (an absent field reads as 0). Data in it, or a
+  pool longer than any seen, is a layout we do not know: 'newer' (VENUE_CHANGED at P0 or P1).
+- Global exactly 1,104 B: a 1,096 B Global would read `block0_tax_bps` as 0, an optimistic default for a fee. There
+  is one Global, and it is 1,104 B live, so no shorter length needs to decode.
+- FeeConfig: its content is variable (Vecs), so the rule is about the bytes after the content, not the length.
+  Thresholds are u128 on chain. Above u64 they could never be reached by a reserve-based market cap, but they are
+  refused as malformed rather than guessed. The ordering rules (from 0, strictly increasing, totals below 100%) are
+  fees.ts's (`fee-unexpected`). The stable Vec is decoded because exotic's offset follows it.
+- `virtual_quote_reserves` is i128: 16 bytes little-endian, two's complement, a bigint from -2^127 to 2^127 - 1. The
+  bound is applied where it is used (s.16.3), not in the decoder.
+- Zero keys: the curve's `creator`, the pool's `coin_creator` and `tax_exempt_creator` read as null (C31). A zero
+  curve `quote_mint` means SOL (null in the type). A zero pool `creator` is simply not canonical.
+- `created_at_slot` 0 reads as null: no tax (BLOCK0_TAX.md; the 4 pre-upgrade 206 B curves).
+- D13: the decoded `creator`, `coin_creator` and the holders' keys stay inside one call. PoolRead carries no
+  person's address, and neither does the reader's key cache (s.16.3: pools, mints and vaults are program accounts).
+
+`pda.ts` (pure; node:crypto `createHash` only, already allowed in venues/ by rule A1; no new dependency):
+- `isOnCurve(key)`: decode the 32 bytes as an ed25519 point (y little-endian with the sign bit cleared; y >= p is
+  not on the curve; x^2 = (y^2 - 1) / (d y^2 + 1) mod p must be a square, tested by the standard exponentiation).
+  It uses bigint only, with constants p = 2^255 - 19 and d = -121665/121666 mod p.
+- `findPda(seeds, program)`: for bump 255 down to 0, sha256(seeds || [bump] || program || "ProgramDerivedAddress"),
+  and the first result off the curve. At most 16 seeds of at most 32 bytes (else TypeError).
+- Named: `curvePda(mint)` = ["bonding-curve", mint] under pump.fun; `poolAuthorityPda(mint)` = ["pool-authority",
+  mint] under pump.fun; `canonicalPoolPda(mint, quote)` = ["pool", u16 LE 0, pool-authority, mint, quote] under
+  PumpSwap; `feeConfigPda(program)` = ["fee_config", program] under pump fees; `programDataPda(program)`.
+- Test vectors, all from outside the code: pump Global, the mint authority, GlobalConfig and both FeeConfigs as
+  recorded in VERIFIED_FACTS s.3 (the curve FeeConfig's bump is 253, so the loop must skip two on-curve candidates,
+  and the test asserts both are on the curve; the PumpSwap FeeConfig's bump is 255); s.11's six ProgramData
+  addresses; RFC 8032's test public keys (on the curve); and one public coin's curve PDA and canonical pool, recorded
+  by the researcher with their live owner and discriminator (C67).
+
+Planted-bug targets for 3c-2: each length at its edges (149, 150, 151 with 0 and with 1 at byte 150, 165, 166, 206,
+207; 286, 287, 300, 301 with a zero and a non-zero tail, 302; 1,096, 1,104, 1,105; 948, 949, 950); the i128 read
+unsigned, big-endian or as 8 bytes; a bool of 2; a zero key not null; a wrong owner or discriminator; a Vec count
+of 2^32 - 1; the FeeConfig tail not checked; a mint of 83 B, a Token-2022 mint with byte 165 = 2; a vault with
+state 2; and in pda.ts the bump order, the seed order, the marker string, the on-curve test inverted, y >= p accepted.
+
+### 16.3 s.5.10 rewritten: fees, reserves and the pool reader (3c-3: venues/fees.ts, ingest/pools.ts, app/pool-reader.ts)
+
+**What is read.** `PoolReader.read(want, minSlot, priority)` takes the venue, pool and mint (point P16):
+- Curve: one getMultipleAccounts of [curve, curve FeeConfig, Global]. Before any read, `want.pool` must equal
+  `curvePda(want.mint)`, else 'wrong-mint' (a curve does not name its mint; the PDA binds it).
+- PumpSwap: [pool, base vault, quote vault, base mint, PumpSwap FeeConfig, GlobalConfig], one context slot. The vault
+  addresses come from the pool account itself. Whether they are associated token accounts is UNVERIFIED, so they are
+  not derived. A pool's first read is the pool alone (same priority, same 6 s bound). Its immutable keys (base mint,
+  quote mint, both vaults) go into a memory cache of at most 256 pools, and every full read re-checks them against the
+  pool account in that read (a change: 'malformed', the entry dropped, the next read learns again). The cache holds
+  program accounts only (D13) and is never stored. Point P20.
+- All accounts at one context slot, so `feeConfigSlot` = the context slot, as before.
+
+**pump.fun curve.**
+- `quoteReserve` = the REAL SOL reserve (C38, unchanged): the cost rule's input and the sell's payout cap.
+  `effectiveQuote` = null. `curve` = virtual quote, virtual token, real token, complete. `tokenReserve` = the real
+  token reserve.
+- A `quote_mint` other than the zero key: 'quote-not-sol'. Mayhem curves are read normally (users' trades on them
+  follow the normal rules, s.13), and the vet rejects them (`mayhem`).
+- Fee candidates (`near` = `all`): every distinct tier of the curve FeeConfig's four tables (flat, fee_tiers,
+  stable, exotic; today all 0/95/30, so one set). Which table the chain picks for a curve is not needed: all are
+  candidates. A non-zero curve `creator_fee_bps` adds a variant with it as the creator part (replace or not: both
+  are candidates). When the context slot is at or below `createdAtSlot` (not null), every set gets a twin with
+  `Global.block0TaxBps` (100 live) added to the protocol part, one ceiling (s.13). The reader cannot know which slot
+  the fill lands in, so both are candidates. Any lp part other than 0: 'fee-unexpected' (the chain's lp rounding on a
+  curve is unverified).
+
+**PumpSwap.**
+- Canonical only: `Pool.creator` = `poolAuthorityPda(base_mint)`, `index` = 0, and the pool's address =
+  `canonicalPoolPda(base_mint, WSOL)`. Anything else: 'not-canonical' (point P13). `quote_mint` other than WSOL:
+  'quote-not-sol' (so the stable and exotic tables are never used, and the USDC stable tiers, still MEDIUM, cannot
+  matter). `base_mint` other than `want.mint`: 'wrong-mint'. `GlobalConfig.disable_flags` other than 0:
+  'venue-disabled' (which bit means what is UNVERIFIED, so any bit refuses; a disabled venue fails on chain, so a
+  paper fill there would be optimistic).
+- Vaults: the base vault's mint is the base mint and the quote vault's is WSOL; both are owned (the token account's
+  owner field) by the pool; both are initialized. Else 'malformed'.
+- Q = quote vault amount + `virtual_quote_reserves` (signed, pre-trade: 132 of 132 trades priced on it). Refused
+  ('malformed') when Q < 1, when Q > 2^64 - 1 (the docs: "never negative", "fits in a u64"), or when the quote vault
+  holds less than `protocol_fees + creator_fees`. No further bound on a positive (boosted) value: pricing on it is
+  the chain's, and the real-liquidity number below keeps the boost out of every limit.
+- `effectiveQuote` = Q (pricing). `quoteReserve` = min(Q, quote vault - protocol_fees - creator_fees): the SOL the
+  pool can really pay out, the cost rule's input and the payout cap. checkedRead holds quoteReserve <= effectiveQuote.
+  So a boost never raises the pool liquidity the 0.5%-of-liquidity cap and the minimum liquidity are measured on
+  (point P15).
+- Market cap = `marketCapLamports(Q, live base mint supply, base vault amount)` = floor(Q x supply / base) (s.13:
+  44 of 47 without the virtual reserves, 45 of 47 with the supply fixed at 1e15, 47 of 47 with both). A base vault of
+  0 or a supply of 0: 'malformed'.
+- Fee candidates: `near` = every tier of `fee_tiers` whose range [threshold, next threshold) meets the band
+  [floor(mc x 9,700 / D), ceil(mc x 10,300 / D)] (FEE_RULES.bandBps 300). `all` = every tier. Each tier gives its
+  set; a non-zero `Pool.creator_fee_bps` adds a variant with it as the creator part (the SDK replaces the rate while
+  `creator_fee_configurable`; ignored otherwise: both are candidates, so the flag need not be read); a null
+  `coin_creator` adds a variant with creator 0 (rule 6 of s.13, seen only on non-canonical pools). Mayhem pools
+  (none seen live; the SDK fixes their supply at 1e15): `near` = `all`. A table that does not start at 0, does not
+  increase strictly or has a total of 10,000 or more: 'fee-unexpected' (as `selectFeeTier` throws today).
+- Why the band is 3%: the tier depends on the market cap before the trade by the SDK, and before or after by the
+  live sample (MEDIUM; 47 of 47 either way). The band must also cover our own overlay, which the chain never sees. A
+  trade or overlay that moves Q by at most 1% moves the market cap by at most (1.01)^2 - 1 = 2.01%, inside 3%. A
+  larger one takes `all` (fill step 1). So the design holds whichever of pre- and post-trade is the chain's, and
+  nothing waits on settling it.
+- No highest-rate fallback remains. Everything that was unverified is now covered by candidates or refused: the
+  stable tiers are never used (WSOL only), mayhem pools take the whole table, a non-canonical pool is refused.
+
+**Block 0 tax** at the curve's creation slot: 100 bps live (s.13; 0 on 2026-11-30, so it is read live at every read,
+never a constant). The age rule keeps entries out of a coin's first slot anyway. Fixtures use 100. Tests also use
+0 and 500.
+
+**Raydium CPMM**: still 'venue-unsupported' (null). When it is built: C70.
+
+**The reader** (app/pool-reader.ts) keeps s.5.10's other rules: priority as asked (P0 exits `exit-marks`, P1 entries
+`plan-reread`, P3 the shadow `twins`); it never throws; null on a denied, shed or failed read, on any refusal, on a
+context slot below `minSlot` or below the last seen for that pool (C2), and after 6 s on the monotonic timers, raced
+against the read (both reads of a first read inside one bound; C45). 'newer' seen at P0 or P1 is noted for
+VENUE_CHANGED; at P3 it is only null (C49). Refusal codes are counted by code (C68).
+
+```mermaid
+sequenceDiagram
+  participant S as entry-step, exit-step, paper-exec, shadow
+  participant P as app/pool-reader.ts
+  participant RC as counting ReadClient
+  participant F as ingest/pools.ts and venues/
+  S->>P: read({venue, pool, mint}, minSlot, P0 / P1 / P3)
+  alt pump-curve
+    P->>F: pool == curvePda(mint)? else wrong-mint (no read)
+  else pumpswap, keys not cached
+    P->>RC: accounts([pool]) inside the 6 s bound
+    RC-->>P: pool account
+    P->>F: decode; learn base mint, quote mint, vaults (memory only)
+  end
+  P->>RC: accounts(poolKeys(want, learned)) at one context slot, inside the same 6 s bound
+  RC-->>P: accounts at a context slot, or a failure (P3 failures uncounted)
+  P->>F: poolReadOf: decode (s.16.2), canonical and mint checks, Q, quoteReserve, market cap, fee candidates
+  F-->>P: PoolRead or a PoolRefusal
+  P-->>S: PoolRead or null (below minSlot or the last slot, refused, timed out); the caller runs checkedRead
+```
+
+```mermaid
+sequenceDiagram
+  participant X as paper-exec (attempt n)
+  participant M as paper-model.ts fillQuote
+  participant V as venues/math.ts
+  X->>M: plan, checked read, overlay, model (k = 1 or 2)
+  M->>M: candidates: near, or all when trade + overlay pass 1% of Q (PumpSwap)
+  M->>M: reserves after the overlay (halved at k = 2); parts doubled at k = 2
+  loop each candidate set
+    M->>V: curveBuyExactQuoteIn / curveSellExact / swapBuyExactQuoteIn / swapSellExact
+    V-->>M: out, fee (exact chain rule)
+  end
+  M->>M: the worst; sell gross above the payable quote: bad-reserves
+  M->>M: plan excess as a haircut; competition
+  opt k = 2
+    M->>M: the same at k = 1 on this read; keep the worse of each field
+  end
+  M-->>X: Quote {out, venueFee}, or curve-complete / bad-reserves
+```
+
+Failure modes added by s.16 (s.8 still holds; the "virtual reserves not 0" row there is replaced by these):
+
+| What fails | Detected by | What the bot does |
+|---|---|---|
+| a curve 151 to 205 B with data in a partial field | decoder | null: no read (entries not run; an exit not run, part 2 alerts) |
+| a curve over 206 B, a Global over 1,104 B, a FeeConfig or pool with data past its known content, a pool over 301 B | decoder 'newer' | at P0 or P1 VENUE_CHANGED and an alert; at P3 null only |
+| a Global of 1,096 B | decoder | null (a missing tax never reads as 0) |
+| a non-canonical pool, a pool for another mint, a curve not at the mint's PDA | pools.ts | 'not-canonical' / 'wrong-mint': null; the vet rejects 'venue-unsupported' (C71) |
+| `disable_flags` set | pools.ts | 'venue-disabled': null; entries refused; held positions wait (part 2 alerts) |
+| Q below 1 or above u64, waiting fees above the vault, a vault of another mint or owner, a frozen vault, a mint supply of 0 | pools.ts | 'malformed': null |
+| a fee table not from 0, not increasing, a total of 100%; any curve lp part | fees.ts | 'fee-unexpected': null |
+| a fee total above 4,999 bps | checkedRead | 'bad-read': no quote, no fill |
+| the fee config changes between the read and the landing | not detectable in paper | priced on the read's config (as today); a fall between the plan and the fill is covered by the plan's excess |
+| the cached vault keys differ from the pool account | the full read | 'malformed', cache entry dropped, learned again next read |
+| a sell larger than the payable quote | fillQuote | no fill ('bad-reserves'): a failed attempt with fees |
+| a large trade or overlay (over 1% of Q) | fillQuote | priced at the worst set of the whole table |
+
+### 16.4 What this accepts that the old design refused: design points for the reviewers
+
+Each is a decoder or pricing rule. None changes a limit in config/caps.ts, config/risk.yaml or HARD_CAPS. Where an
+input to a limit changes, it becomes stricter (P15).
+- **P9, non-zero `virtual_quote_reserves`.** s.5.10 refused them ('fee-unexpected'). Evidence: non-zero on 34 of 62
+  pools, positive on all 27 canonical ones (so the old rule refused every pool the bot could use); every trade priced
+  on vault + this value (132 of 132; 28 of 73 and 7 of 28 without it). Not a loosening: pricing becomes the chain's,
+  and the liquidity input is min(Q, vault - waiting fees), never the boost (P15).
+- **P10, pools of 287 to 301 B with a zero tail.** s.3 knew 287 B only. Evidence: 57 of 63 live pools are 300 or
+  301 B, the tail 0 on all. Not a loosening: a zero tail means what an absent field means under the docs' rule, and
+  data in it or a longer pool is still 'newer'.
+- **P11, a curve between two layouts (151 B) when the partial field is 0.** Evidence: 1 of 68 curves, graduated; byte
+  150 = 0. Not a loosening: it reads exactly as the 150 B layout the docs define; any data there is null; such curves
+  are graduated, so they only ever read as `curve-complete`.
+- **P12, PumpSwap fees by the exact tier (the band and candidates) instead of the highest rate (old P6).** On large
+  pools paper now pays 0.30% to 1.20% instead of 1.25%. Evidence: tier and rates predicted on 132 of 132 trades with
+  the effective quote and the live supply. Not a loosening of a limit: fees are the paper model's price, not a
+  limit, and the fill stays provably never better than the chain (s.16.1). It does make paper less pessimistic than
+  the old design; the owner is told (below).
+- **P13, non-canonical pools refused.** Stricter than s.5.10 (which priced them at the highest rate). The SDK's flat
+  25/5/0 rule held on 84 of 84 non-canonical trades, all quoted in other tokens, and is not used: anyone can create
+  such a pool, with any reserves. C40's canonical-pool rule now exists (pda.ts), for part 2's exit pool (C73).
+- **P14, candidates and the worst of them, instead of one highest set.** The exact-in rules are not monotone in a part
+  (s.16.1, the 5,065-lamport example), so only a list that contains the chain's set gives a proof. The tax, a creator
+  override and a null coin creator are variants, never mixed into a maximum.
+- **P15, PumpSwap's `quoteReserve` = min(Q, vault - protocol_fees - creator_fees)**, and the sell payout cap from it.
+  Stricter: before, `quoteReserve` was vault + virtual (= vault when that was 0, the only accepted case).
+- **P16, `PoolReader.read` takes the mint.** It changes a reviewed step 8 interface (paper-model.ts and its four
+  callers) so that the curve is bound to its mint by PDA and the pool by its `base_mint`. Before, a read named no
+  mint and the caller's checkedRead compared what the reader echoed.
+- **P17, Global exactly 1,104 B** (s.3 said 1,096 or 1,104): a missing tax must not read as 0. Stricter.
+- **P18, five math.ts functions removed** and invariant 8's "inverse exact" with them; no exact-out until a caller
+  (C69). Stricter: nothing left that rounds in the bot's favour.
+- **P19, the payout cap** from the docs (PumpSwap; not replayed) and its curve twin (unverified): a refused fill is a
+  failed attempt with fees, pessimistic whichever way the chain behaves.
+- **P20, a pool's first read is two getMultipleAccounts** (the vaults learned from the pool itself, cached in memory,
+  re-checked at every read). One more read per new pool at the asked priority, within s.9's gMA reserves. Deriving
+  the vaults would assume they are associated token accounts (UNVERIFIED).
+- **P21, any `disable_flags` bit refuses** ('venue-disabled'): the bits are UNVERIFIED.
+- **P22, the shadow held to the 1x on the same read** inside fillQuote, on top of clampShadow: the exact rules' unit
+  non-monotonicity would otherwise let a 2x fill on a tiny amount beat the 1x by one unit.
+
+Owner decisions: none needed. config/caps.ts and config/risk.yaml limits are the owner's, and none changes. A decoder
+or pricing rule is not a limit, and every input to a limit changed here is stricter. For the owner to know (STATUS,
+plain English): "Paper now charges the real PumpSwap fee (0.30% to 1.20% on bigger pools) instead of always the
+highest 1.25%, so paper results on big pools look a little better than under the old rule, but still never better
+than a real trade would be. Pools not made by pump.fun's own migration are refused."
+
+### 16.5 The split of 3c, for one review round with 3d (R2)
+
+Each part has tests first, its own commit, a planted-bug run, "as built" notes here and TEST_PLAN s.3, and D14's full
+review. All are **M** (money path). R2 reviews 3c-1, 3c-2, 3c-3 and 3d in one round, part by part in that order.
+Each part is its own commit range, so a BLOCKED on one part holds only the parts after it.
+
+| Step | M | Contents | Tests to write first (P: planted bugs aimed here) | Needs |
+|---|---|---|---|---|
+| 3c-1 | M | venues/math.ts (FeeParts, the four exact functions, five removed); execution/paper-model.ts (PoolRead `fees {near, all}`, `effectiveQuote`, `quoteReserve` meaning; `read(want, ...)`; checkedRead; swapOn; exactOut; fillQuote steps 1 to 9; `quoteFeeBps`); paper-exec.ts, entry-step.ts, exit-step.ts, shadow-step.ts call sites; the fake readers; ENGINE_DESIGN s.4 and TEST_PLAN s.4 row 8 and s.9 (C66) | tests/reference/venue-chain.ts from s.13's text, importing nothing from src/ (P); every exact function equal to it, property and exhaustive 0 to 50,000 per live set (P: s.16.1's list); the 5,065-lamport vector; worst of candidates (P); the 1% rule at 1% and one unit over (P); plan excess haircut (P); payout cap, 1x and shadow (P); the shadow per part and held to 1x on every amount (P); checkedRead's new refusals (P); the quote fee the highest total (P); round trip never profits; then the scratchpad replay (C65) | - |
+| 3c-2 | M | venues/pump-curve.ts, fee-config.ts, pumpswap.ts, spl.ts, pda.ts; the A6 allowlist gains Global, both FeeConfigs, GlobalConfig, the ProgramData PDAs and C67's coin vectors, each with its reason | s.16.2's table, each length at its edges (P); i128 (P); bools, zero keys, owners, discriminators (P); FeeConfig counts, tail, thresholds (P); mint and token-account base layouts (P); PDA vectors, the bump-253 skip, on-curve vectors (P) | 3c-1 (FeeParts); C67 |
+| 3c-3 | M | venues/fees.ts (FEE_RULES: bandBps 300, bigTradeBps 100, maxReadFeeBps 4,999, maxCandidates 128); ingest/pools.ts (`poolKeys`, `poolReadOf`); app/pool-reader.ts | curve candidates: one set today, the tax twin at and below `createdAtSlot` and not after, none for null, a creator override variant, lp not 0 refused (P); canonical by creator, index and address (P), non-canonical refused (P); market cap from the live supply, not 1e15 (P); the band at threshold x 0.97 and x 1.03, one unit inside and outside (P); `all` the whole table; null coin creator and override variants (P); mayhem near = all (P); a bad table (P); Q with a negative and a positive value, Q 0 and above u64, waiting fees above the vault (P); quoteReserve the min, not Q (P); quote-not-sol, wrong-mint, venue-disabled (P); cached keys re-checked (P); every non-null answer passes checkedRead (property, C46); the 6 s bound over both reads of a first read, with a read that never resolves (C45, P); a shed P3 read null, nothing counted (P); below minSlot or the last slot null (C2, P); 'newer' noted at P0 and P1 only (C49, P) | 3c-2 |
+
+### 16.6 New conditions and what stays UNVERIFIED
+
+C65 to C76 are in s.6's table. Still UNVERIFIED after s.16, each designed around: whether the tier uses pre- or
+post-trade reserves (covered by the 3% band and the 1% rule); the PumpSwap payout cap (from the docs, pessimistic);
+bytes 287..301 of a pool (zero accepted, data 'newer'); legacy curve lengths other than 150, 151 and 166 (the
+partial-field rule); the curve's table selection (every table a candidate); a curve's lp rounding (refused); a mayhem
+pool's supply rule (whole table); whether pool vaults are associated token accounts (learned from the pool);
+`disable_flags` bits (any refuses); the USDC stable tiers (never used: WSOL only, C75); the mayhem agent's and
+multi-hop pricing (never read as a pool's price, C74); when and why the block 0 tax became 100 (read live).
