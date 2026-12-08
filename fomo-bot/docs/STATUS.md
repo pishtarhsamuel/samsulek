@@ -1,12 +1,15 @@
 # Status
 
-Updated: 2026-12-07
+Updated: 2026-12-08
 
 ## FIRST: make sure this is the newest handoff
 
 Three sessions of 2026-11-29 and 30 worked on three different branches, each from an older handoff, and
 redid each other's work (7h-4 three times, review AE three times) and contradicted each other on what comes
 next. On 2026-11-30 (late) the three were joined into one line (see "Branches"). To stop this:
+- Since 2026-12-08 (D23) GitHub's default branch is `ccr-b67b75ef-9wt6mh`: start from it unless the owner names
+  another. After every push to the session's branch, push the same HEAD there too (`git push origin
+  HEAD:refs/heads/ccr-b67b75ef-9wt6mh`, never forced; if refused, fetch and merge it, then push again).
 - If the owner names a branch, start from it: `git fetch origin <branch>`, then build on it (fast-forward or
   merge it into the branch you may push to) before reading anything else.
 - Either way, check every newer branch, `claude/*` and `ccr-*` alike: `git fetch origin`, then
@@ -25,7 +28,7 @@ percentage with every report (now: the whole build about 67%; Phase 2 is built a
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
-- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md, fomo-bot/docs/DECISIONS.md (D1 to D21; D21 of 2026-12-01 accepts Helius's Discord reply as D3's written
+- Read this handoff, then the root CLAUDE.md, fomo-bot/CLAUDE.md, fomo-bot/docs/DECISIONS.md (D1 to D23; D23 of 2026-12-08 the default branch and Graphify; D21 of 2026-12-01 accepts Helius's Discord reply as D3's written
   confirmation, recorded only: nothing else changed with it)
   and fomo-bot/docs/ENGINE_DESIGN.md (the step 8 design; s.2, s.9 and s.10 above all).
 - Cloud environment: the owner's personal environment "samsulek". On 2026-11-30 (night) its stored setup
@@ -261,16 +264,18 @@ Phase 3, where it stands (2026-12-03):
   Checks: typecheck, lockfile, 2,471 of 2,471 with the coverage gate (99.74% lines); after one later small change
   (decodeTextsUse: a declaration always passes) the architecture tests 70 of 70. The root checks were not run for
   this round (no Python file changed): run them before the next commit.
-- FIRST in the next session (the owner stopped this one mid-step, 2026-12-07):
-  1. Planted bugs for s.15.2: 30 run (23 on the rules, 7 on runtime-check.ts), 28 caught. Two survivors are open, in
-     tests/architecture/import-graph.test.ts decodeTextsUse: [22] without `isDirectCallee(p)`, `TEXTS.get` taken as a
-     value (not called) inside untrustedText passes: add a canary; [23] without `p.expression !== id`, TEXTS as a
-     member name is still skipped by `isPropertyName` before decodeTextsUse: the guard only repeats it, remove it (and
-     re-run). Then write the planted-bug line in s.15.2 and TEST_PLAN, run the full and root checks, commit.
-  2. 3c: the researcher on U20, U21 and U26 (PHASE3_DESIGN s.12). It was started and stopped by the owner's stop
-     before writing anything: start it again from the brief in s.12 (offset tables from the pump IDL at `e244b35` or
-     newer, checked on live curves of 150, 166 and 206 bytes and on Pools; U26's replay of about 20 trades per venue
-     and side against venues/math.ts; no address or signature recorded). Then 3c and 3d, tests first; review R2.
+- Done on 2026-12-08 (`claude/intelligent-johnson-mi89hl`): the CLAUDE.md line on Graphify (72fb627); the s.15.2
+  planted bugs finished (s.15.2 item 3: the canary for [22], the repeated guard of [23] removed, a passing case for
+  the guard left in its place; re-run 3 of 3), with the full and root checks, committed.
+- Graphify (D23), checked 2026-12-08 after the first push: it still served commit 2e02152 (2026-10-22, the tip of
+  `claude/trading-system-risk-controls-1d7teg`, its stored default branch), not `ccr-b67b75ef-9wt6mh`, and no push
+  re-indexed it: the branch must be changed in the Graphify app by the owner. At the start of a session compare a
+  Graphify result's commitSha with `git rev-parse HEAD`; until they match, read the files for fomo-bot code.
+- Next: 3c. The researcher on U20, U21 and U26 (PHASE3_DESIGN s.12) was started on 2026-12-08 (offset tables from the
+  pump IDL at `e244b35` or newer, checked on live curves of 150, 166 and 206 bytes and on Pools; U26's replay of
+  about 20 trades per venue and side against venues/math.ts; no address or signature recorded; output
+  docs/research/phase3c-venues.md and VERIFIED_FACTS s.13). If its output is missing, start it again from that
+  brief. Then 3c and 3d, tests first; review R2.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
@@ -311,7 +316,7 @@ Branches:
   history only; its runner `ops/mutate.py`, the branch check and HISTORY.md carried over) and with
   `ccr-6542f2ab-1hty2d` (D20, ENGINE_DESIGN.md, the 8a patch). 8a and 8b were reviewed in review AG, up to
   f21f85d (its last fix, N3, to be confirmed in the next round); the unreviewed code since is bd42b6c (the
-  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ (closed: its fix c56554f re-checked, both APPROVED WITH NOTES); unreviewed since: the AJ re-check fixes (dde1248) and 8i, in review AK (closed: its fixes 8f32c18, 101e87d and 8561765 re-checked, both APPROVED WITH NOTES); unreviewed since: the AK re-check fixes (s.36.2, after d8f50d4). This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a), then on `ccr-7fe3c74d-jx6mo5` (the AJ re-check, 8i and review AK, from 0f054c3), then on `ccr-4107c249-tx54js` again (3a, from bce7224), then on `ccr-76f9eb15-25ges0` (3b and review R1, to 51cf7d6), then on `ccr-b67b75ef-9wt6mh` (the R1 fixes, from 51cf7d6). The newest fully reviewed state, for the owner's fast-forward of the working line, is 8561765 (d8f50d4 adds only the handoff). The joined line itself, before 8a, is 8b5a0f7.
+  own-id grammar), 6495292 (8c), 2b550c7 and 58e821a (8d), all reviewed in review AH, with its fix d59e78e (re-checked); then the re-check notes (1e1158d), 8e (d075ba0, eb3e61a, 48c9111, 64f5ccf) and 8f (2ae27b4, 2c6ac15, 25f9e4e), reviewed in review AI (both APPROVED WITH NOTES), its fix a1e5fa6 re-checked (APPROVED; APPROVED WITH NOTES); unreviewed since: the N1 fix after the re-check (cf16e20), 8g parts 1 and 2 and 8h parts 1 to 3 (1ee6a5a..b92c395), in review AJ (closed: its fix c56554f re-checked, both APPROVED WITH NOTES); unreviewed since: the AJ re-check fixes (dde1248) and 8i, in review AK (closed: its fixes 8f32c18, 101e87d and 8561765 re-checked, both APPROVED WITH NOTES); unreviewed since: the AK re-check fixes (s.36.2, after d8f50d4). This work continued on `ccr-055c5e5c-450zg2` (from `ccr-e312f94e-wkz3oy`), then on `ccr-4107c249-tx54js` (8g and 8h, from 1ee6a5a), then on `ccr-7fe3c74d-jx6mo5` (the AJ re-check, 8i and review AK, from 0f054c3), then on `ccr-4107c249-tx54js` again (3a, from bce7224), then on `ccr-76f9eb15-25ges0` (3b and review R1, to 51cf7d6), then on `ccr-b67b75ef-9wt6mh` (the R1 fixes, from 51cf7d6), then on `claude/intelligent-johnson-mi89hl` (2026-12-08, from 6e1bd79; each push also to `ccr-b67b75ef-9wt6mh`, D23). The newest fully reviewed state, for the owner's fast-forward of the working line, is 8561765 (d8f50d4 adds only the handoff). The joined line itself, before 8a, is 8b5a0f7.
 - `claude/exciting-hamilton-2d7lto` (the working line) is at 871d580; sessions may not push to it. After
   each reviewed merge the owner fast-forwards it to a commit hash (never to a session branch's name), in
   their copy (C:\Users\Samuel\samsulek, PowerShell): `git fetch origin`, then

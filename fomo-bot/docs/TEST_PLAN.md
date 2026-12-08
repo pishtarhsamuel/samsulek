@@ -1568,10 +1568,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      test/reporters, v8, wasi, os, events, zlib refused in each form; an inline `type` specifier loads the module;
      the allowed six and type-only imports pass); process._debugProcess, _debugEnd, kill, _kill, report and
      loadEnvFile as members and named imports; A2 in chain/decode.ts (the reader by another name, default, export
-     rename, object, wrapper, text; TEXTS read, handed out, indexed or set elsewhere; the real shape passes).
+     rename, object, wrapper, text; TEXTS read, handed out, indexed or set elsewhere, and its get taken as a value
+     inside untrustedText; the real shape and a member named TEXTS pass).
    - tests/unit/core/runtime-check.test.ts: --disable-sigusr1 allowed and required ('debug-signal', its order, look-alike
      flags, its text); the guarded entry refuses without it; the debug-signal control (POSIX: process._debugProcess
      opens a child's debugger without the flag, not under the bot's flags; skipped on Windows).
+   - Planted bugs: 30, 28 caught; of the two survivors one got a canary and one was a repeated guard (removed); the
+     guard left in its place got a passing case; re-run 3 of 3 (PHASE3_DESIGN s.15.2 item 3).
 
 ## 4. Property-based tests (fast-check)
 

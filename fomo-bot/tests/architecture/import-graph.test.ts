@@ -1726,7 +1726,8 @@ const decodeTextsUse = (id: ts.Identifier): boolean => {
   if (ts.isVariableDeclaration(p) && p.name === id) {
     return true; // a declaration reads nothing: a shadowing one elsewhere is another map, its reads still held here
   }
-  if (!ts.isPropertyAccessExpression(p) || p.expression !== id || !isDirectCallee(p)) {
+  // its one caller skips TEXTS as a member name (isPropertyName), so in a member access here TEXTS is the object
+  if (!ts.isPropertyAccessExpression(p) || !isDirectCallee(p)) {
     return false;
   }
   const owner = enclosingFunctionName(id);
@@ -5040,8 +5041,14 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       [D, `${BASE}\nexport const all = TEXTS;`, texts],
       [D, `${BASE}\nexport const read = (u: UntrustedText): string | undefined => TEXTS['get'](u);`, texts],
       [D, `${BASE}\nexport const forge = (u: UntrustedText): void => { TEXTS.set(u, 'x'); };`, texts],
+      // inside untrustedText too, the map's get only called: a reference to it is not
+      [D, `export const kept: unknown[] = [];\n${BASE.replace('  const text = TEXTS.get(u);', '  kept.push(TEXTS.get);\n  const text = TEXTS.get(u);')}`, texts],
     ]);
-    allows([[D, BASE]]);
+    allows([
+      [D, BASE],
+      // a member named TEXTS is another object's, not the map
+      [D, `${BASE}\nexport const names = { TEXTS: 1 } as const;\nexport const n: number = names.TEXTS;`],
+    ]);
   });
 
   it("CANARY: A3, the read client's simulate is called only in safety/probe.ts, as client.simulate(...)", () => {

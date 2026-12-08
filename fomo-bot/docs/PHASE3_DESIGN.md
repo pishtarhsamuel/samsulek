@@ -1220,9 +1220,12 @@ security-auditor's two notes (both LOW) are fixed at once, tests first (each can
    `untrustedText`. Canaries: the reader handed out by another name, as a default, renamed in an export, in an object,
    wrapped, or as text; a second reader of the map, the map handed out, `TEXTS['get']`, and a `set` that could forge a
    line. The real decode.ts passes.
-3. Planted bugs (not finished when the owner stopped the session): 30, 28 caught (23 on the rules, 21 caught; 7 on
-   runtime-check.ts, all caught). Two survivors are open, both in decodeTextsUse: without `isDirectCallee(p)` a
-   `TEXTS.get` taken as a value inside untrustedText passes (needs a canary); without `p.expression !== id` nothing
-   changes, because a member named TEXTS is skipped by `isPropertyName` first (a repeated guard, to be removed).
-   Checks: typecheck, lockfile, 2,471 of 2,471 with the coverage gate (99.74% lines), then the architecture tests 70
-   of 70 after the last change; the root checks not yet run for this round.
+3. Planted bugs: 30, 28 caught (23 on the rules, 21 caught; 7 on runtime-check.ts, all caught). The two survivors,
+   both in decodeTextsUse, were dealt with on 2026-12-08: without `isDirectCallee(p)` a `TEXTS.get` taken as a value
+   inside untrustedText passed, so a canary now hands it out there (`kept.push(TEXTS.get)`); `p.expression !== id`
+   only repeated the caller's `isPropertyName` (a member named TEXTS never reaches decodeTextsUse), so it is removed,
+   with a comment. Removing it left the caller's `isPropertyName` as the one guard for member names, and a new
+   planted bug showed nothing held it (without it a member named TEXTS was flagged): a passing case now has one
+   (`names.TEXTS`). Re-run 3 of 3 (the two above and decodeTextsUse without its owner check).
+   Checks after them (2026-12-08): typecheck, lockfile, 2,471 of 2,471 with the coverage gate (99.74% lines); root
+   pytest (1,880 passed, 185 skipped), ruff, mypy, the guard-hook tests 47 of 47.
