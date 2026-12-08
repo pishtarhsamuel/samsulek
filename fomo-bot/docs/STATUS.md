@@ -267,10 +267,11 @@ Phase 3, where it stands (2026-12-03):
 - Done on 2026-12-08 (`claude/intelligent-johnson-mi89hl`): the CLAUDE.md line on Graphify (72fb627); the s.15.2
   planted bugs finished (s.15.2 item 3: the canary for [22], the repeated guard of [23] removed, a passing case for
   the guard left in its place; re-run 3 of 3), with the full and root checks, committed.
-- Graphify (D23), checked 2026-12-08 after the first push: it still served commit 2e02152 (2026-10-22, the tip of
-  `claude/trading-system-risk-controls-1d7teg`, its stored default branch), not `ccr-b67b75ef-9wt6mh`, and no push
-  re-indexed it: the branch must be changed in the Graphify app by the owner. At the start of a session compare a
-  Graphify result's commitSha with `git rev-parse HEAD`; until they match, read the files for fomo-bot code.
+- Graphify (D23), checked 2026-12-08: before the first push it served 2e02152 (2026-10-22, the tip of the old
+  `claude/trading-system-risk-controls-1d7teg`); about 20 minutes after the first push to `ccr-b67b75ef-9wt6mh` it
+  served 72fb627, that push (indexed 12:18Z, 8,114 nodes, fomo-bot included). Its list_repositories still names the
+  old branch as `defaultBranch`, a stale label. Compare a result's commitSha with `git rev-parse HEAD`: for files
+  changed since that commit, read the files.
 - Next: 3c. The researcher on U20, U21 and U26 (PHASE3_DESIGN s.12) was started on 2026-12-08 (offset tables from the
   pump IDL at `e244b35` or newer, checked on live curves of 150, 166 and 206 bytes and on Pools; U26's replay of
   about 20 trades per venue and side against venues/math.ts; no address or signature recorded; output
