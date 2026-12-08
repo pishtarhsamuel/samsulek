@@ -913,21 +913,25 @@ Settled by VERIFIED_FACTS s.11 (2026-11-30): U15 (the success shape, seen live),
 marker subscription), U24 and U25 (holder sizes and queries: the two-query form; a large legacy token's size is
 covered by `too-large`).
 
+Settled by VERIFIED_FACTS s.13 (2026-12-08, docs/research/phase3c-venues.md): U20, U21 (but for the USDC stable
+tiers live, MEDIUM, and what bytes 287..301 of the longer pools hold) and U26. What they change in this design
+(curve lengths 150, 151, 166, 206; pools of 287, 300 and 301 bytes; a signed, often non-zero
+`virtual_quote_reserves` priced into the quote reserve on 132 of 132 trades, against s.5.10's refusal; the fee rule
+by canonical pool and the live mint supply; block 0 tax now 100 bps; the per-part fee ceilings) and the two
+math.ts findings that favour the bot (a PumpSwap sell's fee taken from the input, not the output, up to 1.43 bps
+live and 11 bps in a sweep; `curveSell` 1 lamport over on 12 of 24 sells: one ceiling where the chain rounds each
+part) go to the 3c design update (s.16, the architect), fixed tests first in 3c before any decoder uses them.
+No paper trade has run yet, so no result was affected.
+
 Still UNVERIFIED, each with the check that settles it (researcher, scratchpad, read-only, redacted):
-- U20 (narrowed): the field offsets of BondingCurve below byte 166 (reserves, `complete`, `creator`, the mayhem
-  flag, `creator_fee_bps`) and of Global below 1,096, from the IDL at `e244b35`, recorded as a table, checked
-  against one live curve of each size (150, 166, 206). Before 3c is final.
-- U21 (narrowed): PumpSwap Pool offsets (`coin_creator`, `creator_fee_bps`, `virtual_quote_reserves`) from the IDL at
-  `e244b35`, and live Pool sizes (287 bytes is the IDL's; older pools shorter); which pools use `stable_fee_tiers`
-  and in which unit (MEDIUM), and the market-cap formula for the tiers (until then the highest rate, s.5.10); how
-  the canonical (migration) pool is derived (needed before part 2's exit loop, C40, not before 3c).
+- U20, U21: settled (above); open from them: the USDC stable tiers live; bytes 287..301 of a 300 or 301 B pool;
+  legacy curve lengths other than 150, 151 and 166; when and why `block0_tax_bps` became 100.
 - U22 (narrowed): the Borsh layouts of TradeEvent (37 fields), BuyEvent (40) and SellEvent from the IDLs, and that
   each trade leg emits exactly one `Program data:` line in its venue's frame: the IDLs plus recorded notes. Before 3g
   is final.
 - U23 (narrowed): the account order of `sell_v3`, `sell_v2` and PumpSwap `sell` from the IDL at `e244b35`
   (discriminators and counts are recorded); proven by U29. Before 3f is final.
-- U26: each venue's exact rounding: replay 20 recorded trades per venue against venues/math.ts in the scratchpad;
-  the counts and the largest difference recorded (point P7). Before 3c is final.
+- U26: settled (above; the replays and sweeps in [p3c], counts and largest differences only, point P7).
 - U27 settled (2026-12-06): VERIFIED_FACTS s.11 rows "U27: the `Program data:` and `Program return:` forms" and
   "Other log lines the runtime writes" (agave v4.4.2 = v4.4.0). s.5.2 now holds what they add (step 3b).
 - U28 (designed around): a public pump.fun creator-dump example (optional; the fixture is synthetic from the

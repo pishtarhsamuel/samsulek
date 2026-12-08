@@ -272,11 +272,15 @@ Phase 3, where it stands (2026-12-03):
   served 72fb627, that push (indexed 12:18Z, 8,114 nodes, fomo-bot included). Its list_repositories still names the
   old branch as `defaultBranch`, a stale label. Compare a result's commitSha with `git rev-parse HEAD`: for files
   changed since that commit, read the files.
-- Next: 3c. The researcher on U20, U21 and U26 (PHASE3_DESIGN s.12) was started on 2026-12-08 (offset tables from the
-  pump IDL at `e244b35` or newer, checked on live curves of 150, 166 and 206 bytes and on Pools; U26's replay of
-  about 20 trades per venue and side against venues/math.ts; no address or signature recorded; output
-  docs/research/phase3c-venues.md and VERIFIED_FACTS s.13). If its output is missing, start it again from that
-  brief. Then 3c and 3d, tests first; review R2.
+- 3c research done (2026-12-08, the researcher; docs/research/phase3c-venues.md, VERIFIED_FACTS s.13; 597 read-only
+  calls): U20, U21 and U26 settled (open: USDC stable tiers live, bytes 287..301 of longer pools). It changes 3c's
+  design (PHASE3_DESIGN s.12's first paragraph: curve lengths incl. 151, pools of 300 and 301 B, signed non-zero
+  `virtual_quote_reserves` in the quote reserve, the fee rule by canonical pool and live mint supply, block 0 tax
+  now 100 bps, per-part fee ceilings) and found two math.ts errors that favour the bot (a PumpSwap sell's fee on the
+  input instead of the output, up to 11 bps; `curveSell` 1 lamport). No paper trade has run, so nothing was affected.
+- Next: the architect writes PHASE3_DESIGN s.16 (the 3c design update from s.13, including how the two math fixes
+  change reviewed code: execution/paper-model.ts and PoolRead's fee); then 3c tests first (the math fixes first),
+  3d; review R2.
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
