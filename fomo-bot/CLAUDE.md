@@ -111,6 +111,7 @@ Honest reporting
 
 ## Conventions
 
+- For questions about the code (where something is defined, who calls it, which tests cover it, what a change affects), use Graphify first.
 - Everything for this bot lives under `fomo-bot/` (`src/`, `tests/`, `docs/`).
 - Node.js LTS pinned to an exact version; TypeScript strict; ES modules.
 - Money types are bigint base units (lamports, token base units) with distinct
