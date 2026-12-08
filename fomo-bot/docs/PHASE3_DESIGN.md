@@ -1013,7 +1013,7 @@ Design points for the reviewers (no owner decision: each follows or tightens wha
   read met it), and `our-bug` is a code bug at any priority (the BUG latch is none of the four counters C49 names).
 - P6, PumpSwap's fee at the highest rate (s.5.10) until U21: paper slightly worse than reality on large pools, never
   better. (s.16) Superseded by P12 and P14: U21 is settled, and fees are the exact tier as candidate sets.
-- P9 to P22: the 3c design update's points, s.16.4.
+- P9 to P23: the 3c design update's points, s.16.4 (P23 added in 3c-1).
 - P7, exact amounts (s.11's residual risk): the rounding replay of real trades runs in the scratchpad only, with
   counts and the largest difference recorded; committed fixtures carry scaled or synthetic amounts. Stricter than
   the research note's "exact amounts in math fixtures only".
@@ -1676,7 +1676,10 @@ input to a limit changes, it becomes stricter (P15).
   the vaults would assume they are associated token accounts (UNVERIFIED).
 - **P21, any `disable_flags` bit refuses** ('venue-disabled'): the bits are UNVERIFIED.
 - **P22, the shadow held to the 1x on the same read** inside fillQuote, on top of clampShadow: the exact rules' unit
-  non-monotonicity would otherwise let a 2x fill on a tiny amount beat the 1x by one unit.
+  non-monotonicity would otherwise let a 2x fill on a tiny amount beat the 1x by one unit. (s.16.7 item 8: for the
+  out this cannot happen under the current rules, so that half is a guard; the fee half binds on a dust sell.)
+- **P23 (added in 3c-1, s.16.7), a PumpSwap exact-in budget below its summed fee ceilings** prices as written (net
+  below 0, out 0, the whole budget charged as the venue fee): the chain most likely fails it; paper is never better.
 
 Owner decisions: none needed. config/caps.ts and config/risk.yaml limits are the owner's, and none changes. A decoder
 or pricing rule is not a limit, and every input to a limit changed here is stricter. For the owner to know (STATUS,
@@ -1705,3 +1708,53 @@ partial-field rule); the curve's table selection (every table a candidate); a cu
 pool's supply rule (whole table); whether pool vaults are associated token accounts (learned from the pool);
 `disable_flags` bits (any refuses); the USDC stable tiers (never used: WSOL only, C75); the mayhem agent's and
 multi-hop pricing (never read as a pool's price, C74); when and why the block 0 tax became 100 (read live).
+
+### 16.7 As built in step 3c-1 (2026-12-08; UNREVIEWED, to review R2)
+
+Built as s.16.1 says, with these notes for the reviewers:
+1. venues/math.ts: FeeParts, SellResult, BuyResult, `partFees` and the four exact functions, each with s.16.1's
+   input checks (AmountError: reserves positive u64, amounts u64, each part a whole number of bps, the total at most
+   9,999, an lp part on a curve). Removed: cpAmountOut, cpAmountIn, impactBpsCeil, curveBuy, curveSell and their
+   helpers feeOn, swapOut and feeRate (no caller left). Kept as they were: curveState, CurveCompleteError, minOut,
+   totalFeeBps, selectFeeTier, marketCapLamports.
+2. venues/fees.ts holds FEE_RULES only (bandBps 300, bigTradeBps 100, maxReadFeeBps 4,999, maxCandidates 128). s.16.5
+   put the file in 3c-3; the fill needs two of its numbers now, so 3c-1 makes it and 3c-3 adds the rest.
+3. execution/paper-model.ts: PoolRead gets `effectiveQuote` and `fees {near, all}`. `quoteReserve` is what the
+   venue can pay out. `PoolReader.read(want: ReadTarget, minSlot, priority)`. `quoteFeeBps` and steps 1 to 9 are as
+   s.16.1 says. `exactOut` has no fee argument. Four points:
+   - fillQuote and exactOut run checkedRead again on the read they are handed (`pricedRead`), so a read that fails it
+     is 'bad-reserves', never a TypeError. The old fill refused a bad reserve or fee itself. The first draft of 3c-1
+     left that to its callers (each runs checkedRead first, and paper-exec turns a throw into no fill). The
+     test-engineer found it; it now has a test and two planted bugs. After it, two older guards can no longer be
+     reached (curveAfter's catch, marketAt's check of a pool's curve and effective quote). They stay as guards and
+     are the file's only uncovered lines.
+   - A reserve above a u64 after the overlay is no fill (`reserveAfter`): the exact rules take u64 reserves.
+   - A buy's venue fee is budget - spent + fee, at most the budget. On PumpSwap, a budget below the summed ceilings
+     (2 lamports at 2/93/30: net0 1, fees 3) reads literally as net -1, fee 3, spent 2. The chain most likely fails
+     such a trade. Paper charges the whole budget and gives no token, which is never better. Point P23 for R2.
+   - `isFee` is gone: nothing reads a single fee from a read now.
+4. Call sites as s.16.1's table: paper-exec.ts, entry-step.ts, exit-step.ts and shadow-step.ts read by
+   `{venue, pool, mint}`. The steps quote at `quoteFeeBps(read)`.
+5. The reference: tests/reference/venue-chain.ts, written by the test-engineer from s.13's text before reading the
+   new math.ts (read later only to prune the old tests). Its "imports nothing" rule is a test in
+   tests/unit/venues/math-exact.test.ts (a scan with a canary), not in tests/architecture, whose rules scan src/.
+6. Tests first, honestly: the src code was written at the same time as the tests, not before them. The two
+   test-engineers were told not to read src/ until their tests stood on the reference and the design text. So the
+   tests are independent of the code, not older than it; the planted bugs (item 8) measure them.
+7. C65, the researcher's saved mainnet trades re-run on the new math.ts in the scratchpad (counts only, P7): equal on
+   every one. 24 of 24 curve sells (gross and net), 20 of 20 curve exact-in buys (tokens and fee), 73 of 73
+   PumpSwap sells (gross and net), 31 of 31 PumpSwap exact-in buys (tokens, fee and debit). Not replayed: 31
+   exact-out buys (no exact-out function, C69), 21 zero-fee mayhem-agent trades, 8 curve trades not in SOL, 6 route
+   legs (C74).
+8. Planted bugs: 39 (s.16.1's list, plus two for item 3's re-check), 38 caught. The survivor, [23] "the shadow's out
+   not held to the 1x", is equivalent under the current rules: with every part doubled and each read's total at most
+   4,999 bps, the 2x out is never above the 1x. Why:
+   (a) a doubled part's fee is never lower: the net it is taken on is at least half the 1x net, and the 4,999 cap
+       makes that hold even for a net of 1;
+   (b) both reserves halved and rounded down never give a better price for an amount of at least 1;
+   (c) the haircut and competition only lower it, and both runs use the same candidate sets.
+   A search of 2.9 million random cases on the reference (both venues and sides, live and random sets, reserves 1 to
+   10^12, excess and competition) found none above the 1x and 850,235 equal. The hold stays as a guard for later rule
+   changes, as P22 asks; its fee half does bind (a dust sell) and is tested.
+   Checks (2026-12-08): typecheck, lockfile, 2,609 of 2,609 with the coverage gate (99.73% lines; paper-model.ts
+   99.54%, math.ts and fees.ts 100%); the root pytest, ruff, mypy and guard-hook tests (47 of 47).

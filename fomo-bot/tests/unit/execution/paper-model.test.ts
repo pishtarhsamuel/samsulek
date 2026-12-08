@@ -5,6 +5,12 @@
 // HARD_CAPS floors. The 2x shadow (costMultiplier 2) is never better. Written before
 // src/execution/paper-model.ts. Every address below is fake; the expected numbers were worked out by hand
 // (ENGINE_DESIGN s.19 lists them), not by the code under test.
+// Step 3c-1 (PHASE3_DESIGN s.16.1): the fill now prices every candidate fee set of the read by the chain's exact rule
+// and takes the worst, caps a sell at what the venue can pay out, takes a plan fee above the read's as a haircut, and
+// holds the shadow to the 1x fill. The expected numbers of those tests come from the reference of the chain's rules
+// (tests/reference/venue-chain.ts, which imports nothing from src/), by hand where a comment shows the formula, or from
+// the test-only statement of the fill (paper-fill-oracle.ts, also free of src/); never from what the code prints.
+// Each new test names the planted bug it catches (s.16.1, "Planted-bug targets for 3c-1").
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
@@ -29,6 +35,7 @@ import {
   overlayOf,
   pFailFor,
   paperModel,
+  quoteFeeBps,
   rollBps,
   rollLands,
   type Overlay,
@@ -37,7 +44,9 @@ import {
 } from '../../../src/execution/paper-model.ts';
 import { BASE_FEE_PER_SIGNATURE } from '../../../src/risk/reserve.ts';
 import { VENUES, type OrderPlan } from '../../../src/risk/plan.ts';
-import { cpAmountOut, curveBuy, curveSell, curveState } from '../../../src/venues/math.ts';
+import type { FeeParts } from '../../../src/venues/math.ts';
+import { refCurveBuyExactQuoteIn, refCurveSell, refSwapBuyExactQuoteIn, refSwapSell, type RefBuy } from '../../reference/venue-chain.ts';
+import { oracleFill, type OracleFill } from './paper-fill-oracle.ts';
 
 const MINT = base58Of(new Uint8Array(32).fill(7));
 const POOL = base58Of(new Uint8Array(32).fill(9));
@@ -76,28 +85,63 @@ const PLAN: OrderPlan = Object.freeze({
 
 const plan = (o: Partial<OrderPlan> = {}): OrderPlan => Object.freeze({ ...PLAN, ...o });
 
+const fp = (lp: number, protocol: number, creator: number): FeeParts => Object.freeze({ lpBps: lp as Bps, protocolBps: protocol as Bps, creatorBps: creator as Bps });
+/** PumpSwap's flat 20/5/5 (lp/protocol/creator, 30 bps): the pool read's one set below. */
+const P30 = fp(20, 5, 5);
+/** 20/5/95 (120 bps): a higher PumpSwap tier, the worst of the sets used below. */
+const P120 = fp(20, 5, 95);
+/** The curve's 0/95/30 (125 bps). */
+const C125 = fp(0, 95, 30);
+const only = (f: FeeParts): PoolRead['fees'] => Object.freeze({ near: Object.freeze([f]), all: Object.freeze([f]) });
+
 const READ: PoolRead = Object.freeze({
   venue: 'pumpswap',
   pool: POOL,
   mint: MINT,
   contextSlot: slot(1_010n),
   quoteReserve: lamports(100n * SOL),
+  effectiveQuote: lamports(100n * SOL),
   tokenReserve: tokenUnits(10n ** 15n),
-  feeBps: Object.freeze({ buy: 30 as Bps, sell: 30 as Bps }),
+  fees: only(P30),
   feeConfigSlot: slot(1_000n),
   curve: null,
 });
 
 const read = (o: Partial<PoolRead> = {}): PoolRead => Object.freeze({ ...READ, ...o });
 
+/** A curve part way up: 40 SOL virtual, 10 SOL of it real (its payout cap); virtual less real tokens 279.9 x 10^12. */
 const CURVE = Object.freeze({
-  virtualQuote: lamports(30n * SOL),
-  virtualToken: tokenUnits(1_073_000_000_000_000n),
-  realToken: tokenUnits(793_100_000_000_000n),
+  virtualQuote: lamports(40n * SOL),
+  virtualToken: tokenUnits(804_750_000_000_000n),
+  realToken: tokenUnits(524_850_000_000_000n),
   complete: false,
 });
 
-const CURVE_READ: PoolRead = read({ venue: 'pump-curve', feeBps: Object.freeze({ buy: 95 as Bps, sell: 95 as Bps }), curve: CURVE });
+const CURVE_READ: PoolRead = read({ venue: 'pump-curve', quoteReserve: lamports(10n * SOL), effectiveQuote: null, fees: only(C125), curve: CURVE });
+
+const show = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'bigint' ? `${x}n` : x));
+
+/** The fill as the test-only statement of s.16.1 prices it (paper-fill-oracle.ts, on the reference of the chain). */
+function oracle(p: OrderPlan, r: PoolRead, ov: Overlay, m: PaperModel): OracleFill {
+  const q = oracleFill(r, ov, p.kind as 'buy' | 'sell', p.inAmount, p.feeBps, m.competitionBps, m.costMultiplier);
+  return typeof q === 'string' ? q : Object.freeze({ out: q.out, venueFee: q.venueFee });
+}
+
+/** The largest amount whose value stays at or below the cap (value non-decreasing; value(hi) above the cap). */
+function mostWithin(value: (x: bigint) => bigint, cap: bigint, hi: bigint): bigint {
+  let lo = 0n;
+  let top = hi;
+  assert.ok(value(lo) <= cap && value(top) > cap);
+  while (top - lo > 1n) {
+    const mid = (lo + top) / 2n;
+    if (value(mid) > cap) {
+      top = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return lo;
+}
 
 /** The model at its HARD_CAPS floors: 2,000 bps to fail, 2,000 ms extra latency, 50 bps competition. */
 const AT_FLOORS: PaperModel = paperModel({ pFailBps: 2_000, extraLatencyMs: 2_000, competitionBpsPerLeg: 50 }, 1).model;
@@ -138,6 +182,7 @@ describe('the paper model file: exactly what it exports', () => {
       'overlayOf',
       'pFailFor',
       'paperModel',
+      'quoteFeeBps',
       'rollBps',
       'rollLands',
     ]);
@@ -365,43 +410,62 @@ describe('the landing roll: seeded, p raised when the bid is clamped, capped at 
   });
 });
 
-describe('fillQuote: the exact venue math on the read pool plus our overlay, minus competition (s.4, Price, Own impact, Competition)', () => {
-  it('a constant-product buy: fee max(plan, read), out rounded for the venue, then 50 bps competition rounded down', () => {
-    // Q = 100 SOL, T = 10^15, in 0.05 SOL, fee 30 (the read's, above the plan's 25): fee 150,000; out 498,251,621,566
-    assert.deepEqual({ ...quoted(fillQuote(PLAN, READ, NO_OVERLAY, AT_FLOORS)) }, { out: 495_760_363_458n, venueFee: 150_000n });
-    const exact = cpAmountOut(50_000_000n, 100n * SOL, 10n ** 15n, 30 as Bps);
-    assert.equal(exact, 498_251_621_566n);
-    assert.equal(quoted(fillQuote(PLAN, READ, NO_OVERLAY, AT_FLOORS)).out, (exact * 9_950n) / 10_000n);
+describe('fillQuote: the chain\'s exact rule on the read pool plus our overlay, the worst candidate, minus competition (s.4; PHASE3_DESIGN s.16.1)', () => {
+  it('a PumpSwap buy: the exact-in rule at the read\'s set, then 50 bps competition rounded down; the venue fee is what did not reach the pool', () => {
+    // by hand (s.16.1): net0 = floor(50,000,000 x 10,000 / 10,030) = 49,850,448; the parts on net0, each rounded up:
+    // ceil(net0 x 20 / D) + 2 x ceil(net0 x 5 / D) = 99,701 + 24,926 + 24,926 = 149,553; net0 + fee passes the budget by
+    // 1, so net = 49,850,447 and the debit is 50,000,000; out = floor(10^15 x (net - 1) / (100 SOL + net - 1))
+    const ref = refSwapBuyExactQuoteIn(100n * SOL, 10n ** 15n, 50_000_000n, 20n, 5n, 5n);
+    assert.deepEqual({ ...ref }, { out: 498_256_077_123n, fee: 149_553n, spent: 50_000_000n });
+    assert.deepEqual({ ...quoted(fillQuote(PLAN, READ, NO_OVERLAY, AT_FLOORS)) }, { out: 495_764_796_737n, venueFee: 149_553n });
+    assert.equal(quoted(fillQuote(PLAN, READ, NO_OVERLAY, AT_FLOORS)).out, (ref.out * 9_950n) / 10_000n);
   });
 
-  it('the plan\'s fee when it is the higher one; the read\'s side for the kind', () => {
-    const high = plan({ feeBps: 40 as Bps });
-    assert.equal(quoted(fillQuote(high, READ, NO_OVERLAY, AT_FLOORS)).venueFee, 200_000n);
-    const sides = read({ feeBps: { buy: 10 as Bps, sell: 70 as Bps } });
-    assert.equal(quoted(fillQuote(PLAN, sides, NO_OVERLAY, AT_FLOORS)).venueFee, 125_000n); // the plan's 25
-    const sell = plan({ kind: 'sell', inAmount: 10n ** 12n, feeBps: 0 as Bps });
-    const withSell = quoted(fillQuote(sell, sides, NO_OVERLAY, AT_FLOORS));
-    assert.equal(withSell.venueFee, cpAmountOut(10n ** 12n, 10n ** 15n, 100n * SOL, 0 as Bps) - cpAmountOut(10n ** 12n, 10n ** 15n, 100n * SOL, 70 as Bps));
+  it('each fee part is rounded up on its own: one ceiling over the 30 bps total would charge 149,552, the chain charges 149,553', () => {
+    const net0 = (50_000_000n * 10_000n) / 10_030n;
+    assert.equal((net0 * 30n + 9_999n) / 10_000n, 149_552n, 'the removed rule: one ceiling on the summed rate');
+    assert.equal(quoted(fillQuote(PLAN, READ, NO_OVERLAY, AT_FLOORS)).venueFee, 149_553n);
+    // a budget one lamport larger: net0 = 49,850,449, the same parts (149,553), the excess 2 makes net 49,850,448
+    assert.equal(quoted(fillQuote(plan({ inAmount: 50_000_001n }), READ, NO_OVERLAY, AT_FLOORS)).venueFee, 149_553n);
   });
 
-  it('a constant-product sell: tokens in, SOL out; its venue fee is the SOL it cost', () => {
+  it('a PumpSwap buy\'s venue fee: its part fees plus any unspent remainder (paper spends the whole input), never more than the budget', () => {
+    // 10,031: net0 = floor(10,031 x D / 10,030) = 10,000, parts 20 + 5 + 5 = 30, the debit 10,030: 1 lamport unspent,
+    // so the venue fee is 31; out = floor(10^15 x 9,999 / (100 SOL + 9,999)) = 99,989,990, less 50 bps: 99,490,040
+    assert.deepEqual({ ...refSwapBuyExactQuoteIn(100n * SOL, 10n ** 15n, 10_031n, 20n, 5n, 5n) }, { out: 99_989_990n, fee: 30n, spent: 10_030n });
+    assert.deepEqual({ ...quoted(fillQuote(plan({ inAmount: 10_031n, feeBps: 0 as Bps }), READ, NO_OVERLAY, AT_FLOORS)) }, { out: 99_490_040n, venueFee: 31n });
+    // 2: net0 = 1, three parts of at least 1 each (3) pass the budget; the chain's net is -1, nothing bought, the debit
+    // 2; budget - net would be 3, so the fee is the budget, 2
+    assert.deepEqual({ ...refSwapBuyExactQuoteIn(100n * SOL, 10n ** 15n, 2n, 20n, 5n, 5n) }, { out: 0n, fee: 3n, spent: 2n });
+    assert.deepEqual({ ...quoted(fillQuote(plan({ inAmount: 2n, feeBps: 0 as Bps }), READ, NO_OVERLAY, AT_FLOORS)) }, { out: 0n, venueFee: 2n });
+    assert.deepEqual({ ...quoted(fillQuote(plan({ inAmount: 2n, feeBps: 0 as Bps }), READ, NO_OVERLAY, SHADOW)) }, { out: 0n, venueFee: 2n });
+  });
+
+  it('a PumpSwap sell: the fee comes off the OUTPUT, each part rounded up; its venue fee is that fee', () => {
+    // gross = floor(100 SOL x 10^12 / (10^15 + 10^12)) = 99,900,099; parts on the gross: 199,801 + 49,951 + 49,951 =
+    // 299,703; net 99,600,396; less 50 bps: 99,102,394. The removed rule (the fee from the input) paid 99,102,694.
     const sell = plan({ kind: 'sell', inAmount: 10n ** 12n });
-    assert.deepEqual({ ...quoted(fillQuote(sell, READ, NO_OVERLAY, AT_FLOORS)) }, { out: 99_102_694n, venueFee: 299_401n });
+    assert.deepEqual({ ...refSwapSell(100n * SOL, 10n ** 15n, 10n ** 12n, 20n, 5n, 5n) }, { gross: 99_900_099n, fee: 299_703n, net: 99_600_396n });
+    assert.deepEqual({ ...quoted(fillQuote(sell, READ, NO_OVERLAY, AT_FLOORS)) }, { out: 99_102_394n, venueFee: 299_703n });
   });
 
-  it('the pump.fun curve: buy capped by its real tokens, sell with the fee from the output', () => {
-    const buy = plan({ venue: 'pump-curve', feeBps: 95 as Bps });
-    assert.deepEqual({ ...quoted(fillQuote(buy, CURVE_READ, NO_OVERLAY, AT_FLOORS)) }, { out: 1_759_582_668_111n, venueFee: 475_000n });
-    assert.equal(curveBuy(curveState(CURVE), lamports(50_000_000n), 95 as Bps), 1_768_424_792_072n);
-    const sell = plan({ venue: 'pump-curve', kind: 'sell', inAmount: 10n ** 12n, feeBps: 95 as Bps });
-    assert.deepEqual({ ...quoted(fillQuote(sell, CURVE_READ, NO_OVERLAY, AT_FLOORS)) }, { out: 27_529_258n, venueFee: 265_364n });
-    assert.equal(curveSell(curveState(CURVE), tokenUnits(10n ** 12n), 95 as Bps), 27_667_596n);
-    const tiny = read({ venue: 'pump-curve', feeBps: { buy: 95 as Bps, sell: 95 as Bps }, curve: { ...CURVE, realToken: tokenUnits(1_000n) } });
+  it('the pump.fun curve: an exact-in buy capped by its real tokens, a sell with each part from the output', () => {
+    // buy, by hand: net = floor((50,000,000 - 1) x D / 10,125) = 49,382,715; fees ceil(net x 95 / D) + ceil(net x 30 / D)
+    // = 469,136 + 148,149 = 617,285; the curve gets c = 49,382,715; out = floor((c - 1) x vt / (vq + c - 1))
+    const buy = plan({ venue: 'pump-curve', feeBps: 125 as Bps });
+    const refBuy = refCurveBuyExactQuoteIn(40n * SOL, CURVE.virtualToken, CURVE.realToken, 50_000_000n, 95n, 30n);
+    assert.deepEqual({ ...refBuy }, { out: 992_293_423_728n, fee: 617_285n, spent: 50_000_000n });
+    assert.deepEqual({ ...quoted(fillQuote(buy, CURVE_READ, NO_OVERLAY, AT_FLOORS)) }, { out: (refBuy.out * 9_950n) / 10_000n, venueFee: 617_285n });
+    // sell, by hand: gross = floor(10^12 x 40 SOL / (804.75 x 10^12 + 10^12)) = 49,643,189; 471,611 + 148,930 = 620,541
+    const sell = plan({ venue: 'pump-curve', kind: 'sell', inAmount: 10n ** 12n, feeBps: 125 as Bps });
+    assert.deepEqual({ ...refCurveSell(40n * SOL, CURVE.virtualToken, 10n ** 12n, 95n, 30n) }, { gross: 49_643_189n, fee: 620_541n, net: 49_022_648n });
+    assert.deepEqual({ ...quoted(fillQuote(sell, CURVE_READ, NO_OVERLAY, AT_FLOORS)) }, { out: 48_777_534n, venueFee: 620_541n });
+    const tiny = read({ ...CURVE_READ, curve: { ...CURVE, realToken: tokenUnits(1_000n) } });
     assert.equal(quoted(fillQuote(buy, tiny, NO_OVERLAY, AT_FLOORS)).out, 995n); // the real 1,000, then competition
   });
 
   it('a complete curve gives no fill; a missing or inconsistent curve, or a curve on a pool, is bad-reserves', () => {
-    const buy = plan({ venue: 'pump-curve', feeBps: 95 as Bps });
+    const buy = plan({ venue: 'pump-curve', feeBps: 125 as Bps });
     // found by the shadow property in step 8e: our overlay one token past the curve's real tokens is no curve, and
     // halving must not round that -1 up to 0 (BigInt division truncates toward zero): the shadow refuses it too
     const past = read({ ...CURVE_READ, curve: { ...CURVE, realToken: tokenUnits(0n) } });
@@ -411,69 +475,117 @@ describe('fillQuote: the exact venue math on the read pool plus our overlay, min
       assert.equal(fillQuote({ ...buy, inAmount: amount }, past, ov, SHADOW), 'bad-reserves');
     }
     assert.equal(fillQuote(buy, read({ ...CURVE_READ, curve: { ...CURVE, complete: true } }), NO_OVERLAY, AT_FLOORS), 'curve-complete');
+    assert.equal(fillQuote(buy, read({ ...CURVE_READ, curve: { ...CURVE, complete: true } }), NO_OVERLAY, SHADOW), 'curve-complete');
     assert.equal(fillQuote(buy, read({ ...CURVE_READ, curve: null }), NO_OVERLAY, AT_FLOORS), 'bad-reserves');
     assert.equal(fillQuote(buy, read({ ...CURVE_READ, curve: { ...CURVE, realToken: tokenUnits(CURVE.virtualToken + 1n) } }), NO_OVERLAY, AT_FLOORS), 'bad-reserves');
     assert.equal(fillQuote(buy, read({ ...CURVE_READ, curve: { ...CURVE, complete: 'no' as unknown as boolean } }), NO_OVERLAY, AT_FLOORS), 'bad-reserves');
     assert.equal(fillQuote(PLAN, read({ curve: CURVE }), NO_OVERLAY, AT_FLOORS), 'bad-reserves');
   });
 
-  it('reserves that do not decode give no fill: bad-reserves', () => {
+  it('a pool with nothing to price on gives no fill: an effective quote or token reserve of 0, none, or above a u64', () => {
+    const sell = plan({ kind: 'sell', inAmount: 10n ** 12n });
     for (const bad of [
-      { quoteReserve: 0n },
-      { tokenReserve: 0n },
-      { quoteReserve: -5n },
-      { tokenReserve: 1 },
-      { quoteReserve: 2n ** 64n },
-      { feeBps: { buy: 10_000, sell: 30 } },
-      { feeBps: { buy: 1.5, sell: 30 } },
-      { feeBps: null },
-    ]) {
-      assert.equal(fillQuote(PLAN, read(bad as unknown as Partial<PoolRead>), NO_OVERLAY, AT_FLOORS), 'bad-reserves', JSON.stringify(bad, (_k, v: unknown) => (typeof v === 'bigint' ? `${v}n` : v)));
+      { effectiveQuote: lamports(0n) },
+      { tokenReserve: tokenUnits(0n) },
+      { effectiveQuote: null },
+      { effectiveQuote: (1n << 64n) as Lamports },
+    ] as const) {
+      assert.equal(fillQuote(PLAN, read(bad), NO_OVERLAY, AT_FLOORS), 'bad-reserves', show(bad));
+      assert.equal(fillQuote(sell, read(bad), NO_OVERLAY, AT_FLOORS), 'bad-reserves', show(bad));
     }
   });
 
+  it('a read that fails checkedRead is no fill and no quote by itself, never a TypeError: the pricing does not lean on its caller', () => {
+    const sell = plan({ kind: 'sell', inAmount: 10n ** 12n });
+    const curveBuy = plan({ venue: 'pump-curve', feeBps: 125 as Bps });
+    const pools: readonly unknown[] = [
+      { quoteReserve: 1 },
+      { tokenReserve: 1 },
+      { effectiveQuote: 1 },
+      { effectiveQuote: lamports(READ.quoteReserve - 1n) }, // below what the vault can pay: no pool reads that way
+      { fees: null },
+      { fees: { near: [P30] } },
+      { fees: { near: [], all: [P30] } },
+      { fees: { near: [P120], all: [P30] } }, // near not inside all
+      { fees: only(fp(20, 4_975, 5)) }, // a total of 5,000
+      { fees: only({ lpBps: 20, protocolBps: '5', creatorBps: 5 } as unknown as FeeParts) },
+      { contextSlot: -1n },
+    ];
+    for (const bad of pools) {
+      const r = read(bad as Partial<PoolRead>);
+      assert.equal(fillQuote(PLAN, r, NO_OVERLAY, AT_FLOORS), 'bad-reserves', show(bad));
+      assert.equal(fillQuote(sell, r, NO_OVERLAY, SHADOW), 'bad-reserves', show(bad));
+      assert.equal(exactOut('buy', 1_000n, r, NO_OVERLAY), 'bad-reserves', show(bad));
+      assert.equal(exactOut('sell', 1_000n, r, NO_OVERLAY), 'bad-reserves', show(bad));
+    }
+    for (const bad of [{ fees: only(fp(1, 95, 30)) }, { effectiveQuote: lamports(10n * SOL) }] as const) {
+      const r = read({ ...CURVE_READ, ...bad }); // an lp part on a curve; a curve with an effective quote
+      assert.equal(fillQuote(curveBuy, r, NO_OVERLAY, AT_FLOORS), 'bad-reserves', show(bad));
+      assert.equal(exactOut('buy', 1_000n, r, NO_OVERLAY), 'bad-reserves', show(bad));
+    }
+  });
+
+  it('the quote reserve only caps what a sell takes out: 0 stops every sell, while a buy still prices on the effective quote', () => {
+    const empty = read({ quoteReserve: lamports(0n) });
+    assert.deepEqual(fillQuote(PLAN, empty, NO_OVERLAY, AT_FLOORS), fillQuote(PLAN, READ, NO_OVERLAY, AT_FLOORS));
+    assert.equal(fillQuote(plan({ kind: 'sell', inAmount: 10n ** 12n }), empty, NO_OVERLAY, AT_FLOORS), 'bad-reserves');
+    assert.equal(fillQuote(plan({ kind: 'sell', inAmount: 0n }), empty, NO_OVERLAY, AT_FLOORS), 'bad-reserves');
+  });
+
   it('the overlay moves the pool by our own landed trades; a reserve at or below 0 after it is bad-reserves', () => {
-    const ov: Overlay = { quoteAdded: 49_850_000n, quoteRemoved: 0n, tokensRemoved: 495_760_363_458n, tokensAdded: 0n };
-    const sell = plan({ kind: 'sell', inAmount: 495_760_363_458n });
+    // the buy above, landed: 50,000,000 in, 149,553 venue fee, 495,764,796,737 tokens out
+    const ov: Overlay = { quoteAdded: 49_850_447n, quoteRemoved: 0n, tokensRemoved: 495_764_796_737n, tokensAdded: 0n };
+    const sell = plan({ kind: 'sell', inAmount: 495_764_796_737n });
     const after = quoted(fillQuote(sell, READ, ov, AT_FLOORS));
-    const exact = cpAmountOut(495_760_363_458n, 10n ** 15n - 495_760_363_458n, 100n * SOL + 49_850_000n, 30 as Bps);
-    assert.equal(after.out, (exact * 9_950n) / 10_000n);
-    assert.ok(after.out < 50_000_000n - 150_000n - after.venueFee, 'the round trip loses more than both fees');
+    const exact = refSwapSell(100n * SOL + 49_850_447n, 10n ** 15n - 495_764_796_737n, 495_764_796_737n, 20n, 5n, 5n);
+    assert.deepEqual({ ...after }, { out: (exact.net * 9_950n) / 10_000n, venueFee: exact.fee });
+    assert.ok(after.out < 50_000_000n - 149_553n - after.venueFee, 'the round trip loses more than both fees');
     assert.equal(fillQuote(sell, READ, { ...NO_OVERLAY, quoteRemoved: 100n * SOL }, AT_FLOORS), 'bad-reserves');
     assert.equal(fillQuote(sell, READ, { ...NO_OVERLAY, tokensRemoved: 10n ** 15n }, AT_FLOORS), 'bad-reserves');
     modelError(() => fillQuote(sell, READ, { ...NO_OVERLAY, quoteAdded: -1n }, AT_FLOORS), 'bad-overlay');
     modelError(() => fillQuote(sell, READ, { ...NO_OVERLAY, tokensAdded: 1 } as unknown as Overlay, AT_FLOORS), 'bad-overlay');
-    const curveSellPlan = plan({ venue: 'pump-curve', kind: 'sell', inAmount: 10n ** 12n, feeBps: 95 as Bps });
+    const curveSellPlan = plan({ venue: 'pump-curve', kind: 'sell', inAmount: 10n ** 12n, feeBps: 125 as Bps });
     assert.equal(fillQuote(curveSellPlan, CURVE_READ, { ...NO_OVERLAY, tokensRemoved: CURVE.realToken + 1n }, AT_FLOORS), 'bad-reserves');
   });
 
   it('on the curve the overlay moves the virtual quote, the virtual tokens and the real tokens alike', () => {
     const ov: Overlay = { quoteAdded: 7n * SOL, quoteRemoved: 2n * SOL, tokensRemoved: 9n * 10n ** 13n, tokensAdded: 10n ** 13n };
-    const moved = curveState({
-      virtualQuote: lamports(35n * SOL),
-      virtualToken: tokenUnits(1_073_000_000_000_000n - 8n * 10n ** 13n),
-      realToken: tokenUnits(793_100_000_000_000n - 8n * 10n ** 13n),
-      complete: false,
-    });
-    const sell = plan({ venue: 'pump-curve', kind: 'sell', inAmount: 10n ** 12n, feeBps: 95 as Bps });
-    const q = quoted(fillQuote(sell, CURVE_READ, ov, AT_FLOORS));
-    const exact = curveSell(moved, tokenUnits(10n ** 12n), 95 as Bps);
-    assert.deepEqual({ ...q }, { out: (exact * 9_950n) / 10_000n, venueFee: curveSell(moved, tokenUnits(10n ** 12n), 0 as Bps) - exact });
-    const buy = plan({ venue: 'pump-curve', inAmount: 50_000_000n, feeBps: 95 as Bps });
-    assert.equal(quoted(fillQuote(buy, CURVE_READ, ov, AT_FLOORS)).out, (curveBuy(moved, lamports(50_000_000n), 95 as Bps) * 9_950n) / 10_000n);
+    // moved: 45 SOL virtual, 804.75 x 10^12 - 8 x 10^13 virtual tokens, 524.85 x 10^12 - 8 x 10^13 real tokens
+    const vq = 45n * SOL;
+    const vt = 804_750_000_000_000n - 8n * 10n ** 13n;
+    const real = 524_850_000_000_000n - 8n * 10n ** 13n;
+    const sell = plan({ venue: 'pump-curve', kind: 'sell', inAmount: 10n ** 12n, feeBps: 125 as Bps });
+    const exact = refCurveSell(vq, vt, 10n ** 12n, 95n, 30n);
+    assert.deepEqual({ ...quoted(fillQuote(sell, CURVE_READ, ov, AT_FLOORS)) }, { out: (exact.net * 9_950n) / 10_000n, venueFee: exact.fee });
+    const buy = plan({ venue: 'pump-curve', inAmount: 50_000_000n, feeBps: 125 as Bps });
+    assert.equal(quoted(fillQuote(buy, CURVE_READ, ov, AT_FLOORS)).out, (refCurveBuyExactQuoteIn(vq, vt, real, 50_000_000n, 95n, 30n).out * 9_950n) / 10_000n);
     const few = read({ ...CURVE_READ, curve: { ...CURVE, realToken: tokenUnits(10n ** 14n) } }); // 10^14 real - 8 x 10^13 = 2 x 10^13 left
-    assert.equal(quoted(fillQuote(plan({ venue: 'pump-curve', inAmount: 10n * SOL, feeBps: 95 as Bps }), few, ov, AT_FLOORS)).out, (2n * 10n ** 13n * 9_950n) / 10_000n);
+    assert.equal(quoted(fillQuote(plan({ venue: 'pump-curve', inAmount: 10n * SOL, feeBps: 125 as Bps }), few, ov, AT_FLOORS)).out, (2n * 10n ** 13n * 9_950n) / 10_000n);
   });
 
-  it('a buy\'s venue fee is rounded up, in the venue\'s favour', () => {
-    assert.equal(quoted(fillQuote(plan({ inAmount: 50_000_001n }), READ, NO_OVERLAY, AT_FLOORS)).venueFee, 150_001n);
+  it('the shadow: the reserves halved after the overlay, every fee part doubled, the competition doubled, then held to the 1x fill', () => {
+    // a buy at 2x: 50 SOL and 5 x 10^14, the set 40/10/10, 100 bps competition; below the 1x fill, so it stands
+    const two = refSwapBuyExactQuoteIn(50n * SOL, 5n * 10n ** 14n, 50_000_000n, 40n, 10n, 10n);
+    assert.deepEqual({ ...quoted(fillQuote(PLAN, READ, NO_OVERLAY, SHADOW)) }, { out: (two.out * 9_900n) / 10_000n, venueFee: 50_000_000n - two.spent + two.fee });
+    assert.deepEqual({ ...quoted(fillQuote(PLAN, READ, NO_OVERLAY, SHADOW)) }, { out: 491_559_064_021n, venueFee: 298_212n });
+    // each part doubled, never the total: on a gross of 99,800,399 the parts 40/10/10 take 399,202 + 99,801 + 99,801 =
+    // 598,804; one part of 60 would take 598,803
+    const sell = plan({ kind: 'sell', inAmount: 10n ** 12n });
+    assert.equal(refSwapSell(50n * SOL, 5n * 10n ** 14n, 10n ** 12n, 60n, 0n, 0n).fee, 598_803n);
+    assert.deepEqual({ ...quoted(fillQuote(sell, READ, NO_OVERLAY, SHADOW)) }, { out: 98_209_579n, venueFee: 598_804n });
+    // a pool the shadow halves to nothing: no fill, though 1x fills
+    const one = read({ quoteReserve: lamports(1n), effectiveQuote: lamports(1n) });
+    assert.equal(typeof fillQuote(PLAN, one, NO_OVERLAY, AT_FLOORS), 'object');
+    assert.equal(fillQuote(PLAN, one, NO_OVERLAY, SHADOW), 'bad-reserves');
   });
 
-  it('the shadow: the reserves halved after the overlay, the venue fee and the competition doubled', () => {
-    assert.deepEqual({ ...quoted(fillQuote(PLAN, READ, NO_OVERLAY, SHADOW)) }, { out: 491_541_407_840n, venueFee: 300_000n });
-    assert.equal(fillQuote(PLAN, read({ quoteReserve: lamports(1n) }), NO_OVERLAY, SHADOW), 'bad-reserves'); // halved to 0
-    const big = plan({ feeBps: 6_000 as Bps });
-    assert.equal(quoted(fillQuote(big, READ, NO_OVERLAY, SHADOW)).venueFee, 49_995_000n); // fee capped at 9,999 bps
+  it('the plan\'s excess fee as a haircut, doubled in the shadow and capped at 9,999 bps: a sell keeps floor(net x 1 / D)', () => {
+    // plan 6,000 bps, the read's highest 30: excess 5,970. 1x: net 99,600,396 keeps floor(x 4,030 / D) = 40,138,959,
+    // fee 299,703 + 59,461,437; 2x: gross 99,800,399, net 99,201,595 keeps floor(x 1 / D) = 9,920, then 100 bps: 9,820
+    const big = plan({ kind: 'sell', inAmount: 10n ** 12n, feeBps: 6_000 as Bps });
+    assert.deepEqual({ ...quoted(fillQuote(big, READ, NO_OVERLAY, AT_FLOORS)) }, { out: 39_938_264n, venueFee: 59_761_140n });
+    assert.deepEqual({ ...quoted(fillQuote(big, READ, NO_OVERLAY, SHADOW)) }, { out: 9_820n, venueFee: 99_790_479n });
+    assert.deepEqual(fillQuote(big, READ, NO_OVERLAY, SHADOW), oracle(big, READ, NO_OVERLAY, SHADOW));
   });
 
   it('a read of another pool, mint or venue, a plan that is not paper, or not a swap: thrown, never priced', () => {
@@ -494,34 +606,234 @@ describe('fillQuote: the exact venue math on the read pool plus our overlay, min
   });
 });
 
-describe('exactOut: the engine\'s own quote on the same math as the fill (step 8d)', () => {
-  it('the exact venue math on the read moved by the overlay, at the given fee: no competition, never halved', () => {
-    assert.equal(exactOut('buy', 50_000_000n, READ, NO_OVERLAY, 30 as Bps), 498_251_621_566n);
-    assert.equal(exactOut('sell', 10n ** 12n, READ, NO_OVERLAY, 30 as Bps), 99_600_698n);
-    const ov: Overlay = { quoteAdded: 49_850_000n, quoteRemoved: 0n, tokensRemoved: 495_760_363_458n, tokensAdded: 0n };
-    assert.equal(exactOut('sell', 495_760_363_458n, READ, ov, 30 as Bps), cpAmountOut(495_760_363_458n, 10n ** 15n - 495_760_363_458n, 100n * SOL + 49_850_000n, 30 as Bps));
-    assert.equal(exactOut('buy', 50_000_000n, CURVE_READ, NO_OVERLAY, 95 as Bps), 1_768_424_792_072n);
-    assert.equal(exactOut('sell', 10n ** 12n, CURVE_READ, NO_OVERLAY, 95 as Bps), 27_667_596n);
+describe('the candidates (s.16.1 steps 1 and 3): every set priced by the exact rule, the worst taken', () => {
+  /** Three PumpSwap sets, the worst (20/5/95, 120 bps) in the middle: neither the first nor the last. */
+  const MIDDLE = read({ fees: { near: [P30, P120, fp(25, 5, 0)], all: [P30, P120, fp(25, 5, 0)] } });
+
+  it('the worst set, not the best and not the first: fewest tokens for a buy, least net for a sell, its fee charged', () => {
+    const buys = [P30, P120, fp(25, 5, 0)].map((f) => refSwapBuyExactQuoteIn(100n * SOL, 10n ** 15n, 50_000_000n, BigInt(f.lpBps), BigInt(f.protocolBps), BigInt(f.creatorBps)));
+    const [b30, b120, b25] = buys as [RefBuy, RefBuy, RefBuy];
+    assert.ok(b120.out < b30.out && b120.out < b25.out, 'the case discriminates: the middle set is the worst');
+    const p = plan({ feeBps: 120 as Bps });
+    assert.deepEqual({ ...quoted(fillQuote(p, MIDDLE, NO_OVERLAY, AT_FLOORS)) }, { out: (b120.out * 9_950n) / 10_000n, venueFee: 50_000_000n - b120.spent + b120.fee });
+    assert.equal(exactOut('buy', 50_000_000n, MIDDLE, NO_OVERLAY), b120.out);
+    const s120 = refSwapSell(100n * SOL, 10n ** 15n, 10n ** 12n, 20n, 5n, 95n);
+    const sell = plan({ kind: 'sell', inAmount: 10n ** 12n, feeBps: 120 as Bps });
+    assert.deepEqual({ ...quoted(fillQuote(sell, MIDDLE, NO_OVERLAY, AT_FLOORS)) }, { out: (s120.net * 9_950n) / 10_000n, venueFee: s120.fee });
+    assert.equal(exactOut('sell', 10n ** 12n, MIDDLE, NO_OVERLAY), s120.net);
+    // the curve: the block 0 twin (protocol + 100) in the middle
+    const curveMiddle = read({ ...CURVE_READ, fees: { near: [C125, fp(0, 195, 30), fp(0, 95, 0)], all: [C125, fp(0, 195, 30), fp(0, 95, 0)] } });
+    const c225 = refCurveBuyExactQuoteIn(40n * SOL, CURVE.virtualToken, CURVE.realToken, 50_000_000n, 195n, 30n);
+    assert.equal(quoted(fillQuote(plan({ venue: 'pump-curve', feeBps: 225 as Bps }), curveMiddle, NO_OVERLAY, AT_FLOORS)).out, (c225.out * 9_950n) / 10_000n);
+    const cs225 = refCurveSell(40n * SOL, CURVE.virtualToken, 10n ** 12n, 195n, 30n);
+    assert.equal(exactOut('sell', 10n ** 12n, curveMiddle, NO_OVERLAY), cs225.net);
   });
 
-  it('the fill is that quote at the higher fee less the competition, so the plan and the fill share one version of our impact', () => {
-    const ov: Overlay = { quoteAdded: 7n * SOL, quoteRemoved: 0n, tokensRemoved: 9n * 10n ** 13n, tokensAdded: 0n };
+  it('on a tie in out, the larger fee: a 3-lamport buy that gets no token either way is charged 3, not 1', () => {
+    // a pool of 100 SOL and 10^9 tokens: under one token a lamport. At 0/0/1: net0 = floor(3 x D / 10,001) = 2, fee 1,
+    // net 2, out floor(10^9 x 1 / (100 SOL + 1)) = 0, venue fee 3 - 3 + 1 = 1. At 20/5/5: net0 = 2, fee 3 (each part
+    // at least 1), net 2 - 2 = 0, out 0, venue fee 3 - 3 + 3 = 3. Listed cheap first, so the first set is not the answer.
+    const r = read({ tokenReserve: tokenUnits(10n ** 9n), fees: { near: [fp(0, 0, 1), P30], all: [fp(0, 0, 1), P30] } });
+    assert.deepEqual({ ...quoted(fillQuote(plan({ inAmount: 3n, feeBps: 0 as Bps }), r, NO_OVERLAY, AT_FLOORS)) }, { out: 0n, venueFee: 3n });
+  });
+
+  it('PumpSwap: a trade that moves exactly 1% of the read\'s effective quote, our overlay counted, prices on near; one lamport more on all', () => {
+    // near [20/5/5], all [20/5/5, 20/5/95]; our overlay put in 0.3 SOL and took out 0.2 SOL: 0.5 SOL already counted
+    const r = read({ fees: { near: [P30], all: [P30, P120] } });
+    const ov: Overlay = { quoteAdded: 300_000_000n, quoteRemoved: 200_000_000n, tokensRemoved: 0n, tokensAdded: 0n };
+    const q = 100n * SOL + 100_000_000n; // the pool after our overlay (it prices on this)
+    const at = (budget: bigint, f: FeeParts): bigint => (refSwapBuyExactQuoteIn(q, 10n ** 15n, budget, BigInt(f.lpBps), BigInt(f.protocolBps), BigInt(f.creatorBps)).out * 9_950n) / 10_000n;
+    const p = (budget: bigint): OrderPlan => plan({ inAmount: budget, feeBps: 30 as Bps });
+    // 0.5 + 0.5 SOL = 1% of the read's 100 SOL: near
+    assert.equal(quoted(fillQuote(p(500_000_000n), r, ov, AT_FLOORS)).out, at(500_000_000n, P30));
+    // one lamport over: all (the worst of all is 20/5/95). Measured on the read's Q, not the moved 100.1 SOL
+    assert.equal(quoted(fillQuote(p(500_000_001n), r, ov, AT_FLOORS)).out, at(500_000_001n, P120));
+    assert.notEqual(at(500_000_001n, P120), at(500_000_001n, P30), 'the case discriminates');
+    // without the overlay the same lamport is far below 1%: near
+    assert.equal(quoted(fillQuote(p(500_000_001n), r, NO_OVERLAY, AT_FLOORS)).out, (refSwapBuyExactQuoteIn(100n * SOL, 10n ** 15n, 500_000_001n, 20n, 5n, 5n).out * 9_950n) / 10_000n);
+    // no overlay: exactly 1 SOL is near, one lamport more is all; the engine's quote agrees
+    assert.equal(exactOut('buy', SOL, r, NO_OVERLAY), refSwapBuyExactQuoteIn(100n * SOL, 10n ** 15n, SOL, 20n, 5n, 5n).out);
+    assert.equal(exactOut('buy', SOL + 1n, r, NO_OVERLAY), refSwapBuyExactQuoteIn(100n * SOL, 10n ** 15n, SOL + 1n, 20n, 5n, 95n).out);
+    // and the shadow uses the same candidates as the 1x fill
+    for (const budget of [500_000_000n, 500_000_001n]) {
+      assert.deepEqual(fillQuote(p(budget), r, ov, SHADOW), oracle(p(budget), r, ov, SHADOW));
+    }
+  });
+
+  it('PumpSwap: a sell\'s trade quote is its gross on the 1x reserves after our overlay, not on the read alone', () => {
+    // our overlay: 0.3 SOL in, 3 x 10^12 tokens out. The first sell that passes 1% (0.3 SOL + its gross > 1 SOL)
+    const r = read({ fees: { near: [P30], all: [P30, P120] } });
+    const ov: Overlay = { quoteAdded: 300_000_000n, quoteRemoved: 0n, tokensRemoved: 3n * 10n ** 12n, tokensAdded: 0n };
+    const q = 100n * SOL + 300_000_000n;
+    const base = 10n ** 15n - 3n * 10n ** 12n;
+    const grossAfter = (b: bigint): bigint => refSwapSell(q, base, b, 0n, 0n, 0n).gross;
+    const b = 1n + mostWithin((x) => 300_000_000n + grossAfter(x), SOL, 10n ** 15n);
+    assert.equal(b, 7_007_028_122_531n); // its gross after the overlay is 700,000,001: 1% passed by one lamport
+    assert.deepEqual([grossAfter(b - 1n), grossAfter(b)], [700_000_000n, 700_000_001n]);
+    assert.ok(300_000_000n + refSwapSell(100n * SOL, 10n ** 15n, b, 0n, 0n, 0n).gross <= SOL, 'on the read alone it would be near: the case discriminates');
+    const net = (x: bigint, f: FeeParts): bigint => refSwapSell(q, base, x, BigInt(f.lpBps), BigInt(f.protocolBps), BigInt(f.creatorBps)).net;
+    const sell = (x: bigint): OrderPlan => plan({ kind: 'sell', inAmount: x, feeBps: 30 as Bps });
+    assert.equal(quoted(fillQuote(sell(b - 1n), r, ov, AT_FLOORS)).out, (net(b - 1n, P30) * 9_950n) / 10_000n);
+    assert.equal(quoted(fillQuote(sell(b), r, ov, AT_FLOORS)).out, (net(b, P120) * 9_950n) / 10_000n);
+    assert.equal(exactOut('sell', b - 1n, r, ov), net(b - 1n, P30));
+    assert.equal(exactOut('sell', b, r, ov), net(b, P120));
+    for (const x of [b - 1n, b]) {
+      assert.deepEqual(fillQuote(sell(x), r, ov, SHADOW), oracle(sell(x), r, ov, SHADOW)); // the 1x gross picks the list
+    }
+  });
+
+  it('a curve prices on near whatever the size (its reader makes near the whole table)', () => {
+    // 10 SOL into a 40 SOL curve: far past 1%, and below the real-token cap, so the two sets differ
+    const r = read({ ...CURVE_READ, fees: { near: [C125], all: [C125, fp(0, 195, 30)] } });
+    const buy = plan({ venue: 'pump-curve', inAmount: 10n * SOL, feeBps: 125 as Bps });
+    const ref = refCurveBuyExactQuoteIn(40n * SOL, CURVE.virtualToken, CURVE.realToken, 10n * SOL, 95n, 30n);
+    assert.ok(ref.out < CURVE.realToken && refCurveBuyExactQuoteIn(40n * SOL, CURVE.virtualToken, CURVE.realToken, 10n * SOL, 195n, 30n).out < ref.out);
+    assert.equal(quoted(fillQuote(buy, r, NO_OVERLAY, AT_FLOORS)).out, (ref.out * 9_950n) / 10_000n);
+  });
+});
+
+describe('the plan\'s fee (s.16.1 step 5): above the highest candidate total a haircut on the output, at or below it none', () => {
+  const TWO = read({ fees: { near: [P30, P120], all: [P30, P120] } });
+  const buy120 = refSwapBuyExactQuoteIn(100n * SOL, 10n ** 15n, 50_000_000n, 20n, 5n, 95n);
+  const sell120 = refSwapSell(100n * SOL, 10n ** 15n, 10n ** 12n, 20n, 5n, 95n);
+  const minus = (x: bigint, bpsOff: bigint): bigint => (x * (10_000n - bpsOff)) / 10_000n;
+
+  it('at the highest total (120), between the totals (100) or below all (0): no haircut, the worst set as it is', () => {
+    for (const fee of [120, 100, 31, 0]) {
+      assert.deepEqual({ ...quoted(fillQuote(plan({ feeBps: fee as Bps }), TWO, NO_OVERLAY, AT_FLOORS)) }, { out: minus(buy120.out, 50n), venueFee: 50_000_000n - buy120.spent + buy120.fee }, `plan ${fee}`);
+      assert.deepEqual({ ...quoted(fillQuote(plan({ kind: 'sell', inAmount: 10n ** 12n, feeBps: fee as Bps }), TWO, NO_OVERLAY, AT_FLOORS)) }, { out: minus(sell120.net, 50n), venueFee: sell120.fee }, `plan ${fee}`);
+    }
+  });
+
+  it('one bps above (121): the output loses floor(x 9,999 / D) before competition; a sell\'s venue fee grows by it, a buy\'s does not', () => {
+    assert.deepEqual({ ...quoted(fillQuote(plan({ feeBps: 121 as Bps }), TWO, NO_OVERLAY, AT_FLOORS)) }, { out: minus(minus(buy120.out, 1n), 50n), venueFee: 50_000_000n - buy120.spent + buy120.fee });
+    const kept = minus(sell120.net, 1n);
+    assert.deepEqual({ ...quoted(fillQuote(plan({ kind: 'sell', inAmount: 10n ** 12n, feeBps: 121 as Bps }), TWO, NO_OVERLAY, AT_FLOORS)) }, { out: minus(kept, 50n), venueFee: sell120.gross - kept });
+    // 40 bps on a one-set read of 30: the haircut is 10 bps, not a price at 40
+    assert.equal(quoted(fillQuote(plan({ feeBps: 40 as Bps }), READ, NO_OVERLAY, AT_FLOORS)).out, minus(minus(498_256_077_123n, 10n), 50n));
+    assert.equal(quoted(fillQuote(plan({ feeBps: 40 as Bps }), READ, NO_OVERLAY, AT_FLOORS)).venueFee, 149_553n);
+  });
+
+  it('a large trade on all: the excess is over all\'s highest total, not near\'s', () => {
+    // near [30], all [30, 120]; a 2 SOL buy is 2% of 100 SOL: all. A plan at 100 is below all's 120: no haircut
+    const r = read({ fees: { near: [P30], all: [P30, P120] } });
+    const ref = refSwapBuyExactQuoteIn(100n * SOL, 10n ** 15n, 2n * SOL, 20n, 5n, 95n);
+    assert.equal(quoted(fillQuote(plan({ inAmount: 2n * SOL, feeBps: 100 as Bps }), r, NO_OVERLAY, AT_FLOORS)).out, minus(ref.out, 50n));
+  });
+});
+
+describe('the payout cap (s.16.1 step 4): a sell whose gross passes the quote reserve after the overlay is no fill', () => {
+  it('PumpSwap: a vault that can pay 1 SOL (Q 100 SOL): a gross of 1 SOL fills, one lamport more is bad-reserves; the shadow\'s cap is halved', () => {
+    const capped = read({ quoteReserve: lamports(SOL) });
+    const gross = (b: bigint): bigint => refSwapSell(100n * SOL, 10n ** 15n, b, 0n, 0n, 0n).gross;
+    const most = mostWithin(gross, SOL, 10n ** 15n);
+    assert.ok(gross(most) <= SOL && gross(most + 1n) > SOL);
+    const sell = (b: bigint): OrderPlan => plan({ kind: 'sell', inAmount: b, feeBps: 30 as Bps });
+    assert.equal(quoted(fillQuote(sell(most), capped, NO_OVERLAY, AT_FLOORS)).out, (refSwapSell(100n * SOL, 10n ** 15n, most, 20n, 5n, 5n).net * 9_950n) / 10_000n);
+    // the cap is on the gross: one token more has a net below 1 SOL, and still no fill
+    assert.ok(refSwapSell(100n * SOL, 10n ** 15n, most + 1n, 20n, 5n, 5n).net <= SOL, 'the case discriminates: its net is within the cap');
+    assert.equal(fillQuote(sell(most + 1n), capped, NO_OVERLAY, AT_FLOORS), 'bad-reserves');
+    assert.equal(exactOut('sell', most + 1n, capped, NO_OVERLAY), 'bad-reserves');
+    assert.equal(typeof exactOut('sell', most, capped, NO_OVERLAY), 'bigint');
+    // the shadow: half the pool can pay half (0.5 SOL), and its gross is near 1 SOL: no fill, though 1x fills
+    assert.ok(refSwapSell(50n * SOL, 5n * 10n ** 14n, most, 0n, 0n, 0n).gross > SOL / 2n);
+    assert.equal(fillQuote(sell(most), capped, NO_OVERLAY, SHADOW), 'bad-reserves');
+    // our own sells took 0.1 SOL out already: the cap is 0.9 SOL on the moved pool
+    const ov: Overlay = { ...NO_OVERLAY, quoteRemoved: 100_000_000n };
+    const movedGross = (b: bigint): bigint => refSwapSell(100n * SOL - 100_000_000n, 10n ** 15n, b, 0n, 0n, 0n).gross;
+    const movedMost = mostWithin(movedGross, 900_000_000n, 10n ** 15n);
+    assert.equal(typeof fillQuote(sell(movedMost), capped, ov, AT_FLOORS), 'object');
+    assert.equal(fillQuote(sell(movedMost + 1n), capped, ov, AT_FLOORS), 'bad-reserves');
+  });
+
+  it('the curve: its real SOL (10 SOL) caps a sell; a gross of exactly 10 SOL fills, one lamport more is bad-reserves; the shadow\'s cap is 5 SOL', () => {
+    const gross = (b: bigint): bigint => refCurveSell(40n * SOL, CURVE.virtualToken, b, 0n, 0n).gross;
+    const most = mostWithin(gross, 10n * SOL, 10n * CURVE.virtualToken);
+    assert.deepEqual([most, gross(most), gross(most + 1n)], [268_250_000_035_766n, 10n * SOL, 10n * SOL + 1n]);
+    const sell = (b: bigint): OrderPlan => plan({ venue: 'pump-curve', kind: 'sell', inAmount: b, feeBps: 125 as Bps });
+    assert.equal(quoted(fillQuote(sell(most), CURVE_READ, NO_OVERLAY, AT_FLOORS)).out, (refCurveSell(40n * SOL, CURVE.virtualToken, most, 95n, 30n).net * 9_950n) / 10_000n);
+    assert.ok(refCurveSell(40n * SOL, CURVE.virtualToken, most + 1n, 95n, 30n).net <= 10n * SOL);
+    assert.equal(fillQuote(sell(most + 1n), CURVE_READ, NO_OVERLAY, AT_FLOORS), 'bad-reserves');
+    assert.equal(refCurveSell(20n * SOL, CURVE.virtualToken / 2n, most, 0n, 0n).gross, 8n * SOL); // above the shadow's 5 SOL
+    assert.equal(fillQuote(sell(most), CURVE_READ, NO_OVERLAY, SHADOW), 'bad-reserves');
+    // a buy is never capped by it
+    assert.equal(typeof fillQuote(plan({ venue: 'pump-curve', inAmount: 50n * SOL, feeBps: 125 as Bps }), read({ ...CURVE_READ, quoteReserve: lamports(0n) }), NO_OVERLAY, AT_FLOORS), 'object');
+  });
+});
+
+describe('the 2x shadow held to the 1x fill on the same read (s.16.1 step 8)', () => {
+  it('a dust sell whose halved pool pays a gross of 0 still carries the 1x fee (unheld, the shadow would charge 0)', () => {
+    // 1x: a pool of 2 lamports and 2 tokens, 2 tokens sold: gross floor(2 x 2 / 4) = 1, fee min(1, 3 ceilings) = 1, net 0.
+    // 2x: 1 and 1: gross floor(1 x 2 / 3) = 0, fee 0. Held: out 0, fee 1.
+    const pool = read({ quoteReserve: lamports(2n), effectiveQuote: lamports(2n), tokenReserve: tokenUnits(2n) });
+    const sell = plan({ kind: 'sell', inAmount: 2n, feeBps: 30 as Bps });
+    assert.deepEqual({ ...quoted(fillQuote(sell, pool, NO_OVERLAY, AT_FLOORS)) }, { out: 0n, venueFee: 1n });
+    assert.deepEqual({ ...quoted(fillQuote(sell, pool, NO_OVERLAY, SHADOW)) }, { out: 0n, venueFee: 1n });
+    const curve = read({ ...CURVE_READ, quoteReserve: lamports(2n), curve: { virtualQuote: lamports(2n), virtualToken: tokenUnits(2n), realToken: tokenUnits(2n), complete: false } });
+    const dustOnCurve = plan({ venue: 'pump-curve', kind: 'sell', inAmount: 2n, feeBps: 125 as Bps });
+    assert.deepEqual({ ...quoted(fillQuote(dustOnCurve, curve, NO_OVERLAY, AT_FLOORS)) }, { out: 0n, venueFee: 1n });
+    assert.deepEqual({ ...quoted(fillQuote(dustOnCurve, curve, NO_OVERLAY, SHADOW)) }, { out: 0n, venueFee: 1n });
+  });
+
+  it('a 1x no-fill is a shadow no-fill, even where the halved pool alone would pay', () => {
+    const capped = read({ quoteReserve: lamports(1n) });
     const sell = plan({ kind: 'sell', inAmount: 10n ** 12n });
-    const fill = quoted(fillQuote(sell, READ, ov, AT_FLOORS));
-    const q = exactOut('sell', 10n ** 12n, READ, ov, 30 as Bps);
-    assert.equal(fill.out, ((q as bigint) * 9_950n) / 10_000n);
+    assert.equal(fillQuote(sell, capped, NO_OVERLAY, AT_FLOORS), 'bad-reserves');
+    assert.equal(fillQuote(sell, capped, NO_OVERLAY, SHADOW), 'bad-reserves');
+    // Q 4, 2 tokens, 2 lamports payable, 6 tokens sold: 1x gross floor(4 x 6 / 8) = 3 passes 2: no fill. Halved (2, 1,
+    // payable 1) the gross is floor(2 x 6 / 7) = 1, within 1: the shadow alone would fill, and must not
+    const tiny = read({ quoteReserve: lamports(2n), effectiveQuote: lamports(4n), tokenReserve: tokenUnits(2n) });
+    const six = plan({ kind: 'sell', inAmount: 6n, feeBps: 30 as Bps });
+    assert.equal(fillQuote(six, tiny, NO_OVERLAY, AT_FLOORS), 'bad-reserves');
+    assert.equal(fillQuote(six, tiny, NO_OVERLAY, SHADOW), 'bad-reserves');
+  });
+});
+
+describe('exactOut: the engine\'s own quote on the same rules as the fill (step 8d; s.16.1)', () => {
+  it('the worst candidate by the exact rule on the read moved by the overlay: no haircut, no competition, never halved', () => {
+    assert.equal(exactOut('buy', 50_000_000n, READ, NO_OVERLAY), 498_256_077_123n);
+    assert.equal(exactOut('sell', 10n ** 12n, READ, NO_OVERLAY), 99_600_396n);
+    const ov: Overlay = { quoteAdded: 49_850_447n, quoteRemoved: 0n, tokensRemoved: 495_764_796_737n, tokensAdded: 0n };
+    assert.equal(exactOut('sell', 495_764_796_737n, READ, ov), refSwapSell(100n * SOL + 49_850_447n, 10n ** 15n - 495_764_796_737n, 495_764_796_737n, 20n, 5n, 5n).net);
+    assert.equal(exactOut('buy', 50_000_000n, CURVE_READ, NO_OVERLAY), 992_293_423_728n);
+    assert.equal(exactOut('sell', 10n ** 12n, CURVE_READ, NO_OVERLAY), 49_022_648n);
+  });
+
+  it('the 1x fill is that quote less the competition when the plan\'s fee is the quote fee: one version of our impact', () => {
+    const ov: Overlay = { quoteAdded: 7n * SOL, quoteRemoved: 0n, tokensRemoved: 9n * 10n ** 13n, tokensAdded: 0n };
+    for (const [r, f] of [[READ, 30], [read({ fees: { near: [P30, P120], all: [P30, P120] } }), 120], [CURVE_READ, 125]] as const) {
+      const venue = r.venue;
+      for (const [kind, amount] of [['sell', 10n ** 12n], ['buy', 50_000_000n]] as const) {
+        const fill = quoted(fillQuote(plan({ venue, kind, inAmount: amount, feeBps: f as Bps }), r, ov, AT_FLOORS));
+        const q = exactOut(kind, amount, r, ov);
+        assert.equal(typeof q, 'bigint');
+        assert.equal(fill.out, ((q as bigint) * 9_950n) / 10_000n, `${venue} ${kind}`);
+        assert.equal(quoteFeeBps(r), f);
+      }
+    }
   });
 
   it('no quote on an empty side, a complete curve or a curve on a pool; malformed inputs throw', () => {
-    assert.equal(exactOut('buy', 1n, READ, { ...NO_OVERLAY, quoteRemoved: 100n * SOL }, 30 as Bps), 'bad-reserves');
-    assert.equal(exactOut('buy', 1n, read({ ...CURVE_READ, curve: { ...CURVE, complete: true } }), NO_OVERLAY, 95 as Bps), 'curve-complete');
-    assert.equal(exactOut('buy', 1n, read({ curve: CURVE }), NO_OVERLAY, 30 as Bps), 'bad-reserves');
-    modelError(() => exactOut('close' as 'buy', 1n, READ, NO_OVERLAY, 30 as Bps), 'not-a-swap');
-    modelError(() => exactOut('buy', -1n, READ, NO_OVERLAY, 30 as Bps), 'bad-plan');
-    modelError(() => exactOut('buy', 1n, READ, NO_OVERLAY, 10_000 as Bps), 'bad-plan');
-    modelError(() => exactOut('buy', 1n, READ, null as unknown as Overlay, 30 as Bps), 'bad-overlay');
-    modelError(() => exactOut('buy', 1n, null as unknown as PoolRead, NO_OVERLAY, 30 as Bps), 'wrong-read');
-    modelError(() => exactOut('buy', 1n, read({ venue: 'orca' as PoolRead['venue'] }), NO_OVERLAY, 30 as Bps), 'wrong-read');
+    assert.equal(exactOut('buy', 1n, READ, { ...NO_OVERLAY, quoteRemoved: 100n * SOL }), 'bad-reserves');
+    assert.equal(exactOut('buy', 1n, read({ ...CURVE_READ, curve: { ...CURVE, complete: true } }), NO_OVERLAY), 'curve-complete');
+    assert.equal(exactOut('buy', 1n, read({ curve: CURVE }), NO_OVERLAY), 'bad-reserves');
+    modelError(() => exactOut('close' as 'buy', 1n, READ, NO_OVERLAY), 'not-a-swap');
+    modelError(() => exactOut('buy', -1n, READ, NO_OVERLAY), 'bad-plan');
+    modelError(() => exactOut('buy', 2n ** 64n, READ, NO_OVERLAY), 'bad-plan');
+    modelError(() => exactOut('buy', 1n, READ, null as unknown as Overlay), 'bad-overlay');
+    modelError(() => exactOut('buy', 1n, null as unknown as PoolRead, NO_OVERLAY), 'wrong-read');
+    modelError(() => exactOut('buy', 1n, read({ venue: 'orca' as PoolRead['venue'] }), NO_OVERLAY), 'wrong-read');
+  });
+});
+
+describe('quoteFeeBps: the fee a plan is quoted at, the highest total among the read\'s near sets (s.16.1 reason 4)', () => {
+  it('the highest of near: not the lowest, not the first, not the last, not of all', () => {
+    const r = read({ fees: { near: [fp(20, 5, 30), fp(2, 93, 30), P30], all: [fp(20, 5, 30), fp(2, 93, 30), P30, fp(25, 100, 100)] } });
+    assert.equal(quoteFeeBps(r), 125);
+    assert.equal(quoteFeeBps(READ), 30);
+    assert.equal(quoteFeeBps(CURVE_READ), 125);
+    // a curve read in its creation slot: the block 0 twin (protocol + 100) is a candidate
+    assert.equal(quoteFeeBps(read({ ...CURVE_READ, fees: { near: [C125, fp(0, 195, 30)], all: [C125, fp(0, 195, 30)] } })), 225);
   });
 });
 
@@ -549,7 +861,7 @@ describe('overlayOf: our own landed paper trades in this pool, which the chain n
     assert.deepEqual({ ...overlayOf([onA, onB], other) }, { quoteAdded: 49_850_000n, quoteRemoved: 0n, tokensRemoved: 1_000n, tokensAdded: 0n });
     // the quote and the fill on pool B are those of pool B alone
     const sell = plan({ kind: 'sell', inAmount: 10n ** 12n });
-    assert.equal(exactOut('sell', 10n ** 12n, READ, overlayOf([onA], POOL), 30 as Bps), exactOut('sell', 10n ** 12n, READ, NO_OVERLAY, 30 as Bps));
+    assert.equal(exactOut('sell', 10n ** 12n, READ, overlayOf([onA], POOL)), exactOut('sell', 10n ** 12n, READ, NO_OVERLAY));
     assert.deepEqual(fillQuote(sell, READ, overlayOf([onA], POOL), AT_FLOORS), fillQuote(sell, READ, NO_OVERLAY, AT_FLOORS));
   });
 
@@ -577,22 +889,34 @@ describe('overlayOf: our own landed paper trades in this pool, which the chain n
   });
 });
 
-describe('checkedRead: one checker right after every pool read (review AH, security F1 and risk 3)', () => {
+describe('checkedRead: one checker right after every pool read (review AH, security F1 and risk 3; s.16.1 step 9)', () => {
   const want = Object.freeze({ venue: 'pumpswap' as const, pool: POOL, mint: MINT });
   const curveWant = Object.freeze({ ...want, venue: 'pump-curve' as const });
+  const sets = (n: number): FeeParts[] => Array.from({ length: n }, (_v, i) => fp(20, 5, i % 4_975));
 
   it('a well-formed read of the wanted pool, mint and venue comes back as a frozen copy of the values read once', () => {
     const r = checkedRead(READ, want);
     assert.deepEqual(r, READ);
     assert.notEqual(r, READ);
-    assert.ok(typeof r === 'object' && Object.isFrozen(r) && Object.isFrozen(r.feeBps));
+    assert.ok(typeof r === 'object' && Object.isFrozen(r) && Object.isFrozen(r.fees) && Object.isFrozen(r.fees.near) && Object.isFrozen(r.fees.all));
+    assert.ok(r.fees.near[0] !== undefined && Object.isFrozen(r.fees.near[0]) && r.fees.near !== READ.fees.near);
     const c = checkedRead(CURVE_READ, curveWant);
     assert.ok(typeof c === 'object' && c.curve !== null && Object.isFrozen(c.curve));
     assert.deepEqual(c, CURVE_READ);
     // a complete curve is a true read (the fill says curve-complete); the bounds themselves pass
     assert.equal(typeof checkedRead(read({ ...CURVE_READ, curve: { ...CURVE, complete: true } }), curveWant), 'object');
-    const edge = read({ contextSlot: slot((1n << 63n) - 1n), feeConfigSlot: slot(0n), quoteReserve: lamports(0n), tokenReserve: tokenUnits((1n << 64n) - 1n), feeBps: { buy: 0 as Bps, sell: 9_999 as Bps } });
+    const edge = read({
+      contextSlot: slot((1n << 63n) - 1n),
+      feeConfigSlot: slot(0n),
+      quoteReserve: lamports(0n),
+      effectiveQuote: lamports((1n << 64n) - 1n),
+      tokenReserve: tokenUnits((1n << 64n) - 1n),
+      fees: { near: [fp(4_999, 0, 0)], all: sets(127).concat([fp(4_999, 0, 0)]) }, // a total of 4,999; 128 sets
+    });
     assert.deepEqual(checkedRead(edge, want), edge);
+    // the payable quote reserve may equal the effective quote; a curve's sets may be the block 0 twins
+    assert.equal(typeof checkedRead(read({ quoteReserve: lamports(100n * SOL) }), want), 'object');
+    assert.equal(typeof checkedRead(read({ ...CURVE_READ, fees: { near: [C125, fp(0, 195, 30)], all: [C125, fp(0, 195, 30)] } }), curveWant), 'object');
   });
 
   it('another venue, pool or mint, or a venue nobody knows: wrong-read', () => {
@@ -609,15 +933,65 @@ describe('checkedRead: one checker right after every pool read (review AH, secur
     assert.equal(checkedRead(read({ venue: 'orca' as PoolRead['venue'] }), { ...want, venue: 'orca' as PoolRead['venue'] }), 'wrong-read');
   });
 
-  it('the hostile shapes: a fee of 10,000 or -1, no fee, a slot as a number, bad reserves, a curve where none belongs: bad-read', () => {
+  it('the candidate lists: empty, over 128 sets, a total of 5,000, a part that is not whole bps, near not inside all, not a list: bad-read', () => {
+    type Fees = PoolRead['fees'];
+    const f = (v: unknown): Fees => v as Fees;
+    const bad: readonly [string, unknown][] = [
+      ['near empty', read({ fees: { near: [], all: [P30] } })],
+      ['all empty', read({ fees: { near: [P30], all: [] } })],
+      ['129 sets in all', read({ fees: { near: [P30], all: [P30, ...sets(128)] } })],
+      ['129 sets in near', read({ fees: { near: sets(129), all: sets(129) } })],
+      ['a total of 5,000', read({ fees: { near: [fp(20, 4_975, 5)], all: [fp(20, 4_975, 5)] } })],
+      ['a total of 5,000 in all only', read({ fees: { near: [P30], all: [P30, fp(0, 5_000, 0)] } })],
+      ['a part of 10,001', read({ fees: f({ near: [P30], all: [P30, { lpBps: 10_001, protocolBps: 0, creatorBps: 0 }] }) })],
+      ['a part of -1', read({ fees: f({ near: [{ lpBps: -1, protocolBps: 5, creatorBps: 5 }], all: [{ lpBps: -1, protocolBps: 5, creatorBps: 5 }] }) })],
+      ['a part of 1.5', read({ fees: f({ near: [{ lpBps: 1.5, protocolBps: 5, creatorBps: 5 }], all: [P30] }) })],
+      ['a part as text', read({ fees: f({ near: [{ lpBps: '20', protocolBps: 5, creatorBps: 5 }], all: [P30] }) })],
+      ['a part missing', read({ fees: f({ near: [{ lpBps: 20, protocolBps: 5 }], all: [P30] }) })],
+      ['a set that is null', read({ fees: f({ near: [P30], all: [P30, null] }) })],
+      ['a set that is a list', read({ fees: f({ near: [P30], all: [P30, [20, 5, 5]] }) })],
+      ['a near set missing from all', read({ fees: { near: [P30], all: [P120] } })],
+      ['a near set with one part off', read({ fees: { near: [fp(20, 5, 6)], all: [P30] } })],
+      ['near as a look-alike object', read({ fees: f({ near: { 0: P30, length: 1 }, all: [P30] }) })],
+      ['all as text', read({ fees: f({ near: [P30], all: 'P30' }) })],
+      ['near as a set', read({ fees: f({ near: new Set([P30]), all: [P30] }) })],
+      ['fees null', read({ fees: f(null) })],
+      ['fees missing', read({ fees: f(undefined) })],
+      ['fees a list', read({ fees: f([P30]) })],
+      ['the old one-total shape', { ...READ, fees: undefined, feeBps: { buy: 30, sell: 30 } }],
+      ['lp on a curve', read({ ...CURVE_READ, fees: { near: [fp(1, 95, 30)], all: [fp(1, 95, 30)] } })],
+      ['lp on a curve, in all only', read({ ...CURVE_READ, fees: { near: [C125], all: [C125, fp(1, 95, 30)] } })],
+    ];
+    for (const [name, r] of bad) {
+      const w = typeof r === 'object' && r !== null && (r as PoolRead).venue === 'pump-curve' ? curveWant : want;
+      assert.equal(checkedRead(r, w), 'bad-read', name);
+    }
+  });
+
+  it('the reserves: a pool without a positive effective quote at or above its payable quote reserve, a curve with one: bad-read', () => {
+    const noQ: Record<string, unknown> = { ...READ };
+    delete noQ['effectiveQuote'];
+    const bad: readonly [string, unknown][] = [
+      ['a pool without effectiveQuote', noQ],
+      ['a pool with effectiveQuote null', read({ effectiveQuote: null })],
+      ['a pool with effectiveQuote 0', read({ effectiveQuote: lamports(0n) })],
+      ['a pool with effectiveQuote 0 and nothing payable', read({ effectiveQuote: lamports(0n), quoteReserve: lamports(0n) })],
+      ['effectiveQuote below the quote reserve', read({ quoteReserve: lamports(100n * SOL + 1n) })],
+      ['effectiveQuote above a u64', read({ effectiveQuote: (1n << 64n) as Lamports })],
+      ['effectiveQuote below 0', read({ effectiveQuote: -1n as Lamports })],
+      ['effectiveQuote as a number', read({ effectiveQuote: 5 as unknown as Lamports })],
+      ['a curve with an effectiveQuote', read({ ...CURVE_READ, effectiveQuote: lamports(40n * SOL) })],
+      ['a curve with effectiveQuote 0', read({ ...CURVE_READ, effectiveQuote: lamports(0n) })],
+      ['a curve without the field', { ...CURVE_READ, effectiveQuote: undefined }],
+    ];
+    for (const [name, r] of bad) {
+      const w = typeof r === 'object' && r !== null && (r as PoolRead).venue === 'pump-curve' ? curveWant : want;
+      assert.equal(checkedRead(r, w), 'bad-read', name);
+    }
+  });
+
+  it('the hostile shapes: a slot as a number, bad reserves, a curve where none belongs: bad-read', () => {
     const bad: readonly unknown[] = [
-      read({ feeBps: { buy: 10_000 as Bps, sell: 30 as Bps } }),
-      read({ feeBps: { buy: 30 as Bps, sell: 10_000 as Bps } }),
-      read({ feeBps: { buy: -1 as Bps, sell: 30 as Bps } }),
-      read({ feeBps: { buy: 30.5 as Bps, sell: 30 as Bps } }),
-      read({ feeBps: { buy: 30 as Bps } as PoolRead['feeBps'] }),
-      read({ feeBps: undefined as unknown as PoolRead['feeBps'] }),
-      read({ feeBps: null as unknown as PoolRead['feeBps'] }),
       read({ contextSlot: 1_010 as unknown as PoolRead['contextSlot'] }),
       read({ feeConfigSlot: 1_000 as unknown as PoolRead['feeConfigSlot'] }),
       read({ contextSlot: -1n as PoolRead['contextSlot'] }),
@@ -637,14 +1011,26 @@ describe('checkedRead: one checker right after every pool read (review AH, secur
     }
   });
 
-  it('never throws: not an object, a throwing getter or a proxy is bad-read; each field is read once', () => {
+  it('never throws: not an object, a throwing getter (on the fees, a list, a set, a part) or a proxy is bad-read; each field is read once', () => {
     for (const r of [null, undefined, 7, 'read', [], () => READ]) {
       assert.equal(checkedRead(r, want), 'bad-read');
     }
+    const boom = (): never => {
+      throw new Error('boom');
+    };
     const throwing = { ...READ };
-    Object.defineProperty(throwing, 'feeBps', { get: () => { throw new Error('boom'); } });
+    Object.defineProperty(throwing, 'fees', { get: boom });
     assert.equal(checkedRead(throwing, want), 'bad-read');
-    assert.equal(checkedRead(new Proxy({}, { get: () => { throw new Error('boom'); } }), want), 'bad-read');
+    assert.equal(checkedRead(read({ fees: Object.defineProperty({ all: [P30] }, 'near', { get: boom, enumerable: true }) as unknown as PoolRead['fees'] }), want), 'bad-read');
+    assert.equal(checkedRead(read({ fees: { near: [P30], all: [Object.defineProperty({ lpBps: 20, creatorBps: 5 }, 'protocolBps', { get: boom, enumerable: true }) as FeeParts] } }), want), 'bad-read');
+    const trap = new Proxy([P30], { get: (t, k) => (k === '0' ? boom() : Reflect.get(t, k)) });
+    assert.equal(checkedRead(read({ fees: { near: [P30], all: trap } }), want), 'bad-read');
+    const longTrap = new Proxy([P30], { get: (t, k) => (k === 'length' ? boom() : Reflect.get(t, k)) });
+    assert.equal(checkedRead(read({ fees: { near: longTrap, all: [P30] } }), want), 'bad-read');
+    const qThrows = { ...READ };
+    Object.defineProperty(qThrows, 'effectiveQuote', { get: boom });
+    assert.equal(checkedRead(qThrows, want), 'bad-read');
+    assert.equal(checkedRead(new Proxy({}, { get: boom }), want), 'bad-read');
     // a getter that changes its answer: the copy holds what was checked
     let n = 0;
     const changing = { ...READ };
@@ -653,12 +1039,19 @@ describe('checkedRead: one checker right after every pool read (review AH, secur
     assert.ok(typeof r === 'object');
     assert.equal(r.tokenReserve, 10n ** 15n);
     assert.equal(n, 1);
-    // and the fees: the copy's are those checked, whatever the getter says later
+    // the effective quote too
+    let e = 0;
+    const changingQ = { ...READ };
+    Object.defineProperty(changingQ, 'effectiveQuote', { get: () => ((e += 1) === 1 ? 100n * SOL : 0n), enumerable: true });
+    const rq = checkedRead(changingQ, want);
+    assert.ok(typeof rq === 'object');
+    assert.deepEqual([rq.effectiveQuote, rq.effectiveQuote, e], [100n * SOL, 100n * SOL, 1]);
+    // and a fee part: the copy's sets are those checked, whatever the getter says later
     let m = 0;
-    const fees = Object.defineProperty({ buy: 30 }, 'sell', { get: () => ((m += 1) === 1 ? 30 : 10_000), enumerable: true });
-    const f = checkedRead(read({ feeBps: fees as PoolRead['feeBps'] }), want);
-    assert.ok(typeof f === 'object');
-    assert.deepEqual([f.feeBps.sell, f.feeBps.sell, m], [30, 30, 1]);
+    const part = Object.defineProperty({ lpBps: 20, creatorBps: 5 }, 'protocolBps', { get: () => ((m += 1) === 1 ? 5 : 10_000), enumerable: true }) as FeeParts;
+    const f = checkedRead(read({ fees: { near: [P30], all: [part] } }), want);
+    assert.ok(typeof f === 'object' && f.fees.all[0] !== undefined);
+    assert.deepEqual([f.fees.all[0].protocolBps, f.fees.all[0].protocolBps, m], [5, 5, 1]);
     // and the curve's fields (review AH re-check, security N1)
     let c = 0;
     const curve = Object.defineProperty({ ...CURVE }, 'complete', { get: () => ((c += 1) === 1 ? false : 1), enumerable: true });

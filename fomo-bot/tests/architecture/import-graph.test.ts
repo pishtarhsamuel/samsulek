@@ -3222,7 +3222,7 @@ describe('architecture: imports and determinism', () => {
       ['execution/x.ts', "import { createHmac } from 'node:crypto'; export const h = (k: string): string => createHmac('sha256', k).digest('hex');"],
       ['execution/x.ts', "import { type Hmac, createHmac } from 'node:crypto';"], // a type beside it is erased
       ['execution/x.ts', "import type { StoredOrder } from '../storage/repo-orders.ts';"],
-      ['execution/x.ts', "import { HARD_CAPS } from '../config/caps.ts'; import { cpAmountOut } from '../venues/math.ts'; import { slot } from '../core/solana.ts';"],
+      ['execution/x.ts', "import { HARD_CAPS } from '../config/caps.ts'; import { minOut } from '../venues/math.ts'; import { slot } from '../core/solana.ts';"],
     ];
     for (const [rel, text] of cases) {
       assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
@@ -4967,7 +4967,7 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       ['venues/x.ts', "import { createHash } from 'node:crypto';\nexport const h = (b: Uint8Array): Uint8Array => Uint8Array.from(createHash('sha256').update(b).digest());"],
       ['ingest/x.ts', "import { decodeLogsResult } from '../chain/decode.ts'; import { PROGRAMS } from '../venues/programs.ts'; import { x } from '../fomo/x.ts'; export const f = [decodeLogsResult, PROGRAMS, x];"],
       ['safety/x.ts', "import type { ReadClient } from '../chain/client.ts'; import type { Clock } from '../core/clock.ts'; export const f = (c: ReadClient, k: Clock): [ReadClient, Clock] => [c, k];"],
-      ['fomo/x.ts', "import { cpAmountOut } from '../venues/math.ts'; export const f = cpAmountOut;"],
+      ['fomo/x.ts', "import { minOut } from '../venues/math.ts'; export const f = minOut;"],
     ]);
   });
 

@@ -20,7 +20,7 @@ import { HARD_CAPS } from '../config/caps.ts';
 import { isOwnId } from '../core/ids.ts';
 import { slot as slotOf } from '../core/solana.ts';
 import type { Bps, TokenUnits } from '../core/units.ts';
-import { PAPER_RULES, checkedRead, exactOut, type FeeSource, type Overlay, type PoolRead, type PoolReader } from '../execution/paper-model.ts';
+import { PAPER_RULES, checkedRead, exactOut, quoteFeeBps, type FeeSource, type Overlay, type PoolRead, type PoolReader } from '../execution/paper-model.ts';
 import { exitSize, planExit } from '../execution/planner.ts';
 import type { PlanUrgency } from '../risk/plan.ts';
 import type { ApprovedPool, PlanCaps } from '../risk/recheck.ts';
@@ -155,7 +155,7 @@ async function exitOnce(deps: ExitStepDeps, signal: ExitSignal, pool: ApprovedPo
   const back = BigInt(HARD_CAPS.planFreshSlots - SLOT_MARGIN);
   let raw: unknown;
   try {
-    raw = await deps.pools.read(pool.id, pool.venue, slotOf(current > back ? current - back : 0n), 'P0');
+    raw = await deps.pools.read({ venue: pool.venue, pool: pool.id, mint: p.mint }, slotOf(current > back ? current - back : 0n), 'P0');
   } catch {
     raw = null;
   }
@@ -180,12 +180,12 @@ async function exitOnce(deps: ExitStepDeps, signal: ExitSignal, pool: ApprovedPo
   const sellable = (held > inFlightTokens ? held - inFlightTokens : 0n) as TokenUnits;
   const open = p.status === 'open';
   const size = open ? exitSize(sellable, fractionBps as Bps) : 0n; // 0: the planner makes no plan (nothing to sell)
-  const feeBps = read.feeBps.sell;
+  const feeBps = quoteFeeBps(read); // the highest total among the read's near sets (PHASE3_DESIGN s.16.1)
   let quotedOut = 0n;
   if (open) {
     let q: ReturnType<typeof exactOut>;
     try {
-      q = exactOut('sell', size, read, overlay, feeBps);
+      q = exactOut('sell', size, read, overlay);
     } catch (err) {
       e.faults.report('t1-exit', classify(err));
       return notRun('overlay-error');

@@ -263,7 +263,7 @@ export function createPaperExecutor(o: PaperExecutorParts): PaperExecutor {
       } else {
         let raw: unknown;
         try {
-          raw = await pools.read(plan.pool, plan.venue, slot(w.minReadSlot), kind === 'buy' ? 'P1' : 'P0');
+          raw = await pools.read({ venue: plan.venue, pool: plan.pool, mint: plan.mint }, slot(w.minReadSlot), kind === 'buy' ? 'P1' : 'P0');
         } catch {
           raw = null;
         }

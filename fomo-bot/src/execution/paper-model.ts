@@ -2,15 +2,17 @@
 // is priced, charged and rolled, made precise and pessimistic. Pure: no clock, no randomness, no I/O; node:crypto
 // for createHmac only (the seeded landing roll). The executor (step 8e) waits, reads and calls these; it never
 // prices anything itself.
-// - A fill is the exact venue math (venues/math.ts, every rounding in the venue's favour) on the pool read after
-//   the latency, moved by our own landed paper trades (the overlay: the chain never saw them), at the higher of the
-//   plan's and the read's fee, minus the competition allowance (others landing first), rounded down.
+// - A fill is the chain's exact venue rule (venues/math.ts; PHASE3_DESIGN s.16.1) on the pool read after the
+//   latency, moved by our own landed paper trades (the overlay: the chain never saw them), priced at every candidate
+//   fee set of the read (the chain's own among them) and the worst taken, less a haircut for any plan fee above the
+//   read's, minus the competition allowance (others landing first), rounded down.
 // - Every sent attempt pays the base fee and the priority fee on the requested CU limit; a tip only when it lands.
 // - The landing roll is HMAC-SHA256(seed, 'land:' + n): the same seed and reads give the same fill (golden replay).
 // - The model never runs below its HARD_CAPS floors: each value is clamped up when the model is made and again in
 //   every function that takes one, so a model made elsewhere cannot make paper better.
 // - The 2x shadow (costMultiplier 2) waits twice as long, pays every fee twice, fails twice as often (cap 9,500),
-//   doubles the competition and the venue fee, and trades on reserves halved after the overlay: never better.
+//   doubles the competition and every venue fee part, and trades on reserves halved after the overlay; its fill is
+//   then held to the 1x fill on the same read: never better, on any amount.
 // Anything malformed throws a PaperModelError (fail closed: no fill); an empty or inconsistent pool is
 // 'bad-reserves' and a finished curve 'curve-complete', both no fill.
 import { createHmac } from 'node:crypto';
@@ -20,7 +22,18 @@ import { address, type Slot } from '../core/solana.ts';
 import { isMillis, isTimestamp } from '../core/time.ts';
 import { U64_MAX, ceilDiv, type Bps, type Lamports, type MicroLamportsPerCu, type TokenUnits } from '../core/units.ts';
 import type { OrderPlan, Venue } from '../risk/plan.ts';
-import { cpAmountOut, curveBuy, curveSell, curveState, type CurveState } from '../venues/math.ts';
+import { FEE_RULES } from '../venues/fees.ts';
+import {
+  curveBuyExactQuoteIn,
+  curveSellExact,
+  curveState,
+  swapBuyExactQuoteIn,
+  swapSellExact,
+  type BuyResult,
+  type CurveState,
+  type FeeParts,
+  type SellResult,
+} from '../venues/math.ts';
 
 /** The fixed numbers of s.4. */
 export const PAPER_RULES = Object.freeze({
@@ -59,15 +72,25 @@ export interface PaperModelValues {
 
 export type ModelField = 'pFailBps' | 'extraLatencyMs' | 'competitionBps';
 
+/** A read's candidate fee sets (PHASE3_DESIGN s.16.1): the chain's own set is always among them; near is inside all. */
+export interface FeeCandidates {
+  readonly near: readonly FeeParts[];
+  /** The whole table: a PumpSwap trade that moves the quote reserve by more than 1% is priced on it. */
+  readonly all: readonly FeeParts[];
+}
+
 /** The pool as the executor read it (Phase 3's decoders; fakes until then). Untrusted: checked before use. */
 export interface PoolRead {
   readonly venue: Venue;
   readonly pool: string;
   readonly mint: string;
   readonly contextSlot: Slot;
+  /** The SOL the venue can really pay out (a curve's real SOL; a pool's min(Q, vault - waiting fees)): the sell cap. */
   readonly quoteReserve: Lamports;
+  /** A pool's effective quote reserve Q (vault + virtual_quote_reserves), what it prices on; null on a curve. */
+  readonly effectiveQuote: Lamports | null;
   readonly tokenReserve: TokenUnits;
-  readonly feeBps: { readonly buy: Bps; readonly sell: Bps };
+  readonly fees: FeeCandidates;
   readonly feeConfigSlot: Slot;
   /** pump-curve only (null on a pool); a complete curve gives no fill. */
   readonly curve: CurveState | null;
@@ -79,7 +102,7 @@ export interface PoolRead {
  * failed read: null is a failed read.
  */
 export interface PoolReader {
-  read(pool: string, venue: Venue, minSlot: Slot, priority: 'P0' | 'P1' | 'P3'): Promise<PoolRead | null>;
+  read(want: ReadTarget, minSlot: Slot, priority: 'P0' | 'P1' | 'P3'): Promise<PoolRead | null>;
 }
 
 /** The cached priority-fee p75 (30 s) for a writable account; null while unknown. */
@@ -479,17 +502,31 @@ export function overlayOf(fills: readonly OverlayFill[], pool: string): Overlay 
 /** A reserve after the overlay, halved in the shadow; null when it is not positive (no fill). */
 function reserveAfter(base: bigint, add: bigint, remove: bigint, k: CostMultiplier): bigint | null {
   const v = (base + add - remove) / BigInt(k);
-  return v > 0n ? v : null;
+  return v > 0n && v <= U64_MAX ? v : null; // above a u64 no venue holds it: no fill (the exact rules take u64 reserves)
 }
 
-/** The read's fee for the side, or null when it does not decode. */
-function readFee(read: PoolRead, side: 'buy' | 'sell'): number | null {
-  const fees: unknown = read.feeBps;
-  if (typeof fees !== 'object' || fees === null) {
-    return null;
+const totalOf = (f: FeeParts): number => f.lpBps + f.protocolBps + f.creatorBps;
+
+/** The highest total among the sets: the fee a plan is quoted at (T1 compares the plan's fee with it). */
+function highestTotal(sets: readonly FeeParts[]): number {
+  let top = 0;
+  for (const f of sets) {
+    top = Math.max(top, totalOf(f));
   }
-  const f = (fees as Record<string, unknown>)[side];
-  return isBps(f) && f <= MAX_FEE_BPS ? f : null;
+  return top;
+}
+
+/**
+ * The fee the engine quotes a plan at (s.16.1): the highest total among the read's `near` sets, so T1's plan fee
+ * is never below a set the fill may use.
+ */
+export function quoteFeeBps(read: PoolRead): Bps {
+  return highestTotal(read.fees.near) as Bps;
+}
+
+/** The parts of a set multiplied for the shadow (each part, never the total: s.16.1 step 8). */
+function scaledParts(f: FeeParts, k: CostMultiplier): FeeParts {
+  return k === 1 ? f : Object.freeze({ lpBps: (f.lpBps * k) as Bps, protocolBps: (f.protocolBps * k) as Bps, creatorBps: (f.creatorBps * k) as Bps });
 }
 
 function curveAfter(c: unknown, ov: Overlay, k: CostMultiplier): CurveState | 'curve-complete' | null {
@@ -515,37 +552,100 @@ function curveAfter(c: unknown, ov: Overlay, k: CostMultiplier): CurveState | 'c
   return { virtualQuote: virtualQuote as Lamports, virtualToken: virtualToken as TokenUnits, realToken: real as TokenUnits, complete: false };
 }
 
-/** The venue math of one swap on the read moved by the overlay (halved for k = 2): its output and, for a sell, its output at fee 0. */
-function swapOn(
-  read: PoolRead,
-  ov: Overlay,
-  k: CostMultiplier,
-  side: 'buy' | 'sell',
-  amount: bigint,
-  fee: Bps,
-): { readonly exact: bigint; readonly noFee: bigint } | 'curve-complete' | 'bad-reserves' {
+/** One priced swap: out (a buy's tokens, a sell's net SOL) and the venue fee (a buy: budget - what reaches the venue). */
+interface Priced {
+  readonly out: bigint;
+  readonly venueFee: bigint;
+}
+
+/** The reserves a swap prices on at k (moved by the overlay, halved in the shadow) and its sell cap; null: no fill. */
+interface Market {
+  /** The curve after the overlay, or null on a pool. */
+  readonly curve: CurveState | null;
+  /** A pool's pricing quote (Q) and base after the overlay; 0 on a curve. */
+  readonly quote: bigint;
+  readonly base: bigint;
+  /** The SOL a sell may take out at most (the read's quoteReserve after the overlay), or null when none. */
+  readonly payable: bigint | null;
+}
+
+function marketAt(read: PoolRead, ov: Overlay, k: CostMultiplier): Market | 'curve-complete' | 'bad-reserves' {
+  const { quoteReserve, effectiveQuote, tokenReserve } = read; // each read once
+  const payable = reserveAfter(quoteReserve, ov.quoteAdded, ov.quoteRemoved, k);
   if (read.venue === 'pump-curve') {
     const c = curveAfter(read.curve, ov, k);
     if (c === null || c === 'curve-complete') {
       return c ?? 'bad-reserves';
     }
-    // curveAfter refused a complete or inconsistent curve, so neither call can throw
-    return side === 'buy'
-      ? { exact: curveBuy(c, amount as Lamports, fee), noFee: 0n }
-      : { exact: curveSell(c, amount as TokenUnits, fee), noFee: curveSell(c, amount as TokenUnits, 0 as Bps) };
+    return { curve: c, quote: 0n, base: 0n, payable };
   }
-  const { quoteReserve, tokenReserve } = read; // each read once
-  if (read.curve !== null || !isU64(quoteReserve) || !isU64(tokenReserve)) {
+  if (read.curve !== null || effectiveQuote === null) {
     return 'bad-reserves';
   }
-  const quote = reserveAfter(quoteReserve, ov.quoteAdded, ov.quoteRemoved, k);
-  const token = reserveAfter(tokenReserve, ov.tokensAdded, ov.tokensRemoved, k);
-  if (quote === null || token === null) {
+  const quote = reserveAfter(effectiveQuote, ov.quoteAdded, ov.quoteRemoved, k);
+  const base = reserveAfter(tokenReserve, ov.tokensAdded, ov.tokensRemoved, k);
+  if (quote === null || base === null) {
     return 'bad-reserves';
   }
-  return side === 'buy'
-    ? { exact: cpAmountOut(amount, quote, token, fee), noFee: 0n }
-    : { exact: cpAmountOut(amount, token, quote, fee), noFee: cpAmountOut(amount, token, quote, 0 as Bps) };
+  return { curve: null, quote, base, payable };
+}
+
+/** A sell's gross on a market: independent of the fee (s.13: the fee comes off the output on both venues). */
+function grossOf(m: Market, amount: bigint): bigint {
+  if (m.curve !== null) {
+    return (amount * m.curve.virtualQuote) / (m.curve.virtualToken + amount);
+  }
+  return (m.quote * amount) / (m.base + amount);
+}
+
+/**
+ * Step 1 of s.16.1: the candidate sets. near; on a pool, all when the trade and our overlay move more than 1% of the
+ * read's effective quote (the trade's quote: a buy's budget, a sell's gross on the 1x market after the overlay).
+ */
+function candidatesFor(read: PoolRead, ov: Overlay, one: Market, side: 'buy' | 'sell', amount: bigint): readonly FeeParts[] {
+  const { fees, effectiveQuote } = read; // each read once
+  if (read.venue === 'pump-curve' || effectiveQuote === null) {
+    return fees.near;
+  }
+  const tradeQuote = side === 'buy' ? amount : grossOf(one, amount);
+  const moved = ov.quoteAdded + ov.quoteRemoved + tradeQuote;
+  return moved * BPS_ONE > effectiveQuote * BigInt(FEE_RULES.bigTradeBps) ? fees.all : fees.near;
+}
+
+function pricedBuy(r: BuyResult, budget: bigint): Priced {
+  const venueFee = budget - r.spent + r.fee; // what did not reach the venue's reserve: its fee, and any unspent remainder
+  return { out: r.out, venueFee: venueFee < budget ? venueFee : budget };
+}
+
+function pricedSell(r: SellResult): Priced {
+  return { out: r.net, venueFee: r.fee };
+}
+
+/**
+ * Steps 2 to 4 of s.16.1 at k: every candidate set (each part multiplied by k) priced by the chain's exact rule on
+ * the market at k; the worst taken (the least out; on a tie the larger fee). A sell whose gross passes what the venue
+ * can pay out is no fill. The exact rules cannot throw here: the market and the sets were checked before.
+ */
+function worstAt(m: Market, sets: readonly FeeParts[], k: CostMultiplier, side: 'buy' | 'sell', amount: bigint): Priced | 'bad-reserves' {
+  if (side === 'sell' && (m.payable === null || grossOf(m, amount) > m.payable)) {
+    return 'bad-reserves';
+  }
+  let worst: Priced | null = null;
+  for (const set of sets) {
+    const f = scaledParts(set, k);
+    const p =
+      m.curve !== null
+        ? side === 'buy'
+          ? pricedBuy(curveBuyExactQuoteIn(m.curve, amount as Lamports, f), amount)
+          : pricedSell(curveSellExact(m.curve, amount as TokenUnits, f))
+        : side === 'buy'
+          ? pricedBuy(swapBuyExactQuoteIn(m.quote, m.base, amount, f), amount)
+          : pricedSell(swapSellExact(m.quote, m.base, amount, f));
+    if (worst === null || p.out < worst.out || (p.out === worst.out && p.venueFee > worst.venueFee)) {
+      worst = p;
+    }
+  }
+  return worst ?? 'bad-reserves'; // a checked read has at least one set
 }
 
 /** What a read must be of: the plan's, or the safety verdict's, venue, pool and mint. */
@@ -556,37 +656,81 @@ export interface ReadTarget {
 }
 
 const isSlot = (v: unknown): v is Slot => typeof v === 'bigint' && v >= 0n && v <= I63_MAX;
-const isFee = (v: unknown): v is Bps => isBps(v) && v <= MAX_FEE_BPS;
+
+/** One candidate set, checked: each part a whole number of bps, the total at most FEE_RULES.maxReadFeeBps, no lp on a curve. */
+function feeSetOf(v: unknown, onCurve: boolean): FeeParts | null {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) {
+    return null;
+  }
+  const { lpBps, protocolBps, creatorBps } = v as Record<string, unknown>; // each read once
+  if (!isBps(lpBps) || !isBps(protocolBps) || !isBps(creatorBps) || lpBps + protocolBps + creatorBps > FEE_RULES.maxReadFeeBps) {
+    return null;
+  }
+  if (onCurve && lpBps !== 0) {
+    return null; // a curve has no lp fee (venues/math.ts refuses one)
+  }
+  return Object.freeze({ lpBps, protocolBps, creatorBps } as FeeParts);
+}
+
+/** A candidate list, checked: a real array of 1 to FEE_RULES.maxCandidates sets, each read once, as a frozen copy. */
+function feeListOf(v: unknown, onCurve: boolean): readonly FeeParts[] | null {
+  if (!Array.isArray(v)) {
+    return null;
+  }
+  const n: unknown = v.length; // read once
+  if (typeof n !== 'number' || n < 1 || n > FEE_RULES.maxCandidates) {
+    return null;
+  }
+  const sets: FeeParts[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const f = feeSetOf(v[i], onCurve);
+    if (f === null) {
+      return null;
+    }
+    sets.push(f);
+  }
+  return Object.freeze(sets);
+}
+
+const sameSet = (a: FeeParts, b: FeeParts): boolean => a.lpBps === b.lpBps && a.protocolBps === b.protocolBps && a.creatorBps === b.creatorBps;
 
 /**
  * The one check right after every pool read (review AH, security F1 and risk 3), for the steps, the executor, the
  * reconciler and the shadow alike. 'wrong-read': a venue nobody knows, or another venue, pool or mint than wanted.
- * 'bad-read': not an object, a slot that is not a bigint from 0 to 2^63 - 1, a reserve that is not a u64, a fee
- * that is not a whole number of bps from 0 to 9,999 for each side, a curve on a pool or a pump-curve read without
- * a valid curve (a complete one is valid: the fill says curve-complete). Each field is read once and the result is
- * a frozen copy of what was checked, so a getter cannot answer one thing to the check and another to the math.
- * Never throws: anything that throws while it is read is 'bad-read'.
+ * 'bad-read': not an object, a slot that is not a bigint from 0 to 2^63 - 1, a reserve that is not a u64, fee
+ * candidates that are not two lists of 1 to 128 sets each with a total of at most 4,999 bps (no lp on a curve), a
+ * near set missing from all (s.16.1 step 9), a pool without a positive effective quote at or above its payable quote
+ * reserve, a curve with one, a curve on a pool or a pump-curve read without a valid curve (a complete one is valid:
+ * the fill says curve-complete). Each field is read once and the result is a frozen copy of what was checked, so a
+ * getter cannot answer one thing to the check and another to the math. Never throws: anything that throws while it
+ * is read is 'bad-read'.
  */
 export function checkedRead(read: unknown, want: ReadTarget): PoolRead | 'wrong-read' | 'bad-read' {
   try {
     if (typeof read !== 'object' || Array.isArray(read)) {
       return 'bad-read'; // null throws on the line below: the catch makes it bad-read too
     }
-    const { venue, pool, mint, contextSlot, quoteReserve, tokenReserve, feeBps, feeConfigSlot, curve } = read as Record<string, unknown>; // each read once
+    const { venue, pool, mint, contextSlot, quoteReserve, effectiveQuote, tokenReserve, fees, feeConfigSlot, curve } = read as Record<string, unknown>; // each read once
     if (!(VENUES as readonly unknown[]).includes(venue) || venue !== want.venue || pool !== want.pool || mint !== want.mint) {
       return 'wrong-read';
     }
-    if (!isSlot(contextSlot) || !isSlot(feeConfigSlot) || !isU64(quoteReserve) || !isU64(tokenReserve) || typeof feeBps !== 'object' || feeBps === null) {
+    if (!isSlot(contextSlot) || !isSlot(feeConfigSlot) || !isU64(quoteReserve) || !isU64(tokenReserve) || typeof fees !== 'object' || fees === null) {
       return 'bad-read';
     }
-    const { buy, sell } = feeBps as Record<string, unknown>; // each read once
-    if (!isFee(buy) || !isFee(sell)) {
+    const onCurve = venue === 'pump-curve';
+    const { near, all } = fees as Record<string, unknown>; // each read once
+    const nearSets = feeListOf(near, onCurve);
+    const allSets = feeListOf(all, onCurve);
+    if (nearSets === null || allSets === null || !nearSets.every((f) => allSets.some((g) => sameSet(f, g)))) {
       return 'bad-read';
     }
     let checkedCurve: CurveState | null = null;
-    if (venue === 'pump-curve') {
+    if (onCurve) {
+      if (effectiveQuote !== null) {
+        return 'bad-read';
+      }
       checkedCurve = curveState(curve as CurveState); // a frozen copy; throws on anything inconsistent
-    } else if (curve !== null) {
+    } else if (curve !== null || !isU64(effectiveQuote) || effectiveQuote === 0n || quoteReserve > effectiveQuote) {
       return 'bad-read';
     }
     return Object.freeze({
@@ -595,14 +739,25 @@ export function checkedRead(read: unknown, want: ReadTarget): PoolRead | 'wrong-
       mint: want.mint,
       contextSlot,
       quoteReserve: quoteReserve as Lamports,
+      effectiveQuote: onCurve ? null : (effectiveQuote as Lamports),
       tokenReserve: tokenReserve as TokenUnits,
-      feeBps: Object.freeze({ buy, sell }),
+      fees: Object.freeze({ near: nearSets, all: allSets }),
       feeConfigSlot,
       curve: checkedCurve,
     });
   } catch {
     return 'bad-read';
   }
+}
+
+/**
+ * The read the math prices on: checkedRead again, on the read's own venue, pool and mint, so the pricing never
+ * depends on its caller having checked (the old fill refused a bad reserve or fee by itself, and so does this one).
+ * A malformed read is 'bad-reserves' (no fill, no quote), never a TypeError; the result is a frozen copy.
+ */
+function pricedRead(read: PoolRead, want: ReadTarget): PoolRead | 'bad-reserves' {
+  const r = checkedRead(read, want);
+  return typeof r === 'string' ? 'bad-reserves' : r;
 }
 
 function readOf(read: PoolRead): PoolRead {
@@ -613,28 +768,58 @@ function readOf(read: PoolRead): PoolRead {
 }
 
 /**
- * The engine's own quote (step 8d, the market T1 checks the plan against): the exact venue math for a buy (SOL in)
- * or a sell (tokens in) of `amount` on this read moved by our overlay, at this fee: no competition, never halved.
- * The fill (fillQuote) prices on the same math, so the plan's expected output and its fill can never use two
- * versions of our own impact. 'curve-complete' or 'bad-reserves' is no quote.
+ * The engine's own quote (step 8d, the market T1 checks the plan against; s.16.1): the worst candidate set by the
+ * chain's exact rule for a buy (SOL in: tokens out) or a sell (tokens in: net SOL out) of `amount` on this read moved
+ * by our overlay, with the sell cap: no plan haircut, no competition, never halved. The fill prices the same way, so
+ * the plan's expected output and its 1x fill can never use two versions of our own impact. 'curve-complete' or
+ * 'bad-reserves' is no quote.
  */
-export function exactOut(side: 'buy' | 'sell', amount: bigint, read: PoolRead, overlay: Overlay, feeBps: Bps): bigint | 'curve-complete' | 'bad-reserves' {
+export function exactOut(side: 'buy' | 'sell', amount: bigint, read: PoolRead, overlay: Overlay): bigint | 'curve-complete' | 'bad-reserves' {
   if (side !== 'buy' && side !== 'sell') {
     throw new PaperModelError('not-a-swap', 'a quote is of a buy or a sell');
   }
-  if (!isU64(amount) || !isBps(feeBps) || feeBps > MAX_FEE_BPS) {
-    throw new PaperModelError('bad-plan', 'a quote needs a u64 amount and a fee below 100%');
+  if (!isU64(amount)) {
+    throw new PaperModelError('bad-plan', 'a quote needs a u64 amount');
   }
   const ov = checkedOverlay(overlay);
-  const q = swapOn(readOf(read), ov, 1, side, amount, feeBps as Bps);
-  return typeof q === 'string' ? q : q.exact;
+  const known = readOf(read);
+  const r = pricedRead(known, { venue: known.venue, pool: known.pool, mint: known.mint });
+  if (typeof r === 'string') {
+    return r;
+  }
+  const one = marketAt(r, ov, 1);
+  if (typeof one === 'string') {
+    return one;
+  }
+  const p = worstAt(one, candidatesFor(r, ov, one, side, amount), 1, side, amount);
+  return typeof p === 'string' ? p : p.out;
 }
 
 /**
- * The fill of one attempt on this read (s.4, Price, Own impact, Competition): the exact venue math on the read
- * reserves moved by our overlay (halved in the shadow), at max(plan fee, read fee for the side) (doubled in the
- * shadow, at most 9,999), then the competition allowance taken off, rounded down. 'curve-complete' or
- * 'bad-reserves' is no fill. A read of another pool, mint or venue, a plan that is not paper or not a swap, or a
+ * Steps 2 to 7 of s.16.1 at k: the worst candidate on the market at k, then the plan's excess fee as a haircut on the
+ * output (doubled in the shadow, at most 9,999), then the competition allowance (doubled in the shadow), rounded down.
+ * A sell's venue fee grows by the haircut; a buy's stays what did not reach the venue.
+ */
+function fillAt(m: Market, sets: readonly FeeParts[], k: CostMultiplier, side: 'buy' | 'sell', amount: bigint, excess: number, competitionBps: number): Priced | 'bad-reserves' {
+  const p = worstAt(m, sets, k, side, amount);
+  if (typeof p === 'string') {
+    return p;
+  }
+  const haircut = BigInt(Math.min(MAX_FEE_BPS, k * excess));
+  const kept = (p.out * (BPS_ONE - haircut)) / BPS_ONE;
+  const venueFee = side === 'sell' ? p.venueFee + (p.out - kept) : p.venueFee;
+  const competition = BigInt(Math.min(10_000, k * competitionBps));
+  return { out: (kept * (BPS_ONE - competition)) / BPS_ONE, venueFee };
+}
+
+/**
+ * The fill of one attempt on this read (ENGINE_DESIGN s.4; PHASE3_DESIGN s.16.1 steps 1 to 9): the candidate sets
+ * (near, or all for a large PumpSwap trade), each priced by the chain's exact rule on the read moved by our overlay
+ * (halved in the shadow, every fee part doubled), the worst taken; a sell past what the venue can pay out is no fill;
+ * the plan's fee above the highest candidate total comes off the output as a haircut; then the competition allowance.
+ * The shadow (k = 2) is then held to the 1x fill on the same read and overlay: out the lower, the venue fee the
+ * higher, and a 1x no-fill is a shadow no-fill. 'curve-complete' or 'bad-reserves' is no fill; a read that fails
+ * checkedRead is 'bad-reserves'. A read of another pool, mint or venue, a plan that is not paper or not a swap, or a
  * malformed plan or overlay throws.
  */
 export function fillQuote(
@@ -658,17 +843,31 @@ export function fillQuote(
   if (typeof read !== 'object' || (read as unknown) === null || read.venue !== venue || read.pool !== pool || read.mint !== mint) {
     throw new PaperModelError('wrong-read', 'the read is not of the plan\'s venue, pool and mint');
   }
-  const k = m.costMultiplier;
-  const sideFee = readFee(read, kind);
-  if (sideFee === null) {
-    return 'bad-reserves';
+  const r = pricedRead(read, { venue, pool, mint });
+  if (typeof r === 'string') {
+    return r;
   }
-  const fee = Math.min(MAX_FEE_BPS, k * Math.max(feeBps, sideFee)) as Bps;
-  const q = swapOn(read, ov, k, kind, inAmount, fee);
-  if (typeof q === 'string') {
-    return q;
+  const one = marketAt(r, ov, 1);
+  if (typeof one === 'string') {
+    return one;
   }
-  const venueFee = kind === 'buy' ? ceilDiv(inAmount * BigInt(fee), BPS_ONE) : q.noFee - q.exact;
-  const competition = BigInt(Math.min(10_000, k * m.competitionBps));
-  return Object.freeze({ out: (q.exact * (BPS_ONE - competition)) / BPS_ONE, venueFee: venueFee as Lamports });
+  const sets = candidatesFor(r, ov, one, kind, inAmount);
+  const excess = Math.max(0, feeBps - highestTotal(sets));
+  const at1 = fillAt(one, sets, 1, kind, inAmount, excess, m.competitionBps);
+  if (typeof at1 === 'string' || m.costMultiplier === 1) {
+    return typeof at1 === 'string' ? at1 : Object.freeze({ out: at1.out, venueFee: at1.venueFee as Lamports });
+  }
+  const two = marketAt(r, ov, 2);
+  if (typeof two === 'string') {
+    return two;
+  }
+  const at2 = fillAt(two, sets, 2, kind, inAmount, excess, m.competitionBps);
+  if (typeof at2 === 'string') {
+    return at2;
+  }
+  // held to the 1x fill on the same read (s.16.1 step 8): never better, whatever the exact-in rules do with doubled parts
+  return Object.freeze({
+    out: at2.out < at1.out ? at2.out : at1.out,
+    venueFee: (at2.venueFee > at1.venueFee ? at2.venueFee : at1.venueFee) as Lamports,
+  });
 }

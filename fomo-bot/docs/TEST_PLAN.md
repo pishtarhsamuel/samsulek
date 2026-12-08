@@ -1575,6 +1575,35 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      opens a child's debugger without the flag, not under the bot's flags; skipped on Windows).
    - Planted bugs: 30, 28 caught; of the two survivors one got a canary and one was a repeated guard (removed); the
      guard left in its place got a passing case; re-run 3 of 3 (PHASE3_DESIGN s.15.2 item 3).
+   Done in step 3c-1 (PHASE3_DESIGN.md s.16.7; UNREVIEWED, to review R2). The tests were written alongside the code,
+   independent of it (s.16.7 item 6):
+   - tests/reference/venue-chain.ts: the chain's four rules from VERIFIED_FACTS s.13's text; it imports nothing (a
+     test with a canary in math-exact.test.ts).
+   - tests/unit/venues/math-exact.test.ts (105): hand vectors (the 5,065-lamport budget at 0/95/30 and 0/96/30, the
+     "- 1"s, the PumpSwap excess, the real-token cap, dust sells, input refusals); every amount 0 to 50,000 equal to
+     the reference field by field on 3 curves x 2 sets and 2 pools x 5 sets, and for sells every gross 0 to 50,000.
+     tests/property/venues/math-exact.property.test.ts (12, 1,000 runs): equal to the reference on reserves up to
+     2^64 - 1, never better for the bot, the refusals.
+   - tests/unit/venues/math.test.ts (9) and math.property.test.ts (9) pruned: the five removed functions' tests gone;
+     kept and rewritten on the exact functions: curve state checks, the real-token cap, k never falls, round trips
+     never profit, doubled parts never give a better sell; minOut and the fee tiers unchanged.
+   - tests/unit/execution/paper-model.test.ts (41 to 59): the worst set in the middle of a list, a tie to the larger
+     fee, the 1% rule at 1% and one lamport over (the overlay counted, a sell's gross after it), the plan excess
+     haircut at, between, below and one over the highest total and over `all`, the payout cap on pool and curve at
+     1x and halved, the shadow per part and held to 1x, a 1x no-fill staying one, a buy's fee with its unspent
+     remainder within the budget, checkedRead's new refusals, a read failing checkedRead is 'bad-reserves' in the
+     fill and the quote, quoteFeeBps the highest near total, exactOut.
+   - tests/unit/execution/paper-fill-oracle.ts: s.16.1 steps 1 to 8 from the design text, priced only by the
+     reference; tests/property/execution/paper-model.property.test.ts (13 to 17): every fill equals it (both venues,
+     1x and 2x, any overlay, reserves up to 2^64 - 1), never better than the chain at any set used, the shadow held
+     to 1x, exactOut equal to the 1x fill without haircut or competition, the 1% edge, a buy then a sell never
+     returns more than it spent.
+   - paper-exec, entry-step, exit-step, paper-step and steps.property: the new read shapes and reader signature; the
+     reader gets the mint; a pool priced on Q with liquidity on quoteReserve; the payout cap as no-quote.
+   - C65: the saved mainnet trades on the new math, equal on all 148 (s.16.7 item 7).
+   - Planted bugs: 39, 38 caught. The survivor (the shadow's out not held to 1x) is equivalent under the current
+     rules (PHASE3_DESIGN s.16.7 item 8: the reasoning, and 2.9 million random cases on the reference with none
+     above the 1x).
 
 ## 4. Property-based tests (fast-check)
 
@@ -1587,7 +1616,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
 | 5 no shorting | random sell sizes, concurrent exit attempts | sell <= sellable; in-flight sells <= holding; balances never negative |
 | 6 conservation | random sequences of fills, failed attempts, fees, rent refunds | starting SOL + fills - cost lines = current SOL, exactly; a planted mismatch trips PAPER_LEDGER |
 | 7 amount hygiene | bigint 0..2^64-1, negative PnL, boundary values, malformed strings | no NaN, Infinity or negative sizes; signed PnL round trip; TEXT round trip exact; out-of-range input throws |
-| 8 venue math | reserves 1..2^64-1, fee bps 0..9,999, inputs | output < reserve; monotone; inverse exact; rounding never in our favour; minOut <= expectedOut |
+| 8 venue math | reserves 1..2^64-1 and 1..1,000, fee parts (live sets and random, any part 0, total below 10,000), inputs biased to 0..400,000 and over the whole u64 range; every amount 0..50,000 per live set (PHASE3_DESIGN s.16.1) | every exact function equal, field by field, to the reference of the chain's rules (tests/reference/venue-chain.ts, from VERIFIED_FACTS s.13, importing nothing from src/); output < reserve; rounding never in our favour; the fill at most the reference at every candidate used; the 2x shadow never better than 1x on any amount; minOut <= expectedOut. ("inverse exact" removed with cpAmountIn, s.16.1) |
 | 9 2x costs | random trades | 2x estimate >= 1x; 2x shadow PnL <= 1x PnL |
 | 10 rent | random exit sequences | refund only after 100% sell plus close |
 | 11 config | random /set and AI changes, rollbacks | effective config always within bounds; every TUNABLE_BOUNDS max <= its H; rollback exact |
@@ -1703,8 +1732,11 @@ at 1x and 10x speed with a fake clock and must produce identical decisions.
 
 ## 9. Paper-engine pessimism tests
 
-- A fill is never better than the exact math on reserves read after the latency, minus the
-  competition allowance; at 2x it is never better than at 1x.
+- A fill is never better than the chain's exact rule (PHASE3_DESIGN s.16.1) at the chain's own
+  fee set on reserves read after the latency: it takes the worst of the read's candidate sets,
+  the plan-fee haircut and the competition allowance only lower it; a sell never takes out more
+  than the venue can pay; at 2x (every fee part doubled) it is never better than at 1x, on any
+  amount, tiny ones included.
 - A failed reserve re-read at t + L is a failed attempt with fees, never a fill at the
   decision quote.
 - Every failed attempt charges base and priority fees, priority on the requested CU limit;

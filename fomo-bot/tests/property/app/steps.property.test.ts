@@ -19,20 +19,26 @@ fc.configureGlobal({ numRuns: 1_000 }); // TEST_PLAN.md s.4 (this file's process
 
 const POOL = Object.freeze({ id: 'PoolA', venue: 'pumpswap' as const, quoteMint: WSOL });
 const POSITION = `ps_${'a1'.repeat(16)}`;
+/** A candidate fee set (PHASE3_DESIGN s.16.1): PumpSwap's 25/5/95 and 20/5/75; the curve's 0/95/30 and its block 0 twin. */
+const SET = Object.freeze({ lpBps: bps(25), protocolBps: bps(5), creatorBps: bps(95) });
+const LOW_SET = Object.freeze({ lpBps: bps(20), protocolBps: bps(5), creatorBps: bps(75) });
+const CURVE_SETS = Object.freeze([Object.freeze({ lpBps: bps(0), protocolBps: bps(95), creatorBps: bps(30) }), Object.freeze({ lpBps: bps(0), protocolBps: bps(195), creatorBps: bps(30) })]);
+const FEES = Object.freeze({ near: Object.freeze([LOW_SET, SET]), all: Object.freeze([LOW_SET, SET]) });
 const READ: PoolRead = Object.freeze({
   venue: 'pumpswap',
   pool: 'PoolA',
   mint: 'MintA',
   contextSlot: slot(1_000n),
   quoteReserve: lamports(20_000_000_000n),
+  effectiveQuote: lamports(20_000_000_000n),
   tokenReserve: tokenUnits(10n ** 15n),
-  feeBps: Object.freeze({ buy: bps(125), sell: bps(100) }),
+  fees: FEES,
   feeConfigSlot: slot(995n),
   curve: null,
 });
 const CURVE = Object.freeze({ virtualQuote: lamports(30_000_000_000n), virtualToken: tokenUnits(1_073_000_000_000_000n), realToken: tokenUnits(793_100_000_000_000n), complete: false });
 const CURVE_POOL = Object.freeze({ ...POOL, venue: 'pump-curve' as const });
-const CURVE_READ: PoolRead = Object.freeze({ ...READ, venue: 'pump-curve', curve: CURVE });
+const CURVE_READ: PoolRead = Object.freeze({ ...READ, venue: 'pump-curve', effectiveQuote: null, fees: Object.freeze({ near: CURVE_SETS, all: CURVE_SETS }), curve: CURVE });
 
 const SIGNAL: EntrySignal = Object.freeze({
   strategy: 'momentum',
@@ -86,12 +92,15 @@ function bent<T extends object>(good: T): fc.Arbitrary<unknown> {
   );
 }
 
-// pump-curve reads with a bent curve too (the re-check, security N1)
+// pump-curve reads with a bent curve too (the re-check, security N1); the fee candidates bent as lists, as sets and
+// as parts (PHASE3_DESIGN s.16.1 step 9)
 const readArb: fc.Arbitrary<unknown> = fc.oneof(
   { weight: 3, arbitrary: bent(READ) },
   { weight: 2, arbitrary: bent(CURVE_READ) },
   { weight: 2, arbitrary: bent(CURVE).map((curve) => ({ ...CURVE_READ, curve })) },
-  { weight: 1, arbitrary: bent(READ.feeBps).map((feeBps) => ({ ...READ, feeBps })) },
+  { weight: 1, arbitrary: bent(FEES).map((fees) => ({ ...READ, fees })) },
+  { weight: 1, arbitrary: fc.tuple(bent(SET), fc.boolean()).map(([s, inNear]) => ({ ...READ, fees: { near: inNear ? [LOW_SET, s] : [LOW_SET], all: [LOW_SET, s] } })) },
+  { weight: 1, arbitrary: fc.array(fc.anything(), { maxLength: 3 }).map((all) => ({ ...READ, fees: { near: [SET], all } })) },
   { weight: 1, arbitrary: fc.constantFrom(null, 'reject') },
 );
 const pool = (r: unknown): Promise<PoolRead | null> => (r === 'reject' ? Promise.reject(new Error('node down')) : Promise.resolve(r as PoolRead | null));

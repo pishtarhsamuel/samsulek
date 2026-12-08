@@ -51,14 +51,20 @@ const PLAN: OrderPlan = Object.freeze({
 });
 const plan = (o: Partial<OrderPlan> = {}): OrderPlan => Object.freeze({ ...PLAN, ...o });
 
+/** PumpSwap's flat 20/5/5 (30 bps), the read's one candidate set (PHASE3_DESIGN s.16.1). */
+const P30 = Object.freeze({ lpBps: 20 as Bps, protocolBps: 5 as Bps, creatorBps: 5 as Bps });
+/** The curve's 0/95/30. */
+const C125 = Object.freeze({ lpBps: 0 as Bps, protocolBps: 95 as Bps, creatorBps: 30 as Bps });
+
 const READ: PoolRead = Object.freeze({
   venue: 'pumpswap',
   pool: POOL,
   mint: MINT,
   contextSlot: slot(1_010n),
   quoteReserve: lamports(100n * SOL),
+  effectiveQuote: lamports(100n * SOL),
   tokenReserve: tokenUnits(10n ** 15n),
-  feeBps: Object.freeze({ buy: 30 as Bps, sell: 30 as Bps }),
+  fees: Object.freeze({ near: [P30], all: [P30] }),
   feeConfigSlot: slot(1_000n),
   curve: null,
 });
@@ -82,16 +88,25 @@ interface Fake {
   p75: bigint | null | 'throw';
 }
 
-function world(): { ex: execFile.PaperExecutor; fake: Fake; asks: { pool: string; venue: string; minSlot: bigint; priority: string; at: number }[]; waits: number[]; gateAsked: () => number } {
+interface Ask {
+  pool: string;
+  venue: string;
+  mint: string;
+  minSlot: bigint;
+  priority: string;
+  at: number;
+}
+
+function world(): { ex: execFile.PaperExecutor; fake: Fake; asks: Ask[]; waits: number[]; gateAsked: () => number } {
   let t = 100;
   let gateCalls = 0;
-  const asks: { pool: string; venue: string; minSlot: bigint; priority: string; at: number }[] = [];
+  const asks: Ask[] = [];
   const waits: number[] = [];
   const fake: Fake = { read: (minSlot) => ({ ...READ, contextSlot: slot(minSlot) }), gate: [], feed: 1_005n, p75: 150_000n };
   const ex = createPaperExecutor({
     pools: {
-      read: (pool, venue, minSlot, priority) => {
-        asks.push({ pool, venue, minSlot, priority, at: t });
+      read: (want, minSlot, priority) => {
+        asks.push({ pool: want.pool, venue: want.venue, mint: want.mint, minSlot, priority, at: t });
         const r = fake.read(minSlot);
         return r === 'throw' ? Promise.reject(new Error('node down')) : Promise.resolve(r as PoolRead | null);
       },
@@ -155,7 +170,8 @@ describe('a paper buy: wait, gate, read at the floor, price, roll (s.4)', () => 
     assert.deepEqual(fill.attempts.map((a) => [a.n, a.readSlot, a.rollBps, a.pFailBps]), [[1, 1_008n, 1_755, 2_000], [2, 1_013n, 8_105, 2_000]]);
     // the waits on the monotonic timers: 2,000 ms a step from the run's start; the reads at the floors, buys at P1
     assert.deepEqual(waits, [2_000, 2_000]);
-    assert.deepEqual(asks.map((a) => [a.pool, a.venue, a.minSlot, a.priority, a.at]), [[POOL, 'pumpswap', 1_008n, 'P1', 2_100], [POOL, 'pumpswap', 1_013n, 'P1', 4_100]]);
+    // the reader gets the plan's venue, pool and mint (PHASE3_DESIGN s.16.1, "Every caller"; s.16.3)
+    assert.deepEqual(asks.map((a) => [a.pool, a.venue, a.mint, a.minSlot, a.priority, a.at]), [[POOL, 'pumpswap', MINT, 1_008n, 'P1', 2_100], [POOL, 'pumpswap', MINT, 1_013n, 'P1', 4_100]]);
     const q = fillQuote(PLAN, { ...READ, contextSlot: slot(1_013n) }, NO_OVERLAY, MODEL);
     assert.ok(typeof q === 'object');
     assert.equal(fill.attempts[1]?.quotedOut, q.out);
@@ -282,9 +298,12 @@ describe('the read and the window (s.4, Fill state and Window)', () => {
       ['read-failed', () => null],
       ['read-failed', () => 'throw'],
       ['read-failed', (m) => ({ ...READ, contextSlot: slot(m), pool: MINT })],
-      ['read-failed', (m) => ({ ...READ, contextSlot: slot(m), feeBps: { buy: 10_000, sell: 30 } })],
+      ['read-failed', (m) => ({ ...READ, contextSlot: slot(m), mint: POOL })],
+      ['read-failed', (m) => ({ ...READ, contextSlot: slot(m), fees: { near: [], all: [P30] } })],
+      ['read-failed', (m) => ({ ...READ, contextSlot: slot(m), fees: { near: [{ ...P30, protocolBps: 4_975 }], all: [{ ...P30, protocolBps: 4_975 }] } })], // a total of 5,000
+      ['read-failed', (m) => ({ ...READ, contextSlot: slot(m), effectiveQuote: null })],
       ['read-failed', (m) => ({ ...READ, contextSlot: Number(m) })],
-      ['read-failed', (m) => ({ ...READ, contextSlot: slot(m), quoteReserve: 0n })], // bad reserves: no fill
+      ['read-failed', (m) => ({ ...READ, contextSlot: slot(m), tokenReserve: 0n })], // bad reserves: no fill
     ];
     for (const [outcome, read] of cases) {
       const { ex, fake } = world();
@@ -295,6 +314,22 @@ describe('the read and the window (s.4, Fill state and Window)', () => {
       assert.deepEqual(fill === null ? [] : feesOf(fill), [FEES], outcome);
       assert.equal(fill?.status, 'failed');
     }
+  });
+
+  it('a sell whose gross passes what the pool can pay out (its quote reserve) is no fill: read-failed with its fees; a buy on the same read still lands', async () => {
+    // 10^12 tokens sell for a gross of 99,900,099 on 100 SOL and 10^15 tokens; the vault can pay 99,900,098 (s.16.1 step 4)
+    const capped = (m: bigint): unknown => ({ ...READ, contextSlot: slot(m), quoteReserve: 99_900_098n });
+    const sell = world();
+    sell.fake.read = capped;
+    const { fill } = await sell.ex.run({ ...RUN, plan: plan({ kind: 'sell', inAmount: 10n ** 12n, attempts: 1 }) });
+    assert.deepEqual(outcomes(fill), ['read-failed']);
+    assert.deepEqual(fill === null ? [] : feesOf(fill), [FEES]);
+    const atCap = world();
+    atCap.fake.read = (m) => ({ ...READ, contextSlot: slot(m), quoteReserve: 99_900_099n });
+    assert.deepEqual(outcomes((await atCap.ex.run({ ...RUN, plan: plan({ kind: 'sell', inAmount: 10n ** 12n }) })).fill), ['rolled-fail', 'landed']);
+    const buy = world();
+    buy.fake.read = capped;
+    assert.deepEqual(outcomes((await buy.ex.run(RUN)).fill), ['rolled-fail', 'landed']);
   });
 
   it('before attempt 2 the feed is past 1,137 (or unknown): window-passed, no fees, the order expired', async () => {
@@ -332,7 +367,7 @@ describe('the read and the window (s.4, Fill state and Window)', () => {
     assert.ok(fill !== null && fill.attempts[0] !== undefined && fill.attempts[0].quotedOut > 0n);
     const curve = world();
     const done = { virtualQuote: lamports(30n * SOL), virtualToken: tokenUnits(1_073_000_000_000_000n), realToken: tokenUnits(0n), complete: true };
-    curve.fake.read = (m) => ({ ...READ, venue: 'pump-curve', contextSlot: slot(m), curve: done });
+    curve.fake.read = (m) => ({ ...READ, venue: 'pump-curve', contextSlot: slot(m), effectiveQuote: null, fees: { near: [C125], all: [C125] }, curve: done });
     const r = await curve.ex.run({ ...RUN, plan: plan({ attempts: 1, venue: 'pump-curve' }) });
     assert.deepEqual(outcomes(r.fill), ['curve-complete']);
     assert.deepEqual(r.fill === null ? [] : feesOf(r.fill), [FEES]);

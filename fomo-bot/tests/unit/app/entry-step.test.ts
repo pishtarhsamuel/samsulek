@@ -13,11 +13,16 @@ import { slot, type Slot } from '../../../src/core/solana.ts';
 import { bps, lamports, microLamportsPerCu, tokenUnits, type Lamports } from '../../../src/core/units.ts';
 import type { PoolRead } from '../../../src/execution/paper-model.ts';
 import { canonicalPlan } from '../../../src/risk/plan.ts';
-import { cpAmountOut } from '../../../src/venues/math.ts';
+import type { FeeParts } from '../../../src/venues/math.ts';
+import { refCurveBuyExactQuoteIn, refSwapBuyExactQuoteIn } from '../../reference/venue-chain.ts';
 import { WSOL } from '../risk/fixtures.ts';
 import { SLOT, txWorld, WINDOW, type TxWorld } from './tx-world.ts';
 import { T } from './world.ts';
 
+const fp = (lp: number, protocol: number, creator: number): FeeParts => Object.freeze({ lpBps: bps(lp), protocolBps: bps(protocol), creatorBps: bps(creator) });
+/** Two candidate sets (PHASE3_DESIGN s.16.1): 20/5/75 (100 bps) and 25/5/95 (125 bps), the higher one second. */
+const LOW = fp(20, 5, 75);
+const HIGH = fp(25, 5, 95);
 const POOL = Object.freeze({ id: 'PoolA', venue: 'pumpswap' as const, quoteMint: WSOL });
 const READ: PoolRead = Object.freeze({
   venue: 'pumpswap',
@@ -25,11 +30,14 @@ const READ: PoolRead = Object.freeze({
   mint: 'MintA',
   contextSlot: slot(1_000n),
   quoteReserve: lamports(20_000_000_000n),
+  effectiveQuote: lamports(20_000_000_000n),
   tokenReserve: tokenUnits(10n ** 15n),
-  feeBps: Object.freeze({ buy: bps(125), sell: bps(100) }), // a buy is quoted at the buy side's fee
+  fees: Object.freeze({ near: [LOW, HIGH], all: [LOW, HIGH] }), // quoted at the highest total, priced at the worst set
   feeConfigSlot: slot(995n),
   curve: null,
 });
+/** The chain's exact-in buy on (Q, base) at a set (the reference, not the code under test). */
+const buyOut = (budget: bigint, q: bigint, base: bigint, f: FeeParts): bigint => refSwapBuyExactQuoteIn(q, base, budget, BigInt(f.lpBps), BigInt(f.protocolBps), BigInt(f.creatorBps)).out;
 
 const SIGNAL: EntrySignal = Object.freeze({
   strategy: 'momentum',
@@ -52,7 +60,7 @@ const VERDICT: SafetyVerdict = Object.freeze({
 });
 
 interface Probe {
-  readonly reads: { pool: string; minSlot: Slot; priority: string }[];
+  readonly reads: { venue: string; pool: string; mint: string; minSlot: Slot; priority: string }[];
   read: PoolRead | null | 'throw';
   rent: Lamports | null;
   /** A number is malformed (the planner refuses it); 'throw' is a fee source that throws. */
@@ -66,8 +74,8 @@ function stepWorld(w: TxWorld = txWorld()): { w: TxWorld; deps: EntryStepDeps; p
   const deps: EntryStepDeps = {
     engine: w.deps,
     pools: {
-      read: (pool, _venue, minSlot, priority) => {
-        probe.reads.push({ pool, minSlot, priority });
+      read: (want, minSlot, priority) => {
+        probe.reads.push({ venue: want.venue, pool: want.pool, mint: want.mint, minSlot, priority });
         if (probe.read === 'throw') {
           return Promise.reject(new Error('node down'));
         }
@@ -120,9 +128,11 @@ describe('entryStep: the pool read, the market, the preview, the plan, T1', () =
     const plan = out.outcome.plan;
     const intentId = entryIntentId('momentum', 'MintA', WINDOW);
     assert.equal(plan.intentId, intentId);
-    // the market, worked out here apart from the planner: the read's slot and fee config, its buy fee, venue math
+    // the market, worked out here apart from the planner: the read's slot and fee config, the highest total of its near
+    // sets (125, not 100), the chain's exact-in rule at its worst set (25/5/95 gives fewer tokens than 20/5/75)
     assert.deepEqual([plan.quoteSlot, plan.feeBps, plan.feeConfigSlot, plan.venue, plan.pool], [1_000n, 125, 995n, 'pumpswap', 'PoolA']);
-    assert.equal(plan.expectedOut, cpAmountOut(plan.inAmount, 20_000_000_000n, 10n ** 15n, bps(125)));
+    assert.ok(buyOut(plan.inAmount, 20_000_000_000n, 10n ** 15n, HIGH) < buyOut(plan.inAmount, 20_000_000_000n, 10n ** 15n, LOW));
+    assert.equal(plan.expectedOut, buyOut(plan.inAmount, 20_000_000_000n, 10n ** 15n, HIGH));
     assert.deepEqual(out.request.market.quote, { slot: 1_000n, feeBps: 125, feeConfigSlot: 995n });
     assert.equal(out.request.market.quotedOut, plan.expectedOut);
     assert.equal(out.request.market.poolRealSolReserve, 20_000_000_000n);
@@ -137,8 +147,18 @@ describe('entryStep: the pool read, the market, the preview, the plan, T1', () =
     const d = decisionOf(w, intentId);
     assert.deepEqual([d?.['approved'], d?.['size']], [1n, plan.inAmount.toString()]);
     assert.equal(out.previewed, true);
-    assert.deepEqual(probe.reads, [{ pool: 'PoolA', minSlot: SLOT - 23n, priority: 'P1' }]);
+    // the reader gets the verdict's venue, pool and mint (PHASE3_DESIGN s.16.1, "Every caller")
+    assert.deepEqual(probe.reads, [{ venue: 'pumpswap', pool: 'PoolA', mint: 'MintA', minSlot: SLOT - 23n, priority: 'P1' }]);
     assert.ok(canonicalPlan(plan).length > 0);
+  });
+
+  it('a boosted pool: the price on its effective quote, the liquidity T1 measures on the SOL it can pay out (s.16.1; s.16.3)', async () => {
+    const { deps, probe } = stepWorld();
+    probe.read = { ...READ, effectiveQuote: lamports(25_000_000_000n) }; // Q 25 SOL; the vault less waiting fees 20 SOL
+    const out = await entryStep(deps, SIGNAL, VERDICT);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+    assert.equal(out.request.market.poolRealSolReserve, 20_000_000_000n);
+    assert.equal(out.request.plan.expectedOut, buyOut(out.request.plan.inAmount, 25_000_000_000n, 10n ** 15n, HIGH));
   });
 
   it('the same window again: duplicate, decided before the pool is read', async () => {
@@ -204,7 +224,7 @@ describe('entryStep: the pool read, the market, the preview, the plan, T1', () =
       ['stale-read', (p) => void (p.read = { ...READ, contextSlot: slot(SLOT - 24n) })],
       ['stale-read', (p) => void (p.read = { ...READ, contextSlot: slot(SLOT + 1n) })],
       ['stale-read', (p) => void (p.read = { ...READ, feeConfigSlot: slot(SLOT - 24n) })],
-      ['no-quote', (p) => void (p.read = { ...READ, quoteReserve: lamports(0n) })],
+      ['no-quote', (p) => void (p.read = { ...READ, tokenReserve: tokenUnits(0n) })], // an empty pool prices nothing
       ['bad-read', (p) => void (p.read = { ...READ, curve: { virtualQuote: lamports(1n), virtualToken: tokenUnits(1n), realToken: tokenUnits(0n), complete: false } })],
     ];
     for (const [code, set] of cases) {
@@ -232,31 +252,40 @@ describe('entryStep: the pool read, the market, the preview, the plan, T1', () =
 
   it('the plan\'s output is the quote of exactly its own size (a pool with no fee: no rounding hides an error)', async () => {
     const { deps, probe } = stepWorld();
-    probe.read = { ...READ, feeBps: { buy: bps(0), sell: bps(0) } };
+    const zero = fp(0, 0, 0);
+    probe.read = { ...READ, fees: { near: [zero], all: [zero] } };
     const out = await entryStep(deps, SIGNAL, VERDICT);
     assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
-    assert.equal(out.request.plan.expectedOut, cpAmountOut(out.request.plan.inAmount, 20_000_000_000n, 10n ** 15n, bps(0)));
-    assert.notEqual(out.request.plan.expectedOut, cpAmountOut(out.request.plan.inAmount + 1n, 20_000_000_000n, 10n ** 15n, bps(0)));
+    assert.equal(out.request.plan.feeBps, 0);
+    assert.equal(out.request.plan.expectedOut, buyOut(out.request.plan.inAmount, 20_000_000_000n, 10n ** 15n, zero));
+    assert.notEqual(out.request.plan.expectedOut, buyOut(out.request.plan.inAmount + 1n, 20_000_000_000n, 10n ** 15n, zero));
   });
 
-  it('the curve: the output from the curve math on the read', async () => {
+  it('the curve: the output from the curve\'s exact-in rule on the read, quoted at its highest set (the block 0 twin)', async () => {
     const { deps, probe } = stepWorld();
     const curve = { virtualQuote: lamports(30_000_000_000n), virtualToken: tokenUnits(1_073_000_000_000_000n), realToken: tokenUnits(793_100_000_000_000n), complete: false };
-    probe.read = { ...READ, venue: 'pump-curve', curve };
+    const sets = [fp(0, 95, 30), fp(0, 195, 30)];
+    probe.read = { ...READ, venue: 'pump-curve', effectiveQuote: null, fees: { near: sets, all: sets }, curve };
     const out = await entryStep(deps, SIGNAL, { ...VERDICT, pool: { ...POOL, venue: 'pump-curve' } });
     assert.ok(out.kind === 'sent');
     assert.equal(out.request.plan.venue, 'pump-curve');
-    assert.ok(out.request.market.quotedOut > 0n);
+    assert.equal(out.request.plan.feeBps, 225);
+    const inAmount = out.request.plan.inAmount;
+    assert.equal(out.request.market.quotedOut, refCurveBuyExactQuoteIn(30_000_000_000n, 1_073_000_000_000_000n, 793_100_000_000_000n, inAmount, 195n, 30n).out);
   });
 });
 
 describe('entryStep: a hostile read or a throwing part is a not-run, never a throw (review AH, security F1 and risk 3)', () => {
-  it('a read of a malformed shape is bad-read: a fee of 10,000 or -1, no fee, a slot as a number; nothing recorded', async () => {
+  it('a read of a malformed shape is bad-read: a set total of 5,000 or a part of -1, no sets, near not in all, no effective quote, a slot as a number; nothing recorded', async () => {
     const shapes: readonly unknown[] = [
-      { ...READ, feeBps: { buy: 10_000, sell: 100 } },
-      { ...READ, feeBps: { buy: -1, sell: 100 } },
-      { ...READ, feeBps: { buy: 125 } },
-      { ...READ, feeBps: undefined },
+      { ...READ, fees: { near: [{ ...HIGH, creatorBps: 4_970 }], all: [{ ...HIGH, creatorBps: 4_970 }] } },
+      { ...READ, fees: { near: [{ ...HIGH, lpBps: -1 }], all: [{ ...HIGH, lpBps: -1 }] } },
+      { ...READ, fees: { near: [], all: [HIGH] } },
+      { ...READ, fees: { near: [HIGH], all: [LOW] } },
+      { ...READ, fees: undefined },
+      { ...READ, fees: undefined, feeBps: { buy: 125, sell: 100 } }, // the shape before PHASE3_DESIGN s.16.1
+      { ...READ, effectiveQuote: undefined },
+      { ...READ, effectiveQuote: lamports(19_999_999_999n) }, // below the SOL it can pay out
       { ...READ, contextSlot: 1_000 },
       { ...READ, feeConfigSlot: 995 },
       { ...READ, quoteReserve: -1n },
@@ -269,6 +298,12 @@ describe('entryStep: a hostile read or a throwing part is a not-run, never a thr
       assert.deepEqual(await entryStep(deps, SIGNAL, VERDICT), { kind: 'not-run', code: 'bad-read' }, show(shape));
       assert.equal(w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'], 0n);
     }
+    // a curve read that carries an effective quote (a curve has none)
+    const curve = { virtualQuote: lamports(30_000_000_000n), virtualToken: tokenUnits(1_073_000_000_000_000n), realToken: tokenUnits(793_100_000_000_000n), complete: false };
+    const sets = [fp(0, 95, 30)];
+    const { deps, probe } = stepWorld();
+    probe.read = { ...READ, venue: 'pump-curve', fees: { near: sets, all: sets }, curve };
+    assert.deepEqual(await entryStep(deps, SIGNAL, { ...VERDICT, pool: { ...POOL, venue: 'pump-curve' } }), { kind: 'not-run', code: 'bad-read' });
   });
 
   it('a planner that refuses its inputs, a fee source or an id source that throws: step-error, a bug fault at t1-buy, nothing recorded', async () => {

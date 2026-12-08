@@ -19,7 +19,7 @@ import { createOverlaySource, paperStep, type PaperOrder, type PaperStepDeps, ty
 import { base58Of } from '../../../src/core/encode.ts';
 import { slot } from '../../../src/core/solana.ts';
 import { bps, lamports, microLamportsPerCu, tokenUnits } from '../../../src/core/units.ts';
-import { NO_OVERLAY, fillQuote, paperModel, rollBps, type PoolRead } from '../../../src/execution/paper-model.ts';
+import { NO_OVERLAY, fillQuote, paperModel, rollBps, type PoolRead, type ReadTarget } from '../../../src/execution/paper-model.ts';
 import { createDecisionLog, type DecisionInput } from '../../../src/ops/decision-log.ts';
 import type { BreakerState } from '../../../src/risk/blocks.ts';
 import type { OrderPlan } from '../../../src/risk/plan.ts';
@@ -54,8 +54,13 @@ const READ: PoolRead = Object.freeze({
   mint: MINT,
   contextSlot: slot(1_000n),
   quoteReserve: lamports(20_000_000_000n),
+  effectiveQuote: lamports(20_000_000_000n),
   tokenReserve: tokenUnits(10n ** 15n),
-  feeBps: Object.freeze({ buy: bps(125), sell: bps(100) }),
+  // two candidate sets (PHASE3_DESIGN s.16.1): 20/5/75 and 25/5/95; plans are quoted at 125, priced at the worse
+  fees: Object.freeze({
+    near: [Object.freeze({ lpBps: bps(20), protocolBps: bps(5), creatorBps: bps(75) }), Object.freeze({ lpBps: bps(25), protocolBps: bps(5), creatorBps: bps(95) })],
+    all: [Object.freeze({ lpBps: bps(20), protocolBps: bps(5), creatorBps: bps(75) }), Object.freeze({ lpBps: bps(25), protocolBps: bps(5), creatorBps: bps(95) })],
+  }),
   feeConfigSlot: slot(995n),
   curve: null,
 });
@@ -165,7 +170,7 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
   let n = 0;
   const lines: DecisionInput[] = [];
   const pools = {
-    read: (_pool: string, _venue: string, minSlot: bigint): Promise<PoolRead | null> => Promise.resolve({ ...READ, contextSlot: slot(minSlot > 1_000n ? minSlot : 1_000n) }),
+    read: (_want: ReadTarget, minSlot: bigint): Promise<PoolRead | null> => Promise.resolve({ ...READ, contextSlot: slot(minSlot > 1_000n ? minSlot : 1_000n) }),
   };
   const fees = { p75: () => microLamportsPerCu(100_000n) };
   const ids = {
@@ -186,7 +191,7 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
   // database answering busy as probe.shadowBusy says
   let st = 0;
   const shadowPools = {
-    read: (pool: string, venue: string, minSlot: bigint, priority: string): Promise<PoolRead | null> => {
+    read: (want: ReadTarget, minSlot: bigint, priority: string): Promise<PoolRead | null> => {
       probe.shadowReads.push(priority);
       if (probe.shadowMode === 'shed') {
         return Promise.resolve(null);
@@ -194,7 +199,7 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
       if (probe.shadowMode === 'hang') {
         return new Promise<PoolRead | null>(() => undefined);
       }
-      return pools.read(pool, venue, minSlot);
+      return pools.read(want, minSlot);
     },
   };
   const shadowProbe = { ...probe, get busy(): number {

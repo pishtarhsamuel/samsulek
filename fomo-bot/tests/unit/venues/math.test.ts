@@ -1,21 +1,22 @@
-// Venue quote math: constant product, the pump.fun bonding curve on virtual reserves, slippage
-// floors and market-cap fee tiers (TEST_PLAN.md s.3 step 2). Hand vectors ported from the root
-// project's tests/test_costs_memecoin.py, so both implementations agree to the lamport.
+// Venue quote math that stays after step 3c-1 (PHASE3_DESIGN s.16.1): curve states, the complete curve, the
+// real-token cap, slippage floors and market-cap fee tiers (TEST_PLAN.md s.3 step 2). The chain's exact swap rules
+// (partFees, curveSellExact, curveBuyExactQuoteIn, swapSellExact, swapBuyExactQuoteIn) have their hand vectors and
+// exhaustive sweeps in math-exact.test.ts. cpAmountOut, cpAmountIn, impactBpsCeil, curveBuy and curveSell were removed
+// with their tests (s.16.1: no caller after 3c-1; an exact-out buy gets its own exact function first, C69).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { AmountError, bps, lamports, tokenUnits } from '../../../src/core/units.ts';
 import {
   CurveCompleteError,
-  cpAmountIn,
-  cpAmountOut,
-  curveBuy,
-  curveSell,
+  curveBuyExactQuoteIn,
+  curveSellExact,
   curveState,
-  impactBpsCeil,
   marketCapLamports,
   minOut,
   selectFeeTier,
+  swapSellExact,
   totalFeeBps,
+  type FeeParts,
   type FeeTier,
 } from '../../../src/venues/math.ts';
 
@@ -26,51 +27,10 @@ const LAUNCH = curveState({
   realToken: tokenUnits(793_100_000_000_000n),
   complete: false,
 });
-
-describe('constant product (fee from the input, rounded up; output rounded down)', () => {
-  it('matches the hand vector', () => {
-    // fee = ceil(1_000_000 x 25 / 10_000) = 2_500; out = floor(997_500 x 2e7 / 10_997_500) = 1_814_048
-    assert.equal(cpAmountOut(1_000_000n, 10_000_000n, 20_000_000n, bps(25)), 1_814_048n);
-  });
-
-  it('rounds the fee up and the output down', () => {
-    assert.equal(cpAmountOut(12_345n, 1_000_000n, 3_000_000n, bps(30)), 36_472n);
-    assert.equal(cpAmountOut(12_345n, 1_000_000n, 3_000_000n, bps(0)), 36_583n);
-    assert.equal(cpAmountOut(0n, 1_000_000n, 3_000_000n, bps(30)), 0n);
-  });
-
-  it('cpAmountIn is the exact inverse: the smallest input that reaches the target', () => {
-    assert.equal(cpAmountIn(1_814_048n, 10_000_000n, 20_000_000n, bps(25)), 1_000_000n);
-    assert.ok(cpAmountOut(999_999n, 10_000_000n, 20_000_000n, bps(25)) < 1_814_048n);
-    assert.equal(cpAmountIn(0n, 10_000_000n, 20_000_000n, bps(25)), 0n);
-  });
-
-  it('refuses impossible or malformed input', () => {
-    assert.throws(() => cpAmountIn(20_000_000n, 10_000_000n, 20_000_000n, bps(25)), /cannot take/);
-    assert.throws(() => cpAmountOut(1n, 0n, 1n, bps(25)), AmountError);
-    assert.throws(() => cpAmountOut(-1n, 1n, 1n, bps(25)), AmountError);
-    assert.throws(() => cpAmountOut(1n, 1n, 1n, bps(10_000)), /fee/);
-  });
-
-  it('price impact in bps is rounded up (pessimistic)', () => {
-    assert.equal(impactBpsCeil(1_000_000n, 10_000_000n, 20_000_000n, bps(25)), 930n); // exact 929.76
-    assert.equal(impactBpsCeil(1_000n, 10n ** 15n, 10n ** 15n, bps(30)), 40n); // exact 40
-    assert.throws(() => impactBpsCeil(0n, 1n, 1n, bps(0)), AmountError);
-  });
-});
+/** The curve's live fee set (VERIFIED_FACTS s.13): no lp, protocol 95, creator 30. */
+const CURVE_FEE: FeeParts = { lpBps: bps(0), protocolBps: bps(95), creatorBps: bps(30) };
 
 describe('pump.fun bonding curve on virtual reserves', () => {
-  it('buy matches the hand vector', () => {
-    assert.equal(curveBuy(LAUNCH, lamports(SOL), bps(100)), 34_277_831_558_567n);
-    assert.equal(curveBuy(LAUNCH, lamports(SOL), bps(0)), 34_612_903_225_806n);
-    assert.equal(curveBuy(LAUNCH, lamports(0n), bps(100)), 0n);
-  });
-
-  it('sell matches the hand vector (fee taken from the output, rounded up)', () => {
-    assert.equal(curveSell(LAUNCH, tokenUnits(10_000_000_000_000n), bps(100)), 274_238_226n);
-    assert.equal(curveSell(LAUNCH, tokenUnits(0n), bps(100)), 0n);
-  });
-
   it('a buy never takes more than the real tokens left on the curve', () => {
     const nearlyDone = curveState({
       virtualQuote: lamports(80n * SOL),
@@ -78,13 +38,13 @@ describe('pump.fun bonding curve on virtual reserves', () => {
       realToken: tokenUnits(1_000n),
       complete: false,
     });
-    assert.equal(curveBuy(nearlyDone, lamports(SOL), bps(100)), 1_000n);
+    assert.equal(curveBuyExactQuoteIn(nearlyDone, lamports(SOL), CURVE_FEE).out, 1_000n);
   });
 
-  it('a complete curve refuses to quote (the token trades on another pool)', () => {
+  it('a complete curve refuses to quote (the token now trades on another pool)', () => {
     const graduated = curveState({ ...LAUNCH, realToken: tokenUnits(0n), complete: true });
-    assert.throws(() => curveBuy(graduated, lamports(SOL), bps(100)), CurveCompleteError);
-    assert.throws(() => curveSell(graduated, tokenUnits(10_000n), bps(100)), CurveCompleteError);
+    assert.throws(() => curveBuyExactQuoteIn(graduated, lamports(SOL), CURVE_FEE), CurveCompleteError);
+    assert.throws(() => curveSellExact(graduated, tokenUnits(10_000n), CURVE_FEE), CurveCompleteError);
   });
 
   it('refuses nonsense curve states', () => {
@@ -140,9 +100,10 @@ describe('market-cap fee tiers (PumpSwap-style)', () => {
     assert.throws(() => totalFeeBps(raw(-1, 2)), /got -1/);
   });
 
-  it('reports only the type of a wrongly typed amount', () => {
-    assert.throws(() => cpAmountOut('1\nx' as unknown as bigint, 1n, 1n, bps(0)), /got string$/);
-    assert.throws(() => cpAmountOut(1n, -5n, 1n, bps(0)), /got -5$/);
+  it('reports only the type of a wrongly typed amount, and the value of a bigint one', () => {
+    const fee: FeeParts = { lpBps: bps(0), protocolBps: bps(0), creatorBps: bps(0) };
+    assert.throws(() => swapSellExact(1n, 1n, '1\nx' as unknown as bigint, fee), /got string$/);
+    assert.throws(() => swapSellExact(-5n, 1n, 1n, fee), /got -5$/);
   });
 
   it('market cap = quote reserve x supply / token reserve, rounded down', () => {

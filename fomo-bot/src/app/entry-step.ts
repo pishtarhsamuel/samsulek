@@ -19,7 +19,7 @@ import { HARD_CAPS } from '../config/caps.ts';
 import { isStrategyId, type StrategyId } from '../core/ids.ts';
 import { slot as slotOf } from '../core/solana.ts';
 import type { Lamports } from '../core/units.ts';
-import { PAPER_RULES, checkedRead, exactOut, type FeeSource, type PoolRead, type PoolReader, NO_OVERLAY } from '../execution/paper-model.ts';
+import { PAPER_RULES, checkedRead, exactOut, quoteFeeBps, type FeeSource, type PoolRead, type PoolReader, NO_OVERLAY } from '../execution/paper-model.ts';
 import { planBuy } from '../execution/planner.ts';
 import { previewBuy, type BuyPreview } from '../risk/approve.ts';
 import type { PlanCaps } from '../risk/recheck.ts';
@@ -150,7 +150,7 @@ async function entryOnce(deps: EntryStepDeps, signal: EntrySignal, verdict: Safe
   let raw: unknown;
   const back = BigInt(HARD_CAPS.planFreshSlots - SLOT_MARGIN); // older is never fresh enough for T1
   try {
-    raw = await deps.pools.read(pool.id, pool.venue, slotOf(current > back ? current - back : 0n), 'P1');
+    raw = await deps.pools.read({ venue: pool.venue, pool: pool.id, mint }, slotOf(current > back ? current - back : 0n), 'P1');
   } catch {
     raw = null;
   }
@@ -167,7 +167,7 @@ async function entryOnce(deps: EntryStepDeps, signal: EntrySignal, verdict: Safe
   if (rent === null || wsolRent === null) {
     return notRun('rent-unknown');
   }
-  const feeBps = read.feeBps.buy;
+  const feeBps = quoteFeeBps(read); // the highest total among the read's near sets (PHASE3_DESIGN s.16.1)
   const quote = Object.freeze({ slot: read.contextSlot as bigint, feeBps, feeConfigSlot: read.feeConfigSlot as bigint });
   const positionId = deps.ids.positionId();
   const market = {
@@ -213,7 +213,7 @@ async function entryOnce(deps: EntryStepDeps, signal: EntrySignal, verdict: Safe
 
   // 5. the plan, for the preview's size (a refused preview: the pool's minimum, for T1 to record)
   const inAmount = preview.ok ? preview.size : poolMinTrade;
-  const quotedOut = exactOut('buy', inAmount, read, NO_OVERLAY, feeBps);
+  const quotedOut = exactOut('buy', inAmount, read, NO_OVERLAY);
   if (typeof quotedOut !== 'bigint') {
     return notRun('no-quote');
   }

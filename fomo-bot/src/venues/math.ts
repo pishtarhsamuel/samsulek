@@ -1,12 +1,12 @@
-// Quote math for the supported venues: constant-product pools (PumpSwap, Raydium CPMM) and the
-// pump.fun bonding curve on virtual reserves. Integer math only, every rounding in the venue's
-// favour (never the bot's), so quotes and paper fills are never optimistic.
-// Ported from the root project's src/samsulek/costs/memecoin.py (same hand vectors). Each venue's
-// exact on-chain rounding is UNVERIFIED until Phase 3 replays recorded mainnet trades against
-// these functions; until then they are deliberately pessimistic approximations.
+// Quote math for the supported venues: the chain's exact rules (PHASE3_DESIGN s.16.1, from VERIFIED_FACTS s.13,
+// where every rule matched every replayed mainnet trade), integer math only, every fee part rounded up on its own
+// as the programs do, so a quote or paper fill is never better for the bot than the chain. Constant-product pools
+// (PumpSwap) price on the effective quote reserve; the pump.fun bonding curve on virtual reserves. Plus the slippage
+// floor and the market-cap fee tiers.
 import {
   AmountError,
   BPS_DENOMINATOR,
+  U64_MAX,
   bps,
   ceilDiv,
   floorDiv,
@@ -17,14 +17,6 @@ import {
   type Lamports,
   type TokenUnits,
 } from '../core/units.ts';
-
-function feeRate(fee: Bps): bigint {
-  const f = bps(fee);
-  if (f >= 10_000) {
-    throw new AmountError(`a venue fee must be below 100%, got ${f} bps`);
-  }
-  return BigInt(f);
-}
 
 function positive(what: string, value: bigint): bigint {
   if (typeof value !== 'bigint' || value <= 0n) {
@@ -38,51 +30,6 @@ function nonNegative(what: string, value: bigint): bigint {
     throw new AmountError(`${what} must be a non-negative bigint, got ${typeof value === 'bigint' ? value : typeof value}`);
   }
   return value;
-}
-
-/** The fee on an amount, rounded up (in the venue's favour). */
-function feeOn(amount: bigint, rate: bigint): bigint {
-  return ceilDiv(amount * rate, BPS_DENOMINATOR);
-}
-
-function swapOut(netIn: bigint, reserveIn: bigint, reserveOut: bigint): bigint {
-  return (netIn * reserveOut) / (reserveIn + netIn);
-}
-
-// ---------------------------------------------------------------- constant product
-
-/** Output of a constant-product swap; the fee is taken from the input. */
-export function cpAmountOut(amountIn: bigint, reserveIn: bigint, reserveOut: bigint, fee: Bps): bigint {
-  const a = nonNegative('amountIn', amountIn);
-  const rIn = positive('reserveIn', reserveIn);
-  const rOut = positive('reserveOut', reserveOut);
-  const rate = feeRate(fee);
-  return swapOut(a - feeOn(a, rate), rIn, rOut);
-}
-
-/** The smallest input whose cpAmountOut reaches amountOut (exact inverse). */
-export function cpAmountIn(amountOut: bigint, reserveIn: bigint, reserveOut: bigint, fee: Bps): bigint {
-  const out = nonNegative('amountOut', amountOut);
-  const rIn = positive('reserveIn', reserveIn);
-  const rOut = positive('reserveOut', reserveOut);
-  const rate = feeRate(fee);
-  if (out >= rOut) {
-    throw new AmountError(`cannot take ${out} out of a pool holding ${rOut}`);
-  }
-  if (out === 0n) {
-    return 0n;
-  }
-  const net = ceilDiv(out * rIn, rOut - out);
-  // The smallest gross input whose fee-adjusted amount (gross - ceil(gross x fee / 10_000)) reaches net.
-  return ceilDiv(net * BPS_DENOMINATOR, BPS_DENOMINATOR - rate);
-}
-
-/** Shortfall of the output against the spot price, fee and rounding included, in bps rounded up. */
-export function impactBpsCeil(amountIn: bigint, reserveIn: bigint, reserveOut: bigint, fee: Bps): bigint {
-  const a = positive('amountIn', amountIn);
-  const out = cpAmountOut(a, reserveIn, reserveOut, fee);
-  const spot = a * reserveOut; // output at the spot price, scaled by reserveIn
-  return ceilDiv((spot - out * reserveIn) * BPS_DENOMINATOR, spot);
 }
 
 /** The least output a swap may accept: floor(expected x (1 - slippage / 10_000)). */
@@ -125,24 +72,148 @@ export function curveState(state: CurveState): CurveState {
   return Object.freeze({ virtualQuote, virtualToken, realToken, complete });
 }
 
-/** Tokens bought with quoteIn lamports (fee taken from the input), at most the real tokens left. */
-export function curveBuy(state: CurveState, quoteIn: Lamports, fee: Bps): bigint {
-  const s = curveState(state);
-  if (s.complete) {
-    throw new CurveCompleteError();
-  }
-  const tokens = cpAmountOut(nonNegative('quoteIn', quoteIn), s.virtualQuote, s.virtualToken, fee);
-  return tokens < s.realToken ? tokens : s.realToken;
+// ---------------------------------------------------------------- the chain's exact rules (3c-1)
+// PHASE3_DESIGN s.16.1, from VERIFIED_FACTS s.13 (U26: every rule exact on every replayed trade). The fee comes as
+// parts, each rounded up on its own, as the programs do; never as one total (one ceiling on the sum can be 1 below
+// the chain's, which favours the bot). Exact-in buys are not monotone in a part (s.16.1 reason 1): callers price
+// every candidate set and take the worst.
+
+/** One fee set: lp, protocol (any block 0 tax included, one ceiling with it) and creator, in bps. */
+export interface FeeParts {
+  readonly lpBps: Bps;
+  readonly protocolBps: Bps;
+  readonly creatorBps: Bps;
 }
 
-/** Lamports received for tokenIn (fee taken from the output, rounded up). */
-export function curveSell(state: CurveState, tokenIn: TokenUnits, fee: Bps): bigint {
+/** A sell: gross out of the venue, the fee on it, and net = gross - fee to the seller. */
+export interface SellResult {
+  readonly gross: bigint;
+  readonly fee: bigint;
+  readonly net: bigint;
+}
+
+/** An exact-in buy: tokens out, the fee, and spent = the venue's debit (never above the budget). */
+export interface BuyResult {
+  readonly out: bigint;
+  readonly fee: bigint;
+  readonly spent: bigint;
+}
+
+function u64In(what: string, value: bigint): bigint {
+  const v = nonNegative(what, value);
+  if (v > U64_MAX) {
+    throw new AmountError(`${what} must fit in a u64, got ${v}`);
+  }
+  return v;
+}
+
+function reserveIn(what: string, value: bigint): bigint {
+  const v = positive(what, value);
+  if (v > U64_MAX) {
+    throw new AmountError(`${what} must fit in a u64, got ${v}`);
+  }
+  return v;
+}
+
+/** The parts as bigints, each a whole number of bps, their total below 100%. Each field is read once. */
+function partsOf(f: FeeParts): readonly [bigint, bigint, bigint] {
+  const { lpBps, protocolBps, creatorBps } = f; // each read once
+  const lp = BigInt(bps(lpBps));
+  const protocol = BigInt(bps(protocolBps));
+  const creator = BigInt(bps(creatorBps));
+  if (lp + protocol + creator >= BPS_DENOMINATOR) {
+    throw new AmountError(`the fee parts must total below 100%, got ${lp + protocol + creator} bps`);
+  }
+  return [lp, protocol, creator];
+}
+
+/** A curve has no lp fee: its rounding of one is unverified, so a set with lp above 0 is refused. */
+function curveParts(f: FeeParts): readonly [bigint, bigint] {
+  const [lp, protocol, creator] = partsOf(f);
+  if (lp !== 0n) {
+    throw new AmountError(`a bonding curve has no lp fee, got ${lp} bps`);
+  }
+  return [protocol, creator];
+}
+
+function ceilParts(amount: bigint, parts: readonly bigint[]): bigint {
+  let fee = 0n;
+  for (const rate of parts) {
+    fee += ceilDiv(amount * rate, BPS_DENOMINATOR);
+  }
+  return fee;
+}
+
+/** The fee the chain takes on an amount: each part rounded up on its own, then summed. */
+export function partFees(amount: bigint, f: FeeParts): bigint {
+  return ceilParts(u64In('amount', amount), partsOf(f));
+}
+
+/** A curve sell (s.13): gross = floor(t x vq / (vt + t)); protocol and creator fees each rounded up, from the output. */
+export function curveSellExact(state: CurveState, tokensIn: TokenUnits, f: FeeParts): SellResult {
   const s = curveState(state);
   if (s.complete) {
     throw new CurveCompleteError();
   }
-  const gross = swapOut(nonNegative('tokenIn', tokenIn), s.virtualToken, s.virtualQuote);
-  return gross - feeOn(gross, feeRate(fee));
+  const t = u64In('tokensIn', tokensIn);
+  const parts = curveParts(f);
+  const gross = (t * s.virtualQuote) / (s.virtualToken + t);
+  const all = ceilParts(gross, parts);
+  const fee = all < gross ? all : gross; // the chain cannot pay out less than 0: a dust sale nets 0 here
+  return Object.freeze({ gross, fee, net: gross - fee });
+}
+
+/**
+ * A curve buy with an exact quote budget (s.13): net = floor((budget - 1) x D / (D + protocol + creator)); the parts
+ * rounded up on net; the curve gets c = budget - fee; tokens = floor((c - 1) x vt / (vq + c - 1)), at most the real
+ * tokens. The whole budget is spent.
+ */
+export function curveBuyExactQuoteIn(state: CurveState, budget: Lamports, f: FeeParts): BuyResult {
+  const s = curveState(state);
+  if (s.complete) {
+    throw new CurveCompleteError();
+  }
+  const b = u64In('budget', budget);
+  const [protocol, creator] = curveParts(f);
+  if (b === 0n) {
+    return Object.freeze({ out: 0n, fee: 0n, spent: 0n });
+  }
+  const net = ((b - 1n) * BPS_DENOMINATOR) / (BPS_DENOMINATOR + protocol + creator);
+  const fee = ceilParts(net, [protocol, creator]);
+  const c = b - fee;
+  const raw = c <= 1n ? 0n : ((c - 1n) * s.virtualToken) / (s.virtualQuote + c - 1n);
+  return Object.freeze({ out: raw < s.realToken ? raw : s.realToken, fee, spent: b });
+}
+
+/** A PumpSwap sell (s.13): gross = floor(Q x b / (B + b)); lp, protocol and creator each rounded up, from the OUTPUT. */
+export function swapSellExact(quoteReserve: bigint, baseReserve: bigint, baseIn: bigint, f: FeeParts): SellResult {
+  const q = reserveIn('quoteReserve', quoteReserve);
+  const base = reserveIn('baseReserve', baseReserve);
+  const b = u64In('baseIn', baseIn);
+  const parts = partsOf(f);
+  const gross = (q * b) / (base + b);
+  const all = ceilParts(gross, parts);
+  const fee = all < gross ? all : gross; // the chain cannot pay out less than 0: a dust sale nets 0 here
+  return Object.freeze({ gross, fee, net: gross - fee });
+}
+
+/**
+ * A PumpSwap buy with an exact quote budget (s.13): net0 = floor(budget x D / (D + lp + protocol + creator)); the
+ * parts rounded up on net0; net = net0 less any excess of net0 + fee over the budget; out = floor(B x (net - 1) /
+ * (Q + net - 1)); the venue's debit is net + fee.
+ */
+export function swapBuyExactQuoteIn(quoteReserve: bigint, baseReserve: bigint, budget: bigint, f: FeeParts): BuyResult {
+  const q = reserveIn('quoteReserve', quoteReserve);
+  const base = reserveIn('baseReserve', baseReserve);
+  const b = u64In('budget', budget);
+  const parts = partsOf(f);
+  const [lp, protocol, creator] = parts;
+  const net0 = (b * BPS_DENOMINATOR) / (BPS_DENOMINATOR + lp + protocol + creator);
+  const fee = ceilParts(net0, parts);
+  const excess = net0 + fee - b;
+  const net = excess > 0n ? net0 - excess : net0;
+  const out = net <= 1n ? 0n : (base * (net - 1n)) / (q + net - 1n);
+  return Object.freeze({ out, fee, spent: net + fee });
 }
 
 // ---------------------------------------------------------------- market-cap fee tiers

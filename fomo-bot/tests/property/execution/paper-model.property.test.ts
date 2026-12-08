@@ -4,6 +4,12 @@
 // p rises when the bid is clamped and stays at or below 9,500; the roll is fixed by seed and attempt; a round trip
 // through our own overlay loses at least both venue fees; a pool with an empty side gives no fill. Written before
 // src/execution/paper-model.ts.
+// Step 3c-1 (PHASE3_DESIGN s.16.1, invariant 8 proof steps 3 and 4): every fill equals the test-only statement of the
+// design's steps 1 to 8 (paper-fill-oracle.ts, priced by the reference of the chain's rules, nothing from src/), on
+// checked reads with random candidate lists (the live sets and random parts, any part 0), reserves from 1 to 1,000
+// and up to 2^64 - 1, amounts biased small and up to 2^64 - 1, and any overlay; it is never better than the reference
+// at any candidate it used; the shadow is held to the 1x fill; the engine's quote is the 1x fill without haircut or
+// competition; a buy's venue fee never passes its budget; a buy then a sell on the same read never returns more.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -15,12 +21,15 @@ import {
   NO_OVERLAY,
   attemptFees,
   bidClamped,
+  checkedRead,
+  exactOut,
   fillQuote,
   landedTip,
   latencyMs,
   overlayOf,
   pFailFor,
   paperModel,
+  quoteFeeBps,
   rollBps,
   rollLands,
   type Overlay,
@@ -28,13 +37,15 @@ import {
   type PoolRead,
 } from '../../../src/execution/paper-model.ts';
 import type { OrderPlan, Venue } from '../../../src/risk/plan.ts';
-import { cpAmountOut, curveBuy, curveSell, curveState, type CurveState } from '../../../src/venues/math.ts';
+import type { CurveState, FeeParts } from '../../../src/venues/math.ts';
+import { marketOf, oracleFill, priceOne } from '../../unit/execution/paper-fill-oracle.ts';
 
 fc.configureGlobal({ numRuns: 1_000 }); // TEST_PLAN.md s.4: 1,000 cases per property (this file's process only)
 
 const MINT = base58Of(new Uint8Array(32).fill(7));
 const POOL = base58Of(new Uint8Array(32).fill(9));
 const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
+const U64 = (1n << 64n) - 1n;
 
 const PLAN: OrderPlan = Object.freeze({
   orderId: `or_${'2'.repeat(32)}`,
@@ -72,120 +83,229 @@ const values = fc.record({
   extraLatencyMs: fc.integer({ min: 0, max: 60_000 }),
   competitionBpsPerLeg: fc.integer({ min: 0, max: 2_000 }),
 });
-const fee = fc.integer({ min: 0, max: 1_000 });
 const seed = fc.uint8Array({ minLength: 16, maxLength: 16 }).map((b) => `sd_${hexOf(b)}`);
 const attempt = fc.integer({ min: 1, max: 3 });
-const cp = fc.record({
-  quote: fc.bigInt({ min: 1_000n, max: 10n ** 15n }),
-  token: fc.bigInt({ min: 1_000n, max: 10n ** 18n }),
-});
+
+const fp = (lp: number, protocol: number, creator: number): FeeParts => ({ lpBps: lp as Bps, protocolBps: protocol as Bps, creatorBps: creator as Bps });
+/** The live sets (s.16.1 proof 1c): PumpSwap's tiers and flat sets; the curve's, with its block 0 twin. */
+const LIVE_POOL: readonly FeeParts[] = [fp(2, 93, 30), fp(20, 5, 95), fp(20, 5, 30), fp(20, 5, 5), fp(25, 5, 0)];
+const LIVE_CURVE: readonly FeeParts[] = [fp(0, 95, 30), fp(0, 195, 30)];
+/** A part: often 0, often small, sometimes large (three of 1,666 stay within the 4,999 a read may carry). */
+const part = fc.oneof(fc.constant(0), fc.integer({ min: 0, max: 200 }), fc.integer({ min: 0, max: 1_666 }));
+const poolSet = fc.oneof(fc.constantFrom(...LIVE_POOL), fc.tuple(part, part, part).map(([a, b, c]) => fp(a, b, c)));
+const curveSet = fc.oneof(fc.constantFrom(...LIVE_CURVE), fc.tuple(part, part).map(([b, c]) => fp(0, b, c)));
+/** near: 1 to 4 sets; all: near and up to 3 more, before or after it. */
+const listsOf = (set: fc.Arbitrary<FeeParts>): fc.Arbitrary<PoolRead['fees']> =>
+  fc.tuple(fc.array(set, { minLength: 1, maxLength: 4 }), fc.array(set, { maxLength: 3 }), fc.boolean()).map(([near, extra, before]) => ({ near, all: before ? [...extra, ...near] : [...near, ...extra] }));
+/** A reserve: tiny (where every rounding shows), realistic, or anywhere in a u64. */
+const reserve = fc.oneof(fc.bigInt({ min: 1n, max: 1_000n }), fc.bigInt({ min: 1n, max: 10n ** 15n }), fc.bigInt({ min: 1n, max: U64 }));
+const share = fc.oneof(fc.constant(10_000), fc.integer({ min: 0, max: 10_000 }));
+/** An amount biased to 0 to 400,000 (every crossover of s.13), and up to 2^64 - 1. */
+const amount = fc.oneof(fc.bigInt({ min: 0n, max: 1_000n }), fc.bigInt({ min: 0n, max: 400_000n }), fc.bigInt({ min: 0n, max: 10n ** 13n }), fc.bigInt({ min: 0n, max: U64 }));
+const ovPart = fc.oneof(fc.constant(0n), fc.bigInt({ min: 0n, max: 1_000n }), fc.bigInt({ min: 0n, max: 10n ** 12n }));
+const overlay: fc.Arbitrary<Overlay> = fc.oneof(
+  fc.constant(NO_OVERLAY),
+  fc.record({ quoteAdded: ovPart, quoteRemoved: ovPart, tokensRemoved: ovPart, tokensAdded: ovPart }),
+);
+const planFee = fc.oneof(fc.integer({ min: 0, max: 600 }), fc.integer({ min: 0, max: 9_999 }));
+const side = fc.constantFrom('buy' as const, 'sell' as const);
+
+function poolRead(venue: Venue, q: bigint, base: bigint, quoteShare: number, fees: PoolRead['fees']): PoolRead {
+  return {
+    venue,
+    pool: POOL,
+    mint: MINT,
+    contextSlot: slot(1_010n),
+    quoteReserve: lamports((q * BigInt(quoteShare)) / 10_000n),
+    effectiveQuote: lamports(q),
+    tokenReserve: tokenUnits(base),
+    fees,
+    feeConfigSlot: slot(1_000n),
+    curve: null,
+  };
+}
+
+function curveRead(c: CurveState, realSol: bigint, fees: PoolRead['fees']): PoolRead {
+  return { venue: 'pump-curve', pool: POOL, mint: MINT, contextSlot: slot(1_010n), quoteReserve: lamports(realSol), effectiveQuote: null, tokenReserve: tokenUnits(c.realToken), fees, feeConfigSlot: slot(1_000n), curve: c };
+}
+
 const curve = fc
-  .record({
-    virtualQuote: fc.bigInt({ min: 10n ** 9n, max: 10n ** 12n }),
-    virtualToken: fc.bigInt({ min: 10n ** 12n, max: 10n ** 18n }),
-    share: fc.integer({ min: 0, max: 10_000 }),
-  })
-  .map(({ virtualQuote, virtualToken, share }): CurveState => ({
+  .record({ virtualQuote: reserve, virtualToken: reserve, share: fc.integer({ min: 0, max: 10_000 }) })
+  .map(({ virtualQuote, virtualToken, share: s }): CurveState => ({
     virtualQuote: lamports(virtualQuote),
     virtualToken: tokenUnits(virtualToken),
-    realToken: tokenUnits((virtualToken * BigInt(share)) / 10_000n),
+    realToken: tokenUnits((virtualToken * BigInt(s)) / 10_000n),
     complete: false,
   }));
+const realSol = fc.oneof(fc.bigInt({ min: 0n, max: 1_000n }), fc.bigInt({ min: 0n, max: 10n ** 13n }), fc.bigInt({ min: 0n, max: U64 }));
 
-const both = (v: { pFailBps: number; extraLatencyMs: number; competitionBpsPerLeg: number }): [PaperModel, PaperModel] => [paperModel(v, 1).model, paperModel(v, 2).model];
-
-function cpRead(venue: Venue, quote: bigint, token: bigint, buy: number, sell: number): PoolRead {
-  return { venue, pool: POOL, mint: MINT, contextSlot: slot(1_010n), quoteReserve: lamports(quote), tokenReserve: tokenUnits(token), feeBps: { buy: buy as Bps, sell: sell as Bps }, feeConfigSlot: slot(1_000n), curve: null };
-}
-
-function curveRead(c: CurveState, f: number): PoolRead {
-  return { venue: 'pump-curve', pool: POOL, mint: MINT, contextSlot: slot(1_010n), quoteReserve: lamports(1n), tokenReserve: tokenUnits(1n), feeBps: { buy: f as Bps, sell: f as Bps }, feeConfigSlot: slot(1_000n), curve: c };
-}
+/** A read checkedRead passes: a pool (PumpSwap or Raydium CPMM) or a curve, each with its candidate lists. */
+const anyRead: fc.Arbitrary<PoolRead> = fc
+  .oneof(
+    fc.tuple(fc.constantFrom<Venue>('pumpswap', 'raydium-cpmm'), reserve, reserve, share, listsOf(poolSet)).map(([v, q, base, s, fees]) => poolRead(v, q, base, s, fees)),
+    fc.tuple(curve, realSol, listsOf(curveSet)).map(([c, sol, fees]) => curveRead(c, sol, fees)),
+  )
+  .map((r) => {
+    const checked = checkedRead(r, { venue: r.venue, pool: POOL, mint: MINT });
+    assert.ok(typeof checked === 'object', `the generator makes checked reads only, got ${String(checked)}`);
+    return checked;
+  });
 
 type Q = { out: bigint; venueFee: bigint };
 const isQuote = (q: unknown): q is Q => typeof q === 'object' && q !== null;
 const minus = (out: bigint, comp: number): bigint => (out * BigInt(10_000 - comp)) / 10_000n;
+const show = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'bigint' ? `${x}n` : x));
+const both = (v: { pFailBps: number; extraLatencyMs: number; competitionBpsPerLeg: number }): [PaperModel, PaperModel] => [paperModel(v, 1).model, paperModel(v, 2).model];
 
-describe('a fill is never better than the exact math on the read pool and the overlay, minus competition (TEST_PLAN s.9)', () => {
-  it('constant product, buy and sell: exactly the venue math at max(plan fee, read fee), then the competition rounded down', () => {
+describe('a fill is s.16.1\'s steps 1 to 8 on the exact rules, never better than the chain at any candidate it used (invariant 8)', () => {
+  it('equal to the design\'s fill computed apart (the reference, the candidates, the worst, the cap, the haircut, competition, the shadow held), both venues, 1x and 2x', () => {
     fc.assert(
-      fc.property(cp, fc.bigInt({ min: 0n, max: 10n ** 13n }), fee, fee, fee, values, fc.boolean(), (pool, a, planFee, buyFee, sellFee, v, isSell) => {
-        const m = paperModel(v, 1).model;
-        const p = plan({ kind: isSell ? 'sell' : 'buy', inAmount: a, feeBps: planFee as Bps });
-        const q = fillQuote(p, cpRead('pumpswap', pool.quote, pool.token, buyFee, sellFee), NO_OVERLAY, m);
-        assert.ok(isQuote(q));
-        const f = Math.max(planFee, isSell ? sellFee : buyFee) as Bps;
-        const exact = isSell ? cpAmountOut(a, pool.token, pool.quote, f) : cpAmountOut(a, pool.quote, pool.token, f);
-        assert.equal(q.out, minus(exact, m.competitionBps));
-        assert.ok(q.out <= exact);
-        const atPlanFee = isSell ? cpAmountOut(a, pool.token, pool.quote, planFee as Bps) : cpAmountOut(a, pool.quote, pool.token, planFee as Bps);
-        assert.ok(q.out <= atPlanFee, 'never better than the decision\'s own math on the same pool');
+      fc.property(anyRead, side, amount, overlay, planFee, values, fc.constantFrom(1 as const, 2 as const), (r, kind, a, ov, f, v, k) => {
+        const m = paperModel(v, k).model;
+        const p = plan({ venue: r.venue, kind, inAmount: a, feeBps: f as Bps });
+        const got = fillQuote(p, r, ov, m);
+        const want = oracleFill(r, ov, kind, a, f, m.competitionBps, k);
+        assert.deepEqual(isQuote(got) ? { out: got.out, venueFee: got.venueFee } : got, want, show({ r, kind, a, ov, f, k }));
       }),
     );
   });
 
-  it('the curve, buy and sell: exactly the curve math at max(plan fee, read fee), then the competition', () => {
+  it('every fill gives at most the chain\'s out and takes at least its fee at every candidate set it used (s.16.1 proof 3)', () => {
     fc.assert(
-      fc.property(curve, fc.bigInt({ min: 0n, max: 10n ** 12n }), fee, fee, values, fc.boolean(), (c, a, planFee, readFee, v, isSell) => {
+      fc.property(anyRead, side, amount, overlay, planFee, values, fc.constantFrom(1 as const, 2 as const), (r, kind, a, ov, f, v, k) => {
+        const m = paperModel(v, k).model;
+        const q = fillQuote(plan({ venue: r.venue, kind, inAmount: a, feeBps: f as Bps }), r, ov, m);
+        const market = marketOf(r, ov, 1);
+        if (!isQuote(q) || typeof market === 'string') {
+          return;
+        }
+        // the sets used, by the rule stated apart: near, or on a pool all when 100 x (our overlay + the trade) > Q
+        const tradeQuote = kind === 'buy' ? a : priceOne(market, fp(0, 0, 0), 1, 'sell', a).out;
+        const big = r.venue !== 'pump-curve' && r.effectiveQuote !== null && (ov.quoteAdded + ov.quoteRemoved + tradeQuote) * 100n > r.effectiveQuote;
+        for (const set of big ? r.fees.all : r.fees.near) {
+          const chain = priceOne(market, set, 1, kind, a);
+          assert.ok(q.out <= chain.out, `out ${q.out} above the chain's ${chain.out} at ${show(set)}`);
+          assert.ok(q.venueFee >= chain.venueFee, `fee ${q.venueFee} below the chain's ${chain.venueFee} at ${show(set)}`);
+        }
+      }),
+    );
+  });
+
+  it('the engine\'s quote is the 1x fill without haircut or competition; the fill at the quote fee is it less the competition', () => {
+    fc.assert(
+      fc.property(anyRead, side, amount, overlay, values, (r, kind, a, ov, v) => {
         const m = paperModel(v, 1).model;
-        const p = plan({ venue: 'pump-curve', kind: isSell ? 'sell' : 'buy', inAmount: a, feeBps: planFee as Bps });
-        const q = fillQuote(p, curveRead(c, readFee), NO_OVERLAY, m);
-        assert.ok(isQuote(q));
-        const f = Math.max(planFee, readFee) as Bps;
-        const exact = isSell ? curveSell(curveState(c), tokenUnits(a), f) : curveBuy(curveState(c), lamports(a), f);
-        assert.equal(q.out, minus(exact, m.competitionBps));
+        const quote = exactOut(kind, a, r, ov);
+        const at0 = oracleFill(r, ov, kind, a, 0, 0, 1);
+        assert.deepEqual(quote, isQuote(at0) ? at0.out : at0);
+        const fill = fillQuote(plan({ venue: r.venue, kind, inAmount: a, feeBps: quoteFeeBps(r) }), r, ov, m);
+        if (typeof quote === 'bigint') {
+          assert.ok(isQuote(fill));
+          assert.equal(fill.out, minus(quote, m.competitionBps), 'never better than the decision\'s own quote on the same pool');
+        } else {
+          assert.equal(fill, quote);
+        }
+      }),
+    );
+  });
+
+  it('PumpSwap\'s 1% rule at its edge: a buy that, with our overlay, moves exactly 1% of the read\'s Q prices on near; one lamport more on all', () => {
+    // Q a multiple of 100; our overlay already moved m <= Q / 100; the budget Q / 100 - m is exactly 1%. all holds a
+    // set worse than every near set (each near total + 50 bps on the creator), so the two lists price apart
+    fc.assert(
+      fc.property(
+        fc.bigInt({ min: 10_000n, max: 10n ** 13n }),
+        fc.bigInt({ min: 10n ** 6n, max: 10n ** 18n }),
+        fc.array(fc.oneof(fc.constantFrom(...LIVE_POOL), fc.tuple(fc.nat(1_000), fc.nat(1_000), fc.nat(1_000)).map(([a, b, c]) => fp(a, b, c))), { minLength: 1, maxLength: 3 }),
+        fc.integer({ min: 0, max: 10_000 }),
+        fc.integer({ min: 0, max: 10_000 }),
+        (hundredth, base, near, addShare, removeShare) => {
+          const q = hundredth * 100n;
+          const quoteAdded = (hundredth * BigInt(addShare)) / 20_000n;
+          const quoteRemoved = (hundredth * BigInt(removeShare)) / 20_000n;
+          const worst = near.reduce((a, s) => (s.lpBps + s.protocolBps + s.creatorBps > a.lpBps + a.protocolBps + a.creatorBps ? s : a));
+          const worse = fp(worst.lpBps, worst.protocolBps, worst.creatorBps + 50);
+          const r = poolRead('pumpswap', q, base, 10_000, { near, all: [...near, worse] });
+          const checked = checkedRead(r, { venue: 'pumpswap', pool: POOL, mint: MINT });
+          assert.ok(typeof checked === 'object');
+          const ov: Overlay = { quoteAdded, quoteRemoved, tokensRemoved: 0n, tokensAdded: 0n };
+          const at = hundredth - quoteAdded - quoteRemoved;
+          const m = paperModel({ pFailBps: 2_000, extraLatencyMs: 2_000, competitionBpsPerLeg: 50 }, 1).model;
+          for (const budget of [at, at + 1n]) {
+            const got = fillQuote(plan({ inAmount: budget, feeBps: 0 as Bps }), checked, ov, m);
+            assert.deepEqual(isQuote(got) ? { out: got.out, venueFee: got.venueFee } : got, oracleFill(checked, ov, 'buy', budget, 0, m.competitionBps, 1));
+            assert.deepEqual(exactOut('buy', budget, checked, ov), ((o) => (isQuote(o) ? o.out : o))(oracleFill(checked, ov, 'buy', budget, 0, 0, 1)));
+          }
+        },
+      ),
+    );
+  });
+
+  it('the quote fee is the highest total among near, so a plan at it never takes a haircut', () => {
+    fc.assert(
+      fc.property(anyRead, (r) => {
+        const totals = r.fees.near.map((s) => s.lpBps + s.protocolBps + s.creatorBps);
+        assert.equal(quoteFeeBps(r), Math.max(...totals));
       }),
     );
   });
 
   it('more competition never gives more', () => {
     fc.assert(
-      fc.property(cp, fc.bigInt({ min: 0n, max: 10n ** 13n }), fc.integer({ min: 0, max: 5_000 }), fc.integer({ min: 0, max: 5_000 }), (pool, a, c1, c2) => {
+      fc.property(anyRead, side, amount, fc.integer({ min: 0, max: 5_000 }), fc.integer({ min: 0, max: 5_000 }), (r, kind, a, c1, c2) => {
         const [lo, hi] = c1 <= c2 ? [c1, c2] : [c2, c1];
         const m = (c: number): PaperModel => paperModel({ pFailBps: 2_000, extraLatencyMs: 2_000, competitionBpsPerLeg: c }, 1).model;
-        const r = cpRead('raydium-cpmm', pool.quote, pool.token, 25, 25);
-        const p = plan({ venue: 'raydium-cpmm', inAmount: a });
+        const p = plan({ venue: r.venue, kind, inAmount: a });
         const qLo = fillQuote(p, r, NO_OVERLAY, m(lo));
         const qHi = fillQuote(p, r, NO_OVERLAY, m(hi));
-        assert.ok(isQuote(qLo) && isQuote(qHi) && qHi.out <= qLo.out);
+        assert.ok(isQuote(qLo) === isQuote(qHi));
+        if (isQuote(qLo) && isQuote(qHi)) {
+          assert.ok(qHi.out <= qLo.out);
+        }
+      }),
+    );
+  });
+
+  it('a buy\'s venue fee never passes its budget, at 1x and in the shadow', () => {
+    fc.assert(
+      fc.property(anyRead, amount, overlay, planFee, values, fc.constantFrom(1 as const, 2 as const), (r, a, ov, f, v, k) => {
+        const q = fillQuote(plan({ venue: r.venue, kind: 'buy', inAmount: a, feeBps: f as Bps }), r, ov, paperModel(v, k).model);
+        if (isQuote(q)) {
+          assert.ok(q.venueFee >= 0n && q.venueFee <= a, `${q.venueFee} of ${a}`);
+        }
       }),
     );
   });
 });
 
-describe('the 2x shadow is never better than 1x, in any part (TEST_PLAN s.9; ARCHITECTURE s.5)', () => {
-  it('fills: out at most, venue fee at least, on constant product and curve, with any valid overlay', () => {
+describe('the 2x shadow is never better than 1x, in any part (TEST_PLAN s.9; ARCHITECTURE s.5; s.16.1 step 8)', () => {
+  it('fills: held to the 1x fill on the same read and overlay, out at most and venue fee at least; a 1x no-fill is a shadow no-fill', () => {
+    // tiny pools and amounts included: there the doubled parts and the halved reserves round in every direction
+    const tiny = fc.oneof(
+      anyRead,
+      fc.tuple(fc.bigInt({ min: 1n, max: 30n }), fc.bigInt({ min: 1n, max: 30n }), listsOf(poolSet)).map(([q, base, fees]) => poolRead('pumpswap', q, base, 10_000, fees)),
+      fc
+        .tuple(fc.bigInt({ min: 1n, max: 30n }), fc.bigInt({ min: 1n, max: 30n }), fc.bigInt({ min: 0n, max: 30n }), listsOf(curveSet))
+        .map(([vq, vt, sol, fees]) => curveRead({ virtualQuote: lamports(vq), virtualToken: tokenUnits(vt), realToken: tokenUnits(vt), complete: false }, sol, fees)),
+    );
+    const small = fc.oneof(amount, fc.bigInt({ min: 0n, max: 40n }));
     fc.assert(
-      fc.property(
-        cp,
-        curve,
-        fc.bigInt({ min: 0n, max: 10n ** 12n }),
-        fee,
-        values,
-        fc.boolean(),
-        fc.boolean(),
-        fc.bigInt({ min: 0n, max: 10n ** 12n }),
-        fc.bigInt({ min: 0n, max: 10n ** 12n }),
-        (pool, c, a, f, v, isSell, onCurve, qAdd, tRem) => {
-          const [one, two] = both(v);
-          const p = plan({ venue: onCurve ? 'pump-curve' : 'pumpswap', kind: isSell ? 'sell' : 'buy', inAmount: a, feeBps: f as Bps });
-          const r = onCurve ? curveRead(c, f) : cpRead('pumpswap', pool.quote, pool.token, f, f);
-          const ov: Overlay = { quoteAdded: qAdd, quoteRemoved: 0n, tokensRemoved: tRem, tokensAdded: 0n };
-          const q1 = fillQuote(p, r, ov, one);
-          const q2 = fillQuote(p, r, ov, two);
-          if (!isQuote(q1)) {
-            assert.equal(q1, 'bad-reserves');
-            assert.equal(q2, 'bad-reserves', 'a pool 1x cannot price, the shadow cannot either');
-            return;
-          }
-          if (isQuote(q2)) {
-            assert.ok(q2.out <= q1.out, `shadow ${q2.out} > ${q1.out}`);
-            assert.ok(q2.venueFee >= q1.venueFee || isSell, 'a buy\'s fee is on its input: doubled');
-          } else {
-            assert.equal(q2, 'bad-reserves'); // a reserve halved to 0
-          }
-        },
-      ),
+      fc.property(tiny, side, small, overlay, planFee, values, (r, kind, a, ov, f, v) => {
+        const [one, two] = both(v);
+        const p = plan({ venue: r.venue, kind, inAmount: a, feeBps: f as Bps });
+        const q1 = fillQuote(p, r, ov, one);
+        const q2 = fillQuote(p, r, ov, two);
+        if (!isQuote(q1)) {
+          assert.equal(q2, q1, 'a 1x no-fill is a shadow no-fill');
+          return;
+        }
+        if (isQuote(q2)) {
+          assert.ok(q2.out <= q1.out, `shadow ${q2.out} > ${q1.out}`);
+          assert.ok(q2.venueFee >= q1.venueFee, `shadow fee ${q2.venueFee} < ${q1.venueFee}`);
+        } else {
+          assert.equal(q2, 'bad-reserves'); // a reserve halved to nothing, or the halved payout cap
+        }
+      }),
     );
   });
 
@@ -287,29 +407,29 @@ describe('the floors, the fees, p and the roll (TEST_PLAN s.9)', () => {
 });
 
 describe('own impact: a round trip through our overlay loses at least both venue fees (TEST_PLAN s.9)', () => {
-  // Why it must hold. A buy of a nets a' = a - buy fee and gets t <= a' x T / (Q + a') tokens (competition only
-  // lowers t). Our overlay moves the pool to Q + a', T - t; selling t there at fee 0 gives at most
-  // t x (Q + a') / T <= a'; the sell's fee and competition only lower it, and its venue fee is exactly the part the
-  // fee took. So out + sell fee <= a' = a - buy fee. In the shadow the reserves are halved AFTER the overlay
-  // (floor((Q + a') / 2), floor((T - t) / 2)) and t <= a' x floor(T / 2) / (floor(Q / 2) + a'); working the floors
-  // through, the same bound needs only t + a' <= 2 a' t, true whenever t and a' are at least 1. The curve is the
-  // same constant product on its virtual reserves, its real tokens only capping t.
-  it('buy, then sell every token got, at the same read: at most the input less both fees, at 1x and in the shadow', () => {
+  // Why it must hold (s.16.1's exact rules). A PumpSwap buy of a puts net into the pool (its venue fee is a - net) and
+  // gets t <= floor(B (net - 1) / (Q + net - 1)) tokens (the worst set, the haircut and competition only lower t).
+  // Our overlay moves the pool to Q + net, B - t; selling t there has a gross floor((Q + net) t / B) <= net, because
+  // (Q + net)(net - 1) <= net (Q + net - 1). The sell's net, its fee and competition only split or lower that gross:
+  // out + sell fee <= gross <= net = a - buy fee. A curve buy puts c = a - fee into the curve and gets at most
+  // floor((c - 1) vt / (vq + c - 1)) tokens: the same bound on its virtual reserves, the real tokens only capping t.
+  // In the shadow the reserves are halved AFTER the overlay, and the shadow is held to the 1x fill (out the lower,
+  // fee the higher), so each of out and fee comes from a fill that keeps the bound.
+  it('buy, then sell every token got, at the same read: at most the input less both fees, at 1x and in the shadow, both venues', () => {
     fc.assert(
-      fc.property(cp, curve, fc.bigInt({ min: 1n, max: 10n ** 12n }), fee, values, fc.boolean(), fc.constantFrom(1 as const, 2 as const), (pool, c, a, f, v, onCurve, k) => {
+      fc.property(anyRead, fc.bigInt({ min: 1n, max: 10n ** 12n }), planFee, values, fc.constantFrom(1 as const, 2 as const), (r, a, f, v, k) => {
         const m = paperModel(v, k).model;
-        const venue: Venue = onCurve ? 'pump-curve' : 'pumpswap';
-        const r = onCurve ? curveRead(c, f) : cpRead(venue, pool.quote, pool.token, f, f);
-        const bought = fillQuote(plan({ venue, inAmount: a, feeBps: f as Bps }), r, NO_OVERLAY, m);
+        const bought = fillQuote(plan({ venue: r.venue, inAmount: a, feeBps: f as Bps }), r, NO_OVERLAY, m);
         if (!isQuote(bought)) {
           return; // a pool the shadow halved to nothing: no fill, nothing to sell
         }
         const ov = overlayOf([{ pool: r.pool, kind: 'buy', status: 'landed', inAmount: a, outAmount: bought.out, venueFee: lamports(bought.venueFee) }], r.pool);
-        const sold = fillQuote(plan({ venue, kind: 'sell', inAmount: bought.out, feeBps: f as Bps }), r, ov, m);
+        const sold = fillQuote(plan({ venue: r.venue, kind: 'sell', inAmount: bought.out, feeBps: f as Bps }), r, ov, m);
         if (!isQuote(sold)) {
           assert.equal(sold, 'bad-reserves');
           return;
         }
+        assert.ok(sold.out <= a, `${a} in, ${sold.out} back: more SOL back than spent`);
         assert.ok(sold.out + bought.venueFee + sold.venueFee <= a, `${a} in, ${sold.out} back, fees ${bought.venueFee} + ${sold.venueFee}`);
       }),
     );
@@ -317,10 +437,12 @@ describe('own impact: a round trip through our overlay loses at least both venue
 
   it('a pool with an empty side, after our own trades, gives no fill', () => {
     fc.assert(
-      fc.property(cp, fc.bigInt({ min: 0n, max: 10n ** 9n }), fc.boolean(), (pool, a, quoteSide) => {
-        const ov: Overlay = quoteSide ? { ...NO_OVERLAY, quoteRemoved: pool.quote } : { ...NO_OVERLAY, tokensRemoved: pool.token };
+      fc.property(reserve, reserve, fc.bigInt({ min: 0n, max: 10n ** 9n }), fc.boolean(), side, (q, base, a, quoteSide, kind) => {
+        const ov: Overlay = quoteSide ? { ...NO_OVERLAY, quoteRemoved: q } : { ...NO_OVERLAY, tokensRemoved: base };
         const m = paperModel({ pFailBps: 2_000, extraLatencyMs: 2_000, competitionBpsPerLeg: 50 }, 1).model;
-        assert.equal(fillQuote(plan({ inAmount: a }), cpRead('pumpswap', pool.quote, pool.token, 30, 30), ov, m), 'bad-reserves');
+        const r = poolRead('pumpswap', q, base, 10_000, { near: [fp(20, 5, 5)], all: [fp(20, 5, 5)] });
+        assert.equal(fillQuote(plan({ kind, inAmount: a }), r, ov, m), 'bad-reserves');
+        assert.equal(exactOut(kind, a, r, ov), 'bad-reserves');
       }),
     );
   });

@@ -24,7 +24,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 68%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16). The plain-English
+percentage with every report (now: the whole build about 68%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -286,10 +286,17 @@ Phase 3, where it stands (2026-12-03):
   vault + signed `virtual_quote_reserves`, canonical WSOL pools only, tier from the live mint supply. Design points
   P9 to P22 for the reviewers (P16: `PoolReader.read` takes the mint; P20: a pool's first read is two calls). No
   owner question; the owner is told that paper now charges the real PumpSwap fee (0.30% to 1.20%), not always 1.25%.
-- Next: 3c-1 (s.16.1 and s.16.5): the math fixes in reviewed code, tests first against an independent reference of
-  the chain's rules (every amount 0 to 50,000 for each live fee set), then C65's replay of the saved trades (the
-  researcher's scratchpad data is lost with this session: C65 records anew if needed). Then 3c-2 (needs C67's
-  public curve and pool first), 3c-3, 3d; review R2 part by part.
+- 3c-1 built (2026-12-08; PHASE3_DESIGN s.16.7, TEST_PLAN s.3; UNREVIEWED, to review R2): venues/math.ts is now the
+  chain's four exact rules with fees as parts (five old functions removed), venues/fees.ts holds FEE_RULES, and
+  paper-model.ts prices every candidate fee set and takes the worst (s.16.1 steps 1 to 9). The reader takes the mint,
+  and the steps quote at the highest near total. Tests: an independent reference from VERIFIED_FACTS s.13's text,
+  every amount 0 to 50,000 per live set, properties, and a fill oracle from the design text. They were written
+  alongside the code, independent of it, not before it (s.16.7 item 6). One fix found by the test-engineer: the fill
+  and the quote check the read again themselves. Point P23 for R2. C65: all 148 saved mainnet trades equal on the new
+  math. Planted bugs: 39, 38 caught, the survivor equivalent (s.16.7 item 8). Checks: typecheck, lockfile, 2,609 of
+  2,609 with the coverage gate (99.73% lines); the root pytest, ruff, mypy, guard-hook tests 47 of 47.
+- Next: 3c-2 (s.16.2; needs C67 first: the researcher records a public coin's curve and pool), then 3c-3, 3d;
+  review R2 part by part (3c-1 first: fresh risk-guardian and security-auditor, D14).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

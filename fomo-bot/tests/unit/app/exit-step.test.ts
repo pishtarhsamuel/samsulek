@@ -12,23 +12,33 @@ import { slot } from '../../../src/core/solana.ts';
 import { bps, lamports, microLamportsPerCu, tokenUnits } from '../../../src/core/units.ts';
 import { NO_OVERLAY, type Overlay, type PoolRead } from '../../../src/execution/paper-model.ts';
 import { insertOpening } from '../../../src/storage/repo-book.ts';
-import { cpAmountOut } from '../../../src/venues/math.ts';
+import type { FeeParts } from '../../../src/venues/math.ts';
+import { refSwapSell } from '../../reference/venue-chain.ts';
 import { WSOL } from '../risk/fixtures.ts';
 import { SLOT, openPosition, txWorld, type TxWorld } from './tx-world.ts';
 import { T } from './world.ts';
 
+const fp = (lp: number, protocol: number, creator: number): FeeParts => Object.freeze({ lpBps: bps(lp), protocolBps: bps(protocol), creatorBps: bps(creator) });
+/** Two candidate sets (PHASE3_DESIGN s.16.1): 20/5/75 (100 bps) and 25/5/95 (125 bps). */
+const LOW = fp(20, 5, 75);
+const HIGH = fp(25, 5, 95);
 const POOL = Object.freeze({ id: 'PoolA', venue: 'pumpswap' as const, quoteMint: WSOL });
+// 20 SOL and 10^10 tokens: the position's 400,000 tokens sell for a gross of 799,968 lamports, where the two sets'
+// fees differ (8,000 and 10,000): the quote is at the worse
 const READ: PoolRead = Object.freeze({
   venue: 'pumpswap',
   pool: 'PoolA',
   mint: 'MintA',
   contextSlot: slot(1_000n),
   quoteReserve: lamports(20_000_000_000n),
-  tokenReserve: tokenUnits(10n ** 15n),
-  feeBps: Object.freeze({ buy: bps(125), sell: bps(100) }),
+  effectiveQuote: lamports(20_000_000_000n),
+  tokenReserve: tokenUnits(10n ** 10n),
+  fees: Object.freeze({ near: [LOW, HIGH], all: [LOW, HIGH] }),
   feeConfigSlot: slot(995n),
   curve: null,
 });
+/** The chain's sell on (Q, base) at a set (the reference, not the code under test). */
+const sellOf = (tokens: bigint, q: bigint, base: bigint, f: FeeParts): ReturnType<typeof refSwapSell> => refSwapSell(q, base, tokens, BigInt(f.lpBps), BigInt(f.protocolBps), BigInt(f.creatorBps));
 // real-shaped ids, as core/rng.ts makes them (review AH, security F4)
 const OPEN = `ps_${'a1'.repeat(16)}`;
 const SMALL = `ps_${'b2'.repeat(16)}`;
@@ -46,7 +56,7 @@ const SIGNAL: ExitSignal = Object.freeze({
 });
 
 interface Probe {
-  readonly reads: { pool: string; priority: string }[];
+  readonly reads: { venue: string; pool: string; mint: string; priority: string }[];
   read: PoolRead | null | 'throw';
   overlay: Overlay | 'throw';
   readonly overlayAsks: [string, string][];
@@ -73,8 +83,8 @@ function stepWorld(): { w: TxWorld; deps: ExitStepDeps; probe: Probe } {
       },
     },
     pools: {
-      read: (pool, _venue, _minSlot, priority) => {
-        probe.reads.push({ pool, priority });
+      read: (want, _minSlot, priority) => {
+        probe.reads.push({ venue: want.venue, pool: want.pool, mint: want.mint, priority });
         return probe.read === 'throw' ? Promise.reject(new Error('node down')) : Promise.resolve(probe.read);
       },
     },
@@ -125,11 +135,16 @@ describe('exitStep: the position, the pool read, the quote with our overlay, the
     // the overlay is asked for this position in the pool read, and only there (review AH, risk 1)
     assert.deepEqual(probe.overlayAsks, [[OPEN, 'PoolA']]);
     assert.deepEqual(probe.watch, [`approved:${OPEN}`]);
-    // the quote, worked out here: the sell fee of the read, the venue math on the read (no own trades yet)
-    assert.equal(plan.expectedOut, cpAmountOut(400_000n, 10n ** 15n, 20_000_000_000n, bps(100)));
-    assert.deepEqual(out.request.market.quote, { slot: 1_000n, feeBps: 100, feeConfigSlot: 995n });
+    // the quote, worked out here: the highest total of the read's near sets (125, not 100), the chain's sell rule at
+    // the worst set (no own trades yet). By hand: gross floor(20 SOL x 400,000 / (10^10 + 400,000)) = 799,968; at
+    // 25/5/95 the parts 2,000 + 400 + 7,600 leave 789,968; at 20/5/75, 1,600 + 400 + 6,000 leave 791,968
+    assert.deepEqual({ ...sellOf(400_000n, 20_000_000_000n, 10n ** 10n, HIGH) }, { gross: 799_968n, fee: 10_000n, net: 789_968n });
+    assert.equal(sellOf(400_000n, 20_000_000_000n, 10n ** 10n, LOW).net, 791_968n);
+    assert.equal(plan.expectedOut, 789_968n);
+    assert.deepEqual(out.request.market.quote, { slot: 1_000n, feeBps: 125, feeConfigSlot: 995n });
     assert.equal(out.request.market.quotedOut, plan.expectedOut);
-    assert.deepEqual(probe.reads, [{ pool: 'PoolA', priority: 'P0' }]);
+    // the reader gets the approved pool's venue and the position's mint (PHASE3_DESIGN s.16.1, "Every caller")
+    assert.deepEqual(probe.reads, [{ venue: 'pumpswap', pool: 'PoolA', mint: 'MintA', priority: 'P0' }]);
   });
 
   it('our own trades move the quote: the overlay is applied before the venue math', async () => {
@@ -137,7 +152,23 @@ describe('exitStep: the position, the pool read, the quote with our overlay, the
     probe.overlay = { quoteAdded: 49_000_000n, quoteRemoved: 0n, tokensRemoved: 400_000n, tokensAdded: 0n };
     const out = await exitStep(deps, SIGNAL, POOL);
     assert.ok(out.kind === 'sent');
-    assert.equal(out.request.market.quotedOut, cpAmountOut(400_000n, 10n ** 15n - 400_000n, 20_049_000_000n, bps(100)));
+    assert.equal(out.request.market.quotedOut, sellOf(400_000n, 20_049_000_000n, 10n ** 10n - 400_000n, HIGH).net);
+  });
+
+  it('a sell whose gross passes what the pool can pay out (its quote reserve after our overlay) has no quote; at the cap it is sent', async () => {
+    const short = stepWorld();
+    short.probe.read = { ...READ, quoteReserve: lamports(799_967n) };
+    assert.deepEqual(await exitStep(short.deps, SIGNAL, POOL), { kind: 'not-run', code: 'no-quote' });
+    assert.deepEqual(short.probe.watch, [`failed:${OPEN}`]);
+    const moved = stepWorld();
+    moved.probe.read = { ...READ, quoteReserve: lamports(799_968n) };
+    moved.probe.overlay = { ...NO_OVERLAY, quoteRemoved: 1n }; // our own sell took a lamport out: 799,967 left to pay
+    assert.deepEqual(await exitStep(moved.deps, SIGNAL, POOL), { kind: 'not-run', code: 'no-quote' });
+    const at = stepWorld();
+    at.probe.read = { ...READ, quoteReserve: lamports(799_968n) };
+    const out = await exitStep(at.deps, SIGNAL, POOL);
+    assert.ok(out.kind === 'sent', show(out));
+    assert.equal(out.request.market.quotedOut, 789_968n);
   });
 
   it('a sell in flight is not sold twice: the next plan sells only the rest, and T1 refuses it while the first is out', async () => {
@@ -189,7 +220,7 @@ describe('exitStep: the position, the pool read, the quote with our overlay, the
       ['pool-read-failed', (p) => void (p.read = 'throw')],
       ['wrong-read', (p) => void (p.read = { ...READ, mint: 'MintB' })],
       ['wrong-read', (p) => void (p.read = { ...READ, pool: 'PoolB' })],
-      ['bad-read', (p) => void (p.read = { ...READ, feeBps: { buy: bps(125), sell: 10_000 as ReturnType<typeof bps> } })],
+      ['bad-read', (p) => void (p.read = { ...READ, fees: { near: [LOW], all: [LOW, { ...HIGH, creatorBps: bps(4_970) }] } })], // a total of 5,000
       ['stale-read', (p) => void (p.read = { ...READ, contextSlot: slot(SLOT - 24n) })],
       ['overlay-error', (p) => void (p.overlay = 'throw')],
       ['overlay-error', (p) => void (p.overlay = { ...NO_OVERLAY, tokensAdded: -1n })],
@@ -258,10 +289,14 @@ describe('exitStep: a blocked exit is always heard, and the step never throws (r
     }
   });
 
-  it('a hostile read: a fee of -1, no fee, a slot as a number, a curve on a pool: bad-read, the exit watch told', async () => {
+  it('a hostile read: a fee part of -1, no sets, near not in all, no effective quote, a slot as a number, a curve on a pool: bad-read, the exit watch told', async () => {
     const shapes: readonly unknown[] = [
-      { ...READ, feeBps: { buy: 125, sell: -1 } },
-      { ...READ, feeBps: { buy: 125 } },
+      { ...READ, fees: { near: [{ ...LOW, creatorBps: -1 }], all: [{ ...LOW, creatorBps: -1 }] } },
+      { ...READ, fees: { near: [LOW], all: [] } },
+      { ...READ, fees: { near: [LOW, HIGH], all: [HIGH] } },
+      { ...READ, fees: undefined, feeBps: { buy: 125, sell: 100 } }, // the shape before PHASE3_DESIGN s.16.1
+      { ...READ, effectiveQuote: lamports(0n) },
+      { ...READ, effectiveQuote: null },
       { ...READ, contextSlot: 1_000 },
       { ...READ, curve: { virtualQuote: 1n, virtualToken: 1n, realToken: 0n, complete: false } },
       'read',

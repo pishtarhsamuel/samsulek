@@ -60,7 +60,7 @@ export interface ShadowRunner {
 }
 
 /** The pool reader at P3, whatever the executor asks (P0 for exits, P1 for buys): the shadow is shed first. */
-const atP3 = (pools: PoolReader): PoolReader => Object.freeze({ read: (pool: string, venue: Parameters<PoolReader['read']>[1], minSlot: Parameters<PoolReader['read']>[2]) => pools.read(pool, venue, minSlot, 'P3') });
+const atP3 = (pools: PoolReader): PoolReader => Object.freeze({ read: (want: Parameters<PoolReader['read']>[0], minSlot: Parameters<PoolReader['read']>[1]) => pools.read(want, minSlot, 'P3') });
 
 /** The real model at twice the costs: each value read once (paper-model checks and clamps it again in every function). */
 const twice = (m: PaperModel): PaperModel => {
