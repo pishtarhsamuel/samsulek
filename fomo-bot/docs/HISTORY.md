@@ -676,3 +676,12 @@ blocks; nothing can trade, and no key or account exists anywhere.
   launch-moment tax, a creator's own rate, the PumpSwap tier near the coin's size) and paper pays the worst. On the
   saved real trades, the chain's own fee was on that list every time it was a plain trade in that pool. Nothing uses
   the reader yet: the engine's run loop (part 2) will.
+- Dec 9, part 3d's research and design: the safety check a coin must pass before any paper buy. The researcher read
+  how Solana's newer token program stores a coin's special features, and five real pump.fun coins: each carries only
+  the name-and-picture data pump.fun writes. So the check will refuse every coin with any other special feature, a
+  transfer tax at 0% included. It also found that an old way of giving up a coin's powers left the key's bytes in
+  place: the bot reads only the on/off marker, as the network does, so those coins are not wrongly refused.
+- Dec 9, part 3d-1: four new safety limits in the bot's hard bounds, with the owner's OK at the permission prompt:
+  the largest 10 holders' share (10% to 50%), the creator's share (0% to 10%), the least money a pool must hold
+  (1 to 2,000 SOL) and the loss a test sale may show (0% to 5%). The AI may only make them stricter, and while real
+  trading is on, making one looser waits 24 hours, as the risk limits do. No existing limit changed.

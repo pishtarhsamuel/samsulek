@@ -6,10 +6,10 @@
 //   No command can make the paper model less pessimistic: /rollback leaves such a value as it is.
 // - The AI moves only its marked parameters (never the paper model), the safety ones only the safer
 //   way, by at most a quarter of the current value, once in 7 days per parameter, 3 per review.
-// - While live trading is possible (the bot armed for live, or any strategy live), a risk value or a
-//   shared exit value (open live positions follow them) that moves any way but the safer one waits
-//   24 hours: the owner is told at once and can cancel it. The rest applies at once. /rollback is
-//   compared field by field the same way.
+// - While live trading is possible (the bot armed for live, or any strategy live), a risk value, a
+//   safety-check threshold (every strategy's entries pass them) or a shared exit value (open live
+//   positions follow them) that moves any way but the safer one waits 24 hours: the owner is told at
+//   once and can cancel it. The rest applies at once. /rollback is compared field by field the same way.
 // - Changing a strategy's signal parameters restarts its go-live count (s.11) and demotes it if it is
 //   live (its gate used the frozen config); the shared exit parameters do that for every strategy,
 //   when they apply; the paper model restarts every count and demotes none.
@@ -315,8 +315,8 @@ function effectsOf(paths: readonly TunablePath[], live: ReadonlySet<StrategyId>)
 
 /**
  * From the current values toward the target, field by field: a paper-model value that would become
- * less pessimistic stays (kept); while live trading is possible, a risk or exit value moving any way
- * but the safer one waits 24 hours; everything else applies now. Pending rows for every tunable the
+ * less pessimistic stays (kept); while live trading is possible, a risk, safety or exit value moving
+ * any way but the safer one waits 24 hours; everything else applies now. Pending rows for every tunable the
  * command addressed are replaced, so the owner's latest word on a value wins.
  */
 function plan(current: Tunables, target: Tunables, addressed: readonly TunablePath[], source: ChangeSource, ctx: Context, pending: readonly PendingChange[]): ChangePlan {
@@ -331,7 +331,7 @@ function plan(current: Tunables, target: Tunables, addressed: readonly TunablePa
     const group = groupOf(path);
     if (RULES[path].set === 'safer' && safety === 'riskier') {
       kept.push(path); // the paper model only ever becomes more pessimistic, whatever the command
-    } else if (ctx.live && (group === 'risk' || group === 'exits') && safety !== 'safer') {
+    } else if (ctx.live && (group === 'risk' || group === 'exits' || group === 'safety') && safety !== 'safer') {
       waiting.push(Object.freeze({ path, from, to, source, requestedAt: ctx.now, applyAt: ctx.now + LOOSENING_DELAY_MS }));
     } else {
       applied.push(Object.freeze({ path, from, to, safety }));
@@ -517,7 +517,7 @@ export type RollbackResult = ({ readonly ok: true; readonly target: number; read
 
 /**
  * /rollback: back to the version the active one undoes to, compared field by field like /set: while
- * live, a riskier risk or exit value waits 24 hours and the safer ones apply at once; a paper-model
+ * live, a riskier risk, safety or exit value waits 24 hours and the safer ones apply at once; a paper-model
  * value it would make less pessimistic stays as it is (`kept`). It addresses every tunable, so it
  * replaces every pending change. Once its pending rows apply, the values equal the target's exactly,
  * except the kept ones (invariant 11). Engine contract: make the new version with

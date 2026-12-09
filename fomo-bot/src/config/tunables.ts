@@ -83,6 +83,10 @@ export const RULES: Readonly<Record<TunablePath, TunableRule>> = Object.freeze({
   'paper.pFailBps': PESSIMISTIC,
   'paper.extraLatencyMs': PESSIMISTIC,
   'paper.competitionBpsPerLeg': PESSIMISTIC,
+  'safety.maxTop10ShareBps': LOWER_ONLY,
+  'safety.maxCreatorShareBps': LOWER_ONLY,
+  'safety.minLiquidityLamports': RAISE_ONLY,
+  'safety.maxProbeLossBps': LOWER_ONLY,
 });
 
 const HOUR_MS = 3_600_000;
@@ -102,9 +106,9 @@ function deepFreeze<T>(value: T): T {
 /**
  * The first version's values. risk, exits and paper are the policy's numbers (RISK_POLICY.md s.3:
  * the defaults marked P; the exits are policy P1: -35% hard stop, take profit at +100%, a 30% trail,
- * a 30-minute time stop under +10%; the paper model at its floors). The strategy values are
- * placeholders inside their bounds (decision D2: tuned values live only in the server file and the
- * database), to be set by quant-strategist in Phase 4.
+ * a 30-minute time stop under +10%; the paper model at its floors). The strategy and safety values
+ * are placeholders inside their bounds (decision D2: tuned values live only in the server file and
+ * the database), to be set by quant-strategist in Phase 4 (the safety ones with risk-guardian).
  */
 export const DEFAULT_TUNABLES: Tunables = deepFreeze({
   risk: {
@@ -154,6 +158,12 @@ export const DEFAULT_TUNABLES: Tunables = deepFreeze({
     pFailBps: 2_000,
     extraLatencyMs: 2_000,
     competitionBpsPerLeg: 50,
+  },
+  safety: {
+    maxTop10ShareBps: 3_000,
+    maxCreatorShareBps: 500,
+    minLiquidityLamports: 5n * SOL,
+    maxProbeLossBps: 100,
   },
 });
 

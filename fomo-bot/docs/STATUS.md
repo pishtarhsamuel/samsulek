@@ -24,7 +24,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 71%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8; 3c-3 built 2026-12-09, s.16.9). The plain-English
+percentage with every report (now: the whole build about 71%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8; 3c-3 built 2026-12-09, s.16.9; 3d designed 2026-12-09, s.17; 3d-1 built 2026-12-09, s.17.9). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -316,8 +316,23 @@ Phase 3, where it stands (2026-12-03):
   tests, written alongside the code from the contract; no code bug found. Points P24 (the slot memory's bound) and
   P25 (`judged` not read) for R2. Planted bugs: 83, 80 caught; two repeated checks removed, one test added (s.16.9 item 5). Checks: typecheck, lockfile,
   3,084 of 3,084 with the coverage gate (99.72% lines); the root pytest, ruff, mypy, guard-hook tests 47 of 47.
-- Next: 3d (s.11's row: safety/mint.ts, policy.ts, holders.ts; its permission prompt adds the `safety` bounds to
-  config/caps.ts), then review R2 part by part (3c-1, 3c-2, 3c-3, 3d: fresh risk-guardian and security-auditor, D14).
+- 3d researched and designed (2026-12-09; VERIFIED_FACTS s.15, docs/research/phase3d-extensions.md, PHASE3_DESIGN
+  s.17; UNREVIEWED, to review R2): the Token-2022 extension layouts and the five live create_v2 mints (all carry only
+  metadata pointer and token metadata), Metaplex's layout, and revoked authorities whose key bytes stay (only the
+  tag counts). Split into 3d-1 (config), 3d-2 (holders), 3d-3 (mint), s.17.7. Design points P26 to P38, all stricter.
+  For the owner to know: the safety check refuses every token with any special Token-2022 feature except the
+  name-and-picture data pump.fun itself writes, so a token with a transfer tax is refused even at 0%.
+- 3d-1 built (2026-12-09; PHASE3_DESIGN s.17.9, TEST_PLAN s.3; UNREVIEWED, to review R2): config/caps.ts gains the
+  four `safety` bounds (the owner's permission prompt, approved: top-10 share [10%, 50%], creator share [0%, 10%],
+  minimum liquidity [1, 2,000] SOL, probe loss [0%, 5%]; nothing loosened, no HARD_CAPS change); tunables.ts their
+  rules (only the safer way for the AI) and placeholders; P38: while live, a riskier safety value waits 24 hours, as
+  risk and exit values do. RISK_POLICY s.3 limit 24 and s.12. 31 new tests, written by the test-engineer without
+  reading the code; no code bug found; three older tests follow the 40 values. Planted bugs: 10 of 10 caught, and
+  caps.ts's in a scratch copy 22 of 22 (s.17.9 item 3). Checks: typecheck, lockfile, 3,115 of 3,115 with the
+  coverage gate (99.72% lines); the root pytest, ruff, mypy, guard-hook tests 47 of 47.
+- Next: 3d-2 (safety/holders.ts and policy.ts's `holderChecks`, rule A11; drafts in the scratchpad only, so written
+  again if lost), then 3d-3 (safety/mint.ts, the mint checks, C77's fresh sample of about 50 create_v2 mints), then
+  review R2 part by part (3c-1, 3c-2, 3c-3, 3d: fresh risk-guardian and security-auditor, D14).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

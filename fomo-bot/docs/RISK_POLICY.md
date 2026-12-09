@@ -70,7 +70,7 @@ the other way round; counting per mode needs the owner's OK).
 | 21 | Price cross-check | entry only if our reserve price is within 3% of Jupiter Price v3 | H 5%; T [1%, 5%]; D 3% (P) | manipulation guard |
 | 22 | Token age | crowdflow 10 min, launch 3 min, momentum 24 h (avoids Jupiter's young-token fee) (P) | H floor 3 min; T [3 min, 30 days] | brief |
 | 23 | Curve progress | no new pump-curve entries above 90% progress (P) | H 95%; T [10%, 90%] | graduation timing UNVERIFIED |
-| 24 | Token types rejected | unknown Token-2022 extensions; any transfer fee above 0 bps (P, stricter than the research's 100 bps: withheld fees block closing the account); mayhem-mode coins (P); non-SOL quote pools; unsupported venues | H | safety research |
+| 24 | Token types rejected | every Token-2022 extension but metadata pointer and token metadata, so every transfer fee, 0 bps included (P; PHASE3_DESIGN s.17.3, stricter than the 0 bps rule before it and the research's 100 bps: the paper fill models no transfer fee or hook, C72); mayhem-mode coins (P); non-SOL quote pools; unsupported venues | H | safety research |
 | 25 | Universal hard stop | -35% from cost basis (P) | H 40%; T [10%, 40%]; AI tighter only | brief P1 |
 | 26 | Universal time stop | 30 min if under +10% (P) | H 240 min; T [5, 240] min | brief P1 |
 | 27 | Moonbags | not allowed live at this size; tournament may test them only when charged their locked rent | H | rent is ~5% of a 0.03 SOL position |
@@ -402,8 +402,9 @@ is compared field by field like /set: every field it would move in the unsafe di
 
 How the code applies this (Phase 2 step 5b: `config/tunables.ts`, `config/changes.ts`, pure):
 - "Live" means live trading is possible: the server's arm flag is set or any strategy is live.
-  Then a risk value or a shared exit value (open live positions follow the exit values) moving
-  any way but the safer one waits 24 h; everything else applies at once. A strategy's signal
+  Then a risk value, a safety-check threshold (Phase 3 step 3d: every strategy's entries pass
+  them) or a shared exit value (open live positions follow the exit values) moving any way but
+  the safer one waits 24 h; everything else applies at once. A strategy's signal
   values apply at once and demote that strategy if it is live; an exit value, when it applies,
   demotes every live strategy; the paper model demotes none. Each of these restarts the go-live
   count of the strategies it touches (the paper model: all of them).
@@ -453,6 +454,7 @@ How the code applies this (Phase 2 step 5b: `config/tunables.ts`, `config/change
 | launch: minHolders [20, 500] / maxTop10Share [10%, 50%], maxCreatorShare [0%, 10%] / curveProgressWindow within [10%, 90%] | as listed | raise only / lower only / yes |
 | exits: hardStop [10%, 40%] / takeProfit [20%, 300%]; trail [10%, 50%]; timeStop [5, 240] min; timeStopMinGain [0%, 20%] | as listed | tighter only / yes |
 | paper: pFail [20%, 95%], extraLatency [2 s, 10 s], competition [0.5%, 3%] per leg | raise only | no |
+| safety (Phase 3 step 3d, PHASE3_DESIGN s.17.5): maxTop10Share [10%, 50%], maxCreatorShare [0%, 10%], maxProbeLoss [0%, 5%] / minLiquidity [1, 2,000] SOL | as listed | lower only / raise only |
 | exits.livePolicy | tournament winner only | proposal only, needs the test in section 13 |
 | ai.model | haiku-5-5 or sonnet-5-5 | no |
 

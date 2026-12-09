@@ -5,6 +5,7 @@
 // stored form round-trips exactly.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fc from 'fast-check';
 import { TUNABLE_BOUNDS } from '../../../src/config/caps.ts';
 import {
   ConfigError,
@@ -82,11 +83,16 @@ const POLICY_RULES: Readonly<Record<TunablePath, readonly ['down' | 'up' | 'none
   'paper.pFailBps': ['up', 'never', 'safer'],
   'paper.extraLatencyMs': ['up', 'never', 'safer'],
   'paper.competitionBpsPerLeg': ['up', 'never', 'safer'],
+  // 3d-1 (PHASE3_DESIGN s.17.5): the safety thresholds, AI only the safer way, /set either way
+  'safety.maxTop10ShareBps': ['down', 'safer', 'either'],
+  'safety.maxCreatorShareBps': ['down', 'safer', 'either'],
+  'safety.minLiquidityLamports': ['up', 'safer', 'either'],
+  'safety.maxProbeLossBps': ['down', 'safer', 'either'],
 };
 
 describe('the table of tunables (RISK_POLICY.md s.12)', () => {
   it('one rule and one bound per tunable, in a fixed order', () => {
-    assert.equal(TUNABLE_PATHS.length, 36);
+    assert.equal(TUNABLE_PATHS.length, 40); // 36, then the 4 safety ones of 3d-1
     assert.deepEqual([...TUNABLE_PATHS].sort(), Object.keys(RULES).sort());
     assert.deepEqual([...TUNABLE_PATHS].sort(), Object.keys(POLICY_RULES).sort());
     for (const [group, params] of Object.entries(TUNABLE_BOUNDS)) {
@@ -303,5 +309,269 @@ describe('helpers', () => {
     assert.deepEqual(changedPaths(DEFAULT_TUNABLES, DEFAULT_TUNABLES), []);
     assert.throws(() => withValue(DEFAULT_TUNABLES, 'risk.tradePctBps', 1_001), ConfigError);
     assert.throws(() => withValue(DEFAULT_TUNABLES, 'momentum.minLiquidityLamports', 50 as TunableValue), ConfigError);
+  });
+});
+
+// Phase 3 step 3d-1 (PHASE3_DESIGN s.17.5 and s.17.7, P34): the `safety` group. Each test names the
+// planted bug of s.17.7 it is aimed at (P).
+const SOL = 1_000_000_000n;
+const SAFETY_PATHS = ['safety.maxTop10ShareBps', 'safety.maxCreatorShareBps', 'safety.minLiquidityLamports', 'safety.maxProbeLossBps'] as const;
+const LOWER_IS_SAFER = ['safety.maxTop10ShareBps', 'safety.maxCreatorShareBps', 'safety.maxProbeLossBps'] as const;
+/** The stored form of the defaults' safety group, exactly: lamports as decimal digits in a string. */
+const SAFETY_JSON = '"safety":{"maxTop10ShareBps":3000,"maxCreatorShareBps":500,"minLiquidityLamports":"5000000000","maxProbeLossBps":100}';
+
+/** The stored form of the defaults as a plain, mutable object (what JSON.parse gives). */
+function stored(): Record<string, Record<string, unknown>> {
+  return JSON.parse(encodeTunables(DEFAULT_TUNABLES)) as Record<string, Record<string, unknown>>;
+}
+
+describe('the safety group (3d-1, PHASE3_DESIGN s.17.5)', () => {
+  it('its four paths are the last ones, in the order of s.17.5, in the group `safety`', () => {
+    assert.deepEqual(TUNABLE_PATHS.slice(-4), [...SAFETY_PATHS]);
+    assert.equal(TUNABLE_PATHS.filter((p) => p.startsWith('safety.')).length, 4);
+    for (const path of SAFETY_PATHS) {
+      assert.ok(isTunablePath(path), path);
+      assert.equal(groupOf(path), 'safety', path);
+    }
+    for (const name of ['safety', 'safety.', 'safety.transferFeeBps', 'safety.maxtop10sharebps', 'safety.minLiquiditySol', 'safety.mode']) {
+      assert.equal(isTunablePath(name), false, name);
+    }
+  });
+
+  it('the rules: the shares and the probe loss lower only, the liquidity raise only; /set either way (P: RAISE_ONLY on a share, LOWER_ONLY on the liquidity)', () => {
+    for (const path of LOWER_IS_SAFER) {
+      assert.deepEqual({ ...RULES[path] }, { safer: 'down', ai: 'safer', set: 'either' }, path);
+    }
+    assert.deepEqual({ ...RULES['safety.minLiquidityLamports'] }, { safer: 'up', ai: 'safer', set: 'either' });
+    for (const path of SAFETY_PATHS) {
+      assert.ok(Object.isFrozen(RULES[path]), path);
+    }
+  });
+
+  it('the defaults are the placeholders of s.17.5 (D2), each inside its bounds (P: a default outside)', () => {
+    assert.deepEqual({ ...DEFAULT_TUNABLES.safety }, {
+      maxTop10ShareBps: 3_000, // 30%
+      maxCreatorShareBps: 500, // 5%
+      minLiquidityLamports: 5n * SOL,
+      maxProbeLossBps: 100, // 1%
+    });
+    assert.equal(typeof DEFAULT_TUNABLES.safety.minLiquidityLamports, 'bigint');
+    assert.ok(Object.isFrozen(DEFAULT_TUNABLES.safety));
+    for (const path of SAFETY_PATHS) {
+      const value = valueAt(DEFAULT_TUNABLES, path);
+      const [min, max] = boundsOf(path);
+      assert.equal(typeof value, typeof min, path);
+      assert.ok(min <= value && value <= max, `${path}: ${String(value)} outside [${String(min)}, ${String(max)}]`);
+      assert.equal(inBounds(path, value), true, path);
+    }
+    assert.deepEqual(checkTunables(DEFAULT_TUNABLES).safety, DEFAULT_TUNABLES.safety);
+    // the bounds as boundsOf gives them are the ones of caps.ts
+    assert.deepEqual(boundsOf('safety.maxTop10ShareBps'), [1_000, 5_000]);
+    assert.deepEqual(boundsOf('safety.maxCreatorShareBps'), [0, 1_000]);
+    assert.deepEqual(boundsOf('safety.minLiquidityLamports'), [1n * SOL, 2_000n * SOL]);
+    assert.deepEqual(boundsOf('safety.maxProbeLossBps'), [0, 500]);
+  });
+
+  it('strategyOf is null for every safety path: a shared group, no strategy owns it', () => {
+    for (const path of SAFETY_PATHS) {
+      assert.equal(strategyOf(path), null, path);
+    }
+  });
+
+  it('changeSafety per direction: a lower share or loss is safer, a higher liquidity is safer, equal is neutral', () => {
+    assert.equal(changeSafety('safety.maxTop10ShareBps', 3_000, 2_999), 'safer');
+    assert.equal(changeSafety('safety.maxTop10ShareBps', 3_000, 3_001), 'riskier');
+    assert.equal(changeSafety('safety.maxTop10ShareBps', 3_000, 3_000), 'neutral');
+    assert.equal(changeSafety('safety.maxCreatorShareBps', 500, 0), 'safer');
+    assert.equal(changeSafety('safety.maxCreatorShareBps', 500, 1_000), 'riskier');
+    assert.equal(changeSafety('safety.maxCreatorShareBps', 500, 500), 'neutral');
+    assert.equal(changeSafety('safety.maxProbeLossBps', 100, 99), 'safer');
+    assert.equal(changeSafety('safety.maxProbeLossBps', 100, 101), 'riskier');
+    assert.equal(changeSafety('safety.maxProbeLossBps', 100, 100), 'neutral');
+    assert.equal(changeSafety('safety.minLiquidityLamports', 5n * SOL, 5n * SOL + 1n), 'safer');
+    assert.equal(changeSafety('safety.minLiquidityLamports', 5n * SOL, 5n * SOL - 1n), 'riskier');
+    assert.equal(changeSafety('safety.minLiquidityLamports', 5n * SOL, 5n * SOL), 'neutral');
+  });
+
+  it('changeSafety per direction, as a property over every pair of values inside the bounds', () => {
+    const numberPath = fc.constantFrom(...LOWER_IS_SAFER);
+    fc.assert(
+      fc.property(numberPath, fc.nat(), fc.nat(), (path, a, b) => {
+        const [min, max] = boundsOf(path) as readonly [number, number];
+        const from = min + (a % (max - min + 1));
+        const to = min + (b % (max - min + 1));
+        const expected = to < from ? 'safer' : to > from ? 'riskier' : 'neutral';
+        assert.equal(changeSafety(path, from, to), expected);
+      }),
+      { numRuns: 500 },
+    );
+    fc.assert(
+      fc.property(fc.bigInt({ min: 1n * SOL, max: 2_000n * SOL }), fc.bigInt({ min: 1n * SOL, max: 2_000n * SOL }), (from, to) => {
+        const expected = to > from ? 'safer' : to < from ? 'riskier' : 'neutral';
+        assert.equal(changeSafety('safety.minLiquidityLamports', from, to), expected);
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it('checkTunables and /set take each safety value at its min and max and refuse one past either (P: a max raised by one, a min lowered by one)', () => {
+    const edges: ReadonlyArray<readonly [(typeof SAFETY_PATHS)[number], TunableValue, TunableValue]> = [
+      ['safety.maxTop10ShareBps', 1_000, 5_000],
+      ['safety.maxCreatorShareBps', 0, 1_000],
+      ['safety.minLiquidityLamports', 1n * SOL, 2_000n * SOL],
+      ['safety.maxProbeLossBps', 0, 500],
+    ];
+    for (const [path, min, max] of edges) {
+      const one = typeof min === 'bigint' ? 1n : 1;
+      const above = typeof max === 'bigint' ? max + 1n : (max as number) + 1;
+      assert.equal(valueAt(checkTunables(rawWith(path, min)), path), min, path);
+      assert.equal(valueAt(checkTunables(rawWith(path, max)), path), max, path);
+      assert.throws(() => checkTunables(rawWith(path, above)), ConfigError, `${path} above max`);
+      assert.deepEqual(parseTunableValue(path, String(min)), { ok: true, value: min }, path);
+      assert.deepEqual(parseTunableValue(path, String(max)), { ok: true, value: max }, path);
+      assert.deepEqual(parseTunableValue(path, String(above)), { ok: false, reason: 'out-of-bounds' }, `${path} above max`);
+      assert.equal(inBounds(path, above), false, path);
+      if (min !== 0) {
+        const below = typeof min === 'bigint' ? min - (one as bigint) : (min as number) - 1;
+        assert.throws(() => checkTunables(rawWith(path, below)), ConfigError, `${path} below min`);
+        assert.deepEqual(parseTunableValue(path, String(below)), { ok: false, reason: 'out-of-bounds' }, `${path} below min`);
+        assert.equal(inBounds(path, below), false, path);
+      } else {
+        // a min of 0: no lower value exists as digits; a sign is not a number
+        assert.deepEqual(parseTunableValue(path, '-1'), { ok: false, reason: 'not-a-number' }, path);
+        assert.throws(() => checkTunables(rawWith(path, -1)), ConfigError, `${path} below 0`);
+      }
+    }
+  });
+
+  it('the kind of number: bps are numbers, the liquidity bigint lamports; the other kind is refused', () => {
+    for (const bad of [5_000_000_000, '5000000000', 5.5e9, -1n, null]) {
+      assert.throws(() => checkTunables(rawWith('safety.minLiquidityLamports', bad)), ConfigError, String(bad));
+      assert.equal(inBounds('safety.minLiquidityLamports', bad), false, String(bad));
+    }
+    for (const path of LOWER_IS_SAFER) {
+      for (const bad of [100n, '100', 100.5, Number.NaN, null]) {
+        assert.throws(() => checkTunables(rawWith(path, bad)), ConfigError, `${path} ${String(bad)}`);
+        assert.equal(inBounds(path, bad), false, `${path} ${String(bad)}`);
+      }
+    }
+    // /set: lamports typed as digits become bigint; a count typed as a bigint is not a number
+    assert.deepEqual(parseTunableValue('safety.minLiquidityLamports', '5000000000'), { ok: true, value: 5n * SOL });
+    assert.deepEqual(parseTunableValue('safety.minLiquidityLamports', 5_000_000_000), { ok: true, value: 5n * SOL });
+    assert.deepEqual(parseTunableValue('safety.maxTop10ShareBps', 3_000n), { ok: false, reason: 'not-a-number' });
+    for (const bad of ['5 SOL', '5e9', '5000000000.0', '05000000000', ' 5000000000', '0x12a05f200', '-5000000000']) {
+      assert.deepEqual(parseTunableValue('safety.minLiquidityLamports', bad), { ok: false, reason: 'not-a-number' }, bad);
+    }
+  });
+
+  it('a set without the safety group, or with a key missing or extra in it, is refused: fail closed (P: a set without `safety` accepted)', () => {
+    const noSafety: Record<string, unknown> = raw();
+    delete noSafety['safety'];
+    assert.throws(() => checkTunables(noSafety), ConfigError);
+    for (const [name, bad] of [['null', null], ['empty', {}], ['a list', []], ['a number', 1], ['text', 'safety']] as const) {
+      assert.throws(() => checkTunables({ ...raw(), safety: bad }), ConfigError, name);
+    }
+    for (const path of SAFETY_PATHS) {
+      const missing = raw();
+      delete missing['safety']![path.slice('safety.'.length)];
+      assert.throws(() => checkTunables(missing), ConfigError, `without ${path}`);
+    }
+    for (const extraKey of ['transferFeeBps', 'mode', 'minHolders', 'maxtop10sharebps']) {
+      const extra = raw();
+      extra['safety']![extraKey] = 100;
+      assert.throws(() => checkTunables(extra), ConfigError, `with ${extraKey}`);
+    }
+    // a safety value cannot ride along in another group, nor another group's value in safety
+    const misplaced = raw();
+    misplaced['launch']!['maxProbeLossBps'] = 100;
+    assert.throws(() => checkTunables(misplaced), ConfigError);
+    const borrowed = raw();
+    borrowed['safety']!['minAgeMs'] = 86_400_000;
+    assert.throws(() => checkTunables(borrowed), ConfigError);
+  });
+
+  it('the stored form: the group last, the lamports as decimal digits, a round trip exact (P: lamports not as digits)', () => {
+    const text = encodeTunables(DEFAULT_TUNABLES);
+    assert.ok(text.endsWith(`,${SAFETY_JSON}}`), text.slice(-160));
+    assert.ok(text.startsWith('{"risk":{"tradePctBps":1000,')); // every earlier group keeps its place
+    const back = decodeTunables(text);
+    assert.deepEqual(back, DEFAULT_TUNABLES);
+    assert.equal(typeof back.safety.minLiquidityLamports, 'bigint');
+    assert.equal(encodeTunables(back), text);
+    // at the bounds' ends, the lamports past 2^53 included
+    const top = withValue(withValue(DEFAULT_TUNABLES, 'safety.minLiquidityLamports', 2_000n * SOL), 'safety.maxCreatorShareBps', 0);
+    const topText = encodeTunables(top);
+    assert.ok(topText.includes('"minLiquidityLamports":"2000000000000","maxProbeLossBps":100}}'), topText.slice(-120));
+    assert.ok(topText.includes('"maxCreatorShareBps":0,'));
+    assert.deepEqual(decodeTunables(topText), top);
+  });
+
+  it('the stored form round-trips for any safety values inside the bounds (property)', () => {
+    const arb = fc.record({
+      maxTop10ShareBps: fc.integer({ min: 1_000, max: 5_000 }),
+      maxCreatorShareBps: fc.integer({ min: 0, max: 1_000 }),
+      minLiquidityLamports: fc.bigInt({ min: 1n * SOL, max: 2_000n * SOL }),
+      maxProbeLossBps: fc.integer({ min: 0, max: 500 }),
+    });
+    fc.assert(
+      fc.property(arb, (safety) => {
+        const values = checkTunables({ ...raw(), safety: { ...safety } });
+        const text = encodeTunables(values);
+        assert.ok(text.endsWith(`"minLiquidityLamports":"${safety.minLiquidityLamports.toString()}","maxProbeLossBps":${safety.maxProbeLossBps}}}`), text.slice(-120));
+        const back = decodeTunables(text);
+        assert.deepEqual(back, values);
+        assert.equal(encodeTunables(back), text);
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it('a stored set or server file without safety, with a value outside, an extra key or lamports not as digits is refused (fail closed)', () => {
+    // a set stored before 3d-1 (the 36 tunables, no safety group) does not load
+    const before = stored();
+    delete before['safety'];
+    assert.throws(() => decodeTunables(JSON.stringify(before)), ConfigError);
+    const empty = { ...stored(), safety: {} };
+    assert.throws(() => decodeTunables(JSON.stringify(empty)), ConfigError);
+    const outside: Array<readonly [string, unknown]> = [
+      ['maxTop10ShareBps', 5_001],
+      ['maxTop10ShareBps', 999],
+      ['maxCreatorShareBps', 1_001],
+      ['minLiquidityLamports', '2000000000001'],
+      ['minLiquidityLamports', '999999999'],
+      ['maxProbeLossBps', 501],
+    ];
+    for (const [name, value] of outside) {
+      const bad = stored();
+      bad['safety']![name] = value;
+      assert.throws(() => decodeTunables(JSON.stringify(bad)), ConfigError, `${name} ${String(value)}`);
+    }
+    const extra = stored();
+    extra['safety']!['transferFeeBps'] = 0;
+    assert.throws(() => decodeTunables(JSON.stringify(extra)), ConfigError);
+    for (const notDigits of [5_000_000_000, '5e9', '5000000000.0', '05000000000', ' 5000000000', '0x12a05f200', '-1', '', null]) {
+      const bad = stored();
+      bad['safety']!['minLiquidityLamports'] = notDigits;
+      assert.throws(() => decodeTunables(JSON.stringify(bad)), ConfigError, String(notDigits));
+    }
+    // a share stored as text is refused too (only the lamports are strings)
+    const textShare = stored();
+    textShare['safety']!['maxTop10ShareBps'] = '3000';
+    assert.throws(() => decodeTunables(JSON.stringify(textShare)), ConfigError);
+    // the encoder refuses a set without the group as well
+    const { safety, ...withoutSafety } = DEFAULT_TUNABLES;
+    void safety;
+    assert.throws(() => encodeTunables(withoutSafety as unknown as typeof DEFAULT_TUNABLES), ConfigError);
+  });
+
+  it('withValue and changedPaths see the safety values like any other', () => {
+    const changed = withValue(DEFAULT_TUNABLES, 'safety.minLiquidityLamports', 10n * SOL);
+    assert.equal(changed.safety.minLiquidityLamports, 10n * SOL);
+    assert.equal(DEFAULT_TUNABLES.safety.minLiquidityLamports, 5n * SOL);
+    assert.ok(Object.isFrozen(changed.safety));
+    assert.deepEqual(changedPaths(DEFAULT_TUNABLES, changed), ['safety.minLiquidityLamports']);
+    assert.throws(() => withValue(DEFAULT_TUNABLES, 'safety.minLiquidityLamports', 10 as TunableValue), ConfigError);
+    assert.throws(() => withValue(DEFAULT_TUNABLES, 'safety.maxProbeLossBps', 501), ConfigError);
+    assert.throws(() => withValue(DEFAULT_TUNABLES, 'safety.maxTop10ShareBps', 999), ConfigError);
   });
 });

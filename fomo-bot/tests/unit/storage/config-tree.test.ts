@@ -14,7 +14,7 @@ describe('the stored tunables as trees', () => {
     assert.equal(valueAt(TREE, 'momentum.minLiquidityLamports'), '50000000000'); // lamports as decimal text
     assert.equal(valueAt(TREE, 'risk.dailyStopBps'), 3_000);
     assert.equal(pathsOf(TREE)[0], 'risk.tradePctBps');
-    assert.equal(pathsOf(TREE).length, 36);
+    assert.equal(pathsOf(TREE).length, 40); // 36, plus the four safety values (step 3d-1)
   });
 
   it('refuses anything else, as the caller\'s fault or the stored row\'s', () => {

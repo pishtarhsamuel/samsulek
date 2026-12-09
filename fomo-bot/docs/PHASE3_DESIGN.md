@@ -76,7 +76,7 @@ fixtures carry it as a label.
 | app/ | `tags.ts`, `pool-reader.ts`, `chain-health.ts`, `health.ts`, `data-plane.ts` | the per-boot tagger; the real `PoolReader` (execution/paper-model.ts) with its time bound; the counting read client; the breaker source and alerts; the composition and `entryVerdictOf` |
 | telegram/ (amend) | `auth.ts`; tests/architecture | the runtime brand per kind and the brand rule's gaps (3j) |
 | storage/ (migration 4) | `schema-v4.ts`, `repo-safety.ts`, `repo-flow.ts` | verdict rows, per-minute flow counts, hourly baselines: numbers and codes only (migrations 2 and 3 came with step 8) |
-| config/ | `tunables.ts`, `caps.ts` (owner prompt) | a `safety` group: top-10 share, creator share, minimum liquidity, probe loss, transfer fee; placeholders in git (D2) |
+| config/ | `tunables.ts`, `caps.ts` (owner prompt) | a `safety` group: top-10 share, creator share, minimum liquidity, probe loss; placeholders in git (D2). (s.17) No transfer-fee value: every transfer-fee mint is rejected (s.17.3, s.17.5) |
 
 ### 2.2 What it leaves for later
 
@@ -250,6 +250,7 @@ interface VerdictCache { get(mint: Address, pool: Address, nowMs: number): VetVe
 function entryVerdictOf(v: VetVerdict, nowMs: number): SafetyVerdict | null;  // null unless pass, unexpired, min set
 
 // ---- safety/holders.ts (s.5.6): the list itself lives in one vet only
+// (s.17) HolderAccount gains `rank` and HolderStats gains `owners`; s.17.1 holds 3d's full interfaces
 interface HolderAccount { account: Address; owner: Address; amount: TokenUnits }
 interface HolderStats { accounts: number; queries: 1 | 2; slotFrom: Slot; slotTo: Slot;
   excludedBps: Bps; top10Bps: Bps; creatorBps: Bps | null; largestBps: Bps }   // numbers only: persisted
@@ -521,11 +522,15 @@ only stricter by the AI; placeholders in git, D2) and `risk.tokenAgeMs` and `ris
    for Token-2022 with extensions, bytes 82..165 zero, AccountType 1 at 165, TLV from 166 by type and length; an
    unknown type, a bad length or padding, or a Token-2022 mint over 82 bytes without a valid TLV area rejects. The
    table of `phase0-token-safety.md` with s.11's levels decides each type; an ALLOW-IF whose condition is not met
-   rejects.
+   rejects. (s.17) Superseded by s.17.2 and s.17.3: only types 18 and 19 pass (with item 4's conditions); every other
+   type, transfer fees at 0 bps included (C72), rejects.
 3. authorities: mint and freeze authority null (no launchpad exception: pump.fun revokes both at creation).
 4. metadata: Token-2022 `tokenMetadata.updateAuthority` null and `metadataPointer` pointing at the mint with a null
-   authority; SPL: the Metaplex account read, `isMutable` 0. A mutable or unreadable one rejects.
+   authority; SPL: the Metaplex account read, `isMutable` 0. A mutable or unreadable one rejects. (s.17) s.17.3: the
+   Token-2022 part is 3d's and also asks that the metadata's `mint` is the mint; the Metaplex part is 3e's (C79),
+   for SPL mints only: a Metaplex account on a Token-2022 mint rejects.
 5. mayhem: the curve's mayhem flag or a 2B supply pump coin rejects (half its supply sits in a vault that trades).
+   (s.17) s.17.3: the curve's or pool's flag, or a supply above 1e15 (a burn cannot hide a mayhem coin).
 6. age: the time since the bot first saw the token (first trade or pool event, in memory) at least
    `risk.tokenAgeMs`. The true age is never less, so this errs toward "too young"; a restart starts again.
 7. liquidity: the real SOL reserve (s.5.10) at least `safety.minLiquidityLamports`.
@@ -563,6 +568,9 @@ extensions the mint's extensions force (s.11's table: 170 for every mint that ca
   RPC_ERRORS. A full list for a large legacy token is UNVERIFIED in size (s.11); this rule covers it.
 - Excluded from the shares: accounts owned by the curve or the pool (their vaults). Top-10 of the rest under
   `safety.maxTop10ShareBps`; the creator's accounts summed. Only `HolderStats` leaves the vet.
+- (s.17) s.17.4 makes this exact: the excluded owner is the request's pool; shares are of the total supply, by owner,
+  rounded up, at most the limit (P32); an account in both Token-2022 answers is a sum mismatch; 'stale' is
+  `stale-read`.
 
 ### 5.7 safety/probe.ts and probe-tx.ts (CHAIN_DESIGN s.30.4d, s.33; s.11)
 
@@ -772,11 +780,13 @@ From the 3c design update (s.16; VERIFIED_FACTS s.13):
 | C69 | s.16.1 | an exact-out buy (curve `buy_v3`, PumpSwap `buy`) used by any builder gets its exact function (s.13's rules) and its reference first; never a gross-up like the removed `cpAmountIn` | Phase 8 (or the first caller) | tests first, against the reference |
 | C70 | s.16.3 | Raydium CPMM, when built: its rounding replayed first; its own exact functions and reference; reserves net of the fee counters (s.11) | the step that builds CPMM | as 3c-1 |
 | C71 | s.16.3 | safety/cost.ts (the estimate, `poolMinTrade`) and the liquidity checks use the exact functions on the read's candidates (the worst) and `quoteReserve` (real payable), never `effectiveQuote`; the vet maps 'not-canonical' and 'wrong-mint' to `venue-unsupported` and 'venue-disabled' to `venue-disabled` | 3e | tests in 3e |
-| C72 | s.16.3 | the paper fill does not model Token-2022 transfer fees or hooks: an entry needs the vet's pass, whose static checks reject every amount-changing extension (3d's policy); a test that a TransferFeeConfig mint never reaches a plan | 3d, 3e | through the real entry step |
+| C72 | s.16.3 | the paper fill does not model Token-2022 transfer fees or hooks: an entry needs the vet's pass, whose static checks reject every amount-changing extension (3d's policy); a test that a TransferFeeConfig mint never reaches a plan | 3d, 3e | through the real entry step; (s.17) 3d-3 rejects every extension but 18 and 19, so type 1 at 0 bps with null authorities too (s.17.3) |
 | C73 | s.16.3, C40 | a migrated position's exit pool is the canonical pool PDA of its mint (pda.ts), checked against the position's record; a non-canonical pool is never an exit pool | part 2 | the exit loop |
 | C74 | VERIFIED_FACTS s.13 | non-SOL TradeEvents carry their amounts in `quote_amount` and the `quote` reserves (`sol_*` 0); the mayhem agent's zero-fee trades and multi-hop legs are never read as a pool's price or a normal trade | 3g | the event decoder's tests |
 | C75 | s.16.3 | before any non-WSOL quote is read (none planned): the stable tiers verified live on a USDC-quoted pool, their units, and the exotic rule | the step that adds it | the researcher first |
 | C76 | s.16.2 | the probe reads protocol fee recipients from the decoded Global and GlobalConfig (3c-2), and a set `disable_flags` means no PumpSwap probe (`venue-disabled`) | 3f | safety/probe-tx.ts |
+
+(s.17) C77 to C80, from the 3d design, are in s.17.6's table.
 
 ## 7. Fixtures from real mainnet data, with no person's address in them
 
@@ -818,7 +828,7 @@ How (the researcher's method, s.11: record, sanitize, verify, save):
 | Fartcoin (legacy SPL, curve complete) | row 21 | `curve-complete` on the curve; no PumpSwap pool path: its canonical pool holds no account (VERIFIED_FACTS s.14), a "no pool" case for C73; the pool path uses the pump docs' example coin (s.14) |
 | USDC | row 22 | `mint-authority` |
 | PYUSD, 866 bytes, TLV `3:32 12:32 1:108 4:65 16:129 14:64 18:64 19:174` | s.11 live (authorities labelled) | `extension-rejected` (permanent delegate, transfer hook) |
-| BERN, 278 bytes, TLV `1:108` | s.11 live (fee authority labelled) | `extension-rejected` (fee authority set) |
+| BERN, 278 bytes, TLV `1:108` | s.11 live (fee authority labelled) | `extension-rejected` (fee authority set); (s.17) rejected whatever its fees and authority; 3d's mint fixtures are synthetic shapes, s.17.6 |
 | TUCAT (active freeze authority; no claim it is a scam) | row 39 | `freeze-authority` |
 | LIBRA (liquidity pulled with clean authorities) | row 38 | `venue-unsupported` and `metadata-mutable`: a static pass would not have been safety |
 | freeze honeypot (the BONKKILLER mechanism; its mint UNVERIFIED) | synthetic from s.11 | `freeze-authority`; a holder at state 2 and a sell ending `0x11` from SPL Token: `honeypot` |
@@ -942,7 +952,7 @@ gates an entry or an exit, or the storage it writes). Reviewed two at a time; ea
 | 3c-1 | M | (s.16) the math fixes in reviewed step 8 code: venues/math.ts (FeeParts, the four exact chain rules, five functions removed); execution/paper-model.ts (PoolRead's candidate fee sets, `effectiveQuote`, `read(want, ...)`, checkedRead, exactOut, fillQuote: worst candidate, plan excess as a haircut, payout cap, the shadow per part and held to 1x); the four call sites; C66's docs | s.16.5's 3c-1 row: the reference of s.13 importing nothing from src/; equality property and exhaustive 0 to 50,000 per live set; the 5,065-lamport vector; every fill at most the reference at every candidate; the shadow never better on any amount (P throughout); then C65's replay | U26 (settled, s.13) |
 | 3c-2 | M | (s.16) venues/pump-curve.ts, fee-config.ts, pumpswap.ts, spl.ts, pda.ts (ProgramData too) | s.16.5's 3c-2 row: each length rule of s.16.2 at its edges, i128, bools, zero keys, owners and discriminators, FeeConfig Vecs and tail, base layouts, PDA vectors (C67) (P throughout) | 3c-1; U20, U21 (settled, s.13); C67 |
 | 3c-3 | M | (s.16) venues/fees.ts; ingest/pools.ts; app/pool-reader.ts | s.16.5's 3c-3 row: curve and PumpSwap candidates, canonical only, market cap from the live supply, the 3% band at its edges, Q and `quoteReserve`, refusals; `quoteReserve` the real SOL reserve (C38); every non-null answer passes `checkedRead` (property, C46); 6 s bound over both reads (C45); shed P3 null (C48, C49); below `minSlot` or the last slot null (C2) (P throughout) | 3c-2 |
-| 3d | M | safety/mint.ts, policy.ts, holders.ts (with the creator's share); the `safety` tunables and bounds (the permission prompt for config/caps.ts) | every TLV type, an unknown type, bad lengths and padding, AccountType, the jsonParsed trap (P); COption tags other than 0 and 1 (P); each ALLOW-IF edge (P); SPL one query, Token-2022 two, a sum off by one (P), `too-large` as 'TOKEN' (P); vault exclusion; the creator's accounts summed; s.7's mint fixtures | 3c-2 (venues/spl.ts) (s.16) |
+| 3d | M | (s.17) split into 3d-1 (config), 3d-2 (holders), 3d-3 (mint), s.17.7. safety/mint.ts, policy.ts, holders.ts (with the creator's share); the `safety` tunables and bounds (the permission prompt for config/caps.ts) | every TLV type, an unknown type, bad lengths and padding, AccountType, the jsonParsed trap (P); COption tags other than 0 and 1 (P); each ALLOW-IF edge (P); SPL one query, Token-2022 two, a sum off by one (P), `too-large` as 'TOKEN' (P); vault exclusion; the creator's accounts summed; s.7's mint fixtures | 3c-2 (venues/spl.ts) (s.16) |
 | R2 | | review of 3c-1, 3c-2, 3c-3 and 3d in one round, part by part in that order, each its own commit range (s.16) | | |
 | 3e | M | safety/cost.ts (`poolMinTrade`, the cost estimate), the deploy-slot check, vet.ts (no probe: reject), cache.ts; `entryVerdictOf` in app/data-plane.ts | a changed deploy slot rejects, opens VENUE_CHANGED and voids the venue (P); a creator unreadable or zero rejects (C31, P); cost at the minimum and the cap; `poolMinTrade` the smallest passing size (P); an `error` check rejects (P); TTLs, `ruleVersion`, `busy` never cached; `entryVerdictOf` null unless a fresh pass (P), `tokenAccountBytes` 165 and 170 (C39, P); a `creatorKey` through the real entry step and T1 | 3d |
 | 3f | M | safety/probe-tx.ts (`sell_v3`, `sell_v2`, PumpSwap `sell`, unsigned v0), probe.ts | each pass condition removed in turn rejects or is inconclusive (P); the attribution table, code by code with its program, a hook failing inside Token-2022, truncated logs (P); 6094 then one `sell_v2` (P); 6021 `venue-disabled`; held stuck only under a green self-test (P); three inconclusive then reject; `lines` (P); the slot window; five builder errors open VENUE_CHANGED; a program-owned payer refused (P); no holder address or signature in any output, event or error (property, P) | 3e; U23, U29 |
@@ -1014,6 +1024,9 @@ Design points for the reviewers (no owner decision: each follows or tightens wha
 - P6, PumpSwap's fee at the highest rate (s.5.10) until U21: paper slightly worse than reality on large pools, never
   better. (s.16) Superseded by P12 and P14: U21 is settled, and fees are the exact tier as candidate sets.
 - P9 to P25: the 3c design update's points, s.16.4 (P23 added in 3c-1, P24 and P25 in 3c-3).
+- (s.17) P26 to P38: the 3d design's points, s.17.8. U30 to U34 (the TLV rules, the 18 and 19 layouts, create_v2's
+  extension set, the Metaplex layout, the COption body): settled by VERIFIED_FACTS s.15 (U32 in part); what stays
+  UNVERIFIED is in s.17.6.
 - P7, exact amounts (s.11's residual risk): the rounding replay of real trades runs in the scratchpad only, with
   counts and the largest difference recorded; committed fixtures carry scaled or synthetic amounts. Stricter than
   the research note's "exact amounts in math fixtures only".
@@ -1024,7 +1037,7 @@ Design points for the reviewers (no owner decision: each follows or tightens wha
 - C36 (carried): the guard-hook fixes, due before the first run of part 2's process entry or Phase 4's local paper
   run, whichever comes first, with the owner's approval prompts.
 - The 3d permission prompt: adding the `safety` bounds to config/caps.ts adds limits and loosens none; the owner
-  sees the prompt and its one-line explanation first.
+  sees the prompt and its one-line explanation first. (s.17) The exact diff and the line: s.17.5 (step 3d-1).
 
 Owner questions: none for part 1. Nothing here loosens a rule.
 
@@ -1880,3 +1893,718 @@ Built as s.16.3 says, with these notes for the reviewers:
    Checks (2026-12-09): typecheck, lockfile, 3,084 of 3,084 with the coverage gate (99.72% lines; fees.ts and pools.ts 100%,
    pool-reader.ts 98.69%: its one unreachable branch, item 4); the root pytest, ruff, mypy and guard-hook tests (47
    of 47).
+
+## 17. The 3d design detail (UNREVIEWED, to review R2)
+
+Architect, 2026-12-09. Design only, no code. Facts used: VERIFIED_FACTS s.3 (token programs, Metaplex id, pump.fun's
+create_v2 pattern), s.5 (the jsonParsed trap), s.11 (base layouts, the 29 extension types with their sizes and
+levels, the forced account extensions, holder sizes, the two holder queries), s.13 and s.14 (curve and pool layouts,
+PDAs), `docs/research/phase0-token-safety.md` ("Extension classification" and rows 13 to 25), and VERIFIED_FACTS
+s.15 (2026-12-09; research note `docs/research/phase3d-extensions.md`): the TLV rules the token-2022 program enforces,
+the null and bool encodings, the COption body, the value layouts of types 1, 3, 6, 12, 14, 18 to 23, 26 and 28,
+TokenMetadata's Borsh layout, five live create_v2 mints, and Metaplex's layout and PDA rules. s.15 corrects s.11 on
+one point: the interface at `bc43ebc` is crate 4.0.0, not 3.1.1, with the same extension structs and TLV functions,
+so no layout here changes; the nullable key type is now named `MaybeNull<Address>` (formerly `OptionalNonZeroPubkey`,
+the same 32 bytes). What s.15 leaves UNVERIFIED is listed in s.17.6 and designed around. Code read: venues/spl.ts, venues/bytes.ts, venues/programs.ts, chain/client.ts (ReadClient.programAccounts,
+classifyFailure), chain/rpc.ts (SizedQuery, ExtendedAccountsQuery, checkProgramQuery, the base64-only call builders),
+chain/decode.ts (Account, KeyedAccount, decodeProgramAccounts), config/tunables.ts, config/caps.ts, core/tags.ts,
+core/redact.ts, tests/architecture/import-graph.test.ts and fixture-scan.test.ts, tests/unit/config/caps.test.ts.
+Text this section supersedes is marked "(s.17)" in s.2.1, s.3, s.5.5, s.5.6, s.6, s.7, s.11 and s.12. Where this
+section and s.5.5 or s.5.6 differ, this section wins.
+
+What 3d builds, in one paragraph: three pure files in safety/ and one config change. `mint.ts` reads a mint's raw
+bytes (never jsonParsed) into facts that hold no address. `holders.ts` builds the holder queries and turns their
+answers into numbers (and a holder list that stays in memory for 3f's probe). `policy.ts` turns facts and numbers into
+s.3's CheckResults, numbers only. The `safety` tunables (four values) join config/tunables.ts, and their bounds join
+config/caps.ts through the owner's permission prompt. Nothing calls these files yet: 3e's vet.ts does. Only two
+Token-2022 extension types can pass: MetadataPointer (18) and TokenMetadata (19), the two a pump.fun create_v2 mint
+carries. Every other type is rejected, whatever its authorities or values, so C72 holds by construction.
+
+### 17.1 Interfaces
+
+Every returned object is frozen; every field `readonly` (left out for width). No export throws, on any input: a
+hostile input (a getter that throws, a proxy, a wrong type at run time) gives the `internal` result named below.
+
+```ts
+// ---- safety/mint.ts (3d-3). Imports: venues/spl.ts (decodeMintBase, TokenProgram), venues/bytes.ts, venues/programs.ts,
+// core/solana.ts; types from chain/decode.ts (Account) and core/units.ts.
+type Presence = 'none' | 'set';                     // an authority: the address itself never leaves the parse (D13)
+interface MetadataPointerValue { kind: 'metadata-pointer'; authority: Presence;
+  target: 'none' | 'self' | 'other' }               // 'self': the metadata address is the mint itself
+interface TokenMetadataValue { kind: 'token-metadata'; updateAuthority: Presence; mint: 'self' | 'other';
+  nameBytes: number; symbolBytes: number; uriBytes: number; extraPairs: number }  // lengths only, never the text
+interface ExtensionEntry { type: number /* u16 */; at: number /* offset of its 4-byte header */; length: number;
+  value: MetadataPointerValue | TokenMetadataValue | null }   // null: a type whose value no verdict reads
+interface MintFacts { program: TokenProgram; bytes: number /* the account's length */; supply: TokenUnits;
+  decimals: number; mintAuthority: Presence; freezeAuthority: Presence;
+  extensions: readonly ExtensionEntry[] }           // in TLV order; [] for SPL Token and an 82-byte Token-2022 mint
+type MintWhy = 'input' | 'length' | 'base' | 'padding' | 'empty' | 'header' | 'overrun' | 'type-zero'
+  | 'duplicate' | 'size' | 'metadata-layout' | 'too-many';
+type MintParse =
+  | { ok: true; facts: MintFacts }
+  | { ok: false; code: 'token-program-unknown' | 'mint-malformed' | 'tlv-malformed' | 'internal';
+      why: MintWhy | null; at: number | null };     // at: a byte offset, when one is meant
+const EXTENSION_SIZES: readonly (number | 'variable')[];   // index 0..28: s.11's value sizes; 19 'variable'
+const MINT_RULES = Object.freeze({ accountTypeAt: 165, tlvFrom: 166, mintType: 1, maxEntries: 32 });
+function parseMint(account: Account, mint: Address): MintParse;   // `mint`: the address the vet asked for
+
+// ---- safety/holders.ts (3d-2). Imports: venues/programs.ts, venues/bytes.ts, core/encode.ts, core/solana.ts; types
+// from chain/rpc.ts (ChainResult, ProgramQuery), chain/decode.ts (KeyedAccount), venues/spl.ts, core/units.ts.
+const HOLDER_RULES = Object.freeze({ slice: 72, plainBytes: 165, extendedMinBytes: 166, accountTypeAt: 165,
+  accountType: 2, maxAccounts: 20_000, top: 10 });
+function holderQueries(mint: Address, program: TokenProgram): readonly ProgramQuery[] | null;  // null: not a 32-byte address
+interface HoldersInput { mint: Address; program: TokenProgram; supply: TokenUnits /* MintFacts.supply */;
+  excludeOwner: Address;   // the request's pool: the curve PDA (curve) or the pool (PumpSwap); it owns the venue's token accounts
+  creator: Address | null; // the curve's `creator` or the pool's `coinCreator` (3c-2); null: the zero key, unreadable
+  answers: readonly ChainResult<readonly KeyedAccount[]>[] }   // holderQueries' order, up to and including the first failure
+interface HolderAccount { account: Address; owner: Address; amount: TokenUnits;
+  rank: number }           // (s.17) the owner's rank by summed balance, 1 = largest; every account of one owner shares it
+interface HolderStats { accounts: number; queries: 1 | 2; slotFrom: Slot; slotTo: Slot; excludedBps: Bps;
+  top10Bps: Bps; creatorBps: Bps | null; largestBps: Bps;
+  owners: number }         // (s.17) distinct owners with a positive balance, the excluded owner left out (Phase 4's launch.minHolders)
+type HoldersOutcome =
+  | { ok: true; stats: HolderStats; holders: readonly HolderAccount[] }  // holders: memory only, for 3f in the same vet
+  | { ok: false; result: 'reject' | 'error';
+      code: 'holders-too-many' | 'holders-sum-mismatch' | 'stale-read' | 'read-failed' | 'internal';
+      query: 1 | 2 | null; over: boolean | null;    // query: which answer; over: the sum above the supply (a mismatch)
+      accounts: number | null; queries: 1 | 2 | null }  // (main session) for a mismatch: every account in the answers
+      // and how many answers; null otherwise. A pubkey seen twice is a mismatch with over null (the sum not taken).
+function holdersOf(i: HoldersInput): HoldersOutcome;
+
+// ---- safety/policy.ts (3d-2 makes it with the holder checks; 3d-3 adds the mint checks). Imports: core/ only at
+// run time; types from safety/mint.ts, safety/holders.ts, config/tunables.ts (Tunables), PHASE3 s.3's types.
+// (main session) policy.ts exports s.3's SafetyCheck, RejectCode and CheckResult types: the one place they are defined
+// (3e's vet imports them). CheckResult: { name, result: 'pass' | 'reject' | 'error', code: RejectCode | null (null
+// exactly on a pass), numbers } (s.17.3's table), frozen, numbers frozen.
+type SafetyLimits = Tunables['safety'];             // s.17.5
+const EXTENSION_POLICY: readonly ('allow' | 'reject')[];   // index 0..28 (s.17.3); 29 and above: unknown
+const PUMP_SUPPLY = 1_000_000_000_000_000n;          // VERIFIED_FACTS s.11: Global.token_total_supply (1e15, 6 decimals)
+function mintChecks(p: MintParse): readonly CheckResult[];        // 'token-program', 'extensions', 'authorities'
+function inMintMetadataCheck(f: MintFacts): CheckResult | null;   // 'metadata' for Token-2022; null for SPL (3e: Metaplex)
+function mayhemCheck(f: MintFacts, venueMayhem: boolean): CheckResult;     // 'mayhem'
+function accountBytesFor(f: MintFacts): 165 | 170 | null;         // C39: a holder's token account size; null: not computed
+function holderChecks(o: HoldersOutcome, limits: Pick<SafetyLimits, 'maxTop10ShareBps' | 'maxCreatorShareBps'>)
+  : readonly CheckResult[];                                       // 'holders', then 'creator' when the holders passed
+```
+
+How 3e will call them (no caller in 3d):
+
+```mermaid
+sequenceDiagram
+  participant V as safety/vet.ts (3e)
+  participant RC as counting ReadClient (P1, feature safety)
+  participant M as safety/mint.ts
+  participant H as safety/holders.ts
+  participant P as safety/policy.ts
+  V->>RC: accounts([mint, venue accounts, Metaplex PDA of every mint], P1) at one context slot (base64, never jsonParsed)
+  RC-->>V: Account | null each
+  V->>M: parseMint(mint account, mint)
+  M-->>V: MintFacts, or a refusal (code, why, at)
+  V->>P: mintChecks(parse); inMintMetadataCheck(facts); mayhemCheck(facts, curve or pool flag); accountBytesFor(facts)
+  P-->>V: CheckResults (numbers only), the token account size
+  V->>H: holderQueries(mint, program)
+  loop each query in order, one at a time (C59), stop at the first failure
+    V->>RC: programAccounts(query, P1, safety)
+    RC-->>V: ChainResult (too-large is classed 'TOKEN', never RPC_ERRORS)
+  end
+  V->>H: holdersOf({mint, program, supply, excludeOwner: request pool, creator, answers})
+  H-->>V: HolderStats and the holder list, or a refusal
+  V->>P: holderChecks(outcome, tunables.safety)
+  P-->>V: 'holders' and 'creator' CheckResults
+  Note over V: the holder list goes only to 3f's probe, in this call; only HolderStats and CheckResults leave the vet
+```
+
+### 17.2 safety/mint.ts: the raw parse
+
+`parseMint(account, mint)` applies these rules in this order; the first that fails decides the result.
+
+1. Inputs: `account.owner`, `account.space` and `account.data` are read once each, inside a try/catch; a throw, a
+   `data` that is not a Uint8Array, or a `mint` that is not a canonical 32-byte address: `internal`, why `input`.
+   The bytes are copied once (`accountBytes`), so nothing can answer one thing to a check and another to a read.
+2. Program by owner: SPL Token gives 'spl', Token-2022 'token-2022' (venues/programs.ts); any other owner:
+   `token-program-unknown`.
+3. `space` must equal `data.length` (a sliced or short read would parse as something else): `mint-malformed`, why
+   `length`.
+4. The base layout through 3c-2's reviewed `decodeMintBase` (s.16.2): SPL exactly 82 bytes; Token-2022 82 bytes, or
+   166 and more with byte 165 = 1; `is_initialized` (45) = 1; both COption tags (u32 at 0 and at 46) exactly 0 or 1; a
+   supply above 0. Null: `mint-malformed`, why `base` (this covers a Token-2022 mint of 83 to 165 bytes, which s.15
+   says is never a mint, and a Token-2022 token account handed in as a mint).
+   4a. A Token-2022 account of exactly 355 bytes (Multisig::LEN): `mint-malformed`, why `base`. The program's
+   `check_min_len_and_not_multisig` refuses it (s.15), and a program-written mint that would be 355 bytes is 357
+   (rule 9a). `decodeMintBase` stays as reviewed; mint.ts adds this rule after it. (SPL mints are exactly 82.)
+5. Authorities, from the tags only: tag 0 is `none`, tag 1 is `set`. The 32 bytes after a tag 0 are never read, and
+   this is load-bearing (s.15, U34 settled): the programs write only the tag when an authority is revoked, so old
+   revoked mints keep the old key's bytes (live: BERN, Fartcoin, the pump docs' example coin and LIBRA), while
+   today's revocations leave zeros. Reading the body would reject legacy pump coins. A tag 1 with 32 zero bytes is
+   `set` (an authority set to a key nobody can sign for is still not "revoked"; stricter). supply = u64 at 36,
+   decimals = byte 44.
+6. SPL Token, or Token-2022 of exactly 82 bytes: done, `extensions` = [].
+7. Token-2022 of 166 bytes or more: bytes 82 to 164 must all be 0, else `tlv-malformed`, why `padding`, `at` = the
+   first non-zero byte. Byte 165 = 1 is step 4's.
+8. Exactly 166 bytes (an account type and no extension): `tlv-malformed`, why `empty`.
+9. The TLV area, from i = 166 while i < length, each entry in turn:
+   a. fewer than 4 bytes left (a partial header): `tlv-malformed`, why `header`, at i. This includes the one tail
+      the program itself writes: a mint whose entries would end at 355 bytes is grown to 357 with 2 zero bytes
+      (s.15, `adjust_len_for_multisig`). It is refused on purpose (point P27): a safe false reject, counted by
+      `why` (C78), on a size a pump.fun create_v2 mint does not reach (238 + n bytes; 355 needs n = 117, that is name,
+      symbol and uri 37 bytes together, while the five live ones were 153 to 187 with uris of 67 to 89 bytes);
+   b. this would be the 33rd entry (MINT_RULES.maxEntries 32): why `too-many`, at i;
+   c. type = u16 little-endian at i, len = u16 little-endian at i + 2; i + 4 + len past the end: why `overrun`;
+   d. type 0 (Uninitialized): why `type-zero`. The program's reader stops at type 0 and ignores every byte after it,
+      non-zero ones too (s.15); mint.ts refuses instead (stricter, point P27): the program never writes a type-0 entry
+      or gap before the end, so only a hand-made account could carry one, and what it hides is never read;
+   e. a type already seen: why `duplicate`;
+   f. a type 1 to 28 other than 19 whose len is not exactly EXTENSION_SIZES[type] (s.11's table: 1 is 108, 2 is 8, 3
+      is 32, 4 is 65, 5 is 295, 6 is 1, 7 is 0, 8 is 1, 9 is 0, 10 is 52, 11 is 1, 12 is 32, 13 is 0, 14 is 64, 15 is 1,
+      16 is 129, 17 is 64, 18 is 64, 20 is 64, 21 is 80, 22 is 64, 23 is 72, 24 is 196, 25 is 56, 26 is 33, 27 is 0, 28
+      is 32): why `size`. s.15 confirms that only type 19 is variable and the program writes every other type at
+      exactly its size, but its reader never compares a length with the size: mint.ts does (stricter);
+   g. type 18 (MetadataPointer, 64 bytes; s.15): `authority` at value bytes 0..32 and `metadata_address` at 32..64,
+      each a `MaybeNull<Address>`: 32 zero bytes is `none` (the program cannot store a zero key as Some, s.15), any
+      other value is set. `target` is `none` for a null address, `self` when it equals `mint`, `other` otherwise;
+   h. type 19 (TokenMetadata, variable; s.15, spl-token-metadata-interface 1.0.1): `update_authority`
+      (`MaybeNull<Address>`) at value bytes 0..32, `mint` at 32..64, then `name`, `symbol`, `uri` (each a u32
+      little-endian length and that many bytes), then `additional_metadata` (a u32 little-endian count, then that many
+      pairs of such strings, key then value). The value length is 80 + name + symbol + uri + the sum of (8 + key +
+      value) over the pairs, and the program writes the TLV length as exactly that. Every length is checked against
+      the bytes left before it is used, the pair count is refused above (bytes left) / 8 before any loop, and the
+      parse must end exactly at len (the program's own reader would accept trailing bytes, which it never writes:
+      stricter). Each string must be valid UTF-8 (checked with a fatal decoder whose output is discarded; borsh
+      refuses invalid UTF-8, so the program never writes it: stricter at no cost). Anything else: why
+      `metadata-layout`, at i. The string text is never kept, logged or compared (third-party text): only the
+      lengths leave;
+   i. a type of 29 or more (unknown): recorded with its len, value null, and the loop goes on (its verdict is
+      policy's, `extension-unknown`; the parse still refuses a malformed area behind it). The program's own reader
+      fails on an unknown type (s.15), so a buyer's token account could not even be created: either way, no entry;
+   j. any other known type: recorded with value null (its verdict does not depend on its value: s.17.3);
+   k. i += 4 + len.
+   The loop ends exactly at the account's end, so trailing bytes are always a partial header or an overrun.
+10. `ok: true` with the facts. No address is in them: an authority is a Presence, a key compared with the mint is
+    `self` or `other`.
+
+Why each rule is at least as strict as the token program (s.15, U30 settled; the TLV functions are the same at
+program@v11.1.0, v12.0.0, `bc43ebc` and the head, so the unknown deployed commit changes nothing). The program refuses
+too: a length under 82 or of 355; 83 to 165 bytes; non-zero padding at 82..165; an AccountType other than 1; a header
+cut short (other than the 2-zero-byte end), a value past the end; an unknown type (at InitializeAccount); a fixed
+type read at another size (`get_extension`); invalid TokenMetadata Borsh, invalid UTF-8 included. The program reads
+but never writes, and mint.ts refuses (stricter, point P27): a type 0 and what follows it; a 1-byte tail; a duplicate
+type (its lookups take the first); an account-level type in a mint; a fixed type at another length when nothing reads
+it; TokenMetadata with trailing bytes; a 166-byte mint (InitializeMint needs the exact length, so 166 to 169 is never
+a mint). The program writes, and mint.ts refuses: only the 357-byte mint with its 2-zero-byte end (rule 9a; no pump
+mint is that size). The program is looser in three more ways that mint.ts does not follow (s.15): its internal Pod
+path reads `is_initialized` as true on any non-zero byte and checks no COption tag, and bools read any non-zero
+byte as true. mint.ts needs `is_initialized` exactly 1 and every tag exactly 0 or 1 (decodeMintBase), and neither
+type 18 nor 19 holds a bool. A legitimate mint refused by an over-strict rule shows up as a reject counted by `why`
+(C78), never as a pass.
+The jsonParsed trap cannot arise: chain/rpc.ts fixes `encoding: 'base64'` in every call builder, and mint.ts reads
+the raw bytes; a test shows an unknown type 29 is `extension-unknown` where jsonParsed would show a clean mint.
+
+### 17.3 safety/policy.ts: extensions, authorities, metadata, mayhem
+
+**C72 against phase 0: the stricter rule applies.** Phase 0's table allows TransferFeeConfig (1) when both fees are
+at most a threshold and the config authority is null; RISK_POLICY s.3 limit 24 rejects "any transfer fee above 0
+bps"; C72 requires the static checks to reject every amount-changing extension because the paper fill does not model
+transfer fees or hooks. The strictest of the three applies: **type 1 is rejected whatever its rates and authorities,
+0 bps and null authorities included**, as are ConfidentialTransferFeeConfig (16) and TransferHook (14, whatever its
+program id and authority). Reasons beyond C72: a fee config forces TransferFeeAmount (8 bytes) onto every holder
+account, so a 182-byte account would break C39's 170 (s.11); withheld fees leave `amount` and would break the holder
+sum (s.17.4); no pump.fun mint carries it (s.11; none of s.15's five live create_v2 mints). So there is no "transfer fee" tunable (s.2.1's list changes, s.17.5),
+and RISK_POLICY limit 24 is updated to say so (C80; stricter, no owner decision).
+
+**The table.** Only 18 and 19 pass the extensions check, and their conditions are the metadata check's. Every
+"ALLOW-IF null" of phase 0 becomes REJECT. Why: every mint the vet sees comes from pump.fun's `create` (SPL Token, no
+extension) or `create_v2` (Token-2022 with exactly `18:64 19:n`, s.3, s.11 and s.15's five live mints; "always" stays
+UNVERIFIED, the program being closed source, so C78's count by type watches it), because the venue check admits only
+a curve at the mint's PDA or a canonical pool that pump.fun's migration made (s.16.3). An inert extension (a null
+authority) still costs parse code, layouts read only from source (s.15 has no live mint with 6, 20 to 23, 26 or 28),
+probe coverage and forced account extensions (C39), and
+rejecting it can only lose a coin the bot was not built for. If pump.fun starts writing another type, every new coin
+is rejected by that type number, which C78's count shows within the 30-minute shadow; adding it is a reviewed change.
+
+| Type | Name (s.11 size, level) | Phase 0 | 3d | Code |
+|---|---|---|---|---|
+| 0 | Uninitialized (0) | ALLOW, ignore | refused by the parse | `tlv-malformed` (type-zero) |
+| 1 | TransferFeeConfig (108, M) | ALLOW-IF fees under a threshold and authority null | REJECT (C72) | `extension-rejected` |
+| 2 | TransferFeeAmount (8, A) | ALLOW | REJECT: an account extension in a mint | `extension-rejected` |
+| 3 | MintCloseAuthority (32, M) | ALLOW-IF null | REJECT | `extension-rejected` |
+| 4 | ConfidentialTransferMint (65, M) | REJECT | REJECT | `extension-rejected` |
+| 5 | ConfidentialTransferAccount (295, A) | REJECT | REJECT | `extension-rejected` |
+| 6 | DefaultAccountState (1, M) | ALLOW-IF initialized and freeze null | REJECT | `extension-rejected` |
+| 7 | ImmutableOwner (0, A) | ALLOW | REJECT in a mint (fine on holders' accounts: holders.ts reads bytes 0..72 only) | `extension-rejected` |
+| 8 | MemoTransfer (1, A) | ALLOW | REJECT in a mint | `extension-rejected` |
+| 9 | NonTransferable (0, M) | REJECT | REJECT | `extension-rejected` |
+| 10 | InterestBearingConfig (52, M) | REJECT | REJECT | `extension-rejected` |
+| 11 | CpiGuard (1, A) | ALLOW | REJECT in a mint | `extension-rejected` |
+| 12 | PermanentDelegate (32, M) | REJECT; ALLOW-IF null | REJECT | `extension-rejected` |
+| 13 | NonTransferableAccount (0, A) | REJECT | REJECT | `extension-rejected` |
+| 14 | TransferHook (64, M) | REJECT; ALLOW-IF null or allowlisted | REJECT (C72) | `extension-rejected` |
+| 15 | TransferHookAccount (1, A) | follows 14 | REJECT | `extension-rejected` |
+| 16 | ConfidentialTransferFeeConfig (129, M) | REJECT | REJECT | `extension-rejected` |
+| 17 | ConfidentialTransferFeeAmount (64, A) | REJECT | REJECT | `extension-rejected` |
+| 18 | MetadataPointer (64, M) | ALLOW-IF authority null, address = mint | ALLOW; conditions in the metadata check | - |
+| 19 | TokenMetadata (variable, M) | ALLOW-IF update authority null | ALLOW; conditions in the metadata check | - |
+| 20 | GroupPointer (64, M) | ALLOW-IF null | REJECT | `extension-rejected` |
+| 21 | TokenGroup (80, M) | ALLOW-IF null | REJECT | `extension-rejected` |
+| 22 | GroupMemberPointer (64, M) | ALLOW-IF null | REJECT | `extension-rejected` |
+| 23 | TokenGroupMember (72, M) | ALLOW | REJECT | `extension-rejected` |
+| 24 | ConfidentialMintBurn (196, M) | REJECT | REJECT | `extension-rejected` |
+| 25 | ScaledUiAmount (56, M) | REJECT | REJECT | `extension-rejected` |
+| 26 | Pausable (33, M) | ALLOW-IF null and not paused | REJECT | `extension-rejected` |
+| 27 | PausableAccount (0, A) | follows 26 | REJECT | `extension-rejected` |
+| 28 | PermissionedBurn (32, M) | ALLOW-IF null | REJECT | `extension-rejected` |
+| 29 to 65,535 | unknown | REJECT | REJECT | `extension-unknown` |
+
+**`mintChecks(p)`**, in this order, stopping after the first result that is not a pass (nothing after a failed parse
+means anything):
+- 'token-program': a refusal with `token-program-unknown` or `mint-malformed` rejects with that code; `internal` is
+  an `error`; `tlv-malformed` and a parse that holds give a pass.
+- 'extensions': `tlv-malformed` rejects; else the entries in TLV order, the first whose EXTENSION_POLICY is not
+  'allow' (or whose type is 29 or more) rejects with `extension-rejected` (or `extension-unknown`); else a pass.
+- 'authorities': `mint-authority` when the mint authority is set, else `freeze-authority` when the freeze authority is
+  set (s.5.5 item 3; no launchpad exception); else a pass.
+
+**`inMintMetadataCheck(f)`** (s.5.5 item 4, the Token-2022 part; 3d). Null for SPL Token: an SPL mint's metadata is
+3e's Metaplex read (below). For Token-2022, in this order:
+1. no type 18: `metadata-unreadable` (why `no-pointer`). A Token-2022 mint without in-mint metadata is refused, with
+   no Metaplex fallback (stricter; no pump.fun mint is like that);
+2. no type 19: `metadata-unreadable` (`no-metadata`);
+3. the pointer's target is not `self`: `metadata-unreadable` (`pointer-elsewhere`): the metadata would live in an
+   account the vet does not read;
+4. the metadata's `mint` is not `self`: `metadata-unreadable` (`mint-differs`; stricter than s.5.5, which did not ask);
+5. the pointer's authority or the metadata's update authority is `set`: `metadata-mutable`;
+6. else a pass.
+Why a set metadata is final once the mint authority is null (s.15): TokenMetadata, TokenGroup and TokenGroupMember are
+the only mint extensions added after InitializeMint, each needing the mint authority, and an authority set to None
+is never set again. So a create_v2 mint that passes 'authorities' and 'metadata' cannot gain an extension later.
+
+3e (not 3d), the Metaplex part (C79, decided here from s.15, U33 settled). The vet's first batch holds the Metaplex
+PDA ["metadata", Metaplex program id, mint] (s.15's seeds; one more key in the same getMultipleAccounts call, no
+extra request) for **every** mint:
+- SPL Token mint: the PDA must exist, be owned by the Metaplex program, and decode with s.15's layout through a new
+  pure decoder in 3e (key byte 4 at 0; mint at 33..65 equal to the mint; name, symbol and uri each a u32 length within
+  32, 10 and 200 bytes and the bytes left; seller fee u16; creators tag 0 or 1, a count of at most 5 when 1, 34 bytes
+  each; then `primary_sale_happened` and `is_mutable`, each byte exactly 0 or 1, as borsh 0.9.3 reads them; the
+  offset formula of s.15 checked against the account's length; the creator addresses skipped, never kept). Absent,
+  another owner or undecodable: `metadata-unreadable`; another mint: `metadata-unreadable`; `is_mutable` 1:
+  `metadata-mutable`; 0: a pass (Fartcoin and the pump docs' example coin are 0, LIBRA 1, live). The update
+  authority is never null in Metaplex and is not judged: at `is_mutable` 0 the name, symbol and uri cannot change.
+- Token-2022 mint: only the in-mint metadata (18 and 19) counts; a Metaplex account is never decoded, trusted or
+  allowed to pass anything. pump.fun's create_v2 makes none (s.15, five creation transactions), but Metaplex's
+  `SEED_AUTHORITY` can create one later for any mint whose PDA is free, even with the mint authority null, with
+  whatever update authority and `is_mutable` it chooses. Decision (the stricter one): **an account at that PDA is a
+  reject**, `metadata-unreadable` why `second-metadata` (two sources of a token's name that can disagree: ambiguous,
+  so fail closed), counted by C78. It costs a coin only if such a PDA exists; whether any create_v2 mint has one is
+  UNVERIFIED, so C79 reads a sample before 3e and C78 counts it in the shadow. If either shows real coins lost, the
+  rule changes only through a reviewed change, never silently.
+- 3d-3 does not change: `inMintMetadataCheck` already ignores Metaplex. 3e builds the one 'metadata' CheckResult:
+  `inMintMetadataCheck`'s result unless it passed and the PDA exists, then the `second-metadata` reject; for SPL the
+  Metaplex result above (`source: 'metaplex'`).
+
+**`mayhemCheck(f, venueMayhem)`** (s.5.5 item 5) belongs here because it reads only the mint's supply and one flag:
+reject `mayhem` when `venueMayhem` (the curve's or the pool's `mayhem` flag, 3c-2) or when the supply is above
+PUMP_SUPPLY. "Above 1e15" rather than "equal to 2e15": anyone can burn their own tokens, which lowers a mayhem coin's
+supply below 2e15, and no pump.fun coin but a mayhem one is minted above 1e15 (VERIFIED_FACTS s.3, s.11; a test pins
+the constant to s.11's value).
+
+**`accountBytesFor(f)`** (C39, used by 3e's `entryVerdictOf`): SPL Token 165; Token-2022 whose every extension is 18
+or 19: 170 (165 + 1 + 4 for ImmutableOwner, s.11; 18 and 19 force no account extension); anything else null (no size
+is computed for a mint the policy rejects; 3e treats null as no verdict).
+
+**CheckResult numbers.** Numbers or short fixed words only; a bigint as its decimal digits; every result passes
+`assertNoAddress(result, [], 'safety-check')` (a property test, s.17.7).
+
+| Check | Result, code | numbers |
+|---|---|---|
+| token-program | pass | `{ program: 'spl' or 'token-2022', bytes }` |
+| token-program | reject `token-program-unknown` | `{ bytes }` (0 when unreadable) |
+| token-program | reject `mint-malformed` | `{ bytes, why }` |
+| token-program | error `internal` | `{ why: 'input' }` |
+| extensions | pass | `{ entries }` |
+| extensions | reject `tlv-malformed` | `{ why, at }` (`at` left out when null) |
+| extensions | reject `extension-rejected`, `extension-unknown` | `{ entries, type }` (the first refused type) |
+| authorities | pass; reject `mint-authority`, `freeze-authority` | `{ mint: 0 or 1, freeze: 0 or 1 }` |
+| metadata | pass | `{ source: 'token-2022' }` (3e: `'metaplex'`) |
+| metadata | reject `metadata-unreadable` | `{ why }` (3d: `no-pointer`, `no-metadata`, `pointer-elsewhere`, `mint-differs`; 3e adds `second-metadata` and Metaplex's own) |
+| metadata | reject `metadata-mutable` | `{ pointer: 0 or 1, update: 0 or 1 }` |
+| mayhem | pass; reject `mayhem` | `{ flag: 0 or 1, supply: '<digits>' }` |
+| holders | pass | `{ accounts, queries, owners, top10Bps, largestBps, excludedBps, limit }` |
+| holders | reject `top10-high` | `{ accounts, top10Bps, limit }` |
+| holders | reject `holders-sum-mismatch` | `{ accounts, queries, over: 0 or 1 }` (`over` left out for a pubkey seen twice) |
+| holders | reject `holders-too-many` | `{ query }` |
+| holders | error `stale-read`, `read-failed` | `{ query }` |
+| holders | error `internal` | `{}` |
+| creator | pass; reject `creator-high` | `{ creatorBps, limit }` |
+| creator | reject `creator-unreadable` | `{}` |
+
+### 17.4 safety/holders.ts: the queries, the sum and the shares
+
+**Queries** (`holderQueries`, s.5.6; 3a's query forms):
+- SPL Token: one SizedQuery {program SPL Token, dataSize 165, slice {offset 0, length 72}, memcmp [{offset 0, the
+  mint's 32 bytes}]}.
+- Token-2022: (a) the same SizedQuery under Token-2022 (plain 165-byte accounts); (b) the ExtendedAccountsQuery
+  {program Token-2022, minBytes 166, slice {0, 72}, memcmp [{0, the mint}, {165, [2]}]}, the memcmps in that order (3a's
+  checkedExtendedQuery accepts only that). They cannot overlap: (a) is exactly 165 bytes, (b) at least 166.
+- Each query is exactly what chain/rpc.ts's `checkProgramQuery` accepts (a test runs every output through it).
+- Who reads: 3e's vet, `client.programAccounts(q, { priority: 'P1', feature: 'safety' })`, one query at a time in this
+  order (C59), stopping at the first failure. The client already refuses an answer whose account has another owner,
+  size or mint, or a slice of another length (bad-response, counted at P1), and classes 'too-large' with feature
+  'safety' as 'TOKEN' (3a).
+
+**`holdersOf(i)`**, in this order (the first that fails decides; a throw anywhere is `internal`, an error):
+1. n = 1 for SPL Token, 2 for Token-2022. `answers` holds 1 to n entries; every entry but the last is ok; fewer than n
+   entries means the last is a failure. `mint`, `excludeOwner` and a non-null `creator` are addresses; `supply` is a
+   bigint from 1 to 2^64 - 1. Anything else: `internal` (the vet broke its contract).
+2. The last answer failed: kind 'too-large' is a reject `holders-too-many` (the token's fact: very many holders; 5
+   minutes in 3e's cache); kind 'stale' an error `stale-read`; any other kind an error `read-failed` (30 s). `query`
+   = its position (1 or 2). A partial read (query 1 answered, query 2 failed) keeps nothing of query 1.
+3. Each answer: its `contextSlot` must be a slot (never null for this method), else `internal`. The accounts of all
+   answers together above HOLDER_RULES.maxAccounts (20,000): reject `holders-too-many` with the query that passed it.
+   (The client's response cap binds first today; this bound is holders.ts's own memory contract, and its tests hand
+   accounts in directly.)
+4. Each account, re-checked against its own query (holders.ts is pure and cannot know its input came through the
+   client's decoder; its tests feed it directly): owner = the query's program; `space` = 165 for an SPL query and
+   Token-2022 (a), at least 166 for (b); `data.length` = 72; bytes 0..32 = the mint. Any miss: `internal`.
+5. A pubkey seen before, in an earlier answer or the same one: reject `holders-sum-mismatch` (`over` null). This is real, not only a lying node: a
+   Token-2022 account can grow (its owner adds an account extension) between query (a) and query (b).
+6. The amounts (u64 at 64..72) summed in bigint. The sum must equal `supply` exactly (C17), else reject
+   `holders-sum-mismatch` with `over` = sum above supply. This catches a node that drops an account or ignores the
+   `[2]` filter, a transfer between a plain and an extended account between the two queries, and a burn after the
+   mint read. A griefer can make a token unbuyable this way; that fails closed and is accepted (s.5.6).
+7. The shares, every one against the **total supply**, grouped by **owner** (bytes 32..64), with exact bigint math:
+   - excluded: the accounts whose owner is `excludeOwner` (the curve's or the pool's own token accounts: s.16.3
+     checks the pool's vaults are owned by the pool; a curve's token account is owned by the curve PDA, which is the
+     request's pool for a curve). Excluded accounts stay in the sum (step 6) and leave the shares only.
+     `excludedBps` = floor(excluded x 10,000 / supply): informational, never compared, so it never overstates what
+     was left out;
+   - per owner (excluded owner left out): the sum of that owner's accounts. Owners sorted by sum, largest first, ties
+     by the owner's base58 text ascending (deterministic). `top10Bps` = ceil(sum of the 10 largest owners x 10,000 /
+     supply); `largestBps` = ceil(the largest owner x 10,000 / supply); both 0 when no owner is left;
+   - `creatorBps` = ceil(the sum of every account whose owner is `creator` x 10,000 / supply), whether or not that
+     owner is also excluded (stricter), or null when `creator` is null. The creator's accounts also count in the
+     top 10;
+   - `owners` = distinct non-excluded owners with a positive balance.
+   Rounding up is the stricter direction for every share compared with a maximum. By owner is stricter than by
+   account (one wallet's several accounts count once, together).
+8. `HolderStats`: `accounts` = every account in the answers (excluded and zero balances included); `queries` = n;
+   `slotFrom` / `slotTo` = the lowest and highest context slot of the answers; the rest as step 7. No slot-spread
+   rule between the two queries: the exact sum is the consistency check, and the client's minimum-context-slot mark
+   only rises (point P36).
+9. `holders`: every non-excluded account with a positive amount, as HolderAccount with its owner's rank, sorted by
+   amount, largest first, ties by account text. It is the only output holding addresses: 3e passes it to 3f's probe
+   in the same call and nowhere else (D13; s.5.7 candidates are rank above 10 and owner not the creator). Only
+   HolderStats and the CheckResults leave the vet.
+
+**`holderChecks(o, limits)`** (policy.ts):
+- not ok: one 'holders' CheckResult with the outcome's result and code (s.17.3's table); no 'creator' result.
+- ok: 'holders' passes when `top10Bps` is under `limits.maxTop10ShareBps`, else `top10-high`; then 'creator':
+  `creatorBps` null is `creator-unreadable` (C31: both pump layouts have the field, so a zero key always rejects);
+  `creatorBps` under `limits.maxCreatorShareBps` passes, else `creator-high`.
+- "Under", as s.5.5 and s.5.6 say, on the rounded-up share: ceil(s) < L, so a share at the limit rejects (and a true
+  share within 1 bps below it too: stricter by under 1 bps). A limit of 0 rejects every token, the safer end of its
+  bounds (point P32).
+- Limits that are not safe integers from 0 to 10,000: an `internal` error for both checks (never a throw).
+
+### 17.5 The `safety` tunables and their bounds
+
+| Name | Unit | Placeholder in git (D2) | Bounds (caps.ts) | Safer | AI | Used by |
+|---|---|---|---|---|---|---|
+| `safety.maxTop10ShareBps` | bps of the supply | 3,000 | [1,000, 5,000] | down | safer only | 3d `holderChecks` |
+| `safety.maxCreatorShareBps` | bps of the supply | 500 | [0, 1,000] | down | safer only | 3d `holderChecks` |
+| `safety.minLiquidityLamports` | lamports (the real payable SOL, `quoteReserve`) | 5 SOL | [1 SOL, 2,000 SOL] | up | safer only | 3e liquidity (s.5.5 item 7) |
+| `safety.maxProbeLossBps` | bps of the probe's quote | 100 | [0, 500] | down | safer only | 3f (s.5.7 step 5) |
+
+Why these bounds: the shares match `launch.maxTop10ShareBps` and `launch.maxCreatorShareBps` (RISK_POLICY s.12),
+which a launch entry then also needs (the stricter of the two applies, Phase 4). The liquidity floor of 1 SOL is the
+pool-share limit's own floor at the 0.01 SOL minimum trade (limit 7: 0.5% of 2 x the real reserve); its ceiling
+matches `momentum.minLiquidityLamports`. A probe loss beyond the quote should be about 0 once every fee is in the
+exact math (3c-1) and every amount-changing extension is rejected, so 5% is a generous ceiling and 0 the strictest.
+All four are added in 3d-1, in one permission prompt, though two are first read in 3e and 3f: one prompt instead of
+three (D17), and an unused bound gates nothing. No HARD_CAPS entry is added: these bounds are themselves the hard
+limit for /set and the AI, as for the strategy groups. No `transfer fee` value (s.17.3).
+
+The exact change to **config/caps.ts** (the main session makes it, behind the owner's permission prompt):
+
+```diff
+   paper: {
+     pFailBps: [2_000, 9_500],
+     extraLatencyMs: [2_000, 10_000],
+     competitionBpsPerLeg: [50, 300],
+   },
++  // Phase 3 step 3d (PHASE3_DESIGN s.17.5): the safety checks' thresholds, the same for every strategy. The AI moves
++  // them only the safer way (RISK_POLICY s.12); the values in git are placeholders (D2).
++  safety: {
++    maxTop10ShareBps: [1_000, 5_000], // the 10 largest holders by owner, the curve or pool left out, of the supply
++    maxCreatorShareBps: [0, 1_000], // the creator's accounts summed, of the supply
++    minLiquidityLamports: [1n * SOL, 2_000n * SOL], // the real SOL the venue can pay out (quoteReserve)
++    maxProbeLossBps: [0, 500], // a simulated sell's loss against its quote (3f)
++  },
+ } as const);
+```
+
+The one line for the owner before the prompt: "This adds four new safety limits (largest holders' share, creator's
+share, minimum pool money, simulated-sale loss) to config/caps.ts; it changes no existing limit and loosens nothing."
+
+The change to **config/tunables.ts** (no prompt; same commit):
+
+```diff
+   'paper.competitionBpsPerLeg': PESSIMISTIC,
++  'safety.maxTop10ShareBps': LOWER_ONLY,
++  'safety.maxCreatorShareBps': LOWER_ONLY,
++  'safety.minLiquidityLamports': RAISE_ONLY,
++  'safety.maxProbeLossBps': LOWER_ONLY,
+ });
+@@
+- * a 30-minute time stop under +10%; the paper model at its floors). The strategy values are
+- * placeholders inside their bounds (decision D2: tuned values live only in the server file and the
+- * database), to be set by quant-strategist in Phase 4.
++ * a 30-minute time stop under +10%; the paper model at its floors). The strategy and safety values
++ * are placeholders inside their bounds (decision D2: tuned values live only in the server file and
++ * the database), to be set by quant-strategist in Phase 4 (the safety ones with risk-guardian).
+@@
+   paper: {
+     pFailBps: 2_000,
+     extraLatencyMs: 2_000,
+     competitionBpsPerLeg: 50,
+   },
++  safety: {
++    maxTop10ShareBps: 3_000,
++    maxCreatorShareBps: 500,
++    minLiquidityLamports: 5n * SOL,
++    maxProbeLossBps: 100,
++  },
+ });
+```
+
+(Main session, P38) config/changes.ts: while live trading is possible, a `safety` value moving any way but the safer
+one waits 24 hours, as a `risk` or `exits` value does (`plan`'s group test gains 'safety'; the file's header and the
+two plan comments say so; RISK_POLICY s.12's "How the code applies" too). Without it a looser safety threshold would
+apply at once while live, and demote no strategy (`strategyOf` is null for the group). Stricter; tests in
+changes.test.ts (a riskier safety value waits, a safer one applies, both not live apply at once, no demotion).
+
+`safety` comes last, so the stored JSON's order of every earlier group is unchanged; `strategyOf` already returns
+null for it (a shared group). A stored set or a server file without `safety` is refused by `checkTunables` (fail
+closed: the bot does not start on it). No stored set exists yet (nothing has written fomo-bot/data, C36), so no
+migration is needed; the Phase 7 guide's server file must hold the group. Tests that change with it:
+caps.test.ts (36 bounds become 40; the four pinned; RISK_POLICY s.12's list), tunables.test.ts (the rules, defaults
+inside bounds, the stored form's round trip with the lamports as digits, a set without `safety` refused).
+RISK_POLICY s.12 gains the row "safety: maxTop10Share [10%, 50%], maxCreatorShare [0%, 10%], maxProbeLoss [0%, 5%] /
+minLiquidity [1, 2,000] SOL | as listed | lower only / raise only", and s.3 limit 24 reads "every Token-2022
+extension but metadata pointer and token metadata (so every transfer fee, 0 bps included)" (C80).
+
+### 17.6 Architecture rules, fixtures, failure modes, what stays UNVERIFIED
+
+**Rules** (tests/architecture/import-graph.test.ts):
+- A1 holds as built: safety/ is pure, may import core/, chain/ and venues/ (and config/caps.ts), never
+  config/tunables.ts at run time (types are fine; its canary exists).
+- A11 (new, 3d-2, extended in 3d-3): the runtime imports of safety/mint.ts, safety/policy.ts and safety/holders.ts
+  come only from core/encode.ts, core/solana.ts, venues/bytes.ts, venues/spl.ts, venues/programs.ts and each other
+  (mint.ts and holders.ts import nothing from policy.ts); chain/, config/ and the rest as types only. The vet reads,
+  these files only judge. Canaries: holders.ts importing `createReadClient` from chain/client.ts; policy.ts importing
+  `checkTunables` from config/tunables.ts; mint.ts importing chain/rpc.ts's `calls`; a default, a namespace and a
+  dynamic import of an allowed file still pass only by name. Passing cases: `import type { ReadClient }`, the
+  allowed files by name.
+- A3 unchanged: none of the three calls `simulate`. A5 unchanged: execution/, exits/, risk/, strategies/ import none
+  of them at run time.
+- A6: no new allowlist entry. Every 3d fixture is synthetic (below). If a test-engineer wants a public mint's real
+  key, it joins the allowlist with its reason as a reviewed change; recommended: none.
+
+**Fixtures** (tests/fixtures/safety/, built from bytes at run time, keys through the `synth` helper of s.7, no
+64-hex or 64-base64 runs): `buildMint({ program, supply, decimals, mintAuthority, freezeAuthority, tlv, padding,
+accountType, trailing, authorityBodies })` (`authorityBodies`: the 32 bytes written after a tag 0, zero or not),
+`buildMetadataPointer`, `buildTokenMetadata` (s.15's layout; strings of synthetic text and lengths, valid UTF-8 unless
+a test says otherwise; its length checked against 80 + name + symbol + uri + the pairs), `buildHolderAnswer({ program, query, accounts: [{ owner, amount, space }], slot })` and
+`holderFailure(kind)`. Shapes taken from s.11's live sizes and phase 0's rows, named in the provenance line in words
+only (for example "the TLV shape of PYUSD as recorded in VERIFIED_FACTS s.11, 2026-11-30"), never with the real
+mint, authority or metadata text:
+
+| Fixture | Shape | Expected |
+|---|---|---|
+| pump create_v2 | Token-2022, 391 B, TLV `18:64 19:153`, pointer authority none and target self, update authority none, metadata mint self, 0 pairs, zero authority bodies, supply 1e15; also at 425 B (`19:187`, s.15's largest live) | every 3d check passes; `accountBytesFor` 170 |
+| mayhem create_v2 | the same, supply 2e15; and supply 1e15 with the venue flag | `mayhem` |
+| legacy pump (the Fartcoin shape) | SPL, 82 B, both tags 0, a non-zero mint-authority body (s.15: revoked by an older program) | passes; metadata check null (3e's); 165 |
+| old revoked Token-2022 | the create_v2 shape with non-zero bodies under both tags 0 | passes (the body is never read) |
+| the 357-byte end | Token-2022 entries ending at 355, then 2 zero bytes (s.15) | `tlv-malformed`, why `header` (P27) |
+| Multisig size | Token-2022, 355 B | `mint-malformed`, why `base` |
+| USDC shape | SPL, mint and freeze authority set | `mint-authority` |
+| TUCAT shape | SPL, freeze authority set | `freeze-authority` |
+| PYUSD shape | Token-2022, 866 B, `3:32 12:32 1:108 4:65 16:129 14:64 18:64 19:174` | `extension-rejected`, type 3 |
+| BERN shape | Token-2022, 278 B, `1:108`, both fees 0 and authorities none | `extension-rejected`, type 1 (C72) |
+| permanent delegate (the RED mechanism) | `12:32`, delegate none | `extension-rejected`, type 12 |
+| default-frozen | `6:1` value 2, freeze authority set | `extension-rejected`, type 6 |
+| unknown type | create_v2 plus `29:0` | `extension-unknown` (the jsonParsed trap) |
+| malformed areas | padding byte at 82 and at 164; 166 B; a 1-, 2- and 3-byte tail; an overrun by 1; `0:0`, and `0:0` followed by a non-zero byte (what the program would ignore, s.15); `18` twice; `18:63`, `18:65`; each fixed type at its size and one off; a TokenMetadata string past its end, one trailing byte, a pair count of 2^32 - 1, an invalid UTF-8 byte in name, in uri and in a pair's value; 33 entries | `tlv-malformed` with its `why` |
+| loose base bytes | `is_initialized` 2; a COption tag 2 and a tag `[1,0,0,1]` (s.15: the program's Pod path reads non-zero as true and checks no tag) | `mint-malformed`, why `base` |
+| holder answers | SPL 165; Token-2022 plain 165 and extended 170, 174, 175, 182 (s.11's sizes); a sum short by 1 and over by 1; an account in both answers; too-large on query 1 and on query 2; stale; 20,001 accounts | s.17.4's codes |
+| a creator dump | the creator holding 5.01% of the supply (synthetic, U28) | `creator-high` at a limit of 500 |
+
+**Failure modes** (s.8 still holds; these are 3d's):
+
+| What fails | Detected by | What the bot does |
+|---|---|---|
+| a mint read as jsonParsed (an unknown type silently dropped) | cannot happen: base64 is fixed in chain/rpc.ts; mint.ts reads raw bytes | - |
+| a mint not owned by a token program | parseMint | `token-program-unknown` reject |
+| a sliced or short mint read | `space` against the data | `mint-malformed` |
+| a bad COption tag, an uninitialized mint, supply 0, a wrong size | decodeMintBase | `mint-malformed` |
+| a 355-byte Token-2022 account (Multisig::LEN) | parseMint rule 4a | `mint-malformed` |
+| a revoked authority whose old key bytes remain (s.15: every older revocation) | nothing: the body under tag 0 is never read | the authority counts as `none`, as the program reads it |
+| bad padding, an empty area, a partial header (the program's own 357-byte end included), an overrun, type 0, a type twice, a wrong fixed size, a bad TokenMetadata (invalid UTF-8 included), over 32 entries | parseMint | `tlv-malformed` with its why |
+| any extension but 18 and 19 (C72) | EXTENSION_POLICY | `extension-rejected` or `extension-unknown`, counted by type (C78) |
+| pump.fun starts writing a new extension type | every new coin rejected by that type | entries stop for new coins (fail closed); the count by type shows it; a reviewed change |
+| a mint or freeze authority set | mintChecks | `mint-authority`, `freeze-authority` |
+| in-mint metadata missing, pointing elsewhere, or of another mint | inMintMetadataCheck | `metadata-unreadable` |
+| a pointer or update authority still set | inMintMetadataCheck | `metadata-mutable` |
+| a mayhem coin (flag, or supply above 1e15) | mayhemCheck | `mayhem` (4 of s.15's 5 newest creates were mayhem: most new coins end here, counted by C78) |
+| a Metaplex account seeded later for a create_v2 mint (3e) | 3e's read of the PDA for every mint | `metadata-unreadable`, why `second-metadata` (C79) |
+| a holder query too large | 'too-large' ('TOKEN' class) | `holders-too-many` reject; never RPC_ERRORS |
+| a holder query stale or failed | the client's failure | `stale-read` / `read-failed` error, 30 s; counted at P1 by FAILURE_RULES |
+| a node that ignores a filter or answers another query | the client (bad-response); holders.ts's re-check | `read-failed`; `internal` if it ever got past the client |
+| an account grows between the two queries | the pubkey seen twice | `holders-sum-mismatch` |
+| a transfer across the two queries, a burn after the mint read, a dropped account | the exact sum | `holders-sum-mismatch` (a griefer can cause it; accepted) |
+| more accounts than holders.ts keeps | maxAccounts | `holders-too-many` |
+| top 10 or the creator above its limit | holderChecks | `top10-high`, `creator-high` |
+| the creator unreadable (zero key) | holderChecks (C31) | `creator-unreadable` |
+| a hostile input (a throwing getter, a wrong type) | each function's own catch | `internal` error, never a throw |
+| the safety tunables missing from a stored or server set | checkTunables | the set is refused: the bot does not start on it |
+
+No row touches an exit: exits never call safety/ (s.8).
+
+**Settled by VERIFIED_FACTS s.15 (2026-12-09):** U30 (the TLV rules, the same in every candidate build), U31 (the
+18 and 19 layouts, the null and bool encodings), U33 (Metaplex's layout, PDA and who can create one) and U34 (the
+COption body: not zeroed by older revocations, which makes rule 5 load-bearing). U32 is settled in part: five live
+create_v2 mints, four of them mayhem, all exactly `18:64 19:n`, both metadata authorities null, pointer target and
+metadata mint the mint itself, nothing after.
+
+**Still UNVERIFIED after s.15, each designed around** (read-only checks, no person's address recorded):
+- which token-2022 commit the 2026-10-23 deploy (slot 460,497,271) was built from. Designed around: the TLV rules are
+  the same in every candidate (v11.1.0, v12.0.0, `bc43ebc`, the head). To confirm: compare the on-chain program hash
+  with a verified build. Not blocking.
+- live mints carrying types 6, 20 to 23, 26 or 28 (layouts from the source and the official JS client only).
+  Designed around: all are rejected whatever their values, so no verdict reads those layouts.
+- a live 357-byte mint (the 355 rule is from the source only). Designed around: rule 9a refuses it either way.
+- whether p-token zeroes a COption body when it revokes. Designed around: the body is never read (rule 5).
+- that pump.fun's create_v2 always writes exactly `18:64 19:n` and nulls both metadata authorities (5 of 5; closed
+  source). Designed around: any other set or a set authority rejects, counted by type and code (C78); C77 re-reads a
+  larger sample before 3d-3 is final.
+- whether any create_v2 mint carries a Metaplex PDA seeded later, and that System refuses to create an existing
+  Metaplex PDA a second time (MEDIUM). Designed around: 3e rejects a create_v2 mint with any account at its PDA
+  (s.17.3, C79), and for SPL mints a seeder cannot replace the PDA pump made at creation; C79 reads a sample before 3e.
+- which commit Metaplex's 2025-11-17 deploy came from (its layout files unchanged since 2024-10-23, three live
+  accounts agree). Designed around: 3e's decoder refuses any account that does not decode exactly.
+
+**Conditions added** (to s.6's list):
+
+| # | Source | Condition | Step | How it is met |
+|---|---|---|---|---|
+| C77 | s.17.6 | U30, U31 recorded in VERIFIED_FACTS s.15 (met), U32 in part (5 mints); at 3d-3 a fresh read-only sample of recent create_v2 mints (aim 50, mayhem ones included; base64 getMultipleAccounts, as s.15's method) parsed in the scratchpad by 3d-3's parseMint, mintChecks, inMintMetadataCheck and mayhemCheck (counts only, P7; no address kept): every one passes every check but `mayhem`, the mayhem ones reject on `mayhem` only, and each recorded public non-pump mint (s.11) gets its expected code. Any create_v2 mint that fails another check stops 3d-3 for a design review | 3d-3 | recorded in 3d-3's "as built" notes before R2 |
+| C78 | s.17.3, s.17.6 | each 3d code counted, `tlv-malformed` and `mint-malformed` by `why`, `extension-rejected` by type number, `mayhem` against all creates seen (4 of s.15's 5 newest creates were mayhem: the shadow shows the share the mayhem rule removes), `metadata-unreadable` by `why` (`second-metadata` included, 3e), `holders-sum-mismatch` per vet, in the 30-minute shadow (s.2.3 item 5) and the soak; a rule that rejects nearly every coin is a finding for the architect, never loosened without review | 3h; the shadow | app/health.ts counters; STATUS records the counts |
+| C79 | s.17.4, s.17.3 | 3e's vet: holder queries one at a time at P1 `safety` in holderQueries' order, stopping at the first failure (C59); `excludeOwner` = the request's pool; `creator` from the decoded curve or pool; every other read's 'stale' to `stale-read`, the rest to `read-failed`; the Metaplex PDA in the first batch for every mint (s.15's seeds): for SPL decoded with s.15's layout to `is_mutable` 0 (s.17.3), for Token-2022 any account there a `second-metadata` reject; before 3e, a read-only count of PDAs present on a sample of recent create_v2 mints (none of s.15's five was read), recorded in 3e's notes; `tokenAccountBytes` from `accountBytesFor` (C39); the holder list to the probe only, in the same call (D13) | 3e | tests in 3e |
+| C80 | s.17.3, s.17.5 | RISK_POLICY s.3 limit 24 and s.12 updated in the same commit as 3d-1's caps.ts change; risk-guardian checks both | 3d-1 | the docs in that commit |
+
+### 17.7 The split of 3d, and the tests to write first
+
+Three parts, each with tests first, its own commit, its own planted-bug run, "as built" notes here and TEST_PLAN s.3,
+and D14's full review. All are **M**. R2 reviews them after 3c-1 to 3c-3, in this order, each its own commit range.
+The order puts the owner's prompt first, then the part that needs no s.15 fact, then the one that does (s.15 is now
+recorded, so 3d-3 waits only for 3d-2 and C77's fresh sample).
+
+| Step | M | Contents | Tests to write first (P: planted bugs aimed here) | Needs |
+|---|---|---|---|---|
+| 3d-1 | M | config/caps.ts (the owner's permission prompt, s.17.5's diff exactly), config/tunables.ts, their tests; RISK_POLICY s.3 limit 24 and s.12 (C80) | 40 bounds; the four pinned to s.17.5 (P: a max raised by one, a min lowered by one); each rule's direction (P: RAISE_ONLY on a share, LOWER_ONLY on the liquidity); defaults inside their bounds (P: a default outside); the stored form's round trip, lamports as digits (P); a set without `safety` refused (P); `strategyOf` null for the group; `changeSafety` per direction | the owner's prompt |
+| 3d-2 | M | safety/holders.ts; safety/policy.ts with `holderChecks`; rule A11 for these two; the holder fixtures | each query exact and through checkProgramQuery (P: dataSize 170, phase 0's slice 32..72, no mint memcmp, the extended memcmps swapped or `[1]`, one Token-2022 query only); the answers-count contract (P); too-large on query 1 and 2 is `holders-too-many` (P: mapped to read-failed), stale is `stale-read`, others `read-failed` (P); a partial read keeps nothing (P); each re-check removed in turn (P: owner, space 165 against 166, slice length, mint); a pubkey in both answers (P); the sum short by 1 and over by 1 (P), excluded accounts still summed (P); exclusion by owner, not by account (P); top 10 by owner (P: by account), the 10th and 11th owner (P: 9 or 11), ties; ceil (P: floor) against an independent bigint reference; the total supply as denominator (P: the non-excluded sum); creator summed over its accounts, null kept null (P: 0), counted in the top 10; `owners` (P: zero balances counted); maxAccounts at 20,000 and 20,001 (P); `slotFrom`/`slotTo` (P: swapped); the holder list: no excluded or zero account, rank, order; a share at the limit rejects and one bps under it passes, for both checks (P: `<=`); the top-10 limit used for the creator (P); the creator check absent after a failed holders check; limits out of range are `internal`; never a throw on a throwing getter (property); every CheckResult passes assertNoAddress (property); stats independent of the order of accounts and of which answer holds an account (property) | 3d-1; 3a's query forms |
+| 3d-3 | M | safety/mint.ts; policy.ts's `mintChecks`, `inMintMetadataCheck`, `mayhemCheck`, `accountBytesFor`; rule A11 for mint.ts; the mint fixtures; C77 | every rule of s.17.2 at its edge, in order (P each: owner, space, 355 B (rule 4a removed), padding at 82 and 164, 166 B, tails of 1 to 3 bytes and the 357-byte end (P: a zero tail accepted as the program does), overrun by 1, type 0 and type 0 followed by non-zero bytes (P: stop at type 0 as the program does), a duplicate, 32 and 33 entries, u16 read big-endian); EXTENSION_SIZES pinned to s.11 and s.15 (P: any size one off) and each fixed type at its size and size + 1; 18's fields at 0..32 and 32..64 (P: authority and address swapped, self and other inverted, a null address read as `other`); 19's layout (P: a length unchecked, the pair count unbounded, a trailing byte accepted, update authority inverted, the metadata's mint ignored, invalid UTF-8 accepted, the length formula off by one); a tag 1 with a zero key is `set` (P); a non-zero body under tag 0 is `none` and passes (P: the body read, which rejects the Fartcoin shape); the EXTENSION_POLICY table, all 29 rows and 29, 255 and 65,535 (P: any row flipped, unknown allowed); the first refused type in TLV order (P); the jsonParsed-trap fixture; the check order and stop rules of `mintChecks` (P); metadata steps 1 to 5 in order (P); mayhem at 1e15 passes and 1e15 + 1 rejects, the flag alone rejects (P); `accountBytesFor` 165, 170, null (P); s.17.6's fixtures each to its code; parseMint never throws on random bytes of 0 to 2,000 bytes under either owner (property), and one changed byte in any header, tag, padding or type field never turns a reject into a pass or a pass into a pass with other facts (property) | 3d-2; s.15 (recorded); C77's fresh sample |
+
+### 17.8 Design points for the reviewers, differences from s.5.5 and s.5.6, conditions, owner questions
+
+Design points (each follows or tightens what was approved):
+- P26, only types 18 and 19 pass. Stricter than phase 0 on 1, 3, 6, 7, 8, 11, 12, 14, 20 to 23, 26 and 28; stricter
+  than RISK_POLICY limit 24 on 1. Costs nothing the venue check can admit (s.15: 5 of 5 live create_v2 mints carry
+  only 18 and 19; "always" is counted by C78 and re-sampled by C77).
+- P27, type 0 and anything after it, any trailing bytes and a 166-byte mint are refused, also a duplicate type, an
+  account-level type in a mint, a fixed type at another length, TokenMetadata with trailing bytes or invalid UTF-8,
+  `is_initialized` other than 1 and a COption tag other than 0 or 1: all stricter than the program's readers (s.15),
+  none a layout the program writes. One refusal is a layout the program does write: the 357-byte mint with 2 zero
+  bytes after its last entry (rule 9a). Kept as a safe false reject: no pump mint reaches 355 bytes of entries, and
+  C78 counts it by `why`. A 355-byte account is refused, as the program refuses it (rule 4a).
+- P28, a COption's body under tag 0 is never read, as the programs read it; s.15 shows older revocations kept the
+  key's bytes, so reading it would reject legacy pump coins (a test plants that bug). A tag 1 with a zero key is `set`
+  (stricter).
+- P29, Token-2022 metadata must be in the mint with both 18 and 19, and the metadata's `mint` must be the mint
+  (stricter than s.5.5 item 4). For a Token-2022 mint a Metaplex account never counts: any account at its PDA is a
+  `second-metadata` reject in 3e (stricter; s.15 shows Metaplex's seed authority can create one later with any
+  update authority). The SPL (Metaplex) part is 3e's, with s.15's layout (C79). 3d-3 is unchanged by it.
+- P30, mayhem by a supply above 1e15 (a constant from VERIFIED_FACTS s.11, pinned by a test) instead of "a 2B supply":
+  a burn cannot hide a mayhem coin.
+- P31, the shares are of the total supply, by owner, rounded up, and only the request's pool is excluded. By owner
+  and rounding up are stricter than s.5.6; excluding only the venue's own accounts is stricter than phase 0's list
+  (burn addresses, the mayhem vault). The denominator is the reviewers' to question: "of the supply not in the
+  venue" would be stricter still and would reject most young curves at today's placeholders; the total supply is
+  what the existing `launch` shares mean.
+- P32, "under the limit" on the rounded-up share, as s.5.5 and s.5.6 say (the main session's choice over the
+  architect's "at most", which passed a share exactly at the limit: the approved text is kept, never loosened). A
+  share at the limit rejects; a limit of 0 rejects every token.
+- P33, holders.ts re-checks each account although the client's decoder already did: its tests hand it accounts
+  directly, so the checks are its own contract, not a repeat (D14). The cross-answer duplicate is new and real (a
+  Token-2022 account can grow between the queries).
+- P34, the four safety tunables come in one prompt in 3d-1 though two are first read in 3e and 3f; no transfer-fee
+  tunable exists.
+- P35, s.3's types gain `HolderAccount.rank` and `HolderStats.owners` (numbers; `owners` for Phase 4's minimum
+  holders).
+- P36, no slot-spread rule between the two holder queries: the exact sum catches any movement across them, the
+  client's minimum-context-slot mark only rises, and `slotFrom`/`slotTo` are recorded.
+- P37, a 'stale' failure is `stale-read` (s.3's code had no rule); every other read failure `read-failed`, both
+  errors with the 30 s TTL.
+- P38 (main session), a live loosening of a `safety` value waits 24 hours, as `risk` and `exits` values do
+  (config/changes.ts; s.17.5). Stricter.
+
+Against s.5.5 and s.5.6: stricter in P26 to P33; looser in none. Unchanged: the raw read, the
+COption tags 0 or 1, padding, AccountType 1 at 165, TLV from 166, the two Token-2022 queries, the exact sum,
+'too-large' as `holders-too-many`, the curve's or pool's accounts excluded, the creator's accounts summed, only
+HolderStats leaving the vet.
+
+Conditions: C17 met by 3d-2; C72 met by 3d-3 for the static checks (type 1 rejected at 0 bps with null authorities,
+a test) and by 3e through the real entry step; C31's rule is in 3d-2's `holderChecks`, its wiring 3e's (C79); C39's
+size comes from 3d-3's `accountBytesFor`, used by 3e. New: C77 to C80 (s.17.6).
+
+Owner questions: none. The prompt in 3d-1 adds limits and loosens none; its one line is in s.17.5. For the owner to
+know (STATUS, plain English, no decision): "The safety check now refuses every token with any special Token-2022
+feature except the name-and-picture data that pump.fun itself writes, so a token with a transfer tax is refused even
+at 0%."
+
+### 17.9 As built in step 3d-1 (2026-12-09; UNREVIEWED, to review R2)
+
+Built as s.17.5 says, with these notes for the reviewers:
+1. Files: config/caps.ts gains the `safety` group exactly as s.17.5's diff (behind the owner's permission prompt,
+   approved); config/tunables.ts its four rules, the four placeholders and the doc comment; config/changes.ts P38
+   (`plan`'s group test gains 'safety'; the file's header and the two plan comments say so); RISK_POLICY s.3 limit 24
+   and s.12 (the row and "How the code applies"). VERIFIED_FACTS s.15 and docs/research/phase3d-extensions.md (the
+   researcher's, on which s.17 rests) come in the same commit. No HARD_CAPS change (a test pins all 47 limits and
+   their values); no new dependency; no stored set to migrate (C36).
+2. Tests first, honestly: written by the test-engineer from s.17.5 and P38 without reading the code; it found no
+   code bug. Its readings of the points the contract leaves open agree with the code: "live" is the arm flag or any
+   strategy live (RISK_POLICY s.12), tested armed only, one strategy live, both, and all three; a rollback's changes
+   are compared sorted by path; the server file is tested through `checkTunables` and `decodeTunables`; for an AI
+   proposal far in the riskier direction only the refusal is asserted, not which of 'wrong-direction' or
+   'change-too-large' wins.
+   - tests/unit/config/caps.test.ts (+6): 40 bounds; the four pinned to s.17.5; RISK_POLICY s.12's list; the 47
+     HARD_CAPS unchanged.
+   - tests/unit/config/tunables.test.ts (+13): each rule's direction; the placeholders inside their bounds; the
+     stored form's round trip with the lamports as digits; a set or a stored row without `safety`, with a value out
+     of bounds or an extra key, refused; `strategyOf` null for the group.
+   - tests/unit/config/changes.test.ts (+12): P38 per direction, live and not live, each way of being live, as a
+     risk value in every context; a waiting row applies when due and not a millisecond before, and /cancel or a new
+     /set replaces it; no demotion and no restarted count by a safety value; AI proposals only the safer way and at
+     most a quarter; /rollback: each looser safety field waits while live, each safer one applies at once.
+   - Older tests that counted 36 values, changed with it: caps.test.ts and storage/config-tree.test.ts (40), and
+     tests/property/config/changes.property.test.ts (the main session, after the full suite showed it): the policy
+     table gains the four values, the group list gains `safety`, and "a pending row" and "nothing looser at once while
+     live" now hold for the risk, exit and safety groups.
+3. Planted bugs: 10 (s.17.7's 3d-1 row, against tunables.ts and changes.ts: each rule's direction, each placeholder
+   outside its bounds, the top-10 placeholder moved, P38 removed), 10 caught, run against the three config test files.
+   config/caps.ts is not planted by ops/mutate.py: the guard hook asks the owner before any edit of it, and a run
+   rewrites the file in place. Its bounds were planted instead by the test-engineer in a scratch copy of src/ (each
+   max raised by one, each non-zero min lowered by one), with 12 more there (the rules and placeholders again,
+   lamports written or read as a JSON number, a set without `safety` filled in by `checkTunables` or by decode, the
+   safety values not bound-checked or extra keys kept, P38 missing, a safety change demoting the live strategies):
+   22 of 22 caught. The real src/ was never edited by that run.
+4. Checks (2026-12-09): typecheck, lockfile, 3,115 of 3,115 with the coverage gate (99.72% lines; caps.ts and
+   tunables.ts 100%, changes.ts 100% of lines); the root pytest, ruff, mypy and guard-hook tests (47 of 47).

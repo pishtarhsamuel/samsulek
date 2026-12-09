@@ -5,6 +5,7 @@
 // checked strictly). Written before the engine that stores the versions and the pending rows.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fc from 'fast-check';
 import {
   AI_COOLDOWN_MS,
   LOOSENING_DELAY_MS,
@@ -22,7 +23,7 @@ import {
   type PlanResult,
   type RollbackResult,
 } from '../../../src/config/changes.ts';
-import { ConfigError, DEFAULT_TUNABLES, withValue, type TunablePath, type TunableValue, type Tunables } from '../../../src/config/tunables.ts';
+import { ConfigError, DEFAULT_TUNABLES, boundsOf, withValue, type TunablePath, type TunableValue, type Tunables } from '../../../src/config/tunables.ts';
 
 const NOW = Date.UTC(2026, 10, 12, 12);
 const HOUR = 3_600_000;
@@ -478,5 +479,248 @@ describe('the context fails closed too', () => {
       assert.throws(() => planSet(D, 'risk.tradePctBps', '500', { ...PAPER, liveStrategies: list as ChangeContext['liveStrategies'] }, []), /plain list/);
     }
     assert.equal(reads, 0);
+  });
+});
+
+// Phase 3 step 3d-1, P38 (PHASE3_DESIGN s.17.5 and s.17.8; RISK_POLICY.md s.12 "How the code applies
+// this"): while live trading is possible, a safety-check threshold that moves any way but the safer one
+// waits 24 hours, exactly as a risk value does; it demotes no strategy and restarts no go-live count.
+// P: the safety group missing from the 24-hour wait.
+describe('safety values (3d-1, P38): a live loosening waits 24 hours like a risk value', () => {
+  const SOL = 1_000_000_000n;
+  const ALL_LIVE: ChangeContext = { now: NOW, liveArmed: true, liveStrategies: ['crowdflow', 'momentum', 'launch'] };
+  const LIVE_CONTEXTS: ReadonlyArray<readonly [string, ChangeContext]> = [
+    ['armed, crowdflow live', LIVE],
+    ['armed, no strategy live', { ...LIVE, liveStrategies: [] }],
+    ['not armed, a strategy live', { ...LIVE, liveArmed: false, liveStrategies: ['launch'] }],
+    ['armed, every strategy live', ALL_LIVE],
+  ];
+  type SafetyPath = 'safety.maxTop10ShareBps' | 'safety.maxCreatorShareBps' | 'safety.minLiquidityLamports' | 'safety.maxProbeLossBps';
+  /** [path, typed value, the value it becomes]: one step and the far end, from the defaults (3,000 / 500 / 5 SOL / 100). */
+  const RISKIER: ReadonlyArray<readonly [SafetyPath, string, TunableValue]> = [
+    ['safety.maxTop10ShareBps', '3001', 3_001],
+    ['safety.maxTop10ShareBps', '5000', 5_000],
+    ['safety.maxCreatorShareBps', '501', 501],
+    ['safety.maxCreatorShareBps', '1000', 1_000],
+    ['safety.minLiquidityLamports', '4999999999', 5n * SOL - 1n],
+    ['safety.minLiquidityLamports', '1000000000', 1n * SOL],
+    ['safety.maxProbeLossBps', '101', 101],
+    ['safety.maxProbeLossBps', '500', 500],
+  ];
+  const SAFER: ReadonlyArray<readonly [SafetyPath, string, TunableValue]> = [
+    ['safety.maxTop10ShareBps', '2999', 2_999],
+    ['safety.maxTop10ShareBps', '1000', 1_000],
+    ['safety.maxCreatorShareBps', '499', 499],
+    ['safety.maxCreatorShareBps', '0', 0],
+    ['safety.minLiquidityLamports', '5000000001', 5n * SOL + 1n],
+    ['safety.minLiquidityLamports', '2000000000000', 2_000n * SOL],
+    ['safety.maxProbeLossBps', '99', 99],
+    ['safety.maxProbeLossBps', '0', 0],
+  ];
+  const current = (path: SafetyPath, values: Tunables = D): TunableValue => values.safety[path.slice('safety.'.length) as keyof Tunables['safety']];
+
+  it('while live, a riskier safety value waits 24 hours: a pending row, nothing changes now, no demotion, no restart', () => {
+    for (const [label, ctx] of LIVE_CONTEXTS) {
+      for (const [path, typed, to] of RISKIER) {
+        const plan = ok(set(D, path, typed, ctx));
+        const what = `${label}: ${path} -> ${typed}`;
+        assert.deepEqual(plan.applied, [], what);
+        assert.deepEqual(plan.values, D, what);
+        assert.deepEqual(plan.pending, [{ path, from: current(path), to, source: 'owner', requestedAt: NOW, applyAt: NOW + LOOSENING_DELAY_MS }], what);
+        assert.deepEqual([plan.demote, plan.restartGate, plan.cancelled, plan.kept], [[], [], [], []], what);
+      }
+    }
+  });
+
+  it('while live, a safer safety value applies at once, demotes none and restarts no count', () => {
+    for (const [label, ctx] of LIVE_CONTEXTS) {
+      for (const [path, typed, to] of SAFER) {
+        const plan = ok(set(D, path, typed, ctx));
+        const what = `${label}: ${path} -> ${typed}`;
+        assert.deepEqual(plan.applied, [{ path, from: current(path), to, safety: 'safer' }], what);
+        assert.equal(current(path, plan.values), to, what);
+        assert.deepEqual([plan.pending, plan.demote, plan.restartGate, plan.cancelled], [[], [], [], []], what);
+      }
+    }
+  });
+
+  it('when not live, both ways apply at once, with no demotion and no restart', () => {
+    for (const [path, typed, to] of [...RISKIER, ...SAFER]) {
+      const plan = ok(set(D, path, typed, PAPER));
+      assert.equal(plan.applied.length, 1, `${path} -> ${typed}`);
+      assert.equal(plan.applied[0]!.to, to);
+      assert.equal(current(path, plan.values), to);
+      assert.deepEqual([plan.pending, plan.demote, plan.restartGate], [[], [], []], `${path} -> ${typed}`);
+    }
+  });
+
+  it('the same effects as a risk value, in every context and either way (mirror of the risk tests)', () => {
+    const halfRisk = withValue(D, 'risk.tradePctBps', 500);
+    for (const ctx of [PAPER, LIVE, ALL_LIVE]) {
+      const riskierRisk = ok(set(halfRisk, 'risk.tradePctBps', '1000', ctx));
+      const saferRisk = ok(set(D, 'risk.tradePctBps', '500', ctx));
+      const riskierSafety = ok(set(D, 'safety.minLiquidityLamports', '1000000000', ctx));
+      const saferSafety = ok(set(D, 'safety.maxTop10ShareBps', '2000', ctx));
+      const shape = (plan: Extract<PlanResult, { ok: true }>) => [plan.applied.length, plan.pending.length, plan.demote, plan.restartGate];
+      assert.deepEqual(shape(riskierSafety), shape(riskierRisk), JSON.stringify(ctx));
+      assert.deepEqual(shape(saferSafety), shape(saferRisk), JSON.stringify(ctx));
+    }
+  });
+
+  it('a waiting safety loosening applies when due (not a millisecond before), demoting none; /cancel and a new /set replace it', () => {
+    for (const [path, typed, to] of RISKIER) {
+      const waiting = ok(set(D, path, typed, ALL_LIVE)).pending;
+      assert.equal(waiting.length, 1, path);
+      const early = applyDuePending(D, waiting, at(ALL_LIVE, NOW + LOOSENING_DELAY_MS - 1));
+      assert.deepEqual([early.steps.length, early.waiting, early.stale], [0, waiting, []], path);
+      const due = applyDuePending(D, waiting, at(ALL_LIVE, NOW + LOOSENING_DELAY_MS));
+      assert.deepEqual([due.steps.length, due.waiting, due.stale, due.demote, due.restartGate], [1, [], [], [], []], path);
+      assert.equal(current(path, due.steps.at(-1)!.values), to, path);
+      assert.deepEqual(planCancel(waiting, path, ALL_LIVE), { ok: true, cancelled: waiting[0] }, path);
+      // the owner's latest word wins: setting the current value again cancels the waiting change
+      const back = ok(set(D, path, String(current(path)), ALL_LIVE, waiting));
+      assert.deepEqual([back.applied, back.pending, back.cancelled], [[], [], waiting], path);
+    }
+  });
+
+  it('a /set of a safety value either way, inside the bounds, in any context (property)', () => {
+    const lowerIsSafer = ['safety.maxTop10ShareBps', 'safety.maxCreatorShareBps', 'safety.maxProbeLossBps'] as const;
+    const numberMoves = lowerIsSafer.map((path) => {
+      const [min, max] = boundsOf(path) as readonly [number, number];
+      return fc.tuple(fc.constant<SafetyPath>(path), fc.integer({ min, max }), fc.integer({ min, max })).map(([p, a, b]): readonly [SafetyPath, TunableValue, TunableValue] => [p, a, b]);
+    });
+    const lamportMove = fc
+      .tuple(fc.bigInt({ min: 1n * SOL, max: 2_000n * SOL }), fc.bigInt({ min: 1n * SOL, max: 2_000n * SOL }))
+      .map(([a, b]): readonly [SafetyPath, TunableValue, TunableValue] => ['safety.minLiquidityLamports', a, b]);
+    const move = fc.oneof(...numberMoves, lamportMove).filter(([, a, b]) => a !== b);
+    const context = fc.constantFrom<ChangeContext>(PAPER, ...LIVE_CONTEXTS.map(([, ctx]) => ctx));
+    fc.assert(
+      fc.property(move, context, ([path, from, to], ctx) => {
+        const base = withValue(D, path, from);
+        const plan = ok(set(base, path, String(to), ctx));
+        const safer = path === 'safety.minLiquidityLamports' ? to > from : to < from;
+        const live = ctx.liveArmed || ctx.liveStrategies.length > 0;
+        if (live && !safer) {
+          assert.deepEqual(plan.applied, []);
+          assert.deepEqual(plan.values, base);
+          assert.deepEqual(plan.pending, [{ path, from, to, source: 'owner', requestedAt: NOW, applyAt: NOW + LOOSENING_DELAY_MS }]);
+        } else {
+          assert.deepEqual(plan.applied, [{ path, from, to, safety: safer ? 'safer' : 'riskier' }]);
+          assert.equal(current(path, plan.values), to);
+          assert.deepEqual(plan.pending, []);
+        }
+        assert.deepEqual([plan.demote, plan.restartGate], [[], []]);
+      }),
+      { numRuns: 400 },
+    );
+  });
+
+  describe('AI proposals on a safety value: only the safer way, at most a quarter of the current value', () => {
+    const review = (param: string, cur: unknown, proposed: unknown, values: Tunables = D) =>
+      checkAiProposals(values, [{ param, current: cur, proposed }], [V1], [], NOW);
+    const dropped = (reason: string) => [{ index: 0, reason }];
+
+    it('the safer way, up to a quarter exactly, is valid; one past the quarter is too large', () => {
+      assert.equal(review('safety.maxTop10ShareBps', 3_000, 2_250).valid.length, 1); // 750 x 4 = 3,000
+      assert.deepEqual(review('safety.maxTop10ShareBps', 3_000, 2_249).dropped, dropped('change-too-large'));
+      assert.equal(review('safety.maxCreatorShareBps', 500, 375).valid.length, 1);
+      assert.deepEqual(review('safety.maxCreatorShareBps', 500, 374).dropped, dropped('change-too-large'));
+      assert.equal(review('safety.maxProbeLossBps', 100, 75).valid.length, 1);
+      assert.deepEqual(review('safety.maxProbeLossBps', 100, 74).dropped, dropped('change-too-large'));
+      assert.equal(review('safety.minLiquidityLamports', '5000000000', '6250000000').valid.length, 1); // +25%
+      assert.deepEqual(review('safety.minLiquidityLamports', '5000000000', '6250000001').dropped, dropped('change-too-large'));
+    });
+
+    it('the riskier way is the wrong direction, however small; the same value is no change', () => {
+      assert.deepEqual(review('safety.maxTop10ShareBps', 3_000, 3_001).dropped, dropped('wrong-direction'));
+      assert.deepEqual(review('safety.maxCreatorShareBps', 500, 501).dropped, dropped('wrong-direction'));
+      assert.deepEqual(review('safety.maxProbeLossBps', 100, 101).dropped, dropped('wrong-direction'));
+      assert.deepEqual(review('safety.minLiquidityLamports', '5000000000', '4999999999').dropped, dropped('wrong-direction'));
+      assert.deepEqual(review('safety.maxTop10ShareBps', 3_000, 3_000).dropped, dropped('no-change'));
+      assert.deepEqual(review('safety.minLiquidityLamports', '5000000000', '5000000000').dropped, dropped('no-change'));
+      // far the riskier way: never valid, whichever rule refuses it first
+      assert.equal(review('safety.maxTop10ShareBps', 3_000, 5_000).valid.length, 0);
+      assert.equal(review('safety.minLiquidityLamports', '5000000000', '1000000000').valid.length, 0);
+      // at 0 nothing moves, not even to 1
+      const zero = withValue(D, 'safety.maxProbeLossBps', 0);
+      assert.equal(review('safety.maxProbeLossBps', 0, 1, zero).valid.length, 0);
+    });
+
+    it('an approved safer safety proposal applies at once while live, demoting none and restarting no count', () => {
+      const proposal = review('safety.maxTop10ShareBps', 3_000, 2_500).valid[0]!;
+      const approved = ok(planAiApproval(D, proposal, [V1], ALL_LIVE, []));
+      assert.deepEqual(approved.applied, [{ path: 'safety.maxTop10ShareBps', from: 3_000, to: 2_500, safety: 'safer' }]);
+      assert.deepEqual([approved.pending, approved.demote, approved.restartGate], [[], [], []]);
+      const liquidity = review('safety.minLiquidityLamports', '5000000000', '6000000000').valid[0]!;
+      const raised = ok(planAiApproval(D, liquidity, [V1], ALL_LIVE, []));
+      assert.deepEqual(raised.applied, [{ path: 'safety.minLiquidityLamports', from: 5n * SOL, to: 6n * SOL, safety: 'safer' }]);
+      assert.deepEqual([raised.pending, raised.demote, raised.restartGate], [[], [], []]);
+    });
+
+    it('valid exactly when safer and within a quarter (property)', () => {
+      const lowerIsSafer = ['safety.maxTop10ShareBps', 'safety.maxCreatorShareBps', 'safety.maxProbeLossBps'] as const;
+      fc.assert(
+        fc.property(fc.constantFrom(...lowerIsSafer), fc.nat(), fc.nat(), (path, a, b) => {
+          const [min, max] = boundsOf(path) as readonly [number, number];
+          const from = min + (a % (max - min + 1));
+          const to = min + (b % (max - min + 1));
+          const result = review(path, from, to, withValue(D, path, from));
+          const expectValid = to < from && (from - to) * 4 <= from;
+          assert.equal(result.valid.length, expectValid ? 1 : 0, `${path} ${from} -> ${to}`);
+          if (to > from && (to - from) * 4 <= from) {
+            assert.deepEqual(result.dropped, dropped('wrong-direction'));
+          }
+        }),
+        { numRuns: 400 },
+      );
+      fc.assert(
+        fc.property(fc.bigInt({ min: 1n * SOL, max: 2_000n * SOL }), fc.bigInt({ min: 1n * SOL, max: 2_000n * SOL }), (from, to) => {
+          const result = review('safety.minLiquidityLamports', String(from), String(to), withValue(D, 'safety.minLiquidityLamports', from));
+          const expectValid = to > from && (to - from) * 4n <= from;
+          assert.equal(result.valid.length, expectValid ? 1 : 0, `${from} -> ${to}`);
+          if (to < from && (from - to) * 4n <= from) {
+            assert.deepEqual(result.dropped, dropped('wrong-direction'));
+          }
+        }),
+        { numRuns: 400 },
+      );
+    });
+  });
+
+  describe('/rollback compares the safety fields the same way', () => {
+    // v2: the owner tightened the top-10 share and the liquidity floor, and loosened the creator share and the probe loss
+    const v2Values = tweak([
+      ['safety.maxTop10ShareBps', 2_000],
+      ['safety.maxCreatorShareBps', 1_000],
+      ['safety.minLiquidityLamports', 10n * SOL],
+      ['safety.maxProbeLossBps', 300],
+    ]);
+    const v2 = nextVersion(V1, v2Values, 'owner', NOW - DAY);
+    const byPath = <T extends { readonly path: TunablePath }>(list: readonly T[]): T[] => [...list].sort((x, y) => x.path.localeCompare(y.path));
+
+    it('live: each looser safety field waits 24 hours, each safer one applies at once; no demotion, no restart', () => {
+      const plan = ok(planRollback([V1, v2], 2, ALL_LIVE, []));
+      assert.deepEqual(byPath(plan.pending), byPath([
+        { path: 'safety.maxTop10ShareBps', from: 2_000, to: 3_000, source: 'rollback', requestedAt: NOW, applyAt: NOW + LOOSENING_DELAY_MS },
+        { path: 'safety.minLiquidityLamports', from: 10n * SOL, to: 5n * SOL, source: 'rollback', requestedAt: NOW, applyAt: NOW + LOOSENING_DELAY_MS },
+      ]));
+      assert.deepEqual(byPath(plan.applied), byPath([
+        { path: 'safety.maxCreatorShareBps', from: 1_000, to: 500, safety: 'safer' },
+        { path: 'safety.maxProbeLossBps', from: 300, to: 100, safety: 'safer' },
+      ]));
+      assert.deepEqual({ ...plan.values.safety }, { maxTop10ShareBps: 2_000, maxCreatorShareBps: 500, minLiquidityLamports: 10n * SOL, maxProbeLossBps: 100 });
+      assert.deepEqual([plan.demote, plan.restartGate, plan.kept], [[], [], []]);
+      // 24 hours later the waiting fields apply and the values are the target's exactly
+      const due = applyDuePending(plan.values, plan.pending, at(ALL_LIVE, NOW + LOOSENING_DELAY_MS));
+      assert.deepEqual([due.stale, due.waiting, due.demote, due.restartGate], [[], [], [], []]);
+      assert.deepEqual(due.steps.at(-1)!.values, V1.values);
+    });
+
+    it('not live: everything goes back at once', () => {
+      const plan = ok(planRollback([V1, v2], 2, PAPER, []));
+      assert.deepEqual(plan.values, V1.values);
+      assert.deepEqual([plan.pending, plan.demote, plan.restartGate], [[], [], []]);
+      assert.equal(plan.applied.length, 4);
+    });
   });
 });

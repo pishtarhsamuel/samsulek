@@ -8,8 +8,9 @@
 //   policy's own table and raw arithmetic, and the AI never changes the paper model;
 // - invariant 24: no plan can carry a mode (a mode is not a tunable, and every set of values has exactly
 //   the tunables);
-// - live loosening: a pending row is only ever a risk value moving away from the safer way, made while
-//   live trading was possible, and nothing riskier in the risk group applies at once while live.
+// - live loosening: a pending row is only ever a risk, exit or safety value moving away from the safer
+//   way, made while live trading was possible, and nothing but the safer way in those groups applies at
+//   once while live (P38 adds the safety group).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -40,11 +41,11 @@ const HOUR = 3_600_000;
 // The policy's table, written out here independently of src/config/tunables.ts: the safer way and the AI rule.
 const SAFER: Readonly<Record<string, 'down' | 'up' | 'none'>> = {};
 const AI: Readonly<Record<string, 'safer' | 'either' | 'never'>> = {};
-for (const path of ['risk.tradePctBps', 'risk.openPositions', 'risk.exposurePctBps', 'risk.entriesPerDay', 'risk.costRuleBps', 'risk.poolShareBps', 'risk.priceCrossCheckBps', 'risk.dailyStopBps', 'risk.peakHaltBps', 'risk.buySlippageBps', 'risk.sellSlippageBps', 'crowdflow.maxTopBuyerShareBps', 'crowdflow.maxSameSlotShareBps', 'crowdflow.maxIdenticalSizeShareBps', 'launch.maxTop10ShareBps', 'launch.maxCreatorShareBps', 'exits.hardStopBps']) {
+for (const path of ['risk.tradePctBps', 'risk.openPositions', 'risk.exposurePctBps', 'risk.entriesPerDay', 'risk.costRuleBps', 'risk.poolShareBps', 'risk.priceCrossCheckBps', 'risk.dailyStopBps', 'risk.peakHaltBps', 'risk.buySlippageBps', 'risk.sellSlippageBps', 'crowdflow.maxTopBuyerShareBps', 'crowdflow.maxSameSlotShareBps', 'crowdflow.maxIdenticalSizeShareBps', 'launch.maxTop10ShareBps', 'launch.maxCreatorShareBps', 'exits.hardStopBps', 'safety.maxTop10ShareBps', 'safety.maxCreatorShareBps', 'safety.maxProbeLossBps']) {
   (SAFER as Record<string, string>)[path] = 'down';
   (AI as Record<string, string>)[path] = 'safer';
 }
-for (const path of ['crowdflow.minDistinctBuyers5m', 'crowdflow.minCompletenessBps', 'momentum.minAgeMs', 'momentum.minLiquidityLamports', 'launch.minHolders']) {
+for (const path of ['crowdflow.minDistinctBuyers5m', 'crowdflow.minCompletenessBps', 'momentum.minAgeMs', 'momentum.minLiquidityLamports', 'launch.minHolders', 'safety.minLiquidityLamports']) {
   (SAFER as Record<string, string>)[path] = 'up';
   (AI as Record<string, string>)[path] = 'safer';
 }
@@ -54,6 +55,9 @@ for (const path of ['crowdflow.minAccelerationBps', 'crowdflow.maxRun15mBps', 'm
 }
 Object.assign(SAFER, { 'risk.landingSpendBps': 'down', 'risk.tokenAgeMs': 'up', 'risk.curveProgressBps': 'down', 'paper.pFailBps': 'up', 'paper.extraLatencyMs': 'up', 'paper.competitionBpsPerLeg': 'up' });
 Object.assign(AI, { 'risk.landingSpendBps': 'either', 'risk.tokenAgeMs': 'never', 'risk.curveProgressBps': 'never', 'paper.pFailBps': 'never', 'paper.extraLatencyMs': 'never', 'paper.competitionBpsPerLeg': 'never' });
+
+/** The groups whose riskier moves wait 24 hours while live (RISK_POLICY.md s.12; P38 adds safety). */
+const WAITING_GROUPS: readonly string[] = ['risk.', 'exits.', 'safety.'];
 
 const REASONS: readonly RefusalReason[] = [
   'unknown-parameter', 'not-a-number', 'out-of-bounds', 'paper-only-more-pessimistic', 'no-change', 'not-ai-tunable', 'stale-current',
@@ -109,10 +113,10 @@ function commit(w: World, result: PlanResult, author: 'owner' | 'ai-approved' | 
   }
   const wasLive = w.armed || w.live.size > 0;
   const before = active(w);
-  // every new pending row: a risk or exit value moving any way but the safer one, made while live
+  // every new pending row: a risk, exit or safety value moving any way but the safer one, made while live
   for (const row of result.pending) {
     assert.ok(wasLive, 'a pending row only while live trading is possible');
-    assert.ok(row.path.startsWith('risk.') || row.path.startsWith('exits.'), row.path);
+    assert.ok(WAITING_GROUPS.some((group) => row.path.startsWith(group)), row.path);
     assert.notEqual(direction(row.path, row.from, row.to), 'safer', row.path);
     assert.equal(row.applyAt, w.now + LOOSENING_DELAY_MS);
     assert.equal(big(row.from), big(valueAt(before.values, row.path)));
@@ -123,8 +127,9 @@ function commit(w: World, result: PlanResult, author: 'owner' | 'ai-approved' | 
     stats.kept += 1;
   }
   for (const change of result.applied) {
-    // nothing but the safer way in the risk and exit groups applies at once while live (open live positions follow them)
-    if (wasLive && (change.path.startsWith('risk.') || change.path.startsWith('exits.'))) {
+    // nothing but the safer way in the risk, exit and safety groups applies at once while live (open live positions
+    // follow them, and the next live entry is judged by the safety values)
+    if (wasLive && WAITING_GROUPS.some((group) => change.path.startsWith(group))) {
       assert.equal(direction(change.path, change.from, change.to), 'safer', `${change.path} applied at once while live`);
     }
     // the paper model never becomes less pessimistic, by any command
@@ -187,7 +192,7 @@ function check(w: World): void {
     const value = big(valueAt(current.values, path));
     assert.ok(value >= min && value <= max, path);
   }
-  assert.deepEqual(Object.keys(current.values).sort(), ['crowdflow', 'exits', 'launch', 'momentum', 'paper', 'risk']);
+  assert.deepEqual(Object.keys(current.values).sort(), ['crowdflow', 'exits', 'launch', 'momentum', 'paper', 'risk', 'safety']);
   // every version changes exactly what it says, never nothing
   for (let i = 1; i < w.history.length; i += 1) {
     const prev = w.history[i - 1]!;

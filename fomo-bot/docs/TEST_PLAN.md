@@ -1682,6 +1682,20 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - The near replay on 3c's saved trades, in the scratchpad only (counts in s.16.9 item 3).
    - Planted bugs: 83, 80 caught; two survivors were checks that only repeated another (removed), the third got a
      test (a short answer's slot not remembered) and was caught when planted again (s.16.9 item 5).
+   Done in step 3d-1 (PHASE3_DESIGN.md s.17.9; UNREVIEWED, to review R2). The tests were written by the test-engineer
+   from s.17.5 and P38 without reading the code:
+   - tests/unit/config/caps.test.ts (+6): 40 bounds; the four safety bounds pinned to s.17.5; RISK_POLICY s.12's
+     list; the 47 HARD_CAPS limits and their values unchanged.
+   - tests/unit/config/tunables.test.ts (+13): each safety rule's direction; the placeholders inside their bounds;
+     the stored form's round trip with the lamports as digits; a set or stored row without `safety`, out of bounds or
+     with an extra key, refused; `strategyOf` null for the group.
+   - tests/unit/config/changes.test.ts (+12): P38 (a riskier safety value waits 24 hours while live, a safer one and
+     any move when not live apply at once; no demotion, no restarted count); due rows, /cancel and a new /set; AI
+     proposals only the safer way, at most a quarter; /rollback of safety fields.
+   - storage/config-tree.test.ts and property/config/changes.property.test.ts follow the 40 values; the property's
+     live-loosening rule now covers the risk, exit and safety groups.
+   - Planted bugs: 10 against tunables.ts and changes.ts, 10 caught; caps.ts (owner-guarded) planted only in a
+     scratch copy by the test-engineer, with 12 more: 22 of 22 caught (s.17.9 item 3).
 
 ## 4. Property-based tests (fast-check)
 

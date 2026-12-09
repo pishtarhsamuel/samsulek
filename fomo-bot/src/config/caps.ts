@@ -134,6 +134,14 @@ export const TUNABLE_BOUNDS = deepFreeze({
     extraLatencyMs: [2_000, 10_000],
     competitionBpsPerLeg: [50, 300],
   },
+  // Phase 3 step 3d (PHASE3_DESIGN s.17.5): the safety checks' thresholds, the same for every strategy. The AI moves
+  // them only the safer way (RISK_POLICY s.12); the values in git are placeholders (D2).
+  safety: {
+    maxTop10ShareBps: [1_000, 5_000], // the 10 largest holders by owner, the curve or pool left out, of the supply
+    maxCreatorShareBps: [0, 1_000], // the creator's accounts summed, of the supply
+    minLiquidityLamports: [1n * SOL, 2_000n * SOL], // the real SOL the venue can pay out (quoteReserve)
+    maxProbeLossBps: [0, 500], // a simulated sell's loss against its quote (3f)
+  },
 } as const);
 
 /**
