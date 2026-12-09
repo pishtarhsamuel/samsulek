@@ -767,7 +767,7 @@ From the 3c design update (s.16; VERIFIED_FACTS s.13):
 |---|---|---|---|---|
 | C65 | s.16.1 | the researcher's saved replays (73 PumpSwap sells, 31 PumpSwap exact-in buys, 24 curve sells, 20 curve exact-in buys) re-run on the new math.ts in the scratchpad: equal on every one; counts only (P7) | 3c-1 | recorded in 3c-1's "as built" notes before R2 |
 | C66 | s.16.1 | ENGINE_DESIGN s.4 ("Price", "Own impact", "2x shadow") and TEST_PLAN s.4 row 8 and s.9 rewritten to the exact rules, the candidates, the haircut and the shadow held to 1x; "inverse exact" removed | 3c-1 | the same change as the code |
-| C67 | s.16.2 | pda.ts vectors from outside the code: VERIFIED_FACTS s.3's protocol PDAs with their bumps (253 and 255), s.11's six ProgramData, RFC 8032 public keys; the researcher records one public coin's curve PDA and canonical pool (for example s.7's Fartcoin) with their live owner and discriminator | 3c-2 | before 3c-2 is final; each address added to A6's allowlist with its reason |
+| C67 | s.16.2 | pda.ts vectors from outside the code: VERIFIED_FACTS s.3's protocol PDAs with their bumps (253 and 255), the six ProgramData of s.11's programs (recorded in s.14, 3c-2), RFC 8032 public keys; the researcher records one public coin's curve PDA and canonical pool (for example s.7's Fartcoin) with their live owner and discriminator | 3c-2 | before 3c-2 is final; each address added to A6's allowlist with its reason |
 | C68 | s.16.3 | pool-read refusals counted per code ('newer', 'not-canonical', 'wrong-mint', 'fee-unexpected', 'venue-disabled', 'malformed') and how often `near` holds 2 or more sets; a 'newer' pool or curve at P0 or P1 opens VENUE_CHANGED with an alert | 3c-3; 3h; s.2.3 item 5 | the reader's counters; the 30-minute shadow records them |
 | C69 | s.16.1 | an exact-out buy (curve `buy_v3`, PumpSwap `buy`) used by any builder gets its exact function (s.13's rules) and its reference first; never a gross-up like the removed `cpAmountIn` | Phase 8 (or the first caller) | tests first, against the reference |
 | C70 | s.16.3 | Raydium CPMM, when built: its rounding replayed first; its own exact functions and reference; reserves net of the fee counters (s.11) | the step that builds CPMM | as 3c-1 |
@@ -815,7 +815,7 @@ How (the researcher's method, s.11: record, sanitize, verify, save):
 | Global (1,096 and 1,104 bytes), both FeeConfigs, GlobalConfig | s.11 live | the fee rules of s.5.10; block 0 tax at 0 |
 | pump create_v2 mint, 391 bytes, TLV `18:64 19:153` | s.11 live | static checks pass |
 | mayhem `897tn...` | token-safety rows 15-16 | `mayhem` |
-| Fartcoin (legacy SPL, curve complete) | row 21 | `curve-complete` on the curve; its PumpSwap pool path |
+| Fartcoin (legacy SPL, curve complete) | row 21 | `curve-complete` on the curve; no PumpSwap pool path: its canonical pool holds no account (VERIFIED_FACTS s.14), a "no pool" case for C73; the pool path uses the pump docs' example coin (s.14) |
 | USDC | row 22 | `mint-authority` |
 | PYUSD, 866 bytes, TLV `3:32 12:32 1:108 4:65 16:129 14:64 18:64 19:174` | s.11 live (authorities labelled) | `extension-rejected` (permanent delegate, transfer hook) |
 | BERN, 278 bytes, TLV `1:108` | s.11 live (fee authority labelled) | `extension-rejected` (fee authority set) |
@@ -1477,32 +1477,40 @@ Why:
   fees.ts's (`fee-unexpected`). The stable Vec is decoded because exotic's offset follows it.
 - `virtual_quote_reserves` is i128: 16 bytes little-endian, two's complement, a bigint from -2^127 to 2^127 - 1. The
   bound is applied where it is used (s.16.3), not in the decoder.
-- Zero keys: the curve's `creator`, the pool's `coin_creator` and `tax_exempt_creator` read as null (C31). A zero
+- Zero keys: the curve's `creator` and the pool's `coin_creator` read as null (C31; the curve's `tax_exempt_creator`
+  is not decoded in 3c-2: s.16.3 adds the tax twin whoever trades). A zero
   curve `quote_mint` means SOL (null in the type). A zero pool `creator` is simply not canonical.
 - `created_at_slot` 0 reads as null: no tax (BLOCK0_TAX.md; the 4 pre-upgrade 206 B curves).
 - D13: the decoded `creator`, `coin_creator` and the holders' keys stay inside one call. PoolRead carries no
   person's address, and neither does the reader's key cache (s.16.3: pools, mints and vaults are program accounts).
 
 `pda.ts` (pure; node:crypto `createHash` only, already allowed in venues/ by rule A1; no new dependency):
-- `isOnCurve(key)`: decode the 32 bytes as an ed25519 point (y little-endian with the sign bit cleared; y >= p is
-  not on the curve; x^2 = (y^2 - 1) / (d y^2 + 1) mod p must be a square, tested by the standard exponentiation).
-  It uses bigint only, with constants p = 2^255 - 19 and d = -121665/121666 mod p.
-- `findPda(seeds, program)`: for bump 255 down to 0, sha256(seeds || [bump] || program || "ProgramDerivedAddress"),
-  and the first result off the curve. At most 16 seeds of at most 32 bytes (else TypeError).
+- `isOnCurve(key)`: decode the 32 bytes as an ed25519 point by the runtime's rule (3c-2, VERIFIED_FACTS s.14: the
+  syscall uses curve25519-dalek): y little-endian with the sign bit cleared, reduced mod p; x^2 = (y^2 - 1) /
+  (d y^2 + 1) mod p must be a square or 0, tested by the standard exponentiation. It uses bigint only, with constants
+  p = 2^255 - 19 and d = -121665/121666 mod p. (This section first said "y >= p is not on the curve", RFC 8032's and
+  web3.js's rule; the two differ on 26 encodings a sha256 output never lands on in practice, and a PDA must be the
+  chain's.)
+- `findPda(seeds, program)`: for bump 255 down to 1 (never 0: the runtime and the SDKs stop at 1, s.14), sha256(seeds
+  || [bump] || program || "ProgramDerivedAddress"), and the first result off the curve. At most 15 seeds (16 with
+  the bump, the chain's MAX_SEEDS) of at most 32 bytes (else TypeError).
 - Named: `curvePda(mint)` = ["bonding-curve", mint] under pump.fun; `poolAuthorityPda(mint)` = ["pool-authority",
   mint] under pump.fun; `canonicalPoolPda(mint, quote)` = ["pool", u16 LE 0, pool-authority, mint, quote] under
   PumpSwap; `feeConfigPda(program)` = ["fee_config", program] under pump fees; `programDataPda(program)`.
 - Test vectors, all from outside the code: pump Global, the mint authority, GlobalConfig and both FeeConfigs as
   recorded in VERIFIED_FACTS s.3 (the curve FeeConfig's bump is 253, so the loop must skip two on-curve candidates,
-  and the test asserts both are on the curve; the PumpSwap FeeConfig's bump is 255); s.11's six ProgramData
-  addresses; RFC 8032's test public keys (on the curve); and one public coin's curve PDA and canonical pool, recorded
-  by the researcher with their live owner and discriminator (C67).
+  and the test asserts both are on the curve; the PumpSwap FeeConfig's bump is 255); the six ProgramData (s.14)
+  addresses; RFC 8032's test public keys (on the curve; s.7.2 and s.7.3 as Go quotes them, s.7.1 not reachable from
+  the sandbox, s.14); and one public coin's curve PDA and canonical pool, recorded by the researcher with their live
+  owner and discriminator (C67, s.14: Fartcoin's curve, whose canonical pool holds no account, and the pump docs'
+  example coin's curve and live pool).
 
 Planted-bug targets for 3c-2: each length at its edges (149, 150, 151 with 0 and with 1 at byte 150, 165, 166, 206,
 207; 286, 287, 300, 301 with a zero and a non-zero tail, 302; 1,096, 1,104, 1,105; 948, 949, 950); the i128 read
 unsigned, big-endian or as 8 bytes; a bool of 2; a zero key not null; a wrong owner or discriminator; a Vec count
 of 2^32 - 1; the FeeConfig tail not checked; a mint of 83 B, a Token-2022 mint with byte 165 = 2; a vault with
-state 2; and in pda.ts the bump order, the seed order, the marker string, the on-curve test inverted, y >= p accepted.
+state 2; and in pda.ts the bump order, bump 0 tried, the seed order, the marker string, the on-curve test inverted,
+y >= p refused (the RFC rule instead of the runtime's, s.14).
 
 ### 16.3 s.5.10 rewritten: fees, reserves and the pool reader (3c-3: venues/fees.ts, ingest/pools.ts, app/pool-reader.ts)
 
@@ -1758,3 +1766,44 @@ Built as s.16.1 says, with these notes for the reviewers:
    changes, as P22 asks; its fee half does bind (a dust sell) and is tested.
    Checks (2026-12-08): typecheck, lockfile, 2,609 of 2,609 with the coverage gate (99.73% lines; paper-model.ts
    99.54%, math.ts and fees.ts 100%); the root pytest, ruff, mypy and guard-hook tests (47 of 47).
+
+### 16.8 As built in step 3c-2 (2026-12-09; UNREVIEWED, to review R2)
+
+Built as s.16.2 says (as corrected by VERIFIED_FACTS s.14), with these notes for the reviewers:
+1. Files, all pure in venues/: `bytes.ts` (new, not in s.16.2: the shared readers, `Decoded<T>`, a copy of the
+   account bytes before any check, strict bools, keys, a bps field at most 10,000), `pump-curve.ts` (`decodeCurve`,
+   `decodePumpGlobal`), `fee-config.ts` (`decodeFeeConfig`), `pumpswap.ts` (`decodeSwapPool`,
+   `decodeSwapGlobalConfig`), `spl.ts` (`decodeMintBase`, `decodeTokenAccountBase`) and `pda.ts`. No caller yet:
+   3c-3's reader is the first. No new dependency; `createHash` is pda.ts's only node:crypto import (rule A1).
+2. Choices s.16.2 left open, each the stricter one: a wrong owner or discriminator is null at every length (never
+   'newer'); every bool of a layout is checked, the returned ones and the skipped ones; a pool's base mint, quote mint
+   or vault as the zero key nulls the whole account (s.3 types them non-null); `PumpGlobal.feeRecipients` is
+   fee_recipient then fee_recipients[7], and `SwapGlobalConfig.protocolFeeRecipients` the eight, zero keys dropped (C76);
+   a token account's zero mint or owner is null; the SPL COption tags must be 0 or 1 (the token programs' own rule).
+   The curve's `tax_exempt_creator` is not decoded (s.16.3 adds the tax twin whoever trades).
+3. pda.ts follows the runtime, not the design's first text (s.14): bumps 255 down to 1 (never 0); at most 15 caller
+   seeds; isOnCurve reads y mod p (curve25519-dalek), so the 24 non-canonical encodings whose y - p is a point are on
+   the curve (RFC 8032 would refuse them; with the two x = 0 encodings with the sign bit set, 26 differ). No sha256
+   output lands there in practice; the planted-bug target "y >= p accepted" became "y >= p refused".
+4. The C67 vectors (s.14) are the tests' expected values: the protocol PDAs and their bumps (the curve FeeConfig's
+   253, its two skipped candidates on the curve), the six ProgramData PDAs (pump.fun's bump 251 skips four), Fartcoin's
+   curve (its canonical pool holds no account) and the pump docs' example coin's curve and live 300 B pool, and
+   published ed25519 keys (RFC 8032 s.7.2 and s.7.3 as Go quotes them, Go's sign.input lines 1 to 3; s.7.1 was not
+   reachable). The fixture scan's allowlist gains 27 entries (programs, PDAs, two public mints, two hash outputs, five
+   test keys), each with its reason; none is a person's address.
+5. The saved mainnet accounts of 3c's research re-read by the new decoders in the scratchpad (counts only): 66 of 66
+   curves (151 B x1, 166 B x5, 206 B x60; createdAtSlot null on the 4 pre-upgrade 206 B ones), 62 of 62 pools (287 B
+   x6, 301 B x56; virtual quote reserves negative on 7, positive on 27), Global (block 0 tax 100, 8 recipients), both
+   FeeConfigs (the live tables), GlobalConfig (flags 0, 8 recipients); curvePda(mint) found for 39 of 39 traded mints;
+   27 pools canonical by creator, all 27 at canonicalPoolPda (24 quoted in WSOL); 27 of 28 mints decode, the 28th
+   has a supply of 0 (null by design).
+6. Tests first, honestly: as in 3c-1, written at the same time as the code from the contract and the facts, without
+   reading the code. tests/unit/venues/pda-bumps.test.ts swaps a fake `createHash` into pda.ts through
+   `node:module`'s `registerHooks`, in its own test process only, to test the bump order and bump 0 (no real hash can);
+   the architecture rule that bans `node:module` "in no folder" (ENGINE_DESIGN s.36.2) covers src/ only. If pda.ts
+   stops importing `createHash` directly, that file's first test fails.
+7. Planted bugs: 64, 63 caught. The survivor ([29], a FeeConfig tier's threshold masked to 64 bits as it is stored)
+   is equivalent: it sat after the check that nulls any threshold above 2^64 - 1, and masking a value below 2^64 to
+   64 bits returns it unchanged. The bug it stood for, the threshold read as its low 8 bytes before that check, was
+   planted again in the right place and caught (1 of 1). After the run: the typecheck and the venue and architecture
+   tests again (519 of 519).

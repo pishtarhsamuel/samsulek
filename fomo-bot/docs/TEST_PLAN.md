@@ -1604,6 +1604,51 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: 39, 38 caught. The survivor (the shadow's out not held to 1x) is equivalent under the current
      rules (PHASE3_DESIGN s.16.7 item 8: the reasoning, and 2.9 million random cases on the reference with none
      above the 1x).
+   Done in step 3c-2 (PHASE3_DESIGN.md s.16.8; UNREVIEWED, to review R2). As in 3c-1, the tests were written alongside
+   the code from the contract and the facts, without reading the code (s.16.8 item 6):
+   - tests/unit/venues/layouts.ts: byte builders from VERIFIED_FACTS s.13's offsets (curve 150/166/206 B, Global
+     1,104, FeeConfig 4,097, Pool 287 to 301, GlobalConfig 949, the SPL mint and token account), each held to the
+     facts by its own test.
+   - tests/unit/venues/pump-curve.test.ts (70): every field at its offset; the three lengths with every byte past
+     the layout zero, past 206 B 'newer', a non-zero tail or a short account null; each bool strict; createdAtSlot
+     0 to null and above 2^63 - 1 to a null account; wrong owner or discriminator null at every length; inputs that
+     are not bytes; the result frozen. decodePumpGlobal: 1,104 B (shorter null, longer 'newer'), initialized 1 and
+     its six other flags strict, block 0 tax at most 10,000, the eight recipients in order with zero keys dropped.
+   - tests/unit/venues/fee-config.test.ts (41): the live one-tier and 25-tier shapes; lp, protocol and creator at
+     their places in flat, each tier, stable and exotic; a Vec count over 64 or content past the end null; a
+     threshold above 2^64 - 1 and a bps above 10,000 null; a non-zero byte after the content 'newer', a longer
+     account 'newer', a shorter one null; owner, discriminator, frozen.
+   - tests/unit/venues/pumpswap.test.ts (61): every Pool field at its offset; virtual_quote_reserves as a signed i128
+     (negative, positive, both ends); creator and coin_creator zero to null, a zero mint or vault nulling the
+     account; four strict bools; 287 to 301 B with a zero tail, data in the tail or past 301 B 'newer'; GlobalConfig
+     at exactly 949 B, its bools, flags and eight recipients.
+   - tests/unit/venues/spl.test.ts (44): SPL mint exactly 82 B, Token-2022 82 B or past 165 B with its account type
+     1; the token account at 165 B or the Token-2022 form with type 2; the COption tags 0 or 1; uninitialized,
+     supply 0, a zero mint or owner, a frozen or uninitialized account null; a mint is not a token account and the
+     reverse; Token-2022 extension bytes after the base ignored.
+   - tests/unit/venues/pda.test.ts (56) with tests/unit/venues/pda-ref.ts (its own sha256 and dalek rule, checked on
+     every s.14 vector): published keys and the base point on the curve, every s.14 PDA off it; y mod p and the sign
+     bit (of the 38 encodings p + k, k 0 to 18, either sign bit, exactly 24 on the curve; the x = 0 points with the
+     sign bit set on it; the sign bit never matters); every s.14 PDA and bump, each higher bump on the curve (the
+     curve FeeConfig skips 255 and 254 to 253); 15 seeds and 32 bytes allowed, 16 seeds or 33 bytes a TypeError;
+     seeds joined with no length prefix; non-bytes and non-addresses a TypeError; each named PDA's seeds (the
+     pool index 2 bytes, mint and quote not interchangeable).
+   - tests/unit/venues/pda-bumps.test.ts (7): a fake createHash swapped in through node:module's registerHooks in
+     this test process only (its first test proves pda.ts uses the fake): the bumps tried 255 down to 1 in order,
+     each once; bump 0 never hashed (only bump 0 off the curve is an Error, as is no bump off it).
+   - tests/property/venues/decoders.property.test.ts (20): every decoder on any bytes never throws and answers
+     null, 'newer' or a deeply frozen value (also one byte changed, or cut short); random field values read back as
+     the contract maps them; random refusals (strict bools, tails, past the newest layout 'newer', other owners and
+     discriminators null).
+     tests/property/venues/pda.property.test.ts (8): isOnCurve equal to the reference on random encodings and on
+     sha256-shaped candidates, the sign bit ignored, every encoding from p up equal to y - p, any other length a
+     TypeError; findPda equal to the reference on random seeds and programs, the seed limits; the named PDAs equal
+     to the reference over their seeds.
+   - tests/architecture/fixture-scan.test.ts: 27 allowlist entries for step 3c-2, each with its reason (programs,
+     PDAs, two public mints, two hash outputs, five published test keys; no person's address).
+   - The saved mainnet accounts of 3c's research, re-read in the scratchpad only (counts in s.16.8 item 5).
+   - Planted bugs: 64, 63 caught. The survivor (a threshold masked to 64 bits after the check above 2^64 - 1) is
+     equivalent; the same bug before the check was planted again and caught (s.16.8 item 7).
 
 ## 4. Property-based tests (fast-check)
 

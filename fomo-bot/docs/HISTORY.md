@@ -652,3 +652,18 @@ blocks; nothing can trade, and no key or account exists anywhere.
   ignore the signal that lets another program on the same computer open a debugger inside it (checked on Linux; not
   yet on Windows); and the file that reads log lines may not hand that reader out under another name. Part 3c has
   started: the researcher is checking the exact layout of pump.fun's and PumpSwap's records and how each rounds.
+- Dec 8, part 3c research and its first piece (3c-1). The researcher read pump.fun's and PumpSwap's records straight
+  from the chain (about 600 read-only calls) and checked how the chain rounds each trade. That found two small errors
+  in the bot's own price math, both in the bot's favour (a PumpSwap sale's fee taken from the wrong side, up to 0.11%,
+  and one lamport on a pump.fun sale); no paper trade had run, so nothing was affected. 3c-1 replaced the math with
+  the chain's exact rules, fee part by fee part, and paper now charges the real PumpSwap fee (0.30% to 1.20% by the
+  coin's size) instead of always 1.25%. When the bot cannot be sure which fees apply, it prices every possible set
+  and takes the worst. All 148 saved real trades come out equal to the lamport on the new math.
+- Dec 8-9, part 3c-2: readers for the raw records. Each turns the bytes of one record into checked numbers, or says
+  "unreadable" (the bot then does not trade) or "newer layout than I know" (the bot then waits for an update). One
+  reader each for a pump.fun coin's curve and the global settings, the fee tables, a PumpSwap pool and its settings,
+  and the standard token records; plus the address maths that tells where a coin's records must live, done exactly
+  as the Solana network does it (two details of the first design were wrong against the network and are fixed). Read
+  on every saved real record: all 66 curves and 62 pools read, and each of the 27 pools that a coin's own move from
+  pump.fun created sits exactly where the maths says it should.
+  Nothing calls these readers yet: the next piece (3c-3) wires them to the live data.

@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-08
+Updated: 2026-12-09
 
 ## FIRST: make sure this is the newest handoff
 
@@ -24,7 +24,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 68%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7). The plain-English
+percentage with every report (now: the whole build about 70%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -295,8 +295,19 @@ Phase 3, where it stands (2026-12-03):
   and the quote check the read again themselves. Point P23 for R2. C65: all 148 saved mainnet trades equal on the new
   math. Planted bugs: 39, 38 caught, the survivor equivalent (s.16.7 item 8). Checks: typecheck, lockfile, 2,609 of
   2,609 with the coverage gate (99.73% lines); the root pytest, ruff, mypy, guard-hook tests 47 of 47.
-- Next: 3c-2 (s.16.2; needs C67 first: the researcher records a public coin's curve and pool), then 3c-3, 3d;
-  review R2 part by part (3c-1 first: fresh risk-guardian and security-auditor, D14).
+- C67 done (2026-12-08, the researcher; VERIFIED_FACTS s.14, docs/research/phase3c2-vectors.md): the PDA vectors
+  (protocol, ProgramData, two public coins) and the runtime's PDA rules, which differ from s.16.2's first text (bumps
+  255 down to 1, never 0; at most 15 seeds; on-curve by curve25519-dalek, y mod p). s.16.2 corrected.
+- 3c-2 built (2026-12-09; PHASE3_DESIGN s.16.8, TEST_PLAN s.3; UNREVIEWED, to review R2): the pure decoders
+  venues/bytes.ts (shared readers, new), pump-curve.ts, fee-config.ts, pumpswap.ts, spl.ts and pda.ts; no caller yet.
+  Every saved mainnet account of 3c's research decodes (66 curves, 62 pools, Global, both FeeConfigs, GlobalConfig;
+  27 canonical pools all at canonicalPoolPda). 307 new tests, written alongside the code from the contract and the
+  facts; pda-bumps.test.ts swaps the hash through node:module in its test process only. The fixture scan gains 27
+  public entries (no person's address). Planted bugs: 64, 63 caught, the survivor equivalent (s.16.8
+  item 7; its bug planted before the check, caught 1 of 1). Checks: typecheck, lockfile, 2,916 of 2,916 with
+  the coverage gate (99.72% lines); the root pytest, ruff, mypy, guard-hook tests 47 of 47.
+- Next: 3c-3 (s.16.3 to s.16.5: fees.ts's candidate sets, ingest/pools.ts, app/pool-reader.ts), then 3d; review R2
+  part by part (3c-1 first, then 3c-2: fresh risk-guardian and security-auditor, D14).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,
