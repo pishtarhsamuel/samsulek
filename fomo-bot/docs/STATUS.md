@@ -24,7 +24,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 70%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8). The plain-English
+percentage with every report (now: the whole build about 71%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8; 3c-3 built 2026-12-09, s.16.9). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:
@@ -306,8 +306,18 @@ Phase 3, where it stands (2026-12-03):
   public entries (no person's address). Planted bugs: 64, 63 caught, the survivor equivalent (s.16.8
   item 7; its bug planted before the check, caught 1 of 1). Checks: typecheck, lockfile, 2,916 of 2,916 with
   the coverage gate (99.72% lines); the root pytest, ruff, mypy, guard-hook tests 47 of 47.
-- Next: 3c-3 (s.16.3 to s.16.5: fees.ts's candidate sets, ingest/pools.ts, app/pool-reader.ts), then 3d; review R2
-  part by part (3c-1 first, then 3c-2: fresh risk-guardian and security-auditor, D14).
+- 3c-3 built (2026-12-09; PHASE3_DESIGN s.16.9, TEST_PLAN s.3; UNREVIEWED, to review R2): venues/fees.ts's
+  candidate fee sets (the curve's four tables with the creator variant and the block 0 tax twin; PumpSwap's 3% market
+  cap band over fee_tiers, `all` the whole table, 4,999 bps and 128 sets enforced so every read passes checkedRead),
+  ingest/pools.ts (pure: which accounts to read, the first read's learned vaults, every refusal in a fixed order) and
+  app/pool-reader.ts (one 6 s bound over both calls of a first read, the key cache and per-pool slot memory, 'newer'
+  noted at P0 and P1 only, every null counted under one code). No caller yet (part 2 wires it). The chain's own fee
+  set is in `near` on 47 of the 50 saved trades on canonical WSOL pools; the 3 others are route legs (C74). 168 new
+  tests, written alongside the code from the contract; no code bug found. Points P24 (the slot memory's bound) and
+  P25 (`judged` not read) for R2. Planted bugs: 83, 80 caught; two repeated checks removed, one test added (s.16.9 item 5). Checks: typecheck, lockfile,
+  3,084 of 3,084 with the coverage gate (99.72% lines); the root pytest, ruff, mypy, guard-hook tests 47 of 47.
+- Next: 3d (s.11's row: safety/mint.ts, policy.ts, holders.ts; its permission prompt adds the `safety` bounds to
+  config/caps.ts), then review R2 part by part (3c-1, 3c-2, 3c-3, 3d: fresh risk-guardian and security-auditor, D14).
      The plan of 8f, worked out on 2026-12-01 (built as s.26 and s.27 say):
      a. storage/repo-reconcile.ts (reads only): readReconcileView (paper account and positions, every paper order
         with in_amount, min_out, max_spend, updated_at and from its plan text attempts, cuPrice, cuLimit or null,

@@ -1013,7 +1013,7 @@ Design points for the reviewers (no owner decision: each follows or tightens wha
   read met it), and `our-bug` is a code bug at any priority (the BUG latch is none of the four counters C49 names).
 - P6, PumpSwap's fee at the highest rate (s.5.10) until U21: paper slightly worse than reality on large pools, never
   better. (s.16) Superseded by P12 and P14: U21 is settled, and fees are the exact tier as candidate sets.
-- P9 to P23: the 3c design update's points, s.16.4 (P23 added in 3c-1).
+- P9 to P25: the 3c design update's points, s.16.4 (P23 added in 3c-1, P24 and P25 in 3c-3).
 - P7, exact amounts (s.11's residual risk): the rounding replay of real trades runs in the scratchpad only, with
   counts and the largest difference recorded; committed fixtures carry scaled or synthetic amounts. Stricter than
   the research note's "exact amounts in math fixtures only".
@@ -1688,6 +1688,11 @@ input to a limit changes, it becomes stricter (P15).
   out this cannot happen under the current rules, so that half is a guard; the fee half binds on a dust sell.)
 - **P23 (added in 3c-1, s.16.7), a PumpSwap exact-in budget below its summed fee ceilings** prices as written (net
   below 0, out 0, the whole budget charged as the venue fee): the chain most likely fails it; paper is never better.
+- **P24 (added in 3c-3, s.16.9), the per-pool slot memory is bounded** (the latest 4,096 pools): a pool dropped
+  from it after 4,096 others could read once at a lower context slot than one seen before (C2). Without a bound, a
+  flood of distinct targets would grow memory without end.
+- **P25 (added in 3c-3, s.16.9), the reader does not read `judged`**: an answer whose age the feed could not judge
+  is still a read; C2's "an unjudged read is no mark" is part 2's, with the exit loop.
 
 Owner decisions: none needed. config/caps.ts and config/risk.yaml limits are the owner's, and none changes. A decoder
 or pricing rule is not a limit, and every input to a limit changed here is stricter. For the owner to know (STATUS,
@@ -1807,3 +1812,71 @@ Built as s.16.2 says (as corrected by VERIFIED_FACTS s.14), with these notes for
    64 bits returns it unchanged. The bug it stood for, the threshold read as its low 8 bytes before that check, was
    planted again in the right place and caught (1 of 1). After the run: the typecheck and the venue and architecture
    tests again (519 of 519).
+
+### 16.9 As built in step 3c-3 (2026-12-09; UNREVIEWED, to review R2)
+
+Built as s.16.3 says, with these notes for the reviewers:
+1. Files: venues/fees.ts gains `feeBand`, `curveFeeCandidates`, `swapFeeCandidates` and the `FeeCandidates` type
+   (moved from execution/paper-model.ts, which re-exports it, so no import changes); ingest/pools.ts (new, pure:
+   `POOL_READ_RULES`, `PoolRefusal`, `PoolKeysLearned`, `poolKeys`, `learnPoolKeys`, `poolReadOf`); app/pool-reader.ts
+   (new: `createPoolReader`, `VenueNotes`, `PoolReadCode`, `POOL_READ_CODES`, the counts). No caller yet: app/engine.ts
+   builds the reader when part 2 wires the run loop (A4 already allows only that file and the process entry). No new
+   dependency.
+2. Choices s.16.3 left open or changed, each the stricter one:
+   - fees.ts refuses a set above 4,999 bps or more than 128 sets as 'fee-unexpected', on the whole answer. So every
+     read the reader returns passes checkedRead (C46); s.16.3's failure table had a total above 4,999 caught later, by
+     checkedRead's 'bad-read'. For PumpSwap the rules are held on `all`, of which `near` is a part.
+   - poolKeys refuses before any read: a curve not at curvePda(mint) is 'wrong-mint' (as s.16.3), and a PumpSwap pool
+     not at canonicalPoolPda(mint, WSOL) is 'not-canonical' (s.16.3 checked it only after the read; the full read
+     checks it again with the creator and the index).
+   - learnPoolKeys (new): a first read learns the vaults only from a pool that decodes, is of `want.mint` and is quoted
+     in WSOL. Learned keys of another pool or mint are 'wrong-mint'.
+   - poolReadOf takes the learned keys and the context slot: a pool account naming other keys than those learned is
+     'malformed' (s.16.3), and a context slot that is not a u63 is 'malformed'.
+   - The checks run in a fixed order, the first that fails decides; within the decoders 'newer' comes before null, so
+     a newer layout anywhere reaches VENUE_CHANGED even when another account of the read is unreadable.
+   - Vaults: also their token program (the base vault under the base mint's program, the quote vault under SPL
+     Token). "Initialized" is 3c-2's decoder rule (an uninitialized or frozen token account is null).
+   - Keys are cached only after a full read that poolReadOf accepts, and dropped on any refusal. So a first read
+     whose full read then fails, comes back below minSlot or slot-back, or times out learns again next time (one more
+     call, never a stale key).
+   - The last context slot per pool is kept for the latest 4,096 pools (`slotMemory`, new: a bound on memory against
+     a flood of distinct targets; s.5.10 had none). A slot that passes the minSlot and slot-back checks is kept even
+     when poolReadOf then refuses the read: a later read can never go below a slot already seen. A pool dropped from
+     the memory after 4,096 others could read once at a lower slot (C2): the bot reads a few pools at a time, so this
+     needs 4,096 other pools read in between. Point P24 for R2.
+   - The reader does not run checkedRead again: it only repeated poolReadOf's guarantee (held by the property test)
+     and every caller's own checkedRead (D14 removes a guard that only repeats another). No 'unchecked' code.
+   - `judged` is not read: an answer whose age the feed could not judge is still a read (C2's "an unjudged read is no
+     mark" is part 2's, with the exit loop). Point P25 for R2.
+   - `VenueNotes { layoutNewer(venue) }` is defined here (s.16.3 named the effect only); a throw from it is swallowed.
+     A P3 read that fails is counted in the reader's own counts like any other (C48's "nothing counted" means the
+     budget and breaker counters; the reader feeds neither).
+   - The 6 s bound covers both calls of a first read; when it fires during the first call, the second is never made,
+     and a late answer changes nothing (no key, no slot, no note, no count).
+3. The near replay (C65's data, counts only): of the 3c research's 50 trades on canonical WSOL pools, the chain's own
+   set is in `near` on 47 (26 buys, 21 sells; `near` held 2 sets on 3 of them, 1 on the rest). The other 3 are route
+   legs (protocol 5 bps only), in neither list: not a pool's price (C74). The 88 trades on other pools are refused
+   by design (P13).
+4. Tests first, honestly: as in 3c-1 and 3c-2, written at the same time as the code from the contract (this note's
+   item 2 included), without reading the code. The test-engineer found no code bug. Its readings of three unclear
+   points agree with the code: the context slot check comes after the venue and address checks only; a slot that
+   passes rule 6 is kept even when the read is then refused; a P3 read-failed is counted as 'read-failed'. Left
+   untested (the contract is silent): whether the FeeCandidates object itself is frozen (it is), whether keys are
+   dropped after 'read-failed' and the like (they are not), whether keys learned before a timeout survive (they do
+   not).
+   Added after the test-engineer: a want whose getter throws is 'bad-input' (coverage showed the branch untested),
+   and item 5's test. The reader's one uncovered branch is not reachable: after learnPoolKeys, poolKeys cannot refuse
+   (it checks the same pool and mint); the branch narrows the type and says so.
+5. Planted bugs: 83 (s.16.5's list, plus the reader's throwing getter), 80 caught. Run in two parts: the fees.ts and
+   pools.ts bugs against their two unit files, the reader's against its own (a first run with every 3c-3 file spent
+   minutes per bug in the property file's shrinking, and was stopped with the files restored). The survivors:
+   - [16] a table tier total of 10,000 accepted, and [55] a base vault of 0 accepted: each check only repeated
+     another (the 4,999 rule on `all`, which holds every tier's own set; marketCapLamports's positive token reserve,
+     'malformed' through poolReadOf's catch). Both checks removed (D14), with a comment where each was.
+   - [21] a short answer accepted: the reader's length check came before rule 6, poolReadOf's after it, so the bug
+     changed which slot is remembered. A test now pins it (a short answer's slot is not remembered); planted again
+     and caught (1 of 1).
+   Checks (2026-12-09): typecheck, lockfile, 3,084 of 3,084 with the coverage gate (99.72% lines; fees.ts and pools.ts 100%,
+   pool-reader.ts 98.69%: its one unreachable branch, item 4); the root pytest, ruff, mypy and guard-hook tests (47
+   of 47).

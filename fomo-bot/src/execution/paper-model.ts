@@ -22,7 +22,7 @@ import { address, type Slot } from '../core/solana.ts';
 import { isMillis, isTimestamp } from '../core/time.ts';
 import { U64_MAX, ceilDiv, type Bps, type Lamports, type MicroLamportsPerCu, type TokenUnits } from '../core/units.ts';
 import type { OrderPlan, Venue } from '../risk/plan.ts';
-import { FEE_RULES } from '../venues/fees.ts';
+import { FEE_RULES, type FeeCandidates } from '../venues/fees.ts';
 import {
   curveBuyExactQuoteIn,
   curveSellExact,
@@ -72,12 +72,8 @@ export interface PaperModelValues {
 
 export type ModelField = 'pFailBps' | 'extraLatencyMs' | 'competitionBps';
 
-/** A read's candidate fee sets (PHASE3_DESIGN s.16.1): the chain's own set is always among them; near is inside all. */
-export interface FeeCandidates {
-  readonly near: readonly FeeParts[];
-  /** The whole table: a PumpSwap trade that moves the quote reserve by more than 1% is priced on it. */
-  readonly all: readonly FeeParts[];
-}
+/** A read's candidate fee sets (PHASE3_DESIGN s.16.1), defined with the rules that make them (venues/fees.ts). */
+export type { FeeCandidates };
 
 /** The pool as the executor read it (Phase 3's decoders; fakes until then). Untrusted: checked before use. */
 export interface PoolRead {

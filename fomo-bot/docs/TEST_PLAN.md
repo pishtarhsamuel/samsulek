@@ -1649,6 +1649,39 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - The saved mainnet accounts of 3c's research, re-read in the scratchpad only (counts in s.16.8 item 5).
    - Planted bugs: 64, 63 caught. The survivor (a threshold masked to 64 bits after the check above 2^64 - 1) is
      equivalent; the same bug before the check was planted again and caught (s.16.8 item 7).
+   Done in step 3c-3 (PHASE3_DESIGN.md s.16.9; UNREVIEWED, to review R2). As in 3c-1 and 3c-2, the tests were written
+   alongside the code from the contract, without reading the code (s.16.9 item 4):
+   - tests/unit/venues/fee-ref.ts: the fee rules restated from the contract, for the tests to compare against.
+   - tests/unit/venues/fees.test.ts (44): the band's floor and ceiling at 0, 1, even and odd market caps and above a
+     u64; curve candidates from all four tables (thresholds ignored), the creator variant beside the base set, the
+     block 0 tax twin at and below the creation slot and not one slot after, nor for a null slot or a 0 tax, the tax
+     as read (500 here), no duplicates, an lp part refused; PumpSwap `near` at threshold / 1.03 and / 0.97 and one unit
+     outside, the last tier open-ended, `all` the whole table, mayhem near = all, the creator-override and null
+     coin-creator variants in both lists, flat, stable and exotic unused, a bad table refused; 4,999 kept and 5,000
+     refused (in a table, a variant or a twin), 128 sets kept and 129 refused; near inside all; frozen lists and sets.
+   - tests/unit/ingest/pool-fixtures.ts: synthetic curve and PumpSwap worlds built with layouts.ts; every address
+     made from bytes, except the allowlisted ones the contract names.
+   - tests/unit/ingest/pools.test.ts (63): poolKeys for each venue (the curve PDA, canonical before any read, the
+     first read the pool alone, learned keys of another pool or mint, unknown venues, non-addresses, hostile input);
+     learnPoolKeys's refusals in order; poolReadOf on a curve (C38's real SOL, the fees, 150 and 166 B curves, mayhem
+     and complete curves, empty sides) and on a pool (Q with a negative and a positive virtual reserve, quoteReserve
+     the min, Q 1 and 2^64 - 1, all the vault waiting, the market cap on the live supply and Q, rounded down,
+     Token-2022 base mints, 287 B pools); each check in its order, one test per step, each against the next; the
+     context slot check; nothing throws on hostile accounts, lists or targets.
+   - tests/unit/app/pool-reader.test.ts (53): the codes and frozen counts; bad input (a throwing getter included) and
+     poolKeys refusals with no read; the priorities' features; one 6 s bound started before the first call and over
+     both calls, a read that never resolves, no second call after the bound, a late answer changing nothing, the
+     monotonic check at 6,000 and 6,001 ms; the first read, the key cache (reused, 256 pools, least recently used,
+     dropped on a refusal, re-checked); read-failed, no-context and a short answer; minSlot and slot-back per pool,
+     4,096 pools remembered; 'newer' noted at P0 and P1 only, a throwing note swallowed; a failed P3 read null and
+     counted once (C48); success and nearMulti; a throwing client, timer or clock is 'error'; every null counted once.
+   - tests/property/ingest/pools.property.test.ts (8, 1,000 runs each; each counts its outcomes and needs at least 10
+     of each): every curve and pool read on random fields, bytes and account lists is a refusal or a frozen read
+     that passes checkedRead (C46); a valid world with one byte changed or cut short; the fee rules on random tables
+     (near inside all, totals at most 4,999, at most 128 sets).
+   - The near replay on 3c's saved trades, in the scratchpad only (counts in s.16.9 item 3).
+   - Planted bugs: 83, 80 caught; two survivors were checks that only repeated another (removed), the third got a
+     test (a short answer's slot not remembered) and was caught when planted again (s.16.9 item 5).
 
 ## 4. Property-based tests (fast-check)
 

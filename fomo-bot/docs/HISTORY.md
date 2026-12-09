@@ -667,3 +667,12 @@ blocks; nothing can trade, and no key or account exists anywhere.
   on every saved real record: all 66 curves and 62 pools read, and each of the 27 pools that a coin's own move from
   pump.fun created sits exactly where the maths says it should.
   Nothing calls these readers yet: the next piece (3c-3) wires them to the live data.
+- Dec 9, part 3c-3: the bot's pool reader. It asks the chain for a coin's pump.fun curve, or its PumpSwap pool with
+  the pool's two vaults, the coin's record and both fee tables, all at one moment, and turns them into the numbers
+  paper trading prices on, or refuses. It refuses anything it cannot be sure of: a pool not made by pump.fun's own
+  move, a pool for another coin, a pool not traded against SOL, a venue switched off, a record newer than it knows,
+  numbers that do not add up, a fee above 49.99%. It gives up after 6 seconds whatever the network does, and never
+  accepts an answer older than one it has already used. For the fee, it lists every set that could apply (pump.fun's
+  launch-moment tax, a creator's own rate, the PumpSwap tier near the coin's size) and paper pays the worst. On the
+  saved real trades, the chain's own fee was on that list every time it was a plain trade in that pool. Nothing uses
+  the reader yet: the engine's run loop (part 2) will.
