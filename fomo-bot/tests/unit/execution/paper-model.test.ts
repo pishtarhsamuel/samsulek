@@ -600,9 +600,14 @@ describe('fillQuote: the chain\'s exact rule on the read pool plus our overlay, 
     modelError(() => fillQuote(plan({ venue: 'raydium-cpmm' }), read({ venue: 'raydium-cpmm' }), null as unknown as Overlay, AT_FLOORS), 'bad-overlay');
   });
 
-  it('Raydium CPMM is priced as the same constant product', () => {
+  it('Raydium CPMM is never priced until its own exact rules are verified (C70; review R2, risk 3c-1 finding 1): no quote, no fill', () => {
     const p = plan({ venue: 'raydium-cpmm' });
-    assert.deepEqual(fillQuote(p, read({ venue: 'raydium-cpmm' }), NO_OVERLAY, AT_FLOORS), fillQuote(PLAN, READ, NO_OVERLAY, AT_FLOORS));
+    const r = read({ venue: 'raydium-cpmm' });
+    assert.equal(checkedRead(r, { venue: 'raydium-cpmm', pool: POOL, mint: MINT }), 'bad-read');
+    assert.equal(fillQuote(p, r, NO_OVERLAY, AT_FLOORS), 'bad-reserves');
+    assert.equal(fillQuote(p, r, NO_OVERLAY, SHADOW), 'bad-reserves');
+    assert.equal(fillQuote(p, r, { quoteAdded: 1_000n, quoteRemoved: 0n, tokensRemoved: 0n, tokensAdded: 0n }, AT_FLOORS), 'bad-reserves');
+    assert.equal(fillQuote(plan({ venue: 'raydium-cpmm', kind: 'sell', inAmount: 10n ** 9n }), r, NO_OVERLAY, AT_FLOORS), 'bad-reserves');
   });
 });
 
@@ -920,10 +925,12 @@ describe('checkedRead: one checker right after every pool read (review AH, secur
   });
 
   it('another venue, pool or mint, or a venue nobody knows: wrong-read', () => {
-    // every venue risk/plan.ts knows is one the checker knows (its own copy of the list, pinned here)
+    // every venue risk/plan.ts knows is one the checker knows (its own copy of the list, pinned here); Raydium CPMM is
+    // known but never priced until C70 (review R2): bad-read, not wrong-read
     for (const venue of VENUES) {
       const r = venue === 'pump-curve' ? CURVE_READ : read({ venue });
-      assert.equal(typeof checkedRead(r, { ...want, venue }), 'object', venue);
+      const got = checkedRead(r, { ...want, venue });
+      assert.ok(venue === 'raydium-cpmm' ? got === 'bad-read' : typeof got === 'object', venue);
     }
     for (const r of [read({ pool: MINT }), read({ mint: POOL }), read({ venue: 'raydium-cpmm' }), read({ venue: 'orca' as PoolRead['venue'] })]) {
       assert.equal(checkedRead(r, want), 'wrong-read');

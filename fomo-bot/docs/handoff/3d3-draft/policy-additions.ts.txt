@@ -1,0 +1,46 @@
+// To add to src/safety/policy.ts in 3d-3 (imports: `import { EXTENSION_SIZES, type MintFacts, type MintParse } from './mint.ts';`
+// only types are needed: `import type { MintFacts, MintParse } from './mint.ts';`)
+
+/** The extensions policy by type 0 to 28 (s.17.3): only 18 and 19 pass; 29 and above are unknown. */
+export const EXTENSION_POLICY: readonly ('allow' | 'reject')[] = Object.freeze(
+  Array.from({ length: 29 }, (_, type): 'allow' | 'reject' => (type === 18 || type === 19 ? 'allow' : 'reject')),
+);
+
+/** VERIFIED_FACTS s.11: Global.token_total_supply, 1e15 base units (6 decimals); only a mayhem coin is above it. */
+export const PUMP_SUPPLY = 1_000_000_000_000_000n;
+
+const MINT_NUMBERS_WHY = new Set(['length', 'base']);
+
+/**
+ * 'token-program', then 'extensions', then 'authorities' (s.17.3), stopping after the first result that is not a
+ * pass. Never throws: a hostile parse is a 'token-program' internal error.
+ */
+export function mintChecks(p: MintParse): readonly CheckResult[] {
+  try {
+    if (p.ok !== true) {
+      const { code, why, at } = p; // each read once
+      switch (code) {
+        case 'token-program-unknown':
+          return Object.freeze([check('token-program', 'reject', code, { bytes: 0 })]);
+        case 'mint-malformed':
+          return Object.freeze([check('token-program', 'reject', code, { bytes: 0, why: why ?? 'base' })]);
+        case 'tlv-malformed':
+          // the program is known and the base read; the TLV area is the extensions check's
+          return Object.freeze([
+            check('token-program', 'pass', null, { program: 'token-2022', bytes: 0 }),
+            check('extensions', 'reject', code, at === null ? { why: why ?? 'header' } : { why: why ?? 'header', at }),
+          ]);
+        default:
+          return Object.freeze([check('token-program', 'error', 'internal', { why: 'input' })]);
+      }
+    }
+    // ... (ok: token-program pass { program, bytes }, extensions in TLV order, authorities)
+    return Object.freeze([]);
+  } catch {
+    return Object.freeze([check('token-program', 'error', 'internal', { why: 'input' })]);
+  }
+}
+// NOTE for 3d-3: the s.17.3 table wants `bytes` on token-program-unknown and mint-malformed and on the tlv-malformed
+// pass, but MintParse's failure carries no length. Either MintParse's failure gains `bytes: number` (the account's
+// length, 0 when unreadable), or the vet passes it. Settle with the contract before writing (ask the architect or
+// pick the smaller change: add `bytes` to the failure variant).

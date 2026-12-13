@@ -1,0 +1,86 @@
+# Planted bugs for step 3d-2 (PHASE3_DESIGN s.17.7's 3d-2 row). Run from fomo-bot/: python3 ops/mutate.py <this>
+H = 'src/safety/holders.ts'
+P = 'src/safety/policy.ts'
+TESTS = [
+    'tests/unit/safety/holders.test.ts',
+    'tests/unit/safety/policy.test.ts',
+]
+MUTANTS = [
+    # the queries
+    (H, '  plainBytes: 165,', '  plainBytes: 170,', 'query: dataSize 170'),
+    (H, "Object.freeze({ offset: 0, length: HOLDER_RULES.slice })", "Object.freeze({ offset: 32, length: 40 })", "query: phase 0's slice 32..72"),
+    (H, "      memcmp: Object.freeze([Object.freeze({ offset: 0, bytes: m.slice() })] as const),", "      memcmp: Object.freeze([] as const),", 'query: no mint memcmp'),
+    (H, "        Object.freeze({ offset: 0, bytes: m.slice() }),\n        Object.freeze({ offset: HOLDER_RULES.accountTypeAt, bytes: Uint8Array.of(HOLDER_RULES.accountType) }),",
+        "        Object.freeze({ offset: HOLDER_RULES.accountTypeAt, bytes: Uint8Array.of(HOLDER_RULES.accountType) }),\n        Object.freeze({ offset: 0, bytes: m.slice() }),", 'query: the extended memcmps swapped'),
+    (H, 'bytes: Uint8Array.of(HOLDER_RULES.accountType) }', 'bytes: Uint8Array.of(1) }', 'query: the AccountType filter [1]'),
+    (H, '    return Object.freeze([plain, extended]);', '    return Object.freeze([plain]);', 'query: one Token-2022 query only'),
+    (H, "    if (m === null || (program !== 'spl' && program !== 'token-2022')) {", '    if (m === null) {', 'query: an unknown program not refused'),
+    (H, '      program: PROGRAM_ID[program],', "      program: PROGRAM_ID['spl'],", 'query: Token-2022 (a) under SPL Token'),
+    # step 1: the input and the answers-count contract
+    (H, '  if (list.length < n && last.ok === true) {', '  if (false && list.length < n && last.ok === true) {', 'count: too few ok answers accepted'),
+    (H, '  if (list.length < 1 || list.length > n || list.slice', '  if (list.length < 1 || list.slice', 'count: too many answers accepted'),
+    (H, " || list.slice(0, -1).some((a) => a.ok !== true)) {", ') {', 'count: a failure before the last accepted'),
+    (H, ' || supply > U64_MAX) {', ') {', 'input: a supply above 2^64 - 1 accepted'),
+    (H, ' || (creator !== null && keyBytes(creator) === null)) {', ') {', 'input: a creator that is not an address accepted'),
+    # step 2: the last answer failed
+    (H, "kind === 'too-large' ? refused('reject', 'holders-too-many', query)", "kind === 'too-large!' ? refused('reject', 'holders-too-many', query)", 'failed: too-large mapped to read-failed'),
+    (H, "kind === 'stale' ? 'stale-read' : 'read-failed'", "kind === 'stale!' ? 'stale-read' : 'read-failed'", 'failed: stale mapped to read-failed'),
+    (H, '    const query = list.length as 1 | 2;', '    const query = 1 as 1 | 2;', 'failed: always query 1'),
+    # step 3: the bound
+    (H, '    if (count > HOLDER_RULES.maxAccounts) {', '    if (count >= HOLDER_RULES.maxAccounts) {', 'bound: 20,000 refused'),
+    (H, '  maxAccounts: 20_000,', '  maxAccounts: 20_001,', 'bound: 20,001 kept'),
+    (H, "      return refused('reject', 'holders-too-many', (index + 1) as 1 | 2);", "      return refused('reject', 'holders-too-many', 1);", 'bound: always query 1'),
+    # step 4: each re-check removed
+    (H, '      if (owner !== programId || !okSpace', '      if (!okSpace', 're-check: owner'),
+    (H, ' : space === HOLDER_RULES.plainBytes;', ' : true;', 're-check: plain space'),
+    (H, '&& space >= HOLDER_RULES.extendedMinBytes :', '&& space >= HOLDER_RULES.plainBytes :', 're-check: extended space 165 accepted'),
+    (H, ' || data.length !== HOLDER_RULES.slice) {', ') {', 're-check: slice length'),
+    (H, '      if (!mintBytes.every((b, j) => d[j] === b)) {', '      if (false) {', 're-check: mint bytes'),
+    # step 5 and 6
+    (H, '  if (new Set(accounts.map((a) => a.account)).size !== accounts.length) {', '  if (false) {', 'duplicate: a pubkey seen twice accepted'),
+    (H, '  if (sum !== supply) {', '  if (sum > supply) {', 'sum: short accepted'),
+    (H, '  if (sum !== supply) {', '  if (sum < supply) {', 'sum: over accepted'),
+    (H, '{ over: sum > supply, accounts: count, queries: n }', '{ over: sum < supply, accounts: count, queries: n }', 'sum: over inverted'),
+    (H, '  const sum = accounts.reduce((s, a) => s + a.amount, 0n);', '  const sum = accounts.filter((a) => a.owner !== excludeOwner).reduce((s, a) => s + a.amount, 0n);', 'sum: excluded accounts left out'),
+    (H, "{ over: null, accounts: count, queries: n }", "{ over: false, accounts: count, queries: n }", 'duplicate: over false'),
+    # step 7 and 8: the shares
+    (H, '    if (a.owner === excludeOwner) {', '    if (a.account === excludeOwner) {', 'shares: exclusion by account'),
+    (H, '      byOwner.set(a.owner, (byOwner.get(a.owner) ?? 0n) + a.amount);', '      byOwner.set(a.account, (byOwner.get(a.account) ?? 0n) + a.amount);', 'shares: top 10 by account'),
+    (H, '  top: 10,', '  top: 9,', 'shares: top 9'),
+    (H, '  top: 10,', '  top: 11,', 'shares: top 11'),
+    (H, '    top10Bps: ceilBps(top, supply),', '    top10Bps: floorBps(top, supply),', 'shares: top 10 floored'),
+    (H, '    creatorBps: creator === null ? null : ceilBps(creatorSum, supply),', '    creatorBps: creator === null ? null : floorBps(creatorSum, supply),', 'shares: creator floored'),
+    (H, '    largestBps: ceilBps(largest, supply),', '    largestBps: floorBps(largest, supply),', 'shares: largest floored'),
+    (H, '    excludedBps: floorBps(excluded, supply),', '    excludedBps: ceilBps(excluded, supply),', 'shares: excluded rounded up'),
+    (H, '    top10Bps: ceilBps(top, supply),', '    top10Bps: ceilBps(top, supply - excluded),', 'shares: of the supply not excluded'),
+    (H, '    creatorBps: creator === null ? null : ceilBps', '    creatorBps: creator === null ? 0 : ceilBps', 'shares: a null creator read as 0'),
+    (H, '    if (creator !== null && a.owner === creator) {', '    if (creator !== null && a.owner === creator && a.owner !== excludeOwner) {', 'shares: an excluded creator left out'),
+    (H, '    owners: ranked.filter(([, v]) => v > 0n).length,', '    owners: ranked.length,', 'shares: zero owners counted'),
+    (H, '    slotFrom: slots.reduce((a, b) => (b < a ? b : a)),', '    slotFrom: slots.reduce((a, b) => (b > a ? b : a)),', 'slots: slotFrom the highest'),
+    (H, '    slotTo: slots.reduce((a, b) => (b > a ? b : a)),', '    slotTo: slots.reduce((a, b) => (b < a ? b : a)),', 'slots: slotTo the lowest'),
+    (H, '  const ranked = [...byOwner.entries()].sort(([oa, sa], [ob, sb]) => (sa > sb ? -1 : sa < sb ? 1 : byText(oa, ob)));', '  const ranked = [...byOwner.entries()].sort(([oa, sa], [ob, sb]) => (sa > sb ? -1 : sa < sb ? 1 : byText(ob, oa)));', 'rank: owner ties reversed'),
+    # step 9: the holder list
+    (H, '    .filter((a) => a.owner !== excludeOwner && a.amount > 0n)', '    .filter((a) => a.amount > 0n)', 'list: excluded accounts kept'),
+    (H, '    .filter((a) => a.owner !== excludeOwner && a.amount > 0n)', '    .filter((a) => a.owner !== excludeOwner)', 'list: zero accounts kept'),
+    (H, '  const rank = new Map<Address, number>(ranked.map(([o], r) => [o, r + 1]));', '  const rank = new Map<Address, number>(ranked.map(([o], r) => [o, r]));', 'list: rank from 0'),
+    (H, '    .sort((a, b) => (a.amount > b.amount ? -1 : a.amount < b.amount ? 1 : byText(a.account, b.account)))', '    .sort((a, b) => (a.amount > b.amount ? 1 : a.amount < b.amount ? -1 : byText(a.account, b.account)))', 'list: smallest first'),
+    (H, ' : byText(a.account, b.account)))', ' : byText(b.account, a.account)))', 'list: account ties reversed'),
+    # policy.ts: holderChecks
+    (P, '      top10Bps < top10Limit', '      top10Bps <= top10Limit', 'policy: top 10 at the limit passes'),
+    (P, '        : creatorBps < creatorLimit', '        : creatorBps <= creatorLimit', 'policy: creator at the limit passes'),
+    (P, '        : creatorBps < creatorLimit', '        : creatorBps < top10Limit', 'policy: the top-10 limit used for the creator'),
+    (P, '      return Object.freeze([notRead(o)]);', "      return Object.freeze([notRead(o), check('creator', 'reject', 'creator-unreadable')]);", 'policy: a creator result after a failed read'),
+    (P, ' && v >= 0 && v <= 10_000;', ' && v >= 0 && v <= 10_001;', 'policy: a limit of 10,001 accepted'),
+    (P, ' && v >= 0 && v <= 10_000;', ' && v >= -1 && v <= 10_000;', 'policy: a limit of -1 accepted'),
+    (P, "      return Object.freeze([check('holders', 'error', 'internal'), check('creator', 'error', 'internal')]);", "      return Object.freeze([check('holders', 'error', 'internal')]);", 'policy: bad limits, one result only'),
+    (P, "        ? check('creator', 'reject', 'creator-unreadable')", "        ? check('creator', 'pass', null)", 'policy: a null creator passes'),
+    (P, '{ accounts, queries, over: over ? 1 : 0 }', '{ accounts, queries, over: over ? 0 : 1 }', 'policy: over inverted'),
+    (P, 'over === null ? { accounts, queries } :', 'over === null ? { accounts, queries, over: 0 } :', 'policy: over kept for a pubkey seen twice'),
+    (P, "      return check('holders', 'reject', code, { query });", "      return check('holders', 'reject', code, {});", 'policy: too-many without its query'),
+    (P, "      return check('holders', 'error', code, { query });", "      return check('holders', 'error', code, {});", 'policy: read errors without their query'),
+    (P, "      if (result !== 'reject' || (query !== 1 && query !== 2)) {", "      if (query !== 1 && query !== 2) {", 'policy: too-many as an error kept'),
+    (P, "      if (result !== 'error' || (query !== 1 && query !== 2)) {", "      if (query !== 1 && query !== 2) {", 'policy: a read error as a reject kept'),
+    (P, '    if (!Object.values(counts).every(', '    if (false && !Object.values(counts).every(', 'policy: stats unchecked'),
+    (P, "        : check('holders', 'reject', 'top10-high', { accounts, top10Bps, limit: top10Limit });", "        : check('holders', 'reject', 'top10-high', { accounts, top10Bps });", 'policy: top10-high without its limit'),
+    (P, "          ? check('creator', 'pass', null, { creatorBps, limit: creatorLimit })", "          ? check('creator', 'pass', null, { creatorBps })", 'policy: creator pass without its limit'),
+]

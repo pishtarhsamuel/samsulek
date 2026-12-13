@@ -19,12 +19,50 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
+## FIRST in the next session (written 2026-12-13): step 3d-2 and the R2 fix round, mid-way
+
+The 2026-12-09 session stopped on a usage limit in the middle of 3d-2 and review R2. Nothing is lost: the unfinished
+files are in fomo-bot/docs/handoff/ as plain text (`.txt`, so no check compiles or covers them). In this order:
+1. **Put 3d-2 back**: move each file of docs/handoff/3d2-wip/ to its path without `docs/handoff/3d2-wip/` and without
+   `.txt` (src/safety/holders.ts and policy.ts; tests/unit/safety/holders.test.ts, policy.test.ts, holder-fixtures.ts,
+   holder-ref.ts; tests/property/safety/holders.property.test.ts). Use `git mv`. The tests are the test-engineer's,
+   written from PHASE3_DESIGN s.17 without reading the code; they stopped on the usage limit before its report.
+   Typecheck passes; 115 tests, 110 pass, 5 fail, all in holderChecks, all genuine code bugs (src/safety/policy.ts):
+   (a) a 'creator' result comes after a `top10-high` reject; s.17.1 and s.17.7 say 'creator' only when 'holders'
+   passed; (b) an ok outcome whose `creatorBps` is undefined is read as 0 (`creatorBps ?? 0`); it must be one
+   'holders' internal error (only null or a count is valid). Fix both, rerun, then read the test files once for
+   anything the report would have said (unclear points).
+2. **Finish 3d-2 (D14)**: the full checks; the planted bugs `python3 ops/mutate.py <set>` from fomo-bot/ with
+   docs/handoff/3d2-wip/mutants-3d2.py.txt copied to the scratchpad as a `.py` (67 bugs, each text checked unique
+   when written; add one for each fix above); survivors handled; as-built notes PHASE3_DESIGN s.17.10 (holders.ts
+   follows s.17.4 with steps 3 and 4 each finished over every answer/account before the next step; fixtures in
+   tests/unit/safety/ by the repo's convention instead of tests/fixtures/safety/; rule A11 already in
+   import-graph.test.ts with its canary), TEST_PLAN s.3, STATUS, HISTORY; commit; push both branches.
+3. **R2, parts 1 to 3 are reviewed** (fresh risk-guardian and security-auditor each; all six APPROVED WITH NOTES, no
+   BLOCKED). Their full findings are in docs/handoff/r2-notes.md: write the six REVIEWS.md rows from it (newest
+   first, as the R1 rows). Already fixed, tests first, not yet planted or committed: risk 3c-1 finding 1, Raydium
+   CPMM is never priced until C70 (`checkedRead` gives 'bad-read'; paper-model tests and the property generator
+   changed). Still to fix, tests first, one commit with a planted-bug run, per r2-notes.md's Plan: the synthetic
+   LARGE_POOL in tests/unit/venues/math-exact.test.ts and layouts.ts (q 85_123_456_789n, base 206_987_654_321_012n;
+   every new vector is in r2-notes.md's computation, recomputed from tests/reference/venue-chain.ts; use the Edit
+   tool, a python heredoc was blocked by the guard hook); bytes.ts accountBytes never throws; pda.ts copies before
+   it checks lengths; spl.ts refuses a 355-byte Token-2022 account; holders.ts refuses an extended account of 355
+   bytes; pool-reader.ts checks the u63 slot before it remembers it, and remembers only judged slots (every answer
+   is still compared with the memory); fees.ts adds a creator-0 variant for a null curve creator. The rest are
+   conditions for later steps (r2-notes.md): record them in PHASE3_DESIGN s.6 as C81 onward.
+4. **3d-3**: docs/handoff/3d3-draft/mint.ts.txt (parseMint, s.17.2, not yet tested) and policy-additions.ts.txt. A
+   contract gap to settle first: s.17.3's table gives token-program results a `bytes` number, but MintParse's failure
+   carries none; the smaller change is a `bytes: number` on the failure (0 when unreadable). Rule 8's `at` is null.
+   Then C77 (the researcher's fresh sample of about 50 create_v2 mints), tests first, planted bugs, docs, commit.
+5. **R2 part 4** (3d-1, 3d-2, 3d-3), fresh reviewers, then the fix round, then review R2 is closed.
+Then delete docs/handoff/ in the commit that uses its last file. Overall progress: about 72%.
+
 ## Handoff for the next session (written 2026-12-02)
 
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 71%; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8; 3c-3 built 2026-12-09, s.16.9; 3d designed 2026-12-09, s.17; 3d-1 built 2026-12-09, s.17.9). The plain-English
+percentage with every report (now: the whole build about 72%; 3d-2 and the R2 fix round mid-way, see "FIRST" above; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8; 3c-3 built 2026-12-09, s.16.9; 3d designed 2026-12-09, s.17; 3d-1 built 2026-12-09, s.17.9). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:

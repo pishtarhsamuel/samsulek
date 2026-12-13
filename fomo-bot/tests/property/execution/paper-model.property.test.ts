@@ -139,10 +139,10 @@ const curve = fc
   }));
 const realSol = fc.oneof(fc.bigInt({ min: 0n, max: 1_000n }), fc.bigInt({ min: 0n, max: 10n ** 13n }), fc.bigInt({ min: 0n, max: U64 }));
 
-/** A read checkedRead passes: a pool (PumpSwap or Raydium CPMM) or a curve, each with its candidate lists. */
+/** A read checkedRead passes: a PumpSwap pool or a curve, each with its candidate lists (Raydium CPMM is refused until C70). */
 const anyRead: fc.Arbitrary<PoolRead> = fc
   .oneof(
-    fc.tuple(fc.constantFrom<Venue>('pumpswap', 'raydium-cpmm'), reserve, reserve, share, listsOf(poolSet)).map(([v, q, base, s, fees]) => poolRead(v, q, base, s, fees)),
+    fc.tuple(fc.constant<Venue>('pumpswap'), reserve, reserve, share, listsOf(poolSet)).map(([v, q, base, s, fees]) => poolRead(v, q, base, s, fees)),
     fc.tuple(curve, realSol, listsOf(curveSet)).map(([c, sol, fees]) => curveRead(c, sol, fees)),
   )
   .map((r) => {

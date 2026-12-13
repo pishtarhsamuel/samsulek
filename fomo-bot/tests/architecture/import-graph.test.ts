@@ -205,6 +205,8 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
  * sees only its own SQL: AK re-check, security 4). Compared in lower case (a look-alike name on Windows or macOS is the
  * same file); a node: module or a package is not listed, so none.
  */
+/** A11 (PHASE3_DESIGN s.17.6): what the safety checks may import at run time besides each other. */
+const SAFETY_JUDGE_IMPORTS: readonly string[] = ['core/encode.ts', 'core/solana.ts', 'venues/bytes.ts', 'venues/spl.ts', 'venues/programs.ts'];
 const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly string[]; readonly why: string }>> = {
   'app/shadow-step.ts': {
     files: ['execution/paper-exec.ts', 'execution/paper-model.ts', 'portfolio/shadow.ts', 'storage/repo-shadow.ts', 'app/faults.ts'],
@@ -223,6 +225,16 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
   'storage/repo-flow.ts': {
     files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v4.ts', 'storage/sqlite.ts'],
     why: 'it calls no other writer on its transaction: the crowd flow writes its own tables only (A9)',
+  },
+  // Phase 3 step 3d (PHASE3_DESIGN s.17.6, A11): the safety checks only judge what the vet read, so they reach no
+  // client, no config and no other part of the bot at run time; holders.ts (and mint.ts, 3d-3) nothing of policy.ts
+  'safety/holders.ts': {
+    files: [...SAFETY_JUDGE_IMPORTS, 'safety/mint.ts'],
+    why: 'the safety checks only judge what the vet read: no client, no config (A11)',
+  },
+  'safety/policy.ts': {
+    files: [...SAFETY_JUDGE_IMPORTS, 'safety/mint.ts', 'safety/holders.ts'],
+    why: 'the safety checks only judge what the vet read: no client, no config (A11)',
   },
 };
 
@@ -3496,6 +3508,46 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       'export const f = [amountParam, expectChanges, SCHEMA_V2_COPIES, StorageError];',
     ].join('\n');
     assert.deepEqual(checkSource('storage/repo-shadow.ts', allowed), []);
+  });
+
+  it('CANARY: A11, the safety checks import at runtime only core/encode.ts, core/solana.ts, venues/bytes.ts, venues/spl.ts, venues/programs.ts and each other; holders.ts nothing of policy.ts (PHASE3_DESIGN s.17.6)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      ['safety/holders.ts', "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs],
+      ['safety/policy.ts', "import { checkTunables } from '../config/tunables.ts';\nexport const f = checkTunables;", runs],
+      ['safety/holders.ts', "import { calls } from '../chain/rpc.ts';\nexport const f = calls;", runs],
+      ['safety/holders.ts', "import { holderChecks } from './policy.ts';\nexport const f = holderChecks;", runs],
+      ['safety/policy.ts', "import { HARD_CAPS } from '../config/caps.ts';\nexport const f = HARD_CAPS;", runs],
+      ['safety/policy.ts', "import { probe } from './probe.ts';\nexport const f = probe;", runs],
+      ['safety/policy.ts', "import { decodeCurve } from '../venues/pump-curve.ts';\nexport const f = decodeCurve;", runs],
+      ['safety/holders.ts', "import * as rpc from '../chain/rpc.ts';\nexport const f = rpc;", runs], // a namespace
+      ['safety/holders.ts', "import rpc from '../chain/rpc.ts';\nexport const f = rpc;", runs], // a default
+      ['safety/holders.ts', "export const load = async (): Promise<unknown> => import('../chain/rpc.ts');", runs], // dynamic
+      ['safety/holders.ts', "export { calls } from '../chain/rpc.ts';", runs], // a re-export
+      ['safety/holders.ts', "import { x } from '../Chain/Client.ts';\nexport const f = x;", runs], // case
+      ['safety/Holders.ts', "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs], // a look-alike name
+    ]);
+    const holders = [
+      "import type { ReadClient } from '../chain/client.ts';",
+      "import type { ChainResult, ProgramQuery } from '../chain/rpc.ts';",
+      "import type { Tunables } from '../config/tunables.ts';",
+      "import { base58Exact } from '../core/encode.ts';",
+      "import { address } from '../core/solana.ts';",
+      "import { key, u64 } from '../venues/bytes.ts';",
+      "import { PROGRAMS } from '../venues/programs.ts';",
+      "import { decodeMintBase } from '../venues/spl.ts';",
+      "import * as encode from '../core/encode.ts';",
+      'export const f = [base58Exact, address, key, u64, PROGRAMS, decodeMintBase, encode];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/holders.ts', holders), []);
+    const policy = [
+      "import type { Tunables } from '../config/tunables.ts';",
+      "import { holdersOf } from './holders.ts';",
+      "import { parseMint } from './mint.ts';",
+      "import { address } from '../core/solana.ts';",
+      'export const f = [holdersOf, parseMint, address];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/policy.ts', policy), []);
   });
 
   it('CANARY: the audit writers reach only their callers: the chain only its three files, the owner\'s only app/owner.ts and cli/, the server\'s only cli/, app/owner.ts only its wiring file; none is re-exported or imported dynamically (reviews P, Q)', () => {

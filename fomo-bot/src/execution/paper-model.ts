@@ -693,7 +693,8 @@ const sameSet = (a: FeeParts, b: FeeParts): boolean => a.lpBps === b.lpBps && a.
 /**
  * The one check right after every pool read (review AH, security F1 and risk 3), for the steps, the executor, the
  * reconciler and the shadow alike. 'wrong-read': a venue nobody knows, or another venue, pool or mint than wanted.
- * 'bad-read': not an object, a slot that is not a bigint from 0 to 2^63 - 1, a reserve that is not a u64, fee
+ * 'bad-read': a raydium-cpmm read (never priced until its own exact rules are verified, C70), not an object, a slot
+ * that is not a bigint from 0 to 2^63 - 1, a reserve that is not a u64, fee
  * candidates that are not two lists of 1 to 128 sets each with a total of at most 4,999 bps (no lp on a curve), a
  * near set missing from all (s.16.1 step 9), a pool without a positive effective quote at or above its payable quote
  * reserve, a curve with one, a curve on a pool or a pump-curve read without a valid curve (a complete one is valid:
@@ -709,6 +710,9 @@ export function checkedRead(read: unknown, want: ReadTarget): PoolRead | 'wrong-
     const { venue, pool, mint, contextSlot, quoteReserve, effectiveQuote, tokenReserve, fees, feeConfigSlot, curve } = read as Record<string, unknown>; // each read once
     if (!(VENUES as readonly unknown[]).includes(venue) || venue !== want.venue || pool !== want.pool || mint !== want.mint) {
       return 'wrong-read';
+    }
+    if (venue === 'raydium-cpmm') {
+      return 'bad-read'; // never priced until its own exact rules are verified (C70; review R2, risk 3c-1 finding 1)
     }
     if (!isSlot(contextSlot) || !isSlot(feeConfigSlot) || !isU64(quoteReserve) || !isU64(tokenReserve) || typeof fees !== 'object' || fees === null) {
       return 'bad-read';
