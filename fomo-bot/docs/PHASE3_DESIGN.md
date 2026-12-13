@@ -2058,8 +2058,10 @@ sequenceDiagram
    a. fewer than 4 bytes left (a partial header): `tlv-malformed`, why `header`, at i. This includes the one tail
       the program itself writes: a mint whose entries would end at 355 bytes is grown to 357 with 2 zero bytes
       (s.15, `adjust_len_for_multisig`). It is refused on purpose (point P27): a safe false reject, counted by
-      `why` (C78), on a size a pump.fun create_v2 mint does not reach (238 + n bytes; 355 needs n = 117, that is name,
-      symbol and uri 37 bytes together, while the five live ones were 153 to 187 with uris of 67 to 89 bytes);
+      `why` (C78), on a size a pump.fun create_v2 mint rarely reaches (238 + n bytes; 355 needs n = 117, that is name,
+      symbol and uri 37 bytes together). C77's 160 live mints (VERIFIED_FACTS s.16) had n = 96 or 135 to 236, none
+      in between, but their lengths (an empty uri, names to 26 bytes, symbols to 13) allow 37, so such a coin can
+      exist: it is a missed coin, never a loss;
    b. this would be the 33rd entry (MINT_RULES.maxEntries 32): why `too-many`, at i;
    c. type = u16 little-endian at i, len = u16 little-endian at i + 2; i + 4 + len past the end: why `overrun`;
    d. type 0 (Uninitialized): why `type-zero`. The program's reader stops at type 0 and ignores every byte after it,
@@ -2102,8 +2104,8 @@ type read at another size (`get_extension`); invalid TokenMetadata Borsh, invali
 but never writes, and mint.ts refuses (stricter, point P27): a type 0 and what follows it; a 1-byte tail; a duplicate
 type (its lookups take the first); an account-level type in a mint; a fixed type at another length when nothing reads
 it; TokenMetadata with trailing bytes; a 166-byte mint (InitializeMint needs the exact length, so 166 to 169 is never
-a mint). The program writes, and mint.ts refuses: only the 357-byte mint with its 2-zero-byte end (rule 9a; no pump
-mint is that size). The program is looser in three more ways that mint.ts does not follow (s.15): its internal Pod
+a mint). The program writes, and mint.ts refuses: only the 357-byte mint with its 2-zero-byte end (rule 9a; none of
+C77's 160 pump mints is that size, though their lengths allow it). The program is looser in three more ways that mint.ts does not follow (s.15): its internal Pod
 path reads `is_initialized` as true on any non-zero byte and checks no COption tag, and bools read any non-zero
 byte as true. mint.ts needs `is_initialized` exactly 1 and every tag exactly 0 or 1 (decodeMintBase), and neither
 type 18 nor 19 holds a bool. A legitimate mint refused by an over-strict rule shows up as a reject counted by `why`
@@ -2536,8 +2538,10 @@ Design points (each follows or tightens what was approved):
   account-level type in a mint, a fixed type at another length, TokenMetadata with trailing bytes or invalid UTF-8,
   `is_initialized` other than 1 and a COption tag other than 0 or 1: all stricter than the program's readers (s.15),
   none a layout the program writes. One refusal is a layout the program does write: the 357-byte mint with 2 zero
-  bytes after its last entry (rule 9a). Kept as a safe false reject: no pump mint reaches 355 bytes of entries, and
-  C78 counts it by `why`. A 355-byte account is refused, as the program refuses it (rule 4a).
+  bytes after its last entry (rule 9a). Kept as a safe false reject (a missed coin, never a loss), and C78 counts it
+  by `why`. C77 (VERIFIED_FACTS s.16) weakened the first reason given here: no pump mint of its 160 reached 355 bytes of
+  entries, but the name, symbol and uri lengths it saw allow one (n = 117). Accepting exactly 2 zero bytes at 357 is
+  a loosening for the reviewers, not done. A 355-byte account is refused, as the program refuses it (rule 4a).
 - P28, a COption's body under tag 0 is never read, as the programs read it; s.15 shows older revocations kept the
   key's bytes, so reading it would reject legacy pump coins (a test plants that bug). A tag 1 with a zero key is `set`
   (stricter).

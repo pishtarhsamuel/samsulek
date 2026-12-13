@@ -471,6 +471,33 @@ that pump.fun create_v2 always nulls both metadata authorities (5 of 5 today, ph
 closed source); whether any create_v2 mint carries a Metaplex PDA seeded later (read the PDA of a sample of create_v2
 mints; none of the five was read).
 
+## 16. Step 3d-3: C77, a fresh sample of create_v2 mints (research 2026-12-13)
+
+Method (PHASE3_DESIGN s.17.6 C77, as s.15): 186 read-only JSON-RPC requests to `api.mainnet-beta.solana.com`,
+2026-12-13 19:11:28-19:17:48Z in three windows that do not overlap, apiVersion 4.5.0-rc.1, commitment `finalized`, Node
+26.13.0, calls 1.5 s apart with a 30 s timeout (getSignaturesForAddress 4 on the pump mint-authority PDA, derived at run
+time; getTransaction 167 in base64, 2 answered HTTP 429 and then after backoff; getMultipleAccounts 15 in base64, never
+jsonParsed). The create_v2 discriminator `d6904cec5f8b31b4` picked the creates; the mint was the instruction account
+whose curve PDA is also in the instruction. The bytes were judged by step 3d-3's own parseMint, mintChecks,
+inMintMetadataCheck, mayhemCheck and accountBytesFor, and the curve by decodeCurve. Counts and shapes only were kept
+(D13, P7): no address, signature or amount left the session scratchpad. Nothing signed, no keypair.
+
+| Fact | Value | Source | Checked | Confidence |
+|---|---|---|---|---|
+| **create_v2 mint shape** (U32) | **160 of 160** distinct create_v2 mints: Token-2022; TLV exactly **`18:64 19:n`**, nothing after it, length **238 + n**; mint and freeze tags 0 with zero bodies; decimals 6; is_initialized 1; 82..164 zero; account type 1; pointer authority null and pointing at the mint; metadata update authority null, its mint the mint itself, 0 extra pairs. Lengths: **334 to 474 B**, n 96 to 236, name 3-26 B, symbol 2-13 B, uri 0-142 B (0 on 3 mints). No mint of 355 or 357 B | live, this section's method | 2026-12-13 | HIGH for these mints; "always" UNVERIFIED (closed source) |
+| **Step 3d-3's checks on them** (C77) | parseMint ok 160; token-program, extensions, authorities and in-mint metadata pass 160; accountBytesFor 170 on 160; `mayhem` rejects **94** (59%) and passes 66, and no other code appears. The 66 that are not mayhem pass every 3d check | live, this section's method | 2026-12-13 | HIGH |
+| **The mayhem flag and the supply** | The flag read from the curve (206 B, byte 81 exactly 0 or 1) and the supply agree on all 160: flag 1 always with a supply of exactly **2e15** (94 of 94), flag 0 with 1e15 (62) or below it (4, partly burned) | live | 2026-12-13 | HIGH |
+| Transactions that create | v1 123, v0 34, legacy 3; create_v2 top-level 154, inner (CPI) 6; 16 instruction accounts 131 times, 19 accounts 14, 20 accounts 15; 4 failed creates skipped. No legacy SPL `create` among them | live | 2026-12-13 | HIGH for the sample |
+| The public mints of s.11 and phase 0 | USDC `mint-authority`; TUCAT `freeze-authority` (its mint tag 0 has a non-zero body: reading the body would have said `mint-authority`); PYUSD `extension-rejected` type 3 (its TLV unchanged from s.11); BERN `extension-rejected` type 1 (live it has non-zero fees and both fee authorities set); LIBRA, Fartcoin and the pump docs' example coin pass 3d (SPL, 165 B; their rejects are 3e's); phase 0's mayhem create_v2 `mayhem` only. The same in all three windows | live | 2026-12-13 | HIGH |
+
+Weakened by this sample: PHASE3_DESIGN s.17.2 rule 9a and P27 said a create_v2 mint never reaches 355 bytes. It needs
+n = 117 (37 bytes of name, symbol and uri together), and the lengths seen (an empty uri, names to 26 B, symbols to
+13 B) allow that. The program would then grow the mint to 357 B, and rule 9a rejects it (`tlv-malformed`, why
+`header`): a safe false reject that C78 counts. None of the 160 had n between 97 and 134. pump.fun's own length limits
+stay UNVERIFIED (closed source). Not checked: 2 create instructions in the first window that named a second pump curve
+(their kind not recorded), and the quote mint of 10 custom-pair curves (all passed every mint check; the venue check
+decides them).
+
 ## Superseded assumptions
 
 | Earlier assumption | Where | Now |
