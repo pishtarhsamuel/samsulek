@@ -357,7 +357,8 @@ describe('round trips: random field values read back as the contract maps them',
           const len = program === 'token-2022' && long ? longLen : 82;
           const owner = program === 'spl' ? PROGRAM.splToken : PROGRAM.token2022;
           const b = buildMint(len, { supply, decimals, mintAuthorityTag: mintTag, freezeAuthorityTag: freezeTag }, 1, Uint8Array.of(9, 9, 9));
-          assert.deepEqual(decodeMintBase(owner, b), { program, supply, decimals });
+          // review R2 (3c-2 risk 1): a 355-byte Token-2022 account (Multisig::LEN) is never a mint
+          assert.deepEqual(decodeMintBase(owner, b), len === 355 ? null : { program, supply, decimals });
         },
       ),
     );
@@ -368,7 +369,8 @@ describe('round trips: random field values read back as the contract maps them',
       fc.property(fc.constantFrom<'spl' | 'token-2022'>('spl', 'token-2022'), fc.integer({ min: 165, max: 1_000 }), tokenAccountFields, (program, t22Len, fields) => {
         const len = program === 'spl' ? 165 : t22Len;
         const owner = program === 'spl' ? PROGRAM.splToken : PROGRAM.token2022;
-        assert.deepEqual(decodeTokenAccountBase(owner, buildTokenAccount(len, fields, 2, Uint8Array.of(7, 0, 0, 0))), expectTokenAccount(program, fields));
+        // review R2 (3c-2 risk 1): a 355-byte Token-2022 account (Multisig::LEN) is never a token account
+        assert.deepEqual(decodeTokenAccountBase(owner, buildTokenAccount(len, fields, 2, Uint8Array.of(7, 0, 0, 0))), len === 355 ? null : expectTokenAccount(program, fields));
       }),
     );
   });
