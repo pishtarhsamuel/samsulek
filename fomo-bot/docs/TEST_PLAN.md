@@ -1709,6 +1709,21 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      reference, frozen, numbers only, assertNoAddress; holderQueries on random mints.
    - Planted bugs: 70 against holders.ts and policy.ts (s.17.7's row, one for each fix and a negative count), 70
      caught.
+   Done in the review R2 fix round, parts 1 to 3 (PHASE3_DESIGN.md s.17.11; UNREVIEWED, to review R2 part 4), tests
+   first:
+   - tests/unit/venues/bytes.test.ts (new, 27): accountBytes null on a detached view, an out-of-bounds view of a
+     shrunk resizable buffer and a Proxy of a Uint8Array (each shown to throw on a direct copy), copies otherwise;
+     the seven decoders null on each, never a throw.
+   - tests/unit/venues/pda.test.ts (+2): a seed or a key whose `length` getter lies: the copy's bytes decide.
+   - tests/unit/venues/spl.test.ts (+2): a 355-byte Token-2022 mint or token account is null; 354, 356, 357 decode.
+   - tests/unit/safety/holders.test.ts (+1): a 355-byte account in query (b) is internal; 354 and 356 are ok.
+   - tests/unit/app/pool-reader.test.ts (+4): a context slot of 2^63 and above is malformed and not remembered; only
+     judged slots are remembered; every answer is compared; a `judged` that is not exactly true is unjudged.
+   - tests/unit/venues/fees.test.ts (+2), fee-ref.ts and tests/property/ingest/pools.property.test.ts: a null curve
+     creator adds creator-0 sets (with their block 0 tax twins); the curve worlds and the direct properties draw a
+     null creator too.
+   - tests/unit/venues/math-exact.test.ts: LARGE_POOL synthetic, every literal vector recomputed from the reference.
+   - Planted bugs: 18 against the seven fixes and the Raydium refusal (s.17.11), 18 caught.
 
 ## 4. Property-based tests (fast-check)
 

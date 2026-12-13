@@ -808,7 +808,7 @@ export const TOKEN_ACCOUNT_LEN = 165;
 export const TOKEN_ACCOUNT_DEFAULTS: Readonly<TokenAccountFields> = Object.freeze({
   mint: keyBytes(110),
   owner: keyBytes(111),
-  amount: 206_899_999_416_202n,
+  amount: 193_746_582_910_437n, // synthetic, made up (review R2 security 1)
   delegateTag: 0,
   delegate: null,
   state: 1,

@@ -252,6 +252,24 @@ describe("isOnCurve: the runtime's rule (y = the 255 low bits mod p; the sign bi
     }
   });
 
+  it("the key's real bytes decide, not its `length` (R2 security 2): 64 bytes whose `length` says 32 are a TypeError", () => {
+    class Says32 extends Uint8Array {
+      override get length(): number {
+        return 32;
+      }
+    }
+    assert.throws(() => isOnCurve(new Says32(64)), TypeError);
+    class Says31 extends Uint8Array {
+      override get length(): number {
+        return 31;
+      }
+    }
+    const k = encodeY(P - 1n, true);
+    const honest = new Says31(32);
+    honest.set(k);
+    assert.equal(isOnCurve(honest), isOnCurve(k)); // 32 real bytes: the copy's length decides
+  });
+
   it('a Buffer of 32 bytes works; the input (its sign bit) is not changed', () => {
     const k = encodeY(P - 1n, true);
     const before = k.slice();
@@ -353,6 +371,25 @@ describe('findPda: seeds and inputs', () => {
     assert.deepEqual(Object.keys(r).sort(), ['address', 'bump']);
     assert.ok(Number.isInteger(r.bump) && r.bump >= 1 && r.bump <= 255);
     assert.equal(typeof r.address, 'string');
+  });
+
+  it("a seed's real bytes decide, not its `length` (R2 security 2): 64 bytes whose `length` says 32 are a TypeError", () => {
+    class Says32 extends Uint8Array {
+      override get length(): number {
+        return 32;
+      }
+    }
+    const lying = new Says32(64).fill(7);
+    assert.equal(lying.length, 32);
+    assert.throws(() => findPda([lying], program), TypeError);
+    assert.throws(() => findPda([utf8('pool'), lying], program), TypeError);
+    class Says64 extends Uint8Array {
+      override get length(): number {
+        return 64;
+      }
+    }
+    const honest = new Says64(32).fill(7); // 32 real bytes whose `length` lies upward: the copy's 32 bytes are used
+    assert.deepEqual(findPda([honest], program), refFindPda([new Uint8Array(32).fill(7)], program));
   });
 
   it('a Buffer seed and a view into a larger buffer are read as their own bytes', () => {

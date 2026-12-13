@@ -523,6 +523,13 @@ describe('holdersOf step 4: each account against its own query, else internal (P
     }
   });
 
+  it('space: a Token-2022 (b) account of exactly 355 bytes (Multisig::LEN, never a token account; R2 risk 1) is internal; 354 and 356 are ok', () => {
+    assert.deepEqual(run(oneBad('token-2022', { owner: O3, query: 2, space: 355 }).input), REF_INTERNAL);
+    for (const space of [354, 356]) {
+      asRef(oneBad('token-2022', { owner: O3, query: 2, space }));
+    }
+  });
+
   it('slice length: data of 0, 71, 73 or 165 bytes (the whole account) is internal', () => {
     for (const n of [0, 71, 73, 165]) {
       const data = sliceWith(grown(n));

@@ -78,7 +78,7 @@ export function refBand(mc: bigint): { readonly lo: bigint; readonly hi: bigint 
 /** curveFeeCandidates by the contract's steps 1 to 5. */
 export function refCurve(
   cfg: RefConfig,
-  curve: { readonly creatorFeeBps: number; readonly createdAtSlot: bigint | null },
+  curve: { readonly creatorFeeBps: number; readonly createdAtSlot: bigint | null; readonly creator: string | null },
   global: { readonly block0TaxBps: number },
   contextSlot: bigint,
 ): RefCandidates | 'fee-unexpected' {
@@ -89,6 +89,10 @@ export function refCurve(
   let sets = base;
   if (curve.creatorFeeBps !== 0) {
     sets = distinct([...base, ...base.map((f) => withCreator(f, curve.creatorFeeBps))]);
+  }
+  if (curve.creator === null) {
+    // review R2 part 3, risk 3: a null curve creator also gets creator 0 (as a PumpSwap pool's null coin creator does)
+    sets = distinct([...sets, ...base.map((f) => withCreator(f, 0))]);
   }
   if (curve.createdAtSlot !== null && contextSlot <= curve.createdAtSlot && global.block0TaxBps !== 0) {
     sets = distinct([...sets, ...sets.map((f) => withTax(f, global.block0TaxBps))]);

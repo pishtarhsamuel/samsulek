@@ -67,9 +67,13 @@ const CURVES: readonly (readonly [string, CurveState])[] = [
   ['mid', MID],
   ['late (last tokens)', LATE],
 ];
-/** A small pool (100 lamports a unit, so sells of 0..50,000 units reach a gross of millions) and a large one. */
+/**
+ * A small pool (100 lamports a unit, so sells of 0..50,000 units reach a gross of millions) and a large one. Both are
+ * synthetic, made-up reserves (review R2 security 1: no pool snapshot); every LARGE_POOL vector below was recomputed
+ * from tests/reference/venue-chain.ts.
+ */
 const SMALL_POOL = { q: 1_000_000_000n, base: 10_000_000n } as const;
-const LARGE_POOL = { q: 84_990_359_623n, base: 206_899_999_416_202n } as const;
+const LARGE_POOL = { q: 85_123_456_789n, base: 206_987_654_321_012n } as const;
 const POOLS: readonly (readonly [string, { readonly q: bigint; readonly base: bigint }])[] = [
   ['small pool', SMALL_POOL],
   ['large pool', LARGE_POOL],
@@ -240,16 +244,16 @@ describe('swapSellExact: gross = floor(Q x b / (B + b)); fee from the OUTPUT = m
     return (netIn * q) / (base + netIn);
   };
 
-  it('10% of the base reserve at 2/93/30: gross 7,726,396,329, fee 96,579,955, net 7,629,816,374, below the 7,638,496,484 of fee-from-input', () => {
-    const b = 20_689_999_941_620n;
-    assert.deepEqual(sellOf(swapSellExact(q, base, b, fp(2, 93, 30))), { gross: 7_726_396_329n, fee: 96_579_955n, net: 7_629_816_374n });
-    assert.equal(feeFromInput(b, 125n), 7_638_496_484n, 'the fee taken from the input would pay the bot 8,680,110 lamports more');
+  it('10% of the base reserve at 2/93/30: gross 7,738,496,071, fee 96,731,203, net 7,641,764,868, below the 7,650,458,573 of fee-from-input', () => {
+    const b = 20_698_765_432_101n;
+    assert.deepEqual(sellOf(swapSellExact(q, base, b, fp(2, 93, 30))), { gross: 7_738_496_071n, fee: 96_731_203n, net: 7_641_764_868n });
+    assert.equal(feeFromInput(b, 125n), 7_650_458_573n, 'the fee taken from the input would pay the bot 8,693,705 lamports more');
   });
 
-  it('1% of the base reserve at 2/93/30: net 830,970,099, below the 831,072,955 of fee-from-input', () => {
-    const b = 2_068_999_994_162n;
-    assert.deepEqual(sellOf(swapSellExact(q, base, b, fp(2, 93, 30))), { gross: 841_488_709n, fee: 10_518_610n, net: 830_970_099n });
-    assert.equal(feeFromInput(b, 125n), 831_072_955n);
+  it('1% of the base reserve at 2/93/30: net 832,271,419, below the 832,374,438 of fee-from-input', () => {
+    const b = 2_069_876_543_210n;
+    assert.deepEqual(sellOf(swapSellExact(q, base, b, fp(2, 93, 30))), { gross: 842_806_502n, fee: 10_535_083n, net: 832_271_419n });
+    assert.equal(feeFromInput(b, 125n), 832_374_438n);
   });
 
   it('three ceilings: a sale with gross 4,975,025 on the small pool pays 996 + 46,268 + 14,926 = 62,190 (one ceiling over 125 bps: 62,188)', () => {
@@ -262,12 +266,12 @@ describe('swapSellExact: gross = floor(Q x b / (B + b)); fee from the OUTPUT = m
 
   it('tiny sales: fee = gross when the ceilings pass it (net 0); a zero part pays nothing (gross 3: net 0 at 2/93/30, 1 at 25/5/0)', () => {
     assert.deepEqual(sellOf(swapSellExact(q, base, 0n, fp(2, 93, 30))), { gross: 0n, fee: 0n, net: 0n });
-    assert.deepEqual(sellOf(swapSellExact(q, base, 2_434n, fp(2, 93, 30))), { gross: 0n, fee: 0n, net: 0n });
-    assert.deepEqual(sellOf(swapSellExact(q, base, 2_435n, fp(2, 93, 30))), { gross: 1n, fee: 1n, net: 0n });
-    assert.deepEqual(sellOf(swapSellExact(q, base, 4_869n, fp(2, 93, 30))), { gross: 2n, fee: 2n, net: 0n });
-    assert.deepEqual(sellOf(swapSellExact(q, base, 7_304n, fp(2, 93, 30))), { gross: 3n, fee: 3n, net: 0n });
-    assert.deepEqual(sellOf(swapSellExact(q, base, 7_304n, fp(25, 5, 0))), { gross: 3n, fee: 2n, net: 1n });
-    assert.deepEqual(sellOf(swapSellExact(q, base, 9_738n, fp(2, 93, 30))), { gross: 4n, fee: 3n, net: 1n });
+    assert.deepEqual(sellOf(swapSellExact(q, base, 2_431n, fp(2, 93, 30))), { gross: 0n, fee: 0n, net: 0n });
+    assert.deepEqual(sellOf(swapSellExact(q, base, 2_432n, fp(2, 93, 30))), { gross: 1n, fee: 1n, net: 0n });
+    assert.deepEqual(sellOf(swapSellExact(q, base, 4_864n, fp(2, 93, 30))), { gross: 2n, fee: 2n, net: 0n });
+    assert.deepEqual(sellOf(swapSellExact(q, base, 7_295n, fp(2, 93, 30))), { gross: 3n, fee: 3n, net: 0n });
+    assert.deepEqual(sellOf(swapSellExact(q, base, 7_295n, fp(25, 5, 0))), { gross: 3n, fee: 2n, net: 1n });
+    assert.deepEqual(sellOf(swapSellExact(q, base, 9_727n, fp(2, 93, 30))), { gross: 4n, fee: 3n, net: 1n });
   });
 });
 
@@ -285,29 +289,29 @@ describe('swapBuyExactQuoteIn: net0 = floor(B x D / (D + lp + pr + cr)); fee = p
     assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 2n, fp(25, 5, 0))), { out: 0n, fee: 2n, spent: 2n });
   });
 
-  it('"out 0 when net <= 1": budget 4 at 2/93/30 nets 1 (out 0); budget 5 nets 2 and buys floor(B x 1 / (Q + 1)) = 2,434', () => {
+  it('"out 0 when net <= 1": budget 4 at 2/93/30 nets 1 (out 0); budget 5 nets 2 and buys floor(B x 1 / (Q + 1)) = 2,431', () => {
     assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 4n, fp(2, 93, 30))), { out: 0n, fee: 3n, spent: 4n });
-    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 5n, fp(2, 93, 30))), { out: 2_434n, fee: 3n, spent: 5n });
+    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 5n, fp(2, 93, 30))), { out: 2_431n, fee: 3n, spent: 5n });
   });
 
-  it('the excess adjustment: budget 1,000 at 2/93/30, net0 987 + fees 14 = 1,001 > 1,000, so net 986: out 2,397,877 (unadjusted: 2,400,312)', () => {
-    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 1_000n, fp(2, 93, 30))), { out: 2_397_877n, fee: 14n, spent: 1_000n });
+  it('the excess adjustment: budget 1,000 at 2/93/30, net0 987 + fees 14 = 1,001 > 1,000, so net 986: out 2,395,142 (unadjusted: 2,397,574)', () => {
+    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 1_000n, fp(2, 93, 30))), { out: 2_395_142n, fee: 14n, spent: 1_000n });
   });
 
-  it('the excess adjustment on 1 SOL at 20/5/5: net0 997,008,973 + fees 2,991,028 passes the budget by 1: out 2,398,970,440,551', () => {
-    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, SOL, fp(20, 5, 5))), { out: 2_398_970_440_551n, fee: 2_991_028n, spent: SOL });
+  it('the excess adjustment on 1 SOL at 20/5/5: net0 997,008,973 + fees 2,991,028 passes the budget by 1: out 2,396,277,660,868', () => {
+    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, SOL, fp(20, 5, 5))), { out: 2_396_277_660_868n, fee: 2_991_028n, spent: SOL });
   });
 
   it('no excess and an unspent remainder: budget 10,126 at 2/93/30, net0 10,000, fees exactly 125, spent 10,125 (1 lamport left)', () => {
-    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 10_126n, fp(2, 93, 30))), { out: 24_341_500n, fee: 125n, spent: 10_125n });
+    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 10_126n, fp(2, 93, 30))), { out: 24_313_736n, fee: 125n, spent: 10_125n });
   });
 
-  it('1 SOL at 2/93/30: net 987,654,320 + fee 12,345,680 = the budget, out 2,376,720,148,041', () => {
-    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, SOL, fp(2, 93, 30))), { out: 2_376_720_148_041n, fee: 12_345_680n, spent: SOL });
+  it('1 SOL at 2/93/30: net 987,654,320 + fee 12,345,680 = the budget, out 2,374,051,944,509', () => {
+    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, SOL, fp(2, 93, 30))), { out: 2_374_051_944_509n, fee: 12_345_680n, spent: SOL });
   });
 
-  it('budget 10,000 at 2/93/30: net 9,876, fee 124, out floor(B x 9,875 / (Q + 9,875)) = 24,039,635', () => {
-    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 10_000n, fp(2, 93, 30))), { out: 24_039_635n, fee: 124n, spent: 10_000n });
+  it('budget 10,000 at 2/93/30: net 9,876, fee 124, out floor(B x 9,875 / (Q + 9,875)) = 24,012,216', () => {
+    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 10_000n, fp(2, 93, 30))), { out: 24_012_216n, fee: 124n, spent: 10_000n });
   });
 });
 
@@ -319,15 +323,15 @@ describe('the hand vectors above agree with the reference (the reference is chec
     assert.deepEqual(refCurveBuyOf(FRESH, 5_065n, fp(0, 96, 30)), { out: 178_869_070n, fee: 63n, spent: 5_065n });
     assert.deepEqual(refCurveBuyOf(FRESH, 3n, fp(0, 95, 30)), { out: 0n, fee: 2n, spent: 3n });
     assert.deepEqual(refCurveBuyOf(LATE, 25_000n, fp(0, 95, 30)), { out: 50_000_000n, fee: 310n, spent: 25_000n });
-    assert.deepEqual(refSwapSellOf(LARGE_POOL.q, LARGE_POOL.base, 20_689_999_941_620n, fp(2, 93, 30)), {
-      gross: 7_726_396_329n,
-      fee: 96_579_955n,
-      net: 7_629_816_374n,
+    assert.deepEqual(refSwapSellOf(LARGE_POOL.q, LARGE_POOL.base, 20_698_765_432_101n, fp(2, 93, 30)), {
+      gross: 7_738_496_071n,
+      fee: 96_731_203n,
+      net: 7_641_764_868n,
     });
     assert.deepEqual(refSwapSellOf(SMALL_POOL.q, SMALL_POOL.base, 49_999n, fp(2, 93, 30)), { gross: 4_975_025n, fee: 62_190n, net: 4_912_835n });
     assert.deepEqual(refSwapBuyOf(LARGE_POOL.q, LARGE_POOL.base, 2n, fp(2, 93, 30)), { out: 0n, fee: 3n, spent: 2n });
-    assert.deepEqual(refSwapBuyOf(LARGE_POOL.q, LARGE_POOL.base, 1_000n, fp(2, 93, 30)), { out: 2_397_877n, fee: 14n, spent: 1_000n });
-    assert.deepEqual(refSwapBuyOf(LARGE_POOL.q, LARGE_POOL.base, 10_126n, fp(2, 93, 30)), { out: 24_341_500n, fee: 125n, spent: 10_125n });
+    assert.deepEqual(refSwapBuyOf(LARGE_POOL.q, LARGE_POOL.base, 1_000n, fp(2, 93, 30)), { out: 2_395_142n, fee: 14n, spent: 1_000n });
+    assert.deepEqual(refSwapBuyOf(LARGE_POOL.q, LARGE_POOL.base, 10_126n, fp(2, 93, 30)), { out: 24_313_736n, fee: 125n, spent: 10_125n });
   });
 });
 
@@ -418,10 +422,10 @@ describe('inputs fail closed with AmountError (s.16.1: reserves positive u64, am
     const p = fp(3_333, 3_333, 3_333);
     assert.deepEqual(buyOf(curveBuyExactQuoteIn(FRESH, lamports(1_000_000n), c)), { out: 17_883_893_654n, fee: 499_975n, spent: 1_000_000n });
     assert.deepEqual(sellOf(curveSellExact(FRESH, tokenUnits(10_000_000_000_000n), c)), { gross: 277_008_310n, fee: 276_980_610n, net: 27_700n });
-    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 1_000_000n, p)), { out: 1_217_243_265n, fee: 499_977n, spent: 1_000_000n });
-    assert.deepEqual(sellOf(swapSellExact(q, base, 1_000_000_000_000n, p)), { gross: 408_804_039n, fee: 408_763_161n, net: 40_878n });
+    assert.deepEqual(buyOf(swapBuyExactQuoteIn(q, base, 1_000_000n, p)), { out: 1_215_854_910n, fee: 499_977n, spent: 1_000_000n });
+    assert.deepEqual(sellOf(swapSellExact(q, base, 1_000_000_000_000n, p)), { gross: 409_271_680n, fee: 409_230_753n, net: 40_927n });
     assert.deepEqual(refCurveBuyOf(FRESH, 1_000_000n, c), { out: 17_883_893_654n, fee: 499_975n, spent: 1_000_000n });
-    assert.deepEqual(refSwapSellOf(q, base, 1_000_000_000_000n, p), { gross: 408_804_039n, fee: 408_763_161n, net: 40_878n });
+    assert.deepEqual(refSwapSellOf(q, base, 1_000_000_000_000n, p), { gross: 409_271_680n, fee: 409_230_753n, net: 40_927n });
   });
 });
 

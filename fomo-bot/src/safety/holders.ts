@@ -24,6 +24,8 @@ export const HOLDER_RULES = Object.freeze({
 });
 
 const U64_MAX = (1n << 64n) - 1n;
+/** Multisig::LEN: never a token account (the programs refuse it; review R2 part 2, risk 1). */
+const MULTISIG_BYTES = 355;
 const BPS_ONE = 10_000n;
 
 /** The program id each token program's queries name. */
@@ -212,7 +214,10 @@ function judge(i: HoldersInput): HoldersOutcome {
     for (const k of value) {
       const { pubkey, account } = k;
       const { owner, space, data } = account;
-      const okSpace = extended ? typeof space === 'number' && Number.isSafeInteger(space) && space >= HOLDER_RULES.extendedMinBytes : space === HOLDER_RULES.plainBytes;
+      // (b): 166 bytes and more, never 355 (Multisig::LEN, never a token account: review R2 part 2, risk 1)
+      const okSpace = extended
+        ? typeof space === 'number' && Number.isSafeInteger(space) && space >= HOLDER_RULES.extendedMinBytes && space !== MULTISIG_BYTES
+        : space === HOLDER_RULES.plainBytes;
       if (owner !== programId || !okSpace || !(data instanceof Uint8Array) || data.length !== HOLDER_RULES.slice) {
         return breach();
       }

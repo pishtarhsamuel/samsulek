@@ -8,9 +8,19 @@ import type { Address } from '../core/solana.ts';
 /** A decoded account: the value, 'newer' (a layout we do not know: fail closed, s.5.4) or null (malformed, or not this account). */
 export type Decoded<T> = T | 'newer' | null;
 
-/** A frozen-shape copy of the account bytes, or null when they are not a Uint8Array. */
+/**
+ * A frozen-shape copy of the account bytes, or null when they are not a Uint8Array or cannot be copied (a detached or
+ * out-of-bounds view, a Proxy of a Uint8Array: review R2 part 2, security 1). Never throws.
+ */
 export function accountBytes(data: unknown): Uint8Array | null {
-  return data instanceof Uint8Array ? new Uint8Array(data) : null;
+  if (!(data instanceof Uint8Array)) {
+    return null;
+  }
+  try {
+    return new Uint8Array(data);
+  } catch {
+    return null;
+  }
 }
 
 /** The 8-byte Anchor discriminator from its hex text (a constant of each decoder). */

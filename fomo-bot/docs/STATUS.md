@@ -28,21 +28,13 @@ PHASE3_DESIGN s.17.10). In this order:
    only after a passing 'holders'; an undefined `creatorBps` is a 'holders' internal error).
 2. Done 2026-12-13: 3d-2 finished and committed (115 tests; planted bugs 70 of 70; 3,231 of 3,231 with the coverage
    gate; s.17.10, TEST_PLAN s.3, HISTORY).
-3. **R2, parts 1 to 3 are reviewed** (fresh risk-guardian and security-auditor each; all six APPROVED WITH NOTES, no
-   BLOCKED). Their full findings are in docs/handoff/r2-notes.md: write the six REVIEWS.md rows from it (newest
-   first, as the R1 rows). Already fixed, tests first, not yet planted or committed: risk 3c-1 finding 1, Raydium
-   CPMM is never priced until C70 (`checkedRead` gives 'bad-read'; paper-model tests and the property generator
-   changed). Still to fix, tests first, one commit with a planted-bug run, per r2-notes.md's Plan: the synthetic
-   LARGE_POOL in tests/unit/venues/math-exact.test.ts and layouts.ts (q 85_123_456_789n, base 206_987_654_321_012n;
-   every new vector is in r2-notes.md's computation, recomputed from tests/reference/venue-chain.ts; use the Edit
-   tool, a python heredoc was blocked by the guard hook); bytes.ts accountBytes never throws; pda.ts copies before
-   it checks lengths; spl.ts refuses a 355-byte Token-2022 account; holders.ts refuses an extended account of 355
-   bytes; pool-reader.ts checks the u63 slot before it remembers it, and remembers only judged slots (every answer
-   is still compared with the memory); fees.ts adds a creator-0 variant for a null curve creator. The rest are
-   conditions for later steps (r2-notes.md): record them in PHASE3_DESIGN s.6 as C81 onward.
-4. **3d-3**: docs/handoff/3d3-draft/mint.ts.txt (parseMint, s.17.2, not yet tested) and policy-additions.ts.txt. A
-   contract gap to settle first: s.17.3's table gives token-program results a `bytes` number, but MintParse's failure
-   carries none; the smaller change is a `bytes: number` on the failure (0 when unreadable). Rule 8's `at` is null.
+3. Done 2026-12-13: the R2 fix round, parts 1 to 3 (PHASE3_DESIGN s.17.11): the six REVIEWS.md rows; the fixes, tests
+   first (LARGE_POOL synthetic; accountBytes never throws; pda.ts copies first; no 355-byte Token-2022 mint, token
+   account or holder; the pool reader's u63 slot before its memory and only judged slots remembered; creator 0 for a
+   null curve creator); planted bugs 18 of 18 (the Raydium refusal of d5d2416 included); conditions C81 to C86 (s.6).
+4. **3d-3**: src/safety/mint.ts (put back from the draft) and policy.ts's mint checks, written 2026-12-13, not yet
+   tested. The contract gap is settled (s.17.1): MintParse's failure carries `bytes` (0 when unreadable); rule 8's
+   `at` is null. A11 covers mint.ts (import-graph.test.ts, with canaries).
    Then C77 (the researcher's fresh sample of about 50 create_v2 mints), tests first, planted bugs, docs, commit.
 5. **R2 part 4** (3d-1, 3d-2, 3d-3), fresh reviewers, then the fix round, then review R2 is closed.
 Then delete docs/handoff/ in the commit that uses its last file. Overall progress: about 73%.

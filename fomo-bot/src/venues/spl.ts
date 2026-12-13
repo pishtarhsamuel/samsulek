@@ -11,6 +11,11 @@ const MINT_BYTES = 82;
 const ACCOUNT_BYTES = 165;
 /** Token-2022: the account type byte after the 165 base bytes (1 a mint, 2 a token account), before the extensions. */
 const ACCOUNT_TYPE_AT = 165;
+/**
+ * Multisig::LEN: the token programs refuse an account of exactly this length as a mint or a token account
+ * (check_min_len_and_not_multisig; review R2 part 2, risk 1), so a Token-2022 account of 355 bytes is neither.
+ */
+const MULTISIG_BYTES = 355;
 
 export type TokenProgram = 'spl' | 'token-2022';
 
@@ -31,7 +36,7 @@ export interface MintBase {
 }
 
 /**
- * A mint's base layout. SPL Token: exactly 82 B. Token-2022: 82 B, or 166 B and more with the account type byte 1.
+ * A mint's base layout. SPL Token: exactly 82 B. Token-2022: 82 B, or 166 B and more (never 355) with the account type byte 1.
  * `is_initialized` 1, both COption tags 0 or 1, a supply above 0; anything else null.
  */
 export function decodeMintBase(owner: Address, data: Uint8Array): MintBase | null {
@@ -40,7 +45,7 @@ export function decodeMintBase(owner: Address, data: Uint8Array): MintBase | nul
   if (d === null || program === null) {
     return null;
   }
-  const sized = d.length === MINT_BYTES || (program === 'token-2022' && d.length > ACCOUNT_TYPE_AT && u8(d, ACCOUNT_TYPE_AT) === 1);
+  const sized = d.length === MINT_BYTES || (program === 'token-2022' && d.length > ACCOUNT_TYPE_AT && d.length !== MULTISIG_BYTES && u8(d, ACCOUNT_TYPE_AT) === 1);
   if (!sized || !tagOk(d, 0) || !tagOk(d, 46) || u8(d, 45) !== 1) {
     return null;
   }
@@ -60,7 +65,7 @@ export interface TokenAccountBase {
 }
 
 /**
- * A token account's base layout. SPL Token: exactly 165 B. Token-2022: 165 B, or more with the account type byte 2.
+ * A token account's base layout. SPL Token: exactly 165 B. Token-2022: 165 B, or more (never 355) with the account type byte 2.
  * State 1 (initialized; a frozen account, state 2, cannot trade), the three COption tags 0 or 1, a mint and an owner
  * other than the zero key; anything else null.
  */
@@ -70,7 +75,7 @@ export function decodeTokenAccountBase(owner: Address, data: Uint8Array): TokenA
   if (d === null || program === null) {
     return null;
   }
-  const sized = d.length === ACCOUNT_BYTES || (program === 'token-2022' && d.length > ACCOUNT_TYPE_AT && u8(d, ACCOUNT_TYPE_AT) === 2);
+  const sized = d.length === ACCOUNT_BYTES || (program === 'token-2022' && d.length > ACCOUNT_TYPE_AT && d.length !== MULTISIG_BYTES && u8(d, ACCOUNT_TYPE_AT) === 2);
   if (!sized || u8(d, 108) !== 1 || !tagOk(d, 72) || !tagOk(d, 109) || !tagOk(d, 129) || zeroFrom(d, 0, 32) || zeroFrom(d, 32, 64)) {
     return null;
   }

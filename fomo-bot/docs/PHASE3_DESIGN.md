@@ -788,6 +788,17 @@ From the 3c design update (s.16; VERIFIED_FACTS s.13):
 
 (s.17) C77 to C80, from the 3d design, are in s.17.6's table.
 
+(R2) C81 to C86, from review R2 parts 1 to 3 (REVIEWS.md, 2026-12-09; s.17.11):
+
+| # | From | Condition | By | Where |
+|---|---|---|---|---|
+| C81 | R2 3c-3 risk 2, P25 | PoolRead drops the client's `judged`, so part 2 cannot apply C2's "an unjudged read is no mark": part 2 returns `judged` with the read, or refuses an unjudged read for P0 marks; a test. (The reader now remembers only judged slots, s.17.11; entries are safe today through approval's slot-unknown.) | part 2 | the exit loop, pool-reader.ts |
+| C82 | R2 3c-1 security 2 (P23) | swapBuyExactQuoteIn with a budget of 2 at 2/93/30 returns a fee of 3 above the 2 spent; pricedBuy clamps it. Before any second caller of BuyResult (the Phase 8 builder or C69): refuse or clamp in math.ts, with a test | Phase 8 or the first other caller | venues/math.ts |
+| C83 | R2 3c-1 security 3 | app/entry-step.ts calls exactOut('buy') unwrapped (the older pattern); wrap it, failing closed, if its inAmount ever comes from anything but the planner | the step that changes that input | app/entry-step.ts |
+| C84 | R2 3c-2 security 3 | tests/unit/venues/pda-bumps.test.ts is confined only by the test runner's one process per file: never add --test-isolation=none to the scripts | always | package.json |
+| C85 | R2 3c-1 risk 2 (pre-existing) | overlayOf's `quoteRemoved += output + fee` keeps the sell's competition share in the pool, so a later partial sell sees slightly more SOL: fix with the next ENGINE_DESIGN s.4 "Own impact" change | at the latest before the 3e or 3g paper soak | execution/paper-model.ts |
+| C86 | R2 3c-1 risk 4 | a 2x shadow sell can be refused by its halved payout cap while the 1x sell fills (the shadow keeps the tokens and pays the attempt fees): reported as such in Phase 5's shadow reports | Phase 5 | the shadow reports |
+
 ## 7. Fixtures from real mainnet data, with no person's address in them
 
 Who: the researcher records, in the scratchpad only, read-only and paced under s.9's budget; the test-engineer turns
@@ -1943,7 +1954,8 @@ type MintWhy = 'input' | 'length' | 'base' | 'padding' | 'empty' | 'header' | 'o
 type MintParse =
   | { ok: true; facts: MintFacts }
   | { ok: false; code: 'token-program-unknown' | 'mint-malformed' | 'tlv-malformed' | 'internal';
-      why: MintWhy | null; at: number | null };     // at: a byte offset, when one is meant
+      why: MintWhy | null; at: number | null;       // at: a byte offset, when one is meant
+      bytes: number };  // (3d-3) the copied data's length, for s.17.3's `bytes` numbers; 0 when unreadable (`input`)
 const EXTENSION_SIZES: readonly (number | 'variable')[];   // index 0..28: s.11's value sizes; 19 'variable'
 const MINT_RULES = Object.freeze({ accountTypeAt: 165, tlvFrom: 166, mintType: 1, maxEntries: 32 });
 function parseMint(account: Account, mint: Address): MintParse;   // `mint`: the address the vet asked for
@@ -2660,3 +2672,34 @@ Built as s.17.1 and s.17.4 say, with these notes for the reviewers:
 6. Checks (2026-12-13): typecheck, lockfile, 3,231 of 3,231 with the coverage gate (99.71% lines; policy.ts 100%,
    holders.ts 98.52%: lines 71-72, holderQueries' catch, and 195-196, step 3's re-check of an answer step 1 already
    held ok, are not reached); the root pytest, ruff, mypy and guard-hook tests.
+
+### 17.11 The review R2 fix round, parts 1 to 3 (2026-12-13; UNREVIEWED, to review R2 part 4)
+
+Review R2 read 3c-1, 3c-2 and 3c-3 with a fresh risk-guardian and a fresh security-auditor each: all six APPROVED WITH
+NOTES, none BLOCKED (REVIEWS.md, 2026-12-09). The fixes, tests first, in one commit:
+1. 3c-1 risk 1 (MEDIUM; fixed tests first in d5d2416): paper-model.ts's checkedRead answers 'bad-read' for a
+   raydium-cpmm read, so Raydium CPMM is never priced as PumpSwap until C70 verifies its own rules.
+2. 3c-1 security 1: LARGE_POOL in tests/unit/venues/math-exact.test.ts is now a made-up pair (quote 85,123,456,789,
+   base 206,987,654,321,012) with every literal vector recomputed from tests/reference/venue-chain.ts and marked
+   synthetic; tests/unit/venues/layouts.ts's TOKEN_ACCOUNT_DEFAULTS.amount a made-up non-round value. The old pair's
+   origin could not be shown, so it is gone (P7).
+3. 3c-2 security 1: venues/bytes.ts accountBytes answers null when the copy throws (a detached or out-of-bounds view,
+   a Proxy of a Uint8Array), so every decoder keeps "never throws" (tests/unit/venues/bytes.test.ts, new: 27 tests
+   over the seven decoders).
+4. 3c-2 security 2: venues/pda.ts copies first and checks the copy's length (findPda's seeds and their count,
+   isOnCurve's key), so a `length` getter that lies changes nothing.
+5. 3c-2 risk 1: venues/spl.ts decodes no Token-2022 account of exactly 355 bytes (Multisig::LEN) as a mint or a
+   token account; safety/holders.ts refuses a 355-byte account in query (b) as `internal` (step 4). 354, 356 and
+   357 bytes still decode. 3d-3's mint.ts rule 4a stays (it no longer adds anything over decodeMintBase, and is kept
+   as written so the parse holds the rule itself).
+6. 3c-3 security 1 and risk 1: app/pool-reader.ts checks a context slot is a u63 before anything remembers it (else
+   'malformed', the memory untouched), and remembers only a slot the client judged against the feed (`judged`
+   exactly true); every answer, judged or not, is still compared with the memory (slot-back). A wild unjudged slot
+   can no longer lock a pool. PoolRead itself still drops `judged`: C81.
+7. 3c-3 risk 3: venues/fees.ts curveFeeCandidates adds creator 0 to each set when the curve's creator is null (the
+   curve's rule for that case is UNVERIFIED; an extra candidate never makes the worst cheaper). The curve argument
+   now carries `creator` (ingest/pools.ts passes the decoded curve as before). The fee reference, its unit tests and
+   the pools property test cover both cases.
+The rest are conditions, C81 to C86 (s.6). Planted bugs: 18 (ops/mutate.py against the seven changed unit test files: each fix removed or bent, the 355 rule
+moved to 356, 2^63 taken as a slot, every or only unjudged slots remembered, an unjudged answer not compared, creator
+0 dropped, given to a set creator or made 1, and Raydium priced again), 18 caught. Checks, all exit 0, run on a clean copy of the commit: typecheck, lockfile, 3,268 of 3,269 with the coverage gate (99.71% lines; one test skipped because the copy sat in a folder uid 65534 cannot read, it passes in the checkout); root pytest, ruff, mypy, guard-hook tests.

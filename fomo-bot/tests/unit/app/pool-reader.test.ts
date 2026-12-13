@@ -777,6 +777,60 @@ describe('rule 6: minSlot and the per-pool slot memory (C2)', () => {
     await refusedAs(h, 'slot-back', nth(pools, 1));
     await answered(h, nth(pools, 0), 0n, 'P3');
   });
+
+  it('a context slot above 2^63 - 1 is malformed BEFORE the memory (R2 part 3, security 1): an honest read then answers', async () => {
+    for (const wild of [1n << 63n, (1n << 64n) - 1n, 1n << 64n]) {
+      const h = harness();
+      h.slot.value = wild as Slot;
+      await refusedAs(h, 'malformed', CURVE.want);
+      h.slot.value = 1_000n as Slot;
+      await answered(h, CURVE.want); // the wild slot was never remembered: not slot-back
+    }
+    const h = harness();
+    h.slot.value = ((1n << 63n) - 1n) as Slot; // the largest slot is a slot: it reads, and is remembered
+    await answered(h, CURVE.want);
+    h.slot.value = 1_000n as Slot;
+    await refusedAs(h, 'slot-back', CURVE.want);
+  });
+
+  /** One answer from the chain at `at`, judged or not by the client (C2: no feed slot to judge it against). */
+  const scripted = (h: Harness, at: bigint, judged: boolean): void => {
+    h.script.push((keys) => Promise.resolve({ ...okAnswer(keys.map((k) => h.chain.get(k) ?? null), at as Slot), judged }));
+  };
+
+  it('only a judged slot is remembered (R2 part 3, risk 1): a wild unjudged slot never locks the pool', async () => {
+    const h = harness();
+    scripted(h, 9_000_000_000n, false);
+    await answered(h, CURVE.want); // the read itself is answered (the memory had nothing lower)
+    scripted(h, 1_001n, true);
+    await answered(h, CURVE.want); // not slot-back: 9e9 was not remembered
+    scripted(h, 1_002n, true);
+    await answered(h, CURVE.want);
+    scripted(h, 1_001n, true);
+    await refusedAs(h, 'slot-back', CURVE.want); // 1,002 was judged, so it was remembered
+  });
+
+  it('every answer, judged or not, is still compared with the memory: an unjudged slot below it is slot-back', async () => {
+    const h = harness();
+    await answered(h, CURVE.want); // judged, at 1,000
+    scripted(h, 999n, false);
+    await refusedAs(h, 'slot-back', CURVE.want);
+    scripted(h, 1_000n, false);
+    await answered(h, CURVE.want);
+    scripted(h, 1_500n, false); // not remembered
+    await answered(h, CURVE.want);
+    scripted(h, 1_200n, true); // above the remembered 1,000
+    await answered(h, CURVE.want);
+  });
+
+  it('a judged field that is not exactly true counts as unjudged (fail closed: nothing remembered)', async () => {
+    for (const odd of [undefined, 1, 'true', null]) {
+      const h = harness();
+      h.script.push((keys) => Promise.resolve({ ...okAnswer(keys.map((k) => h.chain.get(k) ?? null), 5_000n as Slot), judged: odd } as unknown as Result));
+      await answered(h, CURVE.want);
+      await answered(h, CURVE.want); // at 1,000: 5,000 was not remembered
+    }
+  });
 });
 
 describe('rule 7: poolReadOf refusals, and newer noted at P0 and P1 only (C49)', () => {

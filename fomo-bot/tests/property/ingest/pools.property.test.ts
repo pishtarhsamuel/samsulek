@@ -42,6 +42,9 @@ import {
 } from '../../unit/venues/layouts.ts';
 import { REFUSALS, acct, bytesOf, curveWorld, swapWorld } from '../../unit/ingest/pool-fixtures.ts';
 
+/** A synthetic curve creator for the direct curveFeeCandidates properties (any address: only null matters). */
+const CURVE_CREATOR: Address = keyOf(61);
+
 fc.configureGlobal({ numRuns: 1_000 }); // TEST_PLAN.md s.4: 1,000 cases per property (this file's process only)
 
 const CURVE = curveWorld();
@@ -124,6 +127,8 @@ interface CurveCase {
   readonly mayhem: number;
   readonly sol: boolean;
   readonly creatorFeeBps: number;
+  /** The curve's creator is the zero key (null): its sets get creator 0 too (R2 part 3, risk 3). */
+  readonly creatorNull: boolean;
   readonly createdAtSlot: bigint;
   readonly contextSlot: bigint;
   readonly tax: number;
@@ -144,6 +149,7 @@ const curveCase: fc.Arbitrary<CurveCase> = fc
     mayhem: fc.constantFrom(0, 1),
     sol: mostly(fc.constant(true), fc.constant(false), 19),
     creatorFeeBps: feeBps,
+    creatorNull: mostly(fc.constant(false), fc.constant(true), 4),
     createdAtSlot: fc.oneof(fc.constant(0n), fc.bigInt({ min: 1n, max: 1_000_000n }), fc.bigInt({ min: 1n, max: I63_MAX })),
     slotDelta: fc.oneof(fc.bigInt({ min: -3n, max: 3n }), fc.bigInt({ min: -1_000_000n, max: 1_000_000n })),
     tax: mostly(fc.constantFrom(0, 100, 500), smallBps),
@@ -174,7 +180,7 @@ function expectCurve(c: CurveCase, cfg: RefConfig): string | { quoteReserve: big
   if (c.virtualQuote === 0n || c.virtualToken === 0n || c.realToken > c.virtualToken) {
     return 'malformed';
   }
-  const fees = refCurve(cfg, { creatorFeeBps: c.creatorFeeBps, createdAtSlot: c.createdAtSlot === 0n ? null : c.createdAtSlot }, { block0TaxBps: c.tax }, c.contextSlot);
+  const fees = refCurve(cfg, { creatorFeeBps: c.creatorFeeBps, createdAtSlot: c.createdAtSlot === 0n ? null : c.createdAtSlot, creator: c.creatorNull ? null : 'set' }, { block0TaxBps: c.tax }, c.contextSlot);
   if (fees === 'fee-unexpected') {
     return 'fee-unexpected';
   }
@@ -324,6 +330,7 @@ describe('poolReadOf on random field values: a refusal or a read that passes che
               quoteMint: c.sol ? null : bytesOf(keyOf(2)),
               creatorFeeBps: BigInt(c.creatorFeeBps),
               createdAtSlot: c.createdAtSlot,
+              ...(c.creatorNull ? { creator: null } : {}),
             }),
           ),
           acct(PROGRAM.pumpFees, buildFeeConfig({ flat: toParts(c.flat), tiers: c.tiers, stable: c.stable, exotic: toParts(c.exotic) })),
@@ -479,10 +486,12 @@ describe('the fee rules on random tables: near inside all, totals at most 4,999,
         fc.option(fc.bigInt({ min: 0n, max: 1_000n })),
         fc.oneof(fc.constantFrom(0, 100, 500), smallBps),
         fc.bigInt({ min: 0n, max: 1_000n }),
-        (flat, tiers, stable, exotic, creatorFeeBps, createdAtSlot, tax, contextSlot) => {
+        fc.boolean(),
+        (flat, tiers, stable, exotic, creatorFeeBps, createdAtSlot, tax, contextSlot, creatorNull) => {
           const cfg = config({ flat: refParts(flat), tiers: tiers.map(refTier), stable: stable.map(refTier), exotic: refParts(exotic) });
-          const got = asCandidates(curveFeeCandidates(cfg, { creatorFeeBps: creatorFeeBps as Bps, createdAtSlot: createdAtSlot as Slot | null }, { block0TaxBps: tax as Bps }, contextSlot as Slot), seen);
-          const ref = refCurve(cfg, { creatorFeeBps, createdAtSlot }, { block0TaxBps: tax }, contextSlot);
+          const creator = creatorNull ? null : CURVE_CREATOR;
+          const got = asCandidates(curveFeeCandidates(cfg, { creatorFeeBps: creatorFeeBps as Bps, createdAtSlot: createdAtSlot as Slot | null, creator }, { block0TaxBps: tax as Bps }, contextSlot as Slot), seen);
+          const ref = refCurve(cfg, { creatorFeeBps, createdAtSlot, creator: creatorNull ? null : 'set' }, { block0TaxBps: tax }, contextSlot);
           assert.deepEqual(got, ref === 'fee-unexpected' ? ref : { near: setOf(ref.near), all: setOf(ref.all) });
         },
       ),
@@ -495,10 +504,11 @@ describe('the fee rules on random tables: near inside all, totals at most 4,999,
     const lpFreeTable = fc.array(fc.tuple(threshold, lpFree).map(([t, p]): Tier => [t, 0n, BigInt(p[1]), BigInt(p[2])]), { maxLength: 40 });
     const seen = new Map<string, number>();
     fc.assert(
-      fc.property(lpFree, lpFreeTable, lpFreeTable, lpFree, fc.integer({ min: 0, max: 300 }), fc.option(fc.bigInt({ min: 0n, max: 10n })), fc.constantFrom(0, 100, 500), fc.bigInt({ min: 0n, max: 10n }), (flat, tiers, stable, exotic, creatorFeeBps, createdAtSlot, tax, contextSlot) => {
+      fc.property(lpFree, lpFreeTable, lpFreeTable, lpFree, fc.integer({ min: 0, max: 300 }), fc.option(fc.bigInt({ min: 0n, max: 10n })), fc.constantFrom(0, 100, 500), fc.bigInt({ min: 0n, max: 10n }), fc.boolean(), (flat, tiers, stable, exotic, creatorFeeBps, createdAtSlot, tax, contextSlot, creatorNull) => {
         const cfg = config({ flat: refParts(flat), tiers: tiers.map(refTier), stable: stable.map(refTier), exotic: refParts(exotic) });
-        const got = asCandidates(curveFeeCandidates(cfg, { creatorFeeBps: creatorFeeBps as Bps, createdAtSlot: createdAtSlot as Slot | null }, { block0TaxBps: tax as Bps }, contextSlot as Slot), seen);
-        const ref = refCurve(cfg, { creatorFeeBps, createdAtSlot }, { block0TaxBps: tax }, contextSlot);
+        const creator = creatorNull ? null : CURVE_CREATOR;
+        const got = asCandidates(curveFeeCandidates(cfg, { creatorFeeBps: creatorFeeBps as Bps, createdAtSlot: createdAtSlot as Slot | null, creator }, { block0TaxBps: tax as Bps }, contextSlot as Slot), seen);
+        const ref = refCurve(cfg, { creatorFeeBps, createdAtSlot, creator: creatorNull ? null : 'set' }, { block0TaxBps: tax }, contextSlot);
         assert.deepEqual(got, ref === 'fee-unexpected' ? ref : { near: setOf(ref.near), all: setOf(ref.all) });
       }),
     );

@@ -55,12 +55,21 @@ export interface CountingPoolReader extends PoolReader {
 }
 
 const FEATURES = Object.freeze({ P0: 'exit-marks', P1: 'plan-reread', P3: 'twins' } as const);
+/** The largest slot (core/solana.ts's u63), as poolReadOf takes it. */
+const U63_MAX = (1n << 63n) - 1n;
 type ReadPriority = keyof typeof FEATURES;
 
 /** What the client calls brought back, before any state changes: a code, or the full read's answer. */
 type Fetched =
   | { readonly code: PoolReadCode }
-  | { readonly value: readonly (Account | null)[]; readonly contextSlot: Slot; readonly learned: PoolKeysLearned | null };
+  | {
+      readonly value: readonly (Account | null)[];
+      /** A u63 slot: checked here, before anything remembers it (review R2 part 3, security 1). */
+      readonly contextSlot: Slot;
+      readonly learned: PoolKeysLearned | null;
+      /** The client judged the slot against the feed's (C2): only a judged slot is remembered (R2 part 3, risk 1). */
+      readonly judged: boolean;
+    };
 
 /** The target read once, as a plain copy: the getters of what a caller hands in are never read twice. */
 function targetOf(want: unknown): ReadTarget | null {
@@ -142,14 +151,17 @@ export function createPoolReader(o: {
       if (!r.ok) {
         return { code: 'read-failed' };
       }
-      const { value, contextSlot } = r; // each read once
+      const { value, contextSlot, judged } = r; // each read once
       if (contextSlot === null) {
         return { code: 'no-context' };
+      }
+      if (typeof contextSlot !== 'bigint' || contextSlot < 0n || contextSlot > U63_MAX) {
+        return { code: 'malformed' }; // never remembered: a wild slot cannot lock the pool
       }
       if (!Array.isArray(value) || value.length !== list.length) {
         return { code: 'malformed' };
       }
-      return { value, contextSlot, learned };
+      return { value, contextSlot, learned, judged: judged === true };
     } catch {
       return { code: 'error' };
     }
@@ -193,15 +205,17 @@ export function createPoolReader(o: {
         newer(got.code);
         return miss(got.code);
       }
-      const { value, contextSlot, learned } = got;
+      const { value, contextSlot, learned, judged } = got;
       if (contextSlot < minSlot) {
         return miss('below-min');
       }
       const last = lastSlot.get(want.pool);
       if (last !== undefined && contextSlot < last) {
-        return miss('slot-back');
+        return miss('slot-back'); // every answer is compared with the memory, judged or not
       }
-      remember(lastSlot, want.pool, contextSlot, POOL_READ_RULES.slotMemory);
+      if (judged) {
+        remember(lastSlot, want.pool, contextSlot, POOL_READ_RULES.slotMemory); // only a slot the client judged
+      }
       // a frozen read that passes checkedRead (its property test, C46); every caller runs checkedRead on it again
       const parsed = poolReadOf(want, contextSlot, value, learned);
       if (typeof parsed === 'string') {

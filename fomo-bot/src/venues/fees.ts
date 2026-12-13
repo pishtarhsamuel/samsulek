@@ -68,12 +68,14 @@ const withinBounds = (list: readonly FeeParts[]): boolean => list.length <= FEE_
 
 /**
  * A curve's candidates (s.16.3): every set of the four tables; with a curve creator fee, each also with it as the
- * creator part; while the read's slot is at or before the curve's creation slot, each of those also with the block 0
- * tax added to the protocol part. Any lp part: 'fee-unexpected' (a curve's lp rounding is unverified).
+ * creator part; with a null curve creator (the zero key), each also with creator 0 (review R2 part 3, risk 3: the
+ * curve's rule for it is UNVERIFIED, and an extra candidate never makes the worst cheaper); while the read's slot is
+ * at or before the curve's creation slot, each of those also with the block 0 tax added to the protocol part. Any lp
+ * part: 'fee-unexpected' (a curve's lp rounding is unverified).
  */
 export function curveFeeCandidates(
   config: FeeConfigAccount,
-  curve: { readonly creatorFeeBps: Bps; readonly createdAtSlot: Slot | null },
+  curve: { readonly creatorFeeBps: Bps; readonly createdAtSlot: Slot | null; readonly creator: Address | null },
   pumpGlobal: { readonly block0TaxBps: Bps },
   contextSlot: Slot,
 ): FeeCandidates | 'fee-unexpected' {
@@ -81,8 +83,8 @@ export function curveFeeCandidates(
   if (base.some((f) => f.lpBps !== 0)) {
     return 'fee-unexpected';
   }
-  const { creatorFeeBps, createdAtSlot } = curve; // each read once
-  const sets = creatorFeeBps === 0 ? base : base.flatMap((f) => [f, withCreator(f, creatorFeeBps)]);
+  const { creatorFeeBps, createdAtSlot, creator } = curve; // each read once
+  const sets = base.flatMap((f) => [f, ...(creatorFeeBps === 0 ? [] : [withCreator(f, creatorFeeBps)]), ...(creator === null ? [withCreator(f, 0)] : [])]);
   const tax = pumpGlobal.block0TaxBps;
   const taxed = createdAtSlot !== null && contextSlot <= createdAtSlot && tax !== 0;
   const list = distinct(taxed ? sets.flatMap((f) => [f, Object.freeze({ ...f, protocolBps: (f.protocolBps + tax) as Bps })]) : sets);

@@ -690,3 +690,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   pool itself left out) or the coin's creator hold too much. Only numbers leave the check, never anyone's wallet.
   The tests, written without looking at the code, found two small mistakes in how the verdicts were reported
   (a creator verdict after a refusal, and a missing number read as zero); both are fixed.
+- Dec 13, review R2's fixes (parts 1 to 3): the two reviewers had approved the price math, the account readers and
+  the pool reader, with notes. Fixed now: a big test pool that might have been copied from a real one is replaced by
+  made-up numbers; the account readers can no longer crash on strange input; a 355-byte account (the size of a
+  shared-signature account, never a coin) is never read as a coin or a holder; one bad slot number from the
+  network can no longer block reading a pool; and a coin with no recorded creator is priced with every fee it might
+  really pay. The rest are written down as conditions for later steps.

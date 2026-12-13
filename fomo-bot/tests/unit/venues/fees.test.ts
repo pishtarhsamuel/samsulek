@@ -22,10 +22,9 @@ function sets(a: Answer, what = 'the answer'): { near: string[]; all: string[] }
   return { near: setOf(c.near), all: setOf(c.all) };
 }
 
-const curve = (cfg: RefConfig, creatorFeeBps: number, createdAtSlot: bigint | null, tax: number, contextSlot: bigint): Answer =>
-  curveFeeCandidates(cfg, { creatorFeeBps: creatorFeeBps as Bps, createdAtSlot: createdAtSlot as Slot | null }, { block0TaxBps: tax as Bps }, contextSlot as Slot);
-
 const COIN_CREATOR: Address = keyOf(66);
+const curve = (cfg: RefConfig, creatorFeeBps: number, createdAtSlot: bigint | null, tax: number, contextSlot: bigint, creator: Address | null = COIN_CREATOR): Answer =>
+  curveFeeCandidates(cfg, { creatorFeeBps: creatorFeeBps as Bps, createdAtSlot: createdAtSlot as Slot | null, creator }, { block0TaxBps: tax as Bps }, contextSlot as Slot);
 const swap = (cfg: RefConfig, mc: bigint, o: { creatorFeeBps?: number; coinCreator?: Address | null; mayhem?: boolean } = {}): Answer =>
   swapFeeCandidates(cfg, { creatorFeeBps: (o.creatorFeeBps ?? 0) as Bps, coinCreator: o.coinCreator === undefined ? COIN_CREATOR : o.coinCreator, mayhem: o.mayhem ?? false }, mc);
 
@@ -86,7 +85,7 @@ describe('curveFeeCandidates: the four tables, the creator variant and the block
     });
     const want = ['0/70/10', '0/80/20', '0/90/25', '0/95/30'];
     assert.deepEqual(sets(curve(cfg, 0, null, 100, 1_000n)), { near: want, all: want });
-    const ref = refCurve(cfg, { creatorFeeBps: 0, createdAtSlot: null }, { block0TaxBps: 100 }, 1_000n);
+    const ref = refCurve(cfg, { creatorFeeBps: 0, createdAtSlot: null, creator: 'set' }, { block0TaxBps: 100 }, 1_000n);
     assert.ok(ref !== 'fee-unexpected');
     assert.deepEqual(setOf(ref.all), want, 'the test statement agrees');
   });
@@ -118,6 +117,19 @@ describe('curveFeeCandidates: the four tables, the creator variant and the block
 
   it('a creator fee equal to the table creator part adds no duplicate', () => {
     assert.deepEqual(sets(curve(LIVE_CURVE, 30, null, 100, 1_000n)), { near: ['0/95/30'], all: ['0/95/30'] });
+  });
+
+  it('a null curve creator adds each table set with creator 0 too (R2 part 3, risk 3); a set creator does not', () => {
+    assert.deepEqual(sets(curve(LIVE_CURVE, 0, null, 100, 1_000n, null)), { near: ['0/95/0', '0/95/30'], all: ['0/95/0', '0/95/30'] });
+    assert.deepEqual(sets(curve(LIVE_CURVE, 0, null, 100, 1_000n, COIN_CREATOR)).all, ['0/95/30']);
+    const want = ['0/95/0', '0/95/30', '0/95/77'];
+    assert.deepEqual(sets(curve(LIVE_CURVE, 77, null, 100, 1_000n, null)), { near: want, all: want }, 'the creator fee and creator 0, both');
+    const cfg = config({ flat: parts(0, 95, 30), tiers: [tier(0n, 0, 90, 0)], stable: [], exotic: parts(0, 95, 30) });
+    assert.deepEqual(sets(curve(cfg, 0, null, 0, 1n, null)).all, ['0/90/0', '0/95/0', '0/95/30'], 'a table set already at creator 0: no duplicate');
+  });
+
+  it('a null curve creator inside the block 0 window: the creator-0 sets get their tax twins too', () => {
+    assert.deepEqual(sets(curve(LIVE_CURVE, 0, 1_000n, 100, 1_000n, null)).all, ['0/195/0', '0/195/30', '0/95/0', '0/95/30']);
   });
 
   it('the block 0 tax twin: at the creation slot and below it, every set also gets protocol + tax; the set without it stays', () => {

@@ -88,6 +88,13 @@ describe('decodeMintBase: lengths and owners (SPL exactly 82 B; Token-2022 82 B,
     }
   });
 
+  it('Token-2022 at exactly 355 B (Multisig::LEN, R2 risk 1) is null even with byte 165 = 1; 354, 356 and 357 B decode', () => {
+    assert.equal(decodeMintBase(T22, buildMint(355, {}, 1, TLV)), null);
+    for (const len of [354, 356, 357]) {
+      assert.deepEqual(decodeMintBase(T22, buildMint(len, {}, 1, TLV)), { program: 'token-2022', supply: 1_000_000_000_000_000n, decimals: 6 }, `${len} B`);
+    }
+  });
+
   it('SPL Token at 81, 83, 165 and 166 B (byte 165 = 1 too) is null: only exactly 82', () => {
     for (const len of [0, 81, 83, 165]) {
       assert.equal(decodeMintBase(SPL, buildMint(len)), null, `${len} B`);
@@ -185,6 +192,13 @@ describe('decodeTokenAccountBase: lengths and owners (SPL exactly 165 B; Token-2
     for (const t of [1, 0, 3, 0xff]) {
       assert.equal(decodeTokenAccountBase(T22, buildTokenAccount(166, {}, t)), null, `166 B, type ${t}`);
       assert.equal(decodeTokenAccountBase(T22, buildTokenAccount(170, {}, t, hexBytes('07000000'))), null, `170 B, type ${t}`);
+    }
+  });
+
+  it('Token-2022 at exactly 355 B (Multisig::LEN, R2 risk 1) is null even with byte 165 = 2; 354, 356 and 357 B decode', () => {
+    assert.equal(decodeTokenAccountBase(T22, buildTokenAccount(355, {}, 2, TLV)), null);
+    for (const len of [354, 356, 357]) {
+      assert.deepEqual(decodeTokenAccountBase(T22, buildTokenAccount(len, {}, 2, TLV)), expectTokenAccount('token-2022'), `${len} B`);
     }
   });
 

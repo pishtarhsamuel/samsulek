@@ -36,10 +36,13 @@ const D = (((P - 121_665n) % P) * powMod(121_666n, P - 2n)) % P;
  * rule it is. d is not a square, so the divisor is never 0. A PDA is a hash that is NOT a point.
  */
 export function isOnCurve(key: Uint8Array): boolean {
-  if (!(key instanceof Uint8Array) || key.length !== 32) {
+  if (!(key instanceof Uint8Array)) {
     throw new TypeError('isOnCurve takes exactly 32 bytes');
   }
-  const k = new Uint8Array(key);
+  const k = new Uint8Array(key); // copied first, then its own length checked (R2 part 2, security 2)
+  if (k.length !== 32) {
+    throw new TypeError('isOnCurve takes exactly 32 bytes');
+  }
   let y = 0n;
   for (let i = 31; i >= 0; i -= 1) {
     y = (y << 8n) | BigInt(k[i] ?? 0);
@@ -71,14 +74,19 @@ function keyBytes(what: string, a: unknown): Uint8Array {
  * most 15 seeds of at most 32 bytes each, else a TypeError.
  */
 export function findPda(seeds: readonly Uint8Array[], program: Address): { readonly address: Address; readonly bump: number } {
-  if (!Array.isArray(seeds) || seeds.length > MAX_SEEDS) {
+  const list: readonly unknown[] = Array.isArray(seeds) ? [...(seeds as readonly unknown[])] : [];
+  if (!Array.isArray(seeds) || list.length > MAX_SEEDS) {
     throw new TypeError(`at most ${MAX_SEEDS} seeds`);
   }
-  const copies = seeds.map((s: unknown) => {
-    if (!(s instanceof Uint8Array) || s.length > MAX_SEED_BYTES) {
+  const copies = list.map((s: unknown) => {
+    if (!(s instanceof Uint8Array)) {
       throw new TypeError(`a seed is a Uint8Array of at most ${MAX_SEED_BYTES} bytes`);
     }
-    return new Uint8Array(s);
+    const copy = new Uint8Array(s); // copied first, then the copy's own length checked (R2 part 2, security 2)
+    if (copy.length > MAX_SEED_BYTES) {
+      throw new TypeError(`a seed is a Uint8Array of at most ${MAX_SEED_BYTES} bytes`);
+    }
+    return copy;
   });
   const id = keyBytes('the program', program);
   for (let bump = 255; bump >= 1; bump -= 1) {
