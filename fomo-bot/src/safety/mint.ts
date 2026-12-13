@@ -64,6 +64,8 @@ export type MintParse =
       readonly why: MintWhy | null;
       /** A byte offset, when one is meant. */
       readonly at: number | null;
+      /** The copied data's length (s.17.3's `bytes` numbers); 0 when the data could not be read (`input`). */
+      readonly bytes: number;
     };
 
 /**
@@ -84,10 +86,10 @@ const TOKEN_METADATA = 19;
 const FIRST_UNKNOWN = 29;
 const KEY = 32;
 
-const refusal = (code: Exclude<MintParse, { ok: true }>['code'], why: MintWhy | null = null, at: number | null = null): MintParse =>
-  Object.freeze({ ok: false as const, code, why, at });
+const refusal = (code: Exclude<MintParse, { ok: true }>['code'], bytes: number, why: MintWhy | null = null, at: number | null = null): MintParse =>
+  Object.freeze({ ok: false as const, code, why, at, bytes });
 
-const INPUT = refusal('internal', 'input');
+const INPUT = refusal('internal', 0, 'input');
 
 /** A COption authority from its tag alone (rule 5): the 32 bytes after a tag 0 are never read (s.15, U34). */
 const presenceOfTag = (d: Uint8Array, at: number): Presence => (u32(d, at) === 1 ? 'set' : 'none');
@@ -198,16 +200,16 @@ function parse(owner: unknown, space: unknown, d: Uint8Array, mint: Uint8Array):
   // 2. the program, by owner
   const program: TokenProgram | null = owner === PROGRAMS['spl-token'] ? 'spl' : owner === PROGRAMS['token-2022'] ? 'token-2022' : null;
   if (program === null) {
-    return refusal('token-program-unknown');
+    return refusal('token-program-unknown', d.length);
   }
   // 3. the whole account
   if (space !== d.length) {
-    return refusal('mint-malformed', 'length');
+    return refusal('mint-malformed', d.length, 'length');
   }
   // 4. the base layout (3c-2's reviewed decoder), and 4a: never the Multisig size
   const base = decodeMintBase(owner as Address, d);
   if (base === null || (program === 'token-2022' && d.length === MULTISIG_BYTES)) {
-    return refusal('mint-malformed', 'base');
+    return refusal('mint-malformed', d.length, 'base');
   }
   // 5. the authorities, from the tags only
   const head = {
@@ -225,12 +227,12 @@ function parse(owner: unknown, space: unknown, d: Uint8Array, mint: Uint8Array):
   // 7. the padding between the base and the account type
   for (let j = MINT_BYTES; j < MINT_RULES.accountTypeAt; j += 1) {
     if (u8(d, j) !== 0) {
-      return refusal('tlv-malformed', 'padding', j);
+      return refusal('tlv-malformed', d.length, 'padding', j);
     }
   }
   // 8. an account type and no extension
   if (d.length === MINT_RULES.tlvFrom) {
-    return refusal('tlv-malformed', 'empty');
+    return refusal('tlv-malformed', d.length, 'empty');
   }
   // 9. the TLV area, entry by entry to the account's end
   const entries: ExtensionEntry[] = [];
@@ -238,26 +240,26 @@ function parse(owner: unknown, space: unknown, d: Uint8Array, mint: Uint8Array):
   let i = MINT_RULES.tlvFrom;
   while (i < d.length) {
     if (d.length - i < 4) {
-      return refusal('tlv-malformed', 'header', i);
+      return refusal('tlv-malformed', d.length, 'header', i);
     }
     if (entries.length === MINT_RULES.maxEntries) {
-      return refusal('tlv-malformed', 'too-many', i);
+      return refusal('tlv-malformed', d.length, 'too-many', i);
     }
     const type = u16(d, i);
     const len = u16(d, i + 2);
     if (i + 4 + len > d.length) {
-      return refusal('tlv-malformed', 'overrun', i);
+      return refusal('tlv-malformed', d.length, 'overrun', i);
     }
     if (type === 0) {
-      return refusal('tlv-malformed', 'type-zero', i);
+      return refusal('tlv-malformed', d.length, 'type-zero', i);
     }
     if (seen.has(type)) {
-      return refusal('tlv-malformed', 'duplicate', i);
+      return refusal('tlv-malformed', d.length, 'duplicate', i);
     }
     seen.add(type);
     const size = type < FIRST_UNKNOWN ? EXTENSION_SIZES[type] : undefined;
     if (typeof size === 'number' && len !== size) {
-      return refusal('tlv-malformed', 'size', i);
+      return refusal('tlv-malformed', d.length, 'size', i);
     }
     let value: ExtensionEntry['value'] = null;
     if (type === METADATA_POINTER) {
@@ -265,7 +267,7 @@ function parse(owner: unknown, space: unknown, d: Uint8Array, mint: Uint8Array):
     } else if (type === TOKEN_METADATA) {
       value = metadataOf(d, i + 4, len, mint);
       if (value === null) {
-        return refusal('tlv-malformed', 'metadata-layout', i);
+        return refusal('tlv-malformed', d.length, 'metadata-layout', i);
       }
     }
     entries.push(Object.freeze({ type, at: i, length: len, value }));

@@ -1724,6 +1724,26 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      null creator too.
    - tests/unit/venues/math-exact.test.ts: LARGE_POOL synthetic, every literal vector recomputed from the reference.
    - Planted bugs: 18 against the seven fixes and the Raydium refusal (s.17.11), 18 caught.
+   Done in step 3d-3 (PHASE3_DESIGN.md s.17.12; UNREVIEWED, to review R2 part 4). The tests were written by the
+   test-engineer from s.17.1 to s.17.3, s.17.6 and s.17.7 without reading the code; all 164 passed on their first
+   run (no bug found), and their readings of the open points are now in the contract; one more test was added by
+   the main session after the planted-bug run:
+   - tests/unit/safety/mint.test.ts (91): every rule of s.17.2 at its edge and in order (owner, space, the base,
+     padding at 82 and 164, 166 bytes, tails of 1 to 3 bytes and the 357-byte end, overrun by one, type 0, a
+     duplicate, 32 and 33 entries, little-endian reads, each fixed size and size + 1, 18's and 19's layouts, UTF-8,
+     tag 1 with a zero key, a body under tag 0); s.17.6's fixtures to code, `why`, `at` and `bytes`; EXTENSION_SIZES
+     pinned; the types by tsc. Builders in tests/unit/safety/mint-fixtures.ts (synthetic keys and text).
+   - tests/unit/safety/policy-mint.test.ts (60): EXTENSION_POLICY's 29 rows and 29, 255, 65,535; PUMP_SUPPLY; every
+     numbers row of s.17.3's table; mintChecks' order and stop; the metadata steps in order; mayhem at 1e15, 1e15 + 1
+     and the flag alone; accountBytesFor 165, 170, null; hostile input, an SPL facts object with entries included;
+     the fixtures end to end (C72).
+   - tests/property/safety/mint.property.test.ts (14): parseMint against an independent reference; never a throw on
+     random bytes of 0 to 2,000, hostile owners, spaces, mints, getters and proxies; one changed byte never a pass
+     with other facts nor a reject turned into a pass; a tag 0's body never read; the four checks against a
+     reference, frozen, in their table row, assertNoAddress.
+   - C77 (VERIFIED_FACTS s.16): 160 live create_v2 mints through this code, as expected.
+   - Planted bugs: 61 against mint.ts and policy.ts (s.17.7's row), 60 caught; the one left (19's string length
+     check removed) changes no output, as every later step refuses the same way (s.17.12 item 5).
 
 ## 4. Property-based tests (fast-check)
 

@@ -696,3 +696,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   shared-signature account, never a coin) is never read as a coin or a holder; one bad slot number from the
   network can no longer block reading a pool; and a coin with no recorded creator is priced with every fee it might
   really pay. The rest are written down as conditions for later steps.
+- Dec 13, part 3d-3: the coin check. Before a paper buy, the bot reads the coin's own record byte by byte and
+  refuses it when anyone can still print more coins or freeze wallets, when it carries any special feature other
+  than pump.fun's name-and-picture data (a transfer tax at 0% included), when its name data can still be changed,
+  or when it is a "mayhem" coin (pump.fun's double-supply kind). Only numbers leave the check, never a wallet or the
+  coin's text. The tests, written without looking at the code, found no mistake. A fresh look at 160 real pump.fun
+  coins from today: every normal one passes, every mayhem one (59% of them) is refused for that reason alone.

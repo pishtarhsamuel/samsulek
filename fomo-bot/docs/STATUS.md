@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-13): the R2 fix round, then 3d-3 and R2 part 4
+## FIRST in the next session (written 2026-12-13): R2 part 4
 
 The 2026-12-09 session stopped on a usage limit in the middle of 3d-2 and review R2; the unfinished files were saved
 in fomo-bot/docs/handoff/ as plain text. The 2026-12-13 session put 3d-2 back and finished it (items 1 and 2 done:
@@ -32,19 +32,19 @@ PHASE3_DESIGN s.17.10). In this order:
    first (LARGE_POOL synthetic; accountBytes never throws; pda.ts copies first; no 355-byte Token-2022 mint, token
    account or holder; the pool reader's u63 slot before its memory and only judged slots remembered; creator 0 for a
    null curve creator); planted bugs 18 of 18 (the Raydium refusal of d5d2416 included); conditions C81 to C86 (s.6).
-4. **3d-3**: src/safety/mint.ts (put back from the draft) and policy.ts's mint checks, written 2026-12-13, not yet
-   tested. The contract gap is settled (s.17.1): MintParse's failure carries `bytes` (0 when unreadable); rule 8's
-   `at` is null. A11 covers mint.ts (import-graph.test.ts, with canaries).
-   Then C77 (the researcher's fresh sample of about 50 create_v2 mints), tests first, planted bugs, docs, commit.
-5. **R2 part 4** (3d-1, 3d-2, 3d-3), fresh reviewers, then the fix round, then review R2 is closed.
-Then delete docs/handoff/ in the commit that uses its last file. Overall progress: about 73%.
+4. Done 2026-12-13: 3d-3 (PHASE3_DESIGN s.17.12): safety/mint.ts and policy.ts's mint checks, put back from the
+   draft; 164 tests written first without reading the code, no bug found; C77 on 160 live create_v2 mints as
+   expected (VERIFIED_FACTS s.16; it weakened P27's reason for the 357-byte refusal, kept for the reviewers);
+   planted bugs 60 of 61 (the one left changes no output); 165 tests; docs/handoff/ deleted.
+5. **R2 part 4** (3d-1, 3d-2, 3d-3 and the fix round of parts 1 to 3), fresh reviewers, then the fix round, then
+   review R2 is closed. Overall progress: about 75%.
 
 ## Handoff for the next session (written 2026-12-02)
 
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 73%; the R2 fix round, 3d-3 and R2 part 4 next, see "FIRST" above; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8; 3c-3 built 2026-12-09, s.16.9; 3d designed 2026-12-09, s.17; 3d-1 built 2026-12-09, s.17.9; 3d-2 built 2026-12-13, s.17.10). The plain-English
+percentage with every report (now: the whole build about 75%; R2 part 4 next, see "FIRST" above; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8; 3c-3 built 2026-12-09, s.16.9; 3d designed 2026-12-09, s.17; 3d-1 built 2026-12-09, s.17.9; 3d-2 built 2026-12-13, s.17.10; the R2 fix round of parts 1 to 3 2026-12-13, s.17.11; 3d-3 built 2026-12-13, s.17.12). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:

@@ -236,6 +236,10 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: [...SAFETY_JUDGE_IMPORTS, 'safety/mint.ts', 'safety/holders.ts'],
     why: 'the safety checks only judge what the vet read: no client, no config (A11)',
   },
+  'safety/mint.ts': {
+    files: [...SAFETY_JUDGE_IMPORTS, 'safety/holders.ts'],
+    why: 'the safety checks only judge what the vet read: no client, no config (A11)',
+  },
 };
 
 /**
@@ -3526,7 +3530,21 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['safety/holders.ts', "export { calls } from '../chain/rpc.ts';", runs], // a re-export
       ['safety/holders.ts', "import { x } from '../Chain/Client.ts';\nexport const f = x;", runs], // case
       ['safety/Holders.ts', "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs], // a look-alike name
+      // 3d-3: mint.ts too (s.17.6's canary: chain/rpc.ts's calls), and nothing of policy.ts
+      ['safety/mint.ts', "import { calls } from '../chain/rpc.ts';\nexport const f = calls;", runs],
+      ['safety/mint.ts', "import { mintChecks } from './policy.ts';\nexport const f = mintChecks;", runs],
+      ['safety/mint.ts', "import { checkTunables } from '../config/tunables.ts';\nexport const f = checkTunables;", runs],
+      ['safety/mint.ts', "export const load = async (): Promise<unknown> => import('../chain/client.ts');", runs], // dynamic
     ]);
+    const mint = [
+      "import type { Account } from '../chain/decode.ts';",
+      "import { base58Exact } from '../core/encode.ts';",
+      "import { accountBytes, u16, u32, u8, zeroFrom } from '../venues/bytes.ts';",
+      "import { PROGRAMS } from '../venues/programs.ts';",
+      "import { decodeMintBase, type TokenProgram } from '../venues/spl.ts';",
+      'export const f = [base58Exact, accountBytes, u16, u32, u8, zeroFrom, PROGRAMS, decodeMintBase];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/mint.ts', mint), []);
     const holders = [
       "import type { ReadClient } from '../chain/client.ts';",
       "import type { ChainResult, ProgramQuery } from '../chain/rpc.ts';",

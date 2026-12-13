@@ -4,6 +4,7 @@
 // s.3 types SafetyCheck, RejectCode and CheckResult are defined (3e's vet imports them).
 import type { Tunables } from '../config/tunables.ts';
 import type { HoldersOutcome } from './holders.ts';
+import type { ExtensionEntry, MintFacts, MintParse, MintWhy } from './mint.ts';
 
 export type SafetyCheck =
   | 'deploy'
@@ -138,4 +139,209 @@ function notRead(o: Extract<HoldersOutcome, { ok: false }>): CheckResult {
       break;
   }
   return check('holders', 'error', 'internal');
+}
+
+// ---------------------------------------------------------------- the mint checks (3d-3; s.17.3)
+
+/** The extensions policy by type 0 to 28 (s.17.3's table): only 18 and 19 pass; 29 and above are unknown. */
+export const EXTENSION_POLICY: readonly ('allow' | 'reject')[] = Object.freeze(
+  Array.from({ length: 29 }, (_v, type): 'allow' | 'reject' => (type === 18 || type === 19 ? 'allow' : 'reject')),
+);
+
+/** VERIFIED_FACTS s.11: Global.token_total_supply, 1e15 base units (6 decimals); only a mayhem coin is above it. */
+export const PUMP_SUPPLY = 1_000_000_000_000_000n;
+
+const U64_MAX = (1n << 64n) - 1n;
+const FIRST_UNKNOWN = 29;
+const METADATA_POINTER = 18;
+const TOKEN_METADATA = 19;
+/** The `why` a parse may give with each refusal code (s.17.2): anything else breaks the contract (`internal`). */
+const MALFORMED_WHY: ReadonlySet<MintWhy> = new Set<MintWhy>(['length', 'base']);
+const TLV_WHY: ReadonlySet<MintWhy> = new Set<MintWhy>(['padding', 'empty', 'header', 'overrun', 'type-zero', 'duplicate', 'size', 'metadata-layout', 'too-many']);
+
+const isOffset = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const presenceOk = (v: unknown): boolean => v === 'none' || v === 'set';
+const bit = (set: boolean): number => (set ? 1 : 0);
+
+/** A parse that breaks its contract: one 'token-program' internal error (s.17.3's table). */
+const MINT_INTERNAL: readonly CheckResult[] = Object.freeze([check('token-program', 'error', 'internal', { why: 'input' })]);
+
+interface CheckedFacts {
+  readonly program: 'spl' | 'token-2022';
+  readonly bytes: number;
+  readonly supply: bigint;
+  readonly mint: boolean;
+  readonly freeze: boolean;
+  readonly entries: readonly { readonly type: number; readonly value: ExtensionEntry['value'] }[];
+}
+
+/** The facts' fields, each read once and checked against MintFacts' contract; null: not MintFacts. */
+function factsOf(f: MintFacts): CheckedFacts | null {
+  const { program, bytes, supply, mintAuthority, freezeAuthority, extensions } = f;
+  if ((program !== 'spl' && program !== 'token-2022') || !isOffset(bytes) || typeof supply !== 'bigint' || supply < 1n || supply > U64_MAX) {
+    return null;
+  }
+  if (!presenceOk(mintAuthority) || !presenceOk(freezeAuthority) || !Array.isArray(extensions)) {
+    return null;
+  }
+  const entries: { readonly type: number; readonly value: ExtensionEntry['value'] }[] = [];
+  for (const e of [...(extensions as readonly ExtensionEntry[])]) {
+    const { type, value } = e; // each read once
+    if (typeof type !== 'number' || !Number.isSafeInteger(type) || type < 1 || type > 0xffff) {
+      return null;
+    }
+    entries.push({ type, value });
+  }
+  if (program === 'spl' && entries.length > 0) {
+    return null; // an SPL mint has no extension area
+  }
+  return { program, bytes, supply, mint: mintAuthority === 'set', freeze: freezeAuthority === 'set', entries };
+}
+
+/**
+ * 'token-program', then 'extensions', then 'authorities' (s.17.3), stopping after the first result that is not a
+ * pass. Never throws: a parse that breaks its contract (or throws) is one 'token-program' internal error.
+ */
+export function mintChecks(p: MintParse): readonly CheckResult[] {
+  try {
+    if (p.ok !== true) {
+      return notParsed(p);
+    }
+    const facts = factsOf(p.facts);
+    if (facts === null) {
+      return MINT_INTERNAL;
+    }
+    const { program, bytes, mint, freeze, entries } = facts;
+    const out: CheckResult[] = [check('token-program', 'pass', null, { program, bytes })];
+    const refused = entries.find((e) => e.type >= FIRST_UNKNOWN || EXTENSION_POLICY[e.type] !== 'allow');
+    if (refused !== undefined) {
+      const code: RejectCode = refused.type >= FIRST_UNKNOWN ? 'extension-unknown' : 'extension-rejected';
+      out.push(check('extensions', 'reject', code, { entries: entries.length, type: refused.type }));
+      return Object.freeze(out);
+    }
+    out.push(check('extensions', 'pass', null, { entries: entries.length }));
+    const numbers = { mint: bit(mint), freeze: bit(freeze) };
+    out.push(
+      mint
+        ? check('authorities', 'reject', 'mint-authority', numbers)
+        : freeze
+          ? check('authorities', 'reject', 'freeze-authority', numbers)
+          : check('authorities', 'pass', null, numbers),
+    );
+    return Object.freeze(out);
+  } catch {
+    return MINT_INTERNAL;
+  }
+}
+
+/** A refused parse: its results by s.17.3's table, or one internal error when it does not fit the table. */
+function notParsed(p: Extract<MintParse, { ok: false }>): readonly CheckResult[] {
+  const { code, why, at, bytes } = p; // each read once
+  if (!isOffset(bytes)) {
+    return MINT_INTERNAL;
+  }
+  switch (code) {
+    case 'token-program-unknown':
+      return Object.freeze([check('token-program', 'reject', code, { bytes })]);
+    case 'mint-malformed':
+      if (why === null || !MALFORMED_WHY.has(why)) {
+        break;
+      }
+      return Object.freeze([check('token-program', 'reject', code, { bytes, why })]);
+    case 'tlv-malformed':
+      if (why === null || !TLV_WHY.has(why) || (at !== null && !isOffset(at))) {
+        break;
+      }
+      // only a Token-2022 mint has a TLV area, and its base was read: the program passes, the area is the extensions'
+      return Object.freeze([
+        check('token-program', 'pass', null, { program: 'token-2022', bytes }),
+        check('extensions', 'reject', code, at === null ? { why } : { why, at }),
+      ]);
+    default:
+      break;
+  }
+  return MINT_INTERNAL;
+}
+
+/**
+ * The in-mint 'metadata' check of a Token-2022 mint (s.17.3 steps 1 to 6); null for SPL Token (its metadata is 3e's
+ * Metaplex read). Never throws: facts that break their contract give a 'metadata' internal error.
+ */
+export function inMintMetadataCheck(f: MintFacts): CheckResult | null {
+  try {
+    const facts = factsOf(f);
+    if (facts === null) {
+      return check('metadata', 'error', 'internal');
+    }
+    if (facts.program === 'spl') {
+      return null;
+    }
+    const pointer = facts.entries.find((e) => e.type === METADATA_POINTER);
+    if (pointer === undefined) {
+      return check('metadata', 'reject', 'metadata-unreadable', { why: 'no-pointer' });
+    }
+    const metadata = facts.entries.find((e) => e.type === TOKEN_METADATA);
+    if (metadata === undefined) {
+      return check('metadata', 'reject', 'metadata-unreadable', { why: 'no-metadata' });
+    }
+    const p = pointer.value;
+    const m = metadata.value;
+    if (p === null || p.kind !== 'metadata-pointer' || m === null || m.kind !== 'token-metadata') {
+      return check('metadata', 'error', 'internal');
+    }
+    const { authority, target } = p; // each read once
+    const { updateAuthority, mint } = m;
+    if (!presenceOk(authority) || !presenceOk(updateAuthority) || (target !== 'none' && target !== 'self' && target !== 'other') || (mint !== 'self' && mint !== 'other')) {
+      return check('metadata', 'error', 'internal');
+    }
+    if (target !== 'self') {
+      return check('metadata', 'reject', 'metadata-unreadable', { why: 'pointer-elsewhere' });
+    }
+    if (mint !== 'self') {
+      return check('metadata', 'reject', 'metadata-unreadable', { why: 'mint-differs' });
+    }
+    if (authority === 'set' || updateAuthority === 'set') {
+      return check('metadata', 'reject', 'metadata-mutable', { pointer: bit(authority === 'set'), update: bit(updateAuthority === 'set') });
+    }
+    return check('metadata', 'pass', null, { source: 'token-2022' });
+  } catch {
+    return check('metadata', 'error', 'internal');
+  }
+}
+
+/**
+ * The 'mayhem' check (s.17.3): a reject when the venue's mayhem flag is set or the supply is above PUMP_SUPPLY. Never
+ * throws: facts or a flag that break their contract give a 'mayhem' internal error.
+ */
+export function mayhemCheck(f: MintFacts, venueMayhem: boolean): CheckResult {
+  try {
+    const facts = factsOf(f);
+    if (facts === null || typeof venueMayhem !== 'boolean') {
+      return check('mayhem', 'error', 'internal');
+    }
+    const numbers = { flag: bit(venueMayhem), supply: facts.supply.toString() };
+    return venueMayhem || facts.supply > PUMP_SUPPLY ? check('mayhem', 'reject', 'mayhem', numbers) : check('mayhem', 'pass', null, numbers);
+  } catch {
+    return check('mayhem', 'error', 'internal');
+  }
+}
+
+/**
+ * C39: the size of a holder's token account for this mint: SPL Token 165; Token-2022 whose every extension is 18 or
+ * 19, 170 (165 + 1 + 4 for ImmutableOwner; 18 and 19 force no account extension); anything else null (no size for a
+ * mint the policy rejects). Never throws.
+ */
+export function accountBytesFor(f: MintFacts): 165 | 170 | null {
+  try {
+    const facts = factsOf(f);
+    if (facts === null) {
+      return null;
+    }
+    if (facts.program === 'spl') {
+      return 165;
+    }
+    return facts.entries.every((e) => e.type === METADATA_POINTER || e.type === TOKEN_METADATA) ? 170 : null;
+  } catch {
+    return null;
+  }
 }

@@ -1935,6 +1935,8 @@ carries. Every other type is rejected, whatever its authorities or values, so C7
 
 Every returned object is frozen; every field `readonly` (left out for width). No export throws, on any input: a
 hostile input (a getter that throws, a proxy, a wrong type at run time) gives the `internal` result named below.
+(parseMint's one exception, 3d-3: an `owner` or `space` of another type is judged by s.17.2's rules 2 and 3,
+`token-program-unknown` or `mint-malformed` why `length`, as any other owner or space; both refuse.)
 
 ```ts
 // ---- safety/mint.ts (3d-3). Imports: venues/spl.ts (decodeMintBase, TokenProgram), venues/bytes.ts, venues/programs.ts,
@@ -2092,7 +2094,10 @@ sequenceDiagram
       fails on an unknown type (s.15), so a buyer's token account could not even be created: either way, no entry;
    j. any other known type: recorded with value null (its verdict does not depend on its value: s.17.3);
    k. i += 4 + len.
-   The loop ends exactly at the account's end, so trailing bytes are always a partial header or an overrun.
+   The loop ends exactly at the account's end: 1 to 3 bytes after the last entry are a partial header (a), 4 or
+   more are read as one more entry (a type 0, an overrun, or an unknown type recorded). Every refusal in the loop
+   gives `at` = i, the header offset of the entry it is about (the second one for a duplicate); `empty` (rule 8) and
+   every refusal that is not `tlv-malformed` give `at` null.
 10. `ok: true` with the facts. No address is in them: an authority is a Presence, a key compared with the mint is
     `self` or `other`.
 
@@ -2222,7 +2227,8 @@ the constant to s.11's value).
 
 **`accountBytesFor(f)`** (C39, used by 3e's `entryVerdictOf`): SPL Token 165; Token-2022 whose every extension is 18
 or 19: 170 (165 + 1 + 4 for ImmutableOwner, s.11; 18 and 19 force no account extension); anything else null (no size
-is computed for a mint the policy rejects; 3e treats null as no verdict).
+is computed for a mint whose extensions the policy rejects; 3e treats null as no verdict). An 82-byte Token-2022 mint
+has no extension, so it gets 170 although the metadata check rejects it (3d-3: the size follows the extensions only).
 
 **CheckResult numbers.** Numbers or short fixed words only; a bigint as its decimal digits; every result passes
 `assertNoAddress(result, [], 'safety-check')` (a property test, s.17.7).
@@ -2230,7 +2236,7 @@ is computed for a mint the policy rejects; 3e treats null as no verdict).
 | Check | Result, code | numbers |
 |---|---|---|
 | token-program | pass | `{ program: 'spl' or 'token-2022', bytes }` |
-| token-program | reject `token-program-unknown` | `{ bytes }` (0 when unreadable) |
+| token-program | reject `token-program-unknown` | `{ bytes }` (the data's length; unreadable data is the `internal` row) |
 | token-program | reject `mint-malformed` | `{ bytes, why }` |
 | token-program | error `internal` | `{ why: 'input' }` |
 | extensions | pass | `{ entries }` |
@@ -2240,7 +2246,9 @@ is computed for a mint the policy rejects; 3e treats null as no verdict).
 | metadata | pass | `{ source: 'token-2022' }` (3e: `'metaplex'`) |
 | metadata | reject `metadata-unreadable` | `{ why }` (3d: `no-pointer`, `no-metadata`, `pointer-elsewhere`, `mint-differs`; 3e adds `second-metadata` and Metaplex's own) |
 | metadata | reject `metadata-mutable` | `{ pointer: 0 or 1, update: 0 or 1 }` |
+| metadata | error `internal` | `{}` |
 | mayhem | pass; reject `mayhem` | `{ flag: 0 or 1, supply: '<digits>' }` |
+| mayhem | error `internal` | `{}` |
 | holders | pass | `{ accounts, queries, owners, top10Bps, largestBps, excludedBps, limit }` |
 | holders | reject `top10-high` | `{ accounts, top10Bps, limit }` |
 | holders | reject `holders-sum-mismatch` | `{ accounts, queries, over: 0 or 1 }` (`over` left out for a pubkey seen twice) |
@@ -2707,3 +2715,64 @@ NOTES, none BLOCKED (REVIEWS.md, 2026-12-09). The fixes, tests first, in one com
 The rest are conditions, C81 to C86 (s.6). Planted bugs: 18 (ops/mutate.py against the seven changed unit test files: each fix removed or bent, the 355 rule
 moved to 356, 2^63 taken as a slot, every or only unjudged slots remembered, an unjudged answer not compared, creator
 0 dropped, given to a set creator or made 1, and Raydium priced again), 18 caught. Checks, all exit 0, run on a clean copy of the commit: typecheck, lockfile, 3,268 of 3,269 with the coverage gate (99.71% lines; one test skipped because the copy sat in a folder uid 65534 cannot read, it passes in the checkout); root pytest, ruff, mypy, guard-hook tests.
+Found after this commit, by 3d-3's full run, and fixed in its own commit just before 3d-3's: two round-trip properties in
+tests/property/venues/decoders.property.test.ts draw Token-2022 lengths up to 1,000 and still expected a mint and a
+token account to decode at 355 bytes. They now expect null there. A run hits 355 about once in ten, so this
+commit's own check missed it; the code was right, only the test was stale.
+
+### 17.12 As built in step 3d-3 (2026-12-13; UNREVIEWED, to review R2 part 4)
+
+Built as s.17.1 to s.17.3 say, with these notes for the reviewers:
+1. Files: safety/mint.ts (parseMint, EXTENSION_SIZES, MINT_RULES and the s.17.1 types) and the mint part of
+   safety/policy.ts (EXTENSION_POLICY, PUMP_SUPPLY, mintChecks, inMintMetadataCheck, mayhemCheck, accountBytesFor).
+   Rule A11 now covers mint.ts in tests/architecture/import-graph.test.ts, with canaries (a chain or RPC call,
+   policy.ts's mintChecks, config/tunables' checkTunables, a dynamic import of chain/client) and a passing import set.
+   No new dependency; nothing calls these yet (3e's vet will). The code was drafted on 2026-12-09 and kept as text in
+   docs/handoff/3d3-draft/ (d5d2416); it is put back here, and docs/handoff/ is gone.
+2. The contract gap the draft found is settled in s.17.1: MintParse's failure carries `bytes`, the copied data's
+   length, so mintChecks can give s.17.3's `bytes` numbers for a refused parse (0 only for `internal`, `input`).
+3. Tests first: written by the test-engineer from s.17.1 to s.17.3, s.17.6 and s.17.7 without reading mint.ts or
+   policy.ts's mint part (D14). All 164 passed on their first run against the code: no bug found (the main session
+   added one more after the planted-bug run, item 5). The test files
+   pin their readings of the points the contract left open, now written into it: `at` is the entry's header offset
+   for every refusal in the TLV loop, the second entry's for a duplicate (s.17.2, after rule 9k); `why` is null for
+   `token-program-unknown`; `bytes` is 0 on every `internal`, also when only the mint argument is bad;
+   EXTENSION_POLICY[0] is 'reject'; every returned object is frozen down to each extension value; an owner or space of
+   another type is judged by rules 2 and 3 (s.17.1's new sentence); 'metadata' and 'mayhem' internal errors carry `{}`
+   (s.17.3's table, two new rows); an 82-byte Token-2022 mint gets 170 from accountBytesFor (s.17.3's new sentence);
+   a supply of 0 or a flag that is not a boolean is a 'mayhem' internal error.
+   - tests/unit/safety/mint-fixtures.ts: builders (buildMint, buildMetadataPointer, and buildTokenMetadata, which
+     asserts s.17.2's length formula); s.17.6's shapes named in words only; every key made at run time by synthKey;
+     the metadata text synthetic ASCII. Beside the tests, by the repo's convention, as 3d-2's.
+   - tests/unit/safety/mint.test.ts (91): every rule of s.17.2 at its edge and in order; each s.17.6 fixture to its
+     code, `why`, `at` and `bytes`; EXTENSION_SIZES pinned; s.17.1's types pinned by tsc.
+   - tests/unit/safety/policy-mint.test.ts (60): EXTENSION_POLICY row by row and types 29, 255 and 65,535;
+     PUMP_SUPPLY; every numbers row of s.17.3's table; mintChecks' order and stop rule; the metadata steps in order;
+     mayhem at 1e15 and 1e15 + 1 and the flag alone; accountBytesFor; hostile input; s.17.6's fixtures end to end
+     (C72: a type 1 at 0 bps with null authorities is `extension-rejected`); and, added by the main session, an SPL
+     facts object with extension entries is `internal` in every check.
+   - tests/property/safety/mint.property.test.ts (14, 1,000 runs each but one at 60): parseMint equals an independent
+     reference on random model mints, under the mint and under another; never a throw on random bytes of 0 to 2,000
+     under either program, random owners, spaces and mint arguments, throwing getters and proxies, or a valid mint
+     overwritten, cut or grown; one changed byte in a tag, `is_initialized`, the padding, the account type or a TLV
+     header never gives a pass with other facts nor turns another reject into a pass; a type 0 never passes; the
+     bytes under a tag 0 never change the facts; the four checks equal a reference, never throw, and every result is
+     frozen, fits its row of s.17.3's table and passes assertNoAddress.
+4. C77 (VERIFIED_FACTS s.16), run by the researcher on this code (the files' sha256 checked equal at commit): 160
+   live create_v2 mints; the 66 that are not mayhem pass every 3d check, the 94 mayhem ones (59%) reject on
+   `mayhem` only, no other code appears, and every public mint of s.11 and phase 0 gets its expected code. The stop
+   rule did not fire. It weakened one reason: a pump mint of 357 bytes can exist (n = 117), so rule 9a's refusal
+   can miss a real coin. Kept (a missed coin, never a loss; C78 counts it); accepting it is a loosening left to the
+   reviewers (s.17.8 P27).
+5. Planted bugs (ops/mutate.py against the three new test files): 61, written with the code, each text checked
+   unique; 59 caught at once. Two survived: an SPL facts object with entries accepted (no test handed one in; the
+   test above was added and catches it) and 19's string length check removed. The second changes no output: a
+   string that runs past the value moves the position past its end, and every later step (the next length, the
+   pair count, the exact end) then refuses with the same `metadata-layout` at the same `at`; the check only stops
+   the decoder reading past the value early. So 60 of 61 caught, the one left equivalent. Three items of s.17.7's row are not
+   planted, because no output can show them: rule 4a removed (decodeMintBase refuses a 355-byte Token-2022 account
+   since R2, s.17.11 item 5), the pair count unbounded (every string read is bounded anyway, so the count only ends
+   a long loop early), and "18 then 19" (no check reads the order).
+6. Checks (2026-12-13), all exit 0, in the checkout with this commit and the property fix before it: typecheck,
+   lockfile, 3,434 of 3,434 with the coverage gate (99.71% lines; policy.ts 100%, mint.ts 99.28%: lines 195-196,
+   parseMint's last catch, are not reached); the root pytest, ruff, mypy and guard-hook tests.
