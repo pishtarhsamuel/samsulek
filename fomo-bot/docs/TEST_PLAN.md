@@ -1696,6 +1696,19 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      live-loosening rule now covers the risk, exit and safety groups.
    - Planted bugs: 10 against tunables.ts and changes.ts, 10 caught; caps.ts (owner-guarded) planted only in a
      scratch copy by the test-engineer, with 12 more: 22 of 22 caught (s.17.9 item 3).
+   Done in step 3d-2 (PHASE3_DESIGN.md s.17.10; UNREVIEWED, to review R2). The tests were written by the test-engineer
+   from s.17.1, s.17.3, s.17.4 and s.17.6 to s.17.8 without reading the code; they found two bugs in holderChecks
+   (a creator result after a top10-high; an undefined creatorBps read as 0), both fixed:
+   - tests/unit/safety/holders.test.ts (69): the queries exact and through checkProgramQuery; the
+     answers-count contract; failures to codes; the 20,000 bound; each re-check; a pubkey twice; the exact sum;
+     exclusion and the top 10 by owner; ceil against the reference; the creator; `owners`; slots; the holder list.
+   - tests/unit/safety/policy.test.ts (34): s.3's types; every holders and creator row of s.17.3's table; the
+     limit edges; the creator only after a passing holders check; bad limits and broken outcomes `internal`.
+   - tests/property/safety/holders.property.test.ts (12): holdersOf against the independent bigint reference
+     (tests/unit/safety/holder-ref.ts), order independence, never a throw; holderChecks never throws, equals the
+     reference, frozen, numbers only, assertNoAddress; holderQueries on random mints.
+   - Planted bugs: 70 against holders.ts and policy.ts (s.17.7's row, one for each fix and a negative count), 70
+     caught.
 
 ## 4. Property-based tests (fast-check)
 

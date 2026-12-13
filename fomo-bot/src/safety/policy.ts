@@ -75,8 +75,11 @@ const check = (name: SafetyCheck, result: CheckResult['result'], code: RejectCod
 /** A share limit: a whole number of bps from 0 to 10,000. */
 const limitOk = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 10_000;
 
+/** A count or a bps share: a whole number from 0. */
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+
 /**
- * The 'holders' result and, when the holders were read, the 'creator' result (s.17.4). A share passes only when it is
+ * The 'holders' result and, only when it passed, the 'creator' result (s.17.1, s.17.4). A share passes only when it is
  * under its limit (ceil(share) < limit: a share at the limit rejects, P32). Limits that are not bps: `internal` for
  * both. Never throws: a hostile outcome is a holders `internal` error.
  */
@@ -91,14 +94,14 @@ export function holderChecks(o: HoldersOutcome, limits: Pick<SafetyLimits, 'maxT
     }
     const { stats } = o;
     const { accounts, queries, owners, top10Bps, largestBps, excludedBps, creatorBps } = stats; // each read once
-    const counts = { accounts, queries, owners, top10Bps, largestBps, excludedBps, creatorBps: creatorBps ?? 0 };
-    if (!Object.values(counts).every((v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0)) {
-      return Object.freeze([check('holders', 'error', 'internal')]); // not HolderStats: the vet broke its contract
+    const counts: readonly unknown[] = [accounts, queries, owners, top10Bps, largestBps, excludedBps];
+    if (!counts.every(isCount) || (creatorBps !== null && !isCount(creatorBps))) {
+      return Object.freeze([check('holders', 'error', 'internal')]); // not HolderStats (creatorBps: null or a count only)
     }
-    const holders =
-      top10Bps < top10Limit
-        ? check('holders', 'pass', null, { accounts, queries, owners, top10Bps, largestBps, excludedBps, limit: top10Limit })
-        : check('holders', 'reject', 'top10-high', { accounts, top10Bps, limit: top10Limit });
+    if (!(top10Bps < top10Limit)) {
+      return Object.freeze([check('holders', 'reject', 'top10-high', { accounts, top10Bps, limit: top10Limit })]); // no 'creator' (s.17.1)
+    }
+    const holders = check('holders', 'pass', null, { accounts, queries, owners, top10Bps, largestBps, excludedBps, limit: top10Limit });
     const creator =
       creatorBps === null
         ? check('creator', 'reject', 'creator-unreadable') // C31: both pump layouts have the field, so a zero key rejects

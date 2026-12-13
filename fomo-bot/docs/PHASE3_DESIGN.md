@@ -2296,7 +2296,8 @@ is computed for a mint the policy rejects; 3e treats null as no verdict).
 
 **`holderChecks(o, limits)`** (policy.ts):
 - not ok: one 'holders' CheckResult with the outcome's result and code (s.17.3's table); no 'creator' result.
-- ok: 'holders' passes when `top10Bps` is under `limits.maxTop10ShareBps`, else `top10-high`; then 'creator':
+- ok: 'holders' passes when `top10Bps` is under `limits.maxTop10ShareBps`, else `top10-high` (and nothing after it,
+  s.17.1 and s.17.7; made explicit in s.17.10); then, only after a pass, 'creator':
   `creatorBps` null is `creator-unreadable` (C31: both pump layouts have the field, so a zero key always rejects);
   `creatorBps` under `limits.maxCreatorShareBps` passes, else `creator-high`.
 - "Under", as s.5.5 and s.5.6 say, on the rounded-up share: ceil(s) < L, so a share at the limit rejects (and a true
@@ -2608,3 +2609,54 @@ Built as s.17.5 says, with these notes for the reviewers:
    22 of 22 caught. The real src/ was never edited by that run.
 4. Checks (2026-12-09): typecheck, lockfile, 3,115 of 3,115 with the coverage gate (99.72% lines; caps.ts and
    tunables.ts 100%, changes.ts 100% of lines); the root pytest, ruff, mypy and guard-hook tests (47 of 47).
+
+### 17.10 As built in step 3d-2 (2026-12-13; UNREVIEWED, to review R2)
+
+Built as s.17.1 and s.17.4 say, with these notes for the reviewers:
+1. Files: safety/holders.ts (HOLDER_RULES, holderQueries, holdersOf, the HolderStats, HolderAccount and
+   HoldersOutcome types) and safety/policy.ts (s.3's SafetyCheck, RejectCode and CheckResult, the one place they are
+   defined; SafetyLimits; holderChecks). Rule A11 for both was already in tests/architecture/import-graph.test.ts
+   with its canary (d5d2416). No new dependency; nothing calls these files yet (3e's vet will).
+2. holders.ts follows s.17.4's nine steps, with steps 3 and 4 each finished over every answer and every account
+   before the next step starts (every slot, then the 20,000 bound over the answers together, then each account
+   against its own query), so a bound or a malformed account in answer 2 is found before anything of answer 1 is
+   summed. Every field of the input and of each answer and account is read once, and the 72 bytes are copied before
+   they are read.
+3. Tests first, honestly: written by the test-engineer from s.17.1, s.17.3, s.17.4, s.17.6 to s.17.8 without reading
+   the code (D14). It stopped on the account's usage limit before its report (the work was saved as text in
+   docs/handoff/ in d5d2416 and moved back here). Its first run: 115 tests, 110 passing; the 5 failures were two
+   genuine bugs in holderChecks, both fixed:
+   (a) a 'creator' result came after a `top10-high` reject; s.17.1 ("then 'creator' when the holders passed") and
+       s.17.7 ("the creator check absent after a failed holders check") say no. Now a `top10-high` is the one
+       result. s.17.4's holderChecks bullet now says so too (it read "then 'creator'").
+   (b) an ok outcome whose `creatorBps` was undefined was read as 0 (`creatorBps ?? 0`); only null or a count is
+       HolderStats, so it is now one 'holders' `internal` error.
+   The test files name their readings of the points the contract leaves open, each where it is tested:
+   - text order (ties of owners and of accounts) is the code-unit order of the base58 text, never localeCompare;
+   - `rank` is the owner's 1-based place in step 7's order (ties by owner text), so tied owners get different ranks;
+   - every returned object is frozen, the queries' slices and memcmp entries too (the bytes excepted);
+   - "a throwing getter anywhere gives one 'holders' error internal" includes a getter on the limits object;
+   - a failed outcome fits s.17.3's table only with its code's result, `query` 1 or 2 where the table has it, and
+     for a mismatch `accounts` a count, `queries` 1 or 2 and `over` a boolean or null; anything else is `internal`.
+4. Fixtures: tests/unit/safety/holder-fixtures.ts (synthetic worlds: every key made at run time by
+   pool-fixtures.ts's synthKey, the account sizes VERIFIED_FACTS s.11's live shapes) and holder-ref.ts (an independent
+   bigint reference of holdersOf and holderChecks, written from the contract), in tests/unit/safety/ by the repo's
+   convention (fixtures beside their tests) rather than s.17.6's tests/fixtures/safety/.
+   - tests/unit/safety/holders.test.ts (69): the queries exact and through checkProgramQuery; the
+     answers-count contract; each failure kind to its code and query; the 20,000 bound; each re-check; a pubkey seen
+     twice; the sum short and over by one; exclusion and the top 10 by owner, the 10th and 11th owner, ties; ceil
+     against the reference; the creator summed, null kept null; `owners`; the slots; the holder list.
+   - tests/unit/safety/policy.test.ts (34): s.3's types pinned by tsc; every row of s.17.3's holders and
+     creator table; a share at the limit and one bps under it; the creator check only after a passing holders check;
+     limits out of range; outcomes that break the contract; end to end from holdersOf.
+   - tests/property/safety/holders.property.test.ts (12): holdersOf equals the reference on random worlds, does
+     not depend on the order of accounts nor on which Token-2022 answer holds one, never throws on hostile input;
+     holderChecks never throws, equals the reference, and every result is frozen and passes assertNoAddress;
+     holderQueries on random mints.
+5. Planted bugs (ops/mutate.py against the two unit test files): 70, 70 caught, none survived. They are s.17.7's
+   3d-2 row (67, written with the code, each text checked unique), three of them rewritten for the fixed code, and
+   three more: a 'creator' result after a `top10-high` (fix a), an undefined `creatorBps` accepted (fix b), a
+   negative count accepted.
+6. Checks (2026-12-13): typecheck, lockfile, 3,231 of 3,231 with the coverage gate (99.71% lines; policy.ts 100%,
+   holders.ts 98.52%: lines 71-72, holderQueries' catch, and 195-196, step 3's re-check of an answer step 1 already
+   held ok, are not reached); the root pytest, ruff, mypy and guard-hook tests.

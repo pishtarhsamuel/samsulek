@@ -685,3 +685,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
   the largest 10 holders' share (10% to 50%), the creator's share (0% to 10%), the least money a pool must hold
   (1 to 2,000 SOL) and the loss a test sale may show (0% to 5%). The AI may only make them stricter, and while real
   trading is on, making one looser waits 24 hours, as the risk limits do. No existing limit changed.
+- Dec 13, part 3d-2: the holder check. Before a paper buy, the bot will list every wallet holding the coin, check
+  that their balances add up exactly to the coin's supply, and refuse the coin when the 10 largest holders (the
+  pool itself left out) or the coin's creator hold too much. Only numbers leave the check, never anyone's wallet.
+  The tests, written without looking at the code, found two small mistakes in how the verdicts were reported
+  (a creator verdict after a refusal, and a missing number read as zero); both are fixed.
