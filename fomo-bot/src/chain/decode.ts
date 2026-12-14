@@ -31,8 +31,11 @@ import { checkProgramQuery, MAX_ACCOUNT_BYTES, MAX_KEYS, MAX_SIGNATURES, MAX_SIM
 
 /** getRecentPrioritizationFees gives one entry per cached slot, at most 150 (MAX_NUM_RECENT_BLOCKS). */
 export const MAX_FEE_ENTRIES = 150;
-/** The rent-exempt minimum per byte, with the 128 bytes of account overhead (VERIFIED_FACTS s.3, live). */
-const RENT_LAMPORTS_PER_BYTE = 5_080n;
+/**
+ * The rent-exempt minimum per byte, with the 128 bytes of account overhead (VERIFIED_FACTS s.17, live 2026-12-14: the
+ * Rent sysvar's 2,575 per byte-year at threshold 1.0; 5,080 until late 2026-11). Only compared: the chain's value wins.
+ */
+const RENT_LAMPORTS_PER_BYTE = 2_575n;
 const ACCOUNT_OVERHEAD_BYTES = 128n;
 /** apiVersion is text of at most this many characters ("4.4.0" today); events take it only in its plain form. */
 const MAX_API_VERSION_LENGTH = 64;

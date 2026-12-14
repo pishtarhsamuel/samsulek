@@ -351,12 +351,15 @@ describe('decodeProgramAccounts: withContext, each account matching the query (s
   });
 });
 
-describe('rent: the U7 values (VERIFIED_FACTS s.10, live 2026-11-29)', () => {
-  it('0, 82 and 165 bytes cost 650,240, 1,066,800 and 1,488,440 lamports: (128 + bytes) x 5,080', () => {
+describe('rent: the live values (VERIFIED_FACTS s.17, live 2026-12-14; s.10\'s 5,080 a byte of 2026-11-29 is superseded)', () => {
+  it('0, 90, 106, 137, 165 and 170 bytes cost 329,600, 561,350, 602,550, 682,375, 754,475 and 767,350 lamports: (128 + bytes) x 2,575', () => {
     for (const [bytes, lam] of [
-      [0, 650_240n],
-      [82, 1_066_800n],
-      [165, 1_488_440n],
+      [0, 329_600n],
+      [90, 561_350n],
+      [106, 602_550n],
+      [137, 682_375n],
+      [165, 754_475n],
+      [170, 767_350n],
     ] as const) {
       assert.equal(rentFormula(bytes), lam);
       assert.deepEqual(decodeRent(lam), { ok: true, value: lam, context: null });

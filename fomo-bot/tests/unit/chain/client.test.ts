@@ -600,7 +600,7 @@ describe('answers: values exactly, failures with their events', () => {
 
   it("rent: the chain's value always wins; a value off the formula fires chain-rent-formula", async () => {
     const w = await verified();
-    assert.equal(value(await w.client.rentExemptMinimum(165, P0)), 1_488_440n);
+    assert.equal(value(await w.client.rentExemptMinimum(165, P0)), 754_475n); // the fake answers the formula: VERIFIED_FACTS s.17
     assert.ok(!w.codes().includes('chain-rent-formula'));
     w.mono += 10_000; // one per 10 s
     w.answer = (s) => result(s, 2_039_280n); // the old rate

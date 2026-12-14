@@ -70,17 +70,18 @@ describe('bare values: the genesis hash, a slot, a block height, rent', () => {
     }
   });
 
-  it('rent is u64 lamports; the formula (128 + bytes) x 5,080 is only compared (the chain is the truth)', () => {
+  it('rent is u64 lamports; the formula (128 + bytes) x 2,575 is only compared (the chain is the truth; VERIFIED_FACTS s.17)', () => {
     assert.deepEqual(decodeRent(1_488_440n), { ok: true, value: 1_488_440n, context: null });
     assert.deepEqual(decodeRent(0n), { ok: true, value: 0n, context: null });
     assert.deepEqual(decodeRent(U64_MAX), { ok: true, value: U64_MAX, context: null });
     for (const bad of [-1n, U64_MAX + 1n, parseLossless('1488440.0'), '1488440', null] as Json[]) {
       refusedAs(decodeRent(bad), 'shape', String(bad));
     }
-    assert.equal(rentFormula(165), 1_488_440n); // an SPL token account (VERIFIED_FACTS s.3)
-    assert.equal(rentFormula(170), 1_513_840n); // a Token-2022 ATA
-    assert.equal(rentFormula(0), 650_240n);
-    assert.equal(rentFormula(10_485_760), (128n + 10_485_760n) * 5_080n);
+    // VERIFIED_FACTS s.17 (getMinimumBalanceForRentExemption, 2026-12-14): 2,575 a byte, superseding s.3's and s.10's 5,080
+    assert.equal(rentFormula(165), 754_475n); // an SPL token account
+    assert.equal(rentFormula(170), 767_350n); // a Token-2022 ATA
+    assert.equal(rentFormula(0), 329_600n);
+    assert.equal(rentFormula(10_485_760), (128n + 10_485_760n) * 2_575n);
     for (const bad of [-1, 1.5, 10_485_761, Number.NaN, 165n, '165'] as unknown[]) {
       assert.throws(() => rentFormula(bad as number), TypeError);
     }
