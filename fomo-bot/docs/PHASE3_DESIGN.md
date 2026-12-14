@@ -2904,7 +2904,10 @@ const COST_RULES = Object.freeze({
   baseFeePerSignature: 5_000n, signaturesPerLeg: 1,
   keptRentLamports: Object.freeze({ 'pump-curve': null, pumpswap: null }),  // U36: unknown, so every size fails
   partialSells: 0, moonbagRentLamports: 0n, jupiterFeeBps: 0 });           // s.18.7
-interface CostInputs { pFailBps: number; costRuleBps: number; tokenAccountRent: Lamports; pricer: Pricer }
+interface CostInputs { pFailBps: number; costRuleBps: number; tokenAccountRent: Lamports; pricer: Pricer;
+  keptRentLamports: Lamports | null }   // (main session) production passes COST_RULES.keptRentLamports[read.venue]
+                                        // exactly (vet.ts and entryCostOf; a test pins it, C93); tests reach the
+                                        // passing arithmetic with 0n
 interface CostParts { venueLoss: Lamports; slippage: Lamports; network: Lamports; rentShare: Lamports;
   keptRent: Lamports; total: Lamports }
 type CostAt =
@@ -3180,8 +3183,10 @@ only to holdersOf and the probe, in this call. A throwing tagger: 'creator' erro
 1. Inputs: s a u64 above 0; `i.pFailBps` an integer 0..9,999, used as p = max(i.pFailBps, HARD paperPFailMinBps
    2,000); `i.costRuleBps` an integer, used as rule = min(i.costRuleBps, HARD costRuleBps 500); rent a u64; `i.pricer`
    an object whose `exactQuote` is a function. Else `bad-input`.
-2. Kept rent: `COST_RULES.keptRentLamports[read.venue]` null: `kept-rent-unknown` (s.5: 100% of rent the venue
-   creates and keeps; pump's user volume account is UNVERIFIED, U36; counted on every entry, stricter, C93).
+2. Kept rent: `i.keptRentLamports` (production: `COST_RULES.keptRentLamports[read.venue]`, passed by the caller
+   exactly) null: `kept-rent-unknown` (s.5: 100% of rent the venue creates and keeps; pump's user volume account is
+   UNVERIFIED, U36; counted on every entry, stricter, C93); not null and not a u64: `bad-input`. The input exists so
+   the arithmetic of a passing size is testable; the callers' tests pin that they pass COST_RULES' value.
 3. Venue fees and impact, both legs, our own buy in the exit quote (`roundTrip`, through the injected pricer, P50):
    the buy is `pricer.exactQuote('buy', s, read, the zero overlay)`, giving tokens t = out and buyVenueFee fb =
    venueFee (the worst candidate of `near`, or `all` on a pool when s is over 1% of the effective quote; fb = s -
