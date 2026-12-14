@@ -6,8 +6,8 @@ import { base58Exact, base58Of } from '../core/encode.ts';
 import type { Address } from '../core/solana.ts';
 import { PROGRAMS } from './programs.ts';
 
-/** The upgradeable BPF loader: a program's ProgramData is the PDA of its id under it. */
-const LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111' as Address;
+/** The upgradeable BPF loader: a program's ProgramData is the PDA of its id under it, and that account's owner. */
+export const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111' as Address;
 
 const P = (1n << 255n) - 19n;
 
@@ -130,5 +130,5 @@ export function feeConfigPda(program: Address): Address {
 
 /** A program's ProgramData: [program] under the upgradeable BPF loader. */
 export function programDataPda(program: Address): Address {
-  return findPda([keyBytes('the program', program)], LOADER).address;
+  return findPda([keyBytes('the program', program)], UPGRADEABLE_LOADER).address;
 }

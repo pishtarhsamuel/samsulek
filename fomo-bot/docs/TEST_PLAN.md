@@ -1778,6 +1778,34 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/architecture/import-graph.test.ts: rule A12 for safety/cost.ts with a canary of every import form.
    - Planted bugs: 96 against cost.ts and exactQuote, 95 caught after the two added tests; the one left (cost's
      "not an object" input guard removed) answers bad-input on every input the contract names. A12: 4 of 4.
+   Done in step 3e-2 (PHASE3_DESIGN.md s.18.16; UNREVIEWED, to review R3). The tests were written by the
+   test-engineer from s.18 without reading the new code; against it all passed on the first run but one (a creators
+   count cut short, reported at the count's offset as the tests read it; the code was changed), and a later full run's
+   Metaplex property found the creators judged out of order (an offset only; fixed, with a unit test); the main
+   session added tests for its two settled readings, that case, and the three planted-bug survivors:
+   - tests/unit/venues/program-data.test.ts (36): decodeProgramData byte by byte (owner, 45 bytes, `space`, the u32
+     tag, the Option tag, the slot little-endian at 4..12, above 2^63 - 1), the authority by its tag only, the live
+     shapes, UPGRADEABLE_LOADER and the four ProgramData PDAs, hostile input, each field read once, a view whose
+     length lies.
+   - tests/unit/venues/metaplex.test.ts (63) with metaplex-ref.ts (builder and reference, no src/ import): the 607 and
+     679 B live shapes, every cap at max and max + 1, UTF-8, creators 0 to 6 read in order, the flags, isMutableAt on
+     a grid, the mint compare, the offset of every refusal, four live PDA vectors, hostile input, no text or address
+     in a parse.
+   - tests/unit/safety/policy-metadata.test.ts (33): checkResult (names, results, the code rule, numbers as bounded
+     plain data: at most 16 entries, keys and strings at most 31 characters, a test linking that to the address scan;
+     a bad name is 'deploy' internal); metadataCheck's rows for Token-2022 (second metadata after an in-mint pass) and
+     SPL (absent, unreadable, mutable, pass), malformed reads and a throwing extension value internal, end to end
+     through the real parsers.
+   - tests/unit/safety/deploy.test.ts (86): the one P1 `safety` read with its slice; the 10-minute cache and a clock
+     going back; every program and why latched, noted and voided once on the right venues; s.18.2's failed reads,
+     nothing latched or cached; a latch never cleared; a read still showing a latched change is not a good read
+     (main session); hostile venues, clients, clocks, notes and voids; every result scanned for addresses.
+   - Properties: program-data (2), metaplex (9), deploy (1, random sequences of checks against six invariants),
+     policy-metadata (2, checkResult against an oracle built on assertNoAddress; metadataCheck's passing rows only).
+   - tests/architecture/import-graph.test.ts: rule A12 for safety/deploy.ts, venues/program-data.ts and
+     venues/metaplex.ts with canaries; fixture-scan.test.ts's allowlist gains METAPLEX_PROGRAM and six public keys.
+   - Planted bugs: 114 (program-data 20, metaplex 32, policy 22, deploy 33, import rules 7), 109 caught on the first
+     runs, the 5 survivors caught after a test each: 114 of 114.
 
 ## 4. Property-based tests (fast-check)
 

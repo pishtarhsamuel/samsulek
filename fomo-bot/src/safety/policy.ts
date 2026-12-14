@@ -4,6 +4,7 @@
 // s.3 types SafetyCheck, RejectCode and CheckResult are defined (3e's vet imports them).
 import type { Tunables } from '../config/tunables.ts';
 import type { HoldersOutcome } from './holders.ts';
+import type { MetaplexRead } from '../venues/metaplex.ts';
 import type { ExtensionEntry, MintFacts, MintParse, MintWhy } from './mint.ts';
 
 export type SafetyCheck =
@@ -273,40 +274,43 @@ export function inMintMetadataCheck(f: MintFacts): CheckResult | null {
     if (facts === null) {
       return check('metadata', 'error', 'internal');
     }
-    if (facts.program === 'spl') {
-      return null;
-    }
-    const pointer = facts.entries.find((e) => e.type === METADATA_POINTER);
-    if (pointer === undefined) {
-      return check('metadata', 'reject', 'metadata-unreadable', { why: 'no-pointer' });
-    }
-    const metadata = facts.entries.find((e) => e.type === TOKEN_METADATA);
-    if (metadata === undefined) {
-      return check('metadata', 'reject', 'metadata-unreadable', { why: 'no-metadata' });
-    }
-    const p = pointer.value;
-    const m = metadata.value;
-    if (p === null || p.kind !== 'metadata-pointer' || m === null || m.kind !== 'token-metadata') {
-      return check('metadata', 'error', 'internal');
-    }
-    const { authority, target } = p; // each read once
-    const { updateAuthority, mint } = m;
-    if (!presenceOk(authority) || !presenceOk(updateAuthority) || (target !== 'none' && target !== 'self' && target !== 'other') || (mint !== 'self' && mint !== 'other')) {
-      return check('metadata', 'error', 'internal');
-    }
-    if (target !== 'self') {
-      return check('metadata', 'reject', 'metadata-unreadable', { why: 'pointer-elsewhere' });
-    }
-    if (mint !== 'self') {
-      return check('metadata', 'reject', 'metadata-unreadable', { why: 'mint-differs' });
-    }
-    if (authority === 'set' || updateAuthority === 'set') {
-      return check('metadata', 'reject', 'metadata-mutable', { pointer: bit(authority === 'set'), update: bit(updateAuthority === 'set') });
-    }
-    return check('metadata', 'pass', null, { source: 'token-2022' });
+    return facts.program === 'spl' ? null : inMintOf(facts);
   } catch {
     return check('metadata', 'error', 'internal');
   }
+}
+
+/** inMintMetadataCheck's steps on facts already read and checked (metadataCheck reads its facts once too). */
+function inMintOf(facts: CheckedFacts): CheckResult {
+  // no try here: both callers catch, and a throw (a hostile extension value) is their 'metadata' internal error
+  const pointer = facts.entries.find((e) => e.type === METADATA_POINTER);
+  if (pointer === undefined) {
+    return check('metadata', 'reject', 'metadata-unreadable', { why: 'no-pointer' });
+  }
+  const metadata = facts.entries.find((e) => e.type === TOKEN_METADATA);
+  if (metadata === undefined) {
+    return check('metadata', 'reject', 'metadata-unreadable', { why: 'no-metadata' });
+  }
+  const p = pointer.value;
+  const m = metadata.value;
+  if (p === null || p.kind !== 'metadata-pointer' || m === null || m.kind !== 'token-metadata') {
+    return check('metadata', 'error', 'internal');
+  }
+  const { authority, target } = p; // each read once
+  const { updateAuthority, mint } = m;
+  if (!presenceOk(authority) || !presenceOk(updateAuthority) || (target !== 'none' && target !== 'self' && target !== 'other') || (mint !== 'self' && mint !== 'other')) {
+    return check('metadata', 'error', 'internal');
+  }
+  if (target !== 'self') {
+    return check('metadata', 'reject', 'metadata-unreadable', { why: 'pointer-elsewhere' });
+  }
+  if (mint !== 'self') {
+    return check('metadata', 'reject', 'metadata-unreadable', { why: 'mint-differs' });
+  }
+  if (authority === 'set' || updateAuthority === 'set') {
+    return check('metadata', 'reject', 'metadata-mutable', { pointer: bit(authority === 'set'), update: bit(updateAuthority === 'set') });
+  }
+  return check('metadata', 'pass', null, { source: 'token-2022' });
 }
 
 /**
@@ -343,5 +347,187 @@ export function accountBytesFor(f: MintFacts): 165 | 170 | null {
     return facts.entries.every((e) => e.type === METADATA_POINTER || e.type === TOKEN_METADATA) ? 170 : null;
   } catch {
     return null;
+  }
+}
+
+// ---------------------------------------------------------------- checkResult and the one 'metadata' result (3e-2)
+
+const SAFETY_CHECKS: ReadonlySet<unknown> = new Set<SafetyCheck>([
+  'deploy',
+  'venue',
+  'token-program',
+  'extensions',
+  'authorities',
+  'metadata',
+  'mayhem',
+  'age',
+  'liquidity',
+  'holders',
+  'creator',
+  'cost-rule',
+  'sell-probe',
+]);
+
+/** Every RejectCode once: a missing or an extra one fails the typecheck below. */
+const REJECT_CODE_LIST = [
+  'venue-unsupported',
+  'venue-changed',
+  'layout-newer',
+  'quote-not-sol',
+  'fee-unexpected',
+  'curve-complete',
+  'curve-progress',
+  'token-program-unknown',
+  'mint-malformed',
+  'tlv-malformed',
+  'extension-unknown',
+  'extension-rejected',
+  'mint-authority',
+  'freeze-authority',
+  'metadata-mutable',
+  'metadata-unreadable',
+  'mayhem',
+  'too-young',
+  'liquidity-low',
+  'holders-sum-mismatch',
+  'holders-too-many',
+  'top10-high',
+  'creator-high',
+  'creator-unreadable',
+  'cost-rule',
+  'probe-honeypot',
+  'probe-mismatch',
+  'probe-loss-high',
+  'probe-no-holder',
+  'probe-inconclusive',
+  'probe-log-flood',
+  'probe-venue-disabled',
+  'read-failed',
+  'stale-read',
+  'busy',
+  'internal',
+  'venue-disabled',
+] as const satisfies readonly RejectCode[];
+type Exactly<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const EVERY_CODE: Exactly<(typeof REJECT_CODE_LIST)[number], RejectCode> = true;
+const REJECT_CODES: ReadonlySet<unknown> = new Set<RejectCode>(EVERY_CODE ? REJECT_CODE_LIST : []);
+
+/**
+ * A CheckResult's numbers (s.18.5, 3e-2): at most 16 entries, each key and each string at most 31 characters. The
+ * address scan (core/redact.ts, D13) looks for a run of 32 base58 characters, so no text this short can hold an
+ * address: stricter than the scan, and A11 keeps policy.ts's imports as they are (the vet's own last act is the scan).
+ */
+export const CHECK_RESULT_RULES = Object.freeze({ maxNumbers: 16, maxTextChars: 31 });
+
+/** The name an 'internal' error takes when the name given is no SafetyCheck (R1 of the 3e-2 tests: never the bad one). */
+const UNKNOWN_NAME: SafetyCheck = 'deploy';
+
+const isShortText = (v: unknown): v is string => typeof v === 'string' && v.length <= CHECK_RESULT_RULES.maxTextChars;
+
+/** numbers as plain data, copied: a plain object of own enumerable data properties, short keys, finite numbers and short strings. */
+function numbersOf(n: unknown): Record<string, number | string> | null {
+  if (typeof n !== 'object' || n === null || Object.getPrototypeOf(n) !== Object.prototype || Object.getOwnPropertySymbols(n).length > 0) {
+    return null; // an array, a Map, a class instance, a symbol key
+  }
+  const names = Object.getOwnPropertyNames(n); // the hidden ones too
+  if (names.length > CHECK_RESULT_RULES.maxNumbers) {
+    return null;
+  }
+  const copy: Record<string, number | string> = {};
+  for (const name of names) {
+    const d = Object.getOwnPropertyDescriptor(n, name);
+    if (d === undefined || !('value' in d) || d.enumerable !== true || !isShortText(name)) {
+      return null; // a getter (never called), a hidden property, a long key
+    }
+    const v: unknown = d.value;
+    if (!isShortText(v) && !(typeof v === 'number' && Number.isFinite(v))) {
+      return null;
+    }
+    copy[name] = v;
+  }
+  return copy;
+}
+
+/**
+ * A CheckResult, checked (s.18.1): a known name and result, `code` null exactly on a pass and a RejectCode on anything
+ * else, numbers plain data as numbersOf reads them (so every result passes assertNoAddress). Frozen; its numbers a
+ * frozen copy, the caller's object untouched. Any other input gives the 'internal' error {} of that name, or of
+ * 'deploy' when the name is no SafetyCheck. Never throws.
+ */
+export function checkResult(name: SafetyCheck, result: CheckResult['result'], code: RejectCode | null, numbers: Readonly<Record<string, number | string>>): CheckResult {
+  if (!SAFETY_CHECKS.has(name)) {
+    return check(UNKNOWN_NAME, 'error', 'internal');
+  }
+  try {
+    if (result !== 'pass' && result !== 'reject' && result !== 'error') {
+      return check(name, 'error', 'internal');
+    }
+    if (result === 'pass' ? code !== null : !REJECT_CODES.has(code)) {
+      return check(name, 'error', 'internal');
+    }
+    const copy = numbersOf(numbers);
+    return copy === null ? check(name, 'error', 'internal') : check(name, result, code, copy);
+  } catch {
+    return check(name, 'error', 'internal'); // a proxy that throws
+  }
+}
+
+const METAPLEX_WHY: ReadonlySet<unknown> = new Set(['owner', 'layout', 'mint-differs']);
+
+type MetaplexFacts = 'absent' | { readonly ok: true; readonly isMutable: boolean } | { readonly ok: false; readonly why: 'owner' | 'layout' | 'mint-differs' };
+
+/** A Metaplex read's fields, each read once and checked against MetaplexRead's contract; null: not a MetaplexRead. */
+function metaplexOf(m: MetaplexRead): MetaplexFacts | null {
+  if (m === 'absent') {
+    return 'absent';
+  }
+  if (typeof m !== 'object' || m === null) {
+    return null;
+  }
+  const { ok } = m;
+  if (ok === true) {
+    const { isMutable, creators, isMutableAt } = m as Extract<MetaplexRead, { ok: true }>;
+    if (typeof isMutable !== 'boolean' || !isOffset(creators) || creators > 5 || !isOffset(isMutableAt)) {
+      return null;
+    }
+    return { ok: true, isMutable };
+  }
+  if (ok === false) {
+    const { why, at } = m as Extract<MetaplexRead, { ok: false }>;
+    if (!METAPLEX_WHY.has(why) || (at !== null && !isOffset(at))) {
+      return null;
+    }
+    return { ok: false, why };
+  }
+  return null;
+}
+
+/**
+ * The one 'metadata' result (s.18.5). Token-2022: the mint's own metadata (inMintMetadataCheck's steps), and a pass is
+ * refused when any account exists at its Metaplex PDA, whatever its owner (`metadata-unreadable` {why:
+ * 'second-metadata', source: 'token-2022'}). SPL Token: its Metaplex account; absent or unreadable is
+ * `metadata-unreadable` {why, source: 'metaplex'}, mutable is `metadata-mutable` {source: 'metaplex', mutable: 1},
+ * else a pass {source: 'metaplex'}. Never throws: facts or a read that break their contract give error `internal` {}.
+ */
+export function metadataCheck(f: MintFacts, metaplex: MetaplexRead): CheckResult {
+  try {
+    const facts = factsOf(f);
+    const m = metaplexOf(metaplex);
+    if (facts === null || m === null) {
+      return check('metadata', 'error', 'internal');
+    }
+    if (facts.program === 'token-2022') {
+      const own = inMintOf(facts);
+      return own.result === 'pass' && m !== 'absent' ? check('metadata', 'reject', 'metadata-unreadable', { why: 'second-metadata', source: 'token-2022' }) : own;
+    }
+    if (m === 'absent') {
+      return check('metadata', 'reject', 'metadata-unreadable', { why: 'absent', source: 'metaplex' });
+    }
+    if (!m.ok) {
+      return check('metadata', 'reject', 'metadata-unreadable', { why: m.why, source: 'metaplex' });
+    }
+    return m.isMutable ? check('metadata', 'reject', 'metadata-mutable', { source: 'metaplex', mutable: 1 }) : check('metadata', 'pass', null, { source: 'metaplex' });
+  } catch {
+    return check('metadata', 'error', 'internal');
   }
 }

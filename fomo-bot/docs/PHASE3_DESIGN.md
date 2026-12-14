@@ -3658,3 +3658,101 @@ reviewers:
    cost.ts 99.31%, lines 242-243 unreached: smallestPassing's outer catch, which the predicate's own catch makes
    unreachable; paper-model.ts 99.55%, the same lines 533-534 and 579-580 unreached as before; decode.ts 100%); the
    root pytest, ruff, mypy and the 47 guard-hook tests.
+
+### 18.16 As built in step 3e-2 (2026-12-14; UNREVIEWED, to review R3)
+
+Built as s.18.1, s.18.3 and s.18.5 say, with these notes for the reviewers:
+1. **Files**: venues/program-data.ts (PROGRAM_DATA_RULES, decodeProgramData); venues/metaplex.ts (METAPLEX_PROGRAM,
+   METAPLEX_RULES, metadataPda, decodeMetaplexMetadata, MetaplexParse, MetaplexRead; METAPLEX_PROGRAM is not added
+   to PROGRAMS); venues/pda.ts's loader constant exported as UPGRADEABLE_LOADER (value unchanged); safety/deploy.ts
+   (DEPLOY_SLOTS, DEPLOY_RULES, VENUE_PROGRAMS, DeployNotes, DeployWatch, createDeployWatch); safety/policy.ts's
+   checkResult, metadataCheck and CHECK_RESULT_RULES (its runtime imports unchanged: A11 holds). Nothing calls them
+   yet (3e-3's vet will). venues/metaplex.ts imports core/encode.ts at run time (base58Exact for the PDA seeds and
+   the mint compare), beside s.18.1's three files: A12's entry names it; node:crypto only through pda.ts. C92 is
+   met: DEPLOY_SLOTS are VERIFIED_FACTS s.17's re-read rows, which deploy.test.ts cites. C79's Metaplex half (the
+   decoder and the 'metadata' row) is built; its read in the batch comes with 3e-3's vet.
+2. **checkResult and A11 (main session).** s.18.1 asks that every string pass assertNoAddress and that policy.ts's
+   runtime imports stay as they are; core/redact.ts is not among them. Chosen: a bound stricter than the scan,
+   CHECK_RESULT_RULES = at most 16 entries, each key and each string at most 31 characters, so that no text can hold
+   the scan's run of 32 base58 characters; numbers must be a plain object (Object's prototype, no symbol key, own
+   enumerable data properties only: a getter is never called), finite numbers or such strings. A test pins the link
+   (a run of 31 base58 characters is not address-like, one of 32 is; if the scan ever looks for shorter runs it fails
+   and the rule must follow). Every result s.18 names fits (the longest strings are 20 digits). The rejected options:
+   a reviewed A11 change adding core/redact.ts (wider graph), or a copy of the scan (drift). The vet's last act stays
+   the scan itself (P59).
+3. **Readings of open points, now the contract** (the test-engineer's, named in each test header):
+   - checkResult: R1, settled: a name that is no SafetyCheck gives error `internal` {} named 'deploy' (never the bad
+     name, never a throw); R2 the internal error's numbers are {}; R3 numbers are copied, the caller's object
+     untouched; R4 finite numbers only; R5 plain data only (above).
+   - metadataCheck: a `metaplex` that is not a well-formed MetaplexRead is `internal` {} on both programs (R6 allowed
+     second-metadata after a Token-2022 pass too; the code refuses it first, the stricter of the two); R7 a Token-2022
+     in-mint result is passed on unchanged; R9 it judges metadata only. Facts are read once: inMintMetadataCheck's
+     steps moved into a private helper both use (no behaviour change; its tests unchanged).
+   - decodeMetaplexMetadata: R1 an unreadable account is `layout` at null before the owner; R2 `space` compared
+     strictly; R3 the owner as the exact string; R4 each field read once; R5 to R7 the offsets: null for `owner` and a
+     length not `space`, 0 for the key, each string at its u32 length, the creators' tag, then the count (a count cut
+     short is at the count, 322 with s.15's padded strings), each verified byte, primary sale, is_mutable at
+     isMutableAt (also when it is missing or the last byte), `mint-differs` at 33; R8, partly settled by the main
+     session: the creators are read in order and a creator cut short is `layout` at its own start (tested); a header
+     under 65 bytes is at 33 (not pinned); R9 metadataPda on a bad mint is a TypeError that does not repeat the
+     value; R10 a bad mint is never ok; R11 a creator count of 0 is accepted; R12 empty strings and NUL bytes are
+     valid.
+   - decodeProgramData: R1 `space` a safe integer of at least 45; R2 a u64 above 2^63 - 1 is `layout`; R3 hostile
+     input is never ok; R4 each field read once; R5 the owner as the exact string.
+   - createDeployWatch: R1 voidVenues once per newly latched program; R2, settled: "no change among the four" is
+     read literally, so a read that still shows an already latched change is not a good read and the other venue
+     reads on each vet until all four are the known versions again (stricter: more P1 reads, never a missed
+     change), with a test; R3 a read failure's numbers are exactly {why}; R4 `judged` exactly true, checked before
+     the context slot; R5 a throwing voidVenues changes nothing; R6 frozen all the way down; R7 a throwing or NaN
+     monotonic clock never passes without a read (a throw is `internal`); R8 a venue other than the two is
+     `internal`, no note, no void; R9 a latch keeps its first why; R11 all four judged whichever venue asked.
+     Options that cannot be read make a watch whose every check is `internal`; notes and voidVenues are each called
+     in their own try/catch, so a note or a void that is no function changes nothing (the latch holds).
+4. **Tests first**: written by the test-engineer from s.18 without reading the new code (D14). It checked them on a
+   stand-in of its own in the scratchpad (226 tests, 50 planted bugs caught) and found three mistakes in its own
+   tests there. Against the real code, all passed on the first run but one: a creators count cut short was reported
+   at the tag (321) where the tests read the count's own offset (322); the code follows the tests. A later full run
+   then failed one Metaplex property (seed 1533121243, after two full runs had passed): with three creators in an
+   account cut short inside the third and the first creator's verified byte 2, the code reported the count (it
+   checked the whole list's length first) where the reference reads the creators in order, as borsh does, and finds
+   the verified byte first. Both refuse; only the offset differed. The code now reads the creators in order (a
+   creator cut short is `layout` at its start), a unit test pins the case, and the property passed 40 runs in a row.
+   - tests/unit/venues/program-data.test.ts (36; 1 added by the main session, item 5): the layout byte by byte, the
+     live shapes of VERIFIED_FACTS s.14 and s.17 (a tag 0 with a non-zero body is `none`), the order of the
+     refusals, UPGRADEABLE_LOADER and the four PDAs, hostile input, the exact export list.
+   - tests/unit/venues/metaplex.test.ts (63; 1 added by the main session, above) with metaplex-ref.ts (a builder and
+     reference decoder, no src/ import): the 607 and 679 B live shapes (s.17), every cap at max and max + 1, UTF-8,
+     creators 0 to 5 and 6, each flag 0, 1, 2 and 255, isMutableAt by the formula on a grid, the mint compare (all 32
+     bytes, never the update authority, only after a valid layout), four live PDA vectors and the seed order, hostile
+     input, no text or address in any parse.
+   - tests/unit/safety/policy-metadata.test.ts (33; 2 added and 1 extended by the main session: items 2 and 5, and an
+     extension value that throws when read, which the coverage run showed untested once inMintMetadataCheck's steps
+     moved into the helper): checkResult's rules and readings; metadataCheck's rows for both programs, end to end
+     through parseMint and decodeMetaplexMetadata.
+   - tests/unit/safety/deploy.test.ts (86; 2 added by the main session: R2, and options that cannot be read): one P1
+     `safety` call of the four PDAs with the {0, 45} slice; the cache at 599,999 and 600,000 ms and a clock going
+     back; every program and why, latched, noted and voided once, on the right venues; the first program in order
+     reported; every failed read of s.18.2, nothing latched or cached; hostile venues, clients, clocks, notes and
+     voids; every result scanned.
+   - Properties: program-data (2) and metaplex (9) against the references on random and one-byte-changed bytes;
+     deploy (1: 300 random sequences of up to 30 checks against invariants: one read only when due, every change
+     latched once, a latch never cleared, never a pass on a latched venue); policy-metadata (2: checkResult against a
+     test-only oracle built on assertNoAddress, metadataCheck never a pass outside its two passing rows). Each of the
+     four files was run 15 more times after the creators fix: no failure.
+   - tests/architecture/import-graph.test.ts: A12 entries for safety/deploy.ts, venues/program-data.ts and
+     venues/metaplex.ts with canaries of every import form; fixture-scan.test.ts's allowlist gains METAPLEX_PROGRAM,
+     four Metaplex PDAs (Fartcoin's, the pump docs' example coin's, two FAQ coins') and the two FAQ mints, each with
+     its reason.
+5. **Planted bugs** (ops/mutate.py, five sets, each `old` checked unique; the test-engineer's 97 targets and s.18.13's
+   3e-2 row): 114, 109 caught on the first runs; each of the 5 survivors gained a test and is now caught, so 114 of
+   114: decodeProgramData judging the caller's bytes in place (equivalent for a plain array, as the parse keeps only
+   numbers; a view whose `length` lies now tells them apart), checkResult keeping a hidden (non-enumerable)
+   property, metadataCheck taking a parse with 6 creators (or a negative count, or a fractional offset) as well
+   formed, and, after the creators fix, the first version's whole-list check and a creator cut short read past the
+   end (both refuse, at another offset; now pinned). By set: program-data and the loader 20 of 20; metaplex 32 of
+   32; policy 22 of 22; deploy 33 of 33; A11 and A12 import rules 7 of 7 (each new file importing node:crypto,
+   programs.ts, config/caps.ts or safety/mint.ts at run time, and policy.ts importing metaplex.ts at run time).
+6. **Checks** (2026-12-14), all exit 0: typecheck; lockfile; 3,769 of 3,769 with the coverage gate (99.71% lines;
+   program-data.ts, deploy.ts and policy.ts 100%; metaplex.ts 98.68%, lines 68-69 unreached: the catch around the
+   parse of a copied array, which reads only in-range bytes and a fatal decoder it catches itself; pda.ts 100%); the
+   root pytest, ruff, mypy and the 47 guard-hook tests.

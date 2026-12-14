@@ -721,3 +721,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   huge cost shown rounded); both are fixed. Honest result: with today's limits a coin still on pump.fun's curve just
   fails (5.02% at our largest trade of 0.06 SOL); coins on PumpSwap can pass. Also fixed: the bot's note of the
   expected rent, so it no longer raises a warning on every rent reading.
+- Dec 14, part 3e-2: two more safety checks. First, a program-version check: every 10 minutes at most, the bot
+  reads which version of pump.fun's, PumpSwap's, the fee program's and the token program's code is live. If one
+  changes, the bot stops judging coins on the venues that use it until we have checked the new version and restarted.
+  Second, the name-record check for older-style coins: their name and picture must be locked for good, or the coin is
+  refused. The tests were written without looking at the code and found two small differences in how a damaged record
+  is reported (both were refusals either way); the planted-mistake run caught all 114 after five extra tests.

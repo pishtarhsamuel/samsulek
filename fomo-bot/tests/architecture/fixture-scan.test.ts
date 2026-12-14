@@ -62,6 +62,15 @@ const ALLOWED: Readonly<Record<string, string>> = Object.freeze({
   FVen3X669xLzsi6N2V91DoiyzHzg1uAgqiT8jZ9nS96Z: "an ed25519 test public key: Go's crypto/ed25519 testdata/sign.input.gz line 1 (VERIFIED_FACTS s.14)",
   '586Z7H2vpX9qNhN2T4e9Utugie3ogjbxzGaMtM3E6HR5': "an ed25519 test public key: Go's crypto/ed25519 testdata/sign.input.gz line 2 (VERIFIED_FACTS s.14)",
   Hyx62wPQGyvXCoihZq1BrbUjBRh2LuNxWiiqMkfAuSZr: "an ed25519 test public key: Go's crypto/ed25519 testdata/sign.input.gz line 3 (VERIFIED_FACTS s.14)",
+  // step 3e-2 (PHASE3_DESIGN s.18.10, A6): the Metaplex program and the Metaplex metadata PDAs of public coins (their
+  // mints and PDAs only: no update authority, creator or account bytes), the metaplex.ts test vectors
+  metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s: 'the Metaplex Token Metadata program (VERIFIED_FACTS s.15; PHASE3_DESIGN s.18.1)',
+  '9XQ1xyaxP4ALeRbzj9Rm9KByCuwcLjf5yJ4nbyKLxG5u': "Fartcoin's Metaplex metadata PDA [\"metadata\", Metaplex, mint], bump 253 (VERIFIED_FACTS s.14, s.15)",
+  DmwqzAppxfZoXLB3CXRxMxMWTkG2DSWeMfup9JBg7Kzx: "the pump docs' example coin's Metaplex metadata PDA, bump 254 (VERIFIED_FACTS s.15, s.17)",
+  Coyj3LtKn1BNSgWc9HsGK5SKoGfEoDaymig4wrN6pump: "a coin mint published in the pump docs' FAQ.md (its curve bump 255; VERIFIED_FACTS s.14, s.17)",
+  '3cLSxG6eXcCD9NSMawkhUcrvVCUC8KHKHMCxx6bhpump': "a coin mint published in the pump docs' FAQ.md (its curve bump 251; VERIFIED_FACTS s.14, s.17)",
+  '5W1MPfnYVQmmdHRXVpjGKHtA7tn1ops2N1d4t6TYcEb2': "the Metaplex metadata PDA of the pump FAQ coin with curve bump 255, bump 255 (VERIFIED_FACTS s.17)",
+  J9MhYF8k5jmtKKweZtSte45GcYc6ZqPywxreUpWFLEjC: "the Metaplex metadata PDA of the pump FAQ coin with curve bump 251, bump 255 (VERIFIED_FACTS s.17)",
   // FOMO's infrastructure, not its users (VERIFIED_FACTS s.1 rows 1 to 10; A8: only in src/fomo/addresses.ts)
   AgmLJBMDCqWynYnQiPCuj9ewsNNsBJXyzoUhD9LJzN51: "FOMO's signer and fee payer (FOMO's own key, not a user's)",
   jitodontfront1111111111111111111TradeonFomo: "FOMO's trade marker (a Jito anti-sandwich tag, no real account)",

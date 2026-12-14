@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-14, later): step 3e-2
+## FIRST in the next session (written 2026-12-14, latest): step 3e-3
 
 Done on 2026-12-14 in the session after R2:
 1. The 3e design (PHASE3_DESIGN s.18, architect; P50 and `keptRentLamports` main-session amendments), UNREVIEWED.
@@ -29,13 +29,18 @@ Done on 2026-12-14 in the session after R2:
    x 2,575.**
 3. Step 3e-0 (chain/decode.ts's rent formula at 2,575) and step 3e-1 (safety/cost.ts, paper-model's exactQuote, A12
    for cost.ts): tests first, planted bugs, s.18.15 as built. C97 now holds by 2 bps at kept rent 0 (s.18.15 item 5).
+4. Step 3e-2 (venues/program-data.ts, venues/metaplex.ts, pda.ts's UPGRADEABLE_LOADER, safety/deploy.ts, policy.ts's
+   checkResult and metadataCheck): tests first, planted bugs 114 of 114, s.18.16 as built. Two main-session choices
+   for the reviewers: checkResult bounds its numbers (16 entries, 31 characters) instead of importing the address scan,
+   so A11 is unchanged; a deploy read that still shows a latched change is not cached (more reads, stricter).
 Next, in order, each tests first (D14) with its planted-bug run, as built notes, TEST_PLAN s.3, STATUS and HISTORY:
-**3e-2** (venues/program-data.ts, venues/metaplex.ts, pda.ts's export, safety/deploy.ts, policy.ts's checkResult and
-metadataCheck; s.18.13's row, plus a 679 B Metaplex vector from s.18.14), then 3e-3, 3e-4, 3f, then review R3 (fresh
-risk-guardian and security-auditor; R3 also reads the R2 part 4 fix round, s.17.13). Session setup notes: the cloud
+**3e-3** (safety/vet.ts, safety/cache.ts and the service, app/data-plane.ts with createSafety, ruleVersionOf and
+entryVerdictOf, A12's vet and cache entries and A13; s.18.4, s.18.6, s.18.8, s.18.9, s.18.13's row; C72, C87, C88),
+then 3e-4 (the cost rule at T1, s.18.7), 3f, then review R3 (fresh risk-guardian and security-auditor; R3 also reads
+the R2 part 4 fix round, s.17.13). Session setup notes: the cloud
 container had no Node and no node_modules (Node 26.13.0 fetched from nodejs.org, sha256 checked against
 SHASUMS256 and VERIFIED_FACTS, into /opt/node26; `npm ci --ignore-scripts`); research needs the owner's "samsulek"
-cloud environment (it allows the public Solana node; the Default one does not). Overall progress: about 78%.
+cloud environment (it allows the public Solana node; the Default one does not). Overall progress: about 80%.
 
 ## Earlier FIRST section (written 2026-12-14): step 3e
 

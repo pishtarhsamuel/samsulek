@@ -246,6 +246,23 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: ['venues/math.ts', 'venues/fees.ts', 'config/caps.ts', 'core/units.ts'],
     why: 'the cost rule prices only through the injected Pricer, never a copy of the fill (A12, P50)',
   },
+  // Phase 3 step 3e-2 (PHASE3_DESIGN s.18.1 and s.18.10, A12): the deploy watch reads through the injected client and
+  // judges with its decoder and policy.ts's checkResult, so at run time it reaches no other safety/ file, no ingest/
+  // file, no clock and no config; the two new decoders reach only the byte readers, the PDAs and the address type (the
+  // Metaplex decoder also core/encode.ts: metadataPda turns the mint and the program id into seed bytes, as pda.ts
+  // does; the main session's correction of s.18.1's list, 2026-12-14). Types are free.
+  'safety/deploy.ts': {
+    files: ['venues/program-data.ts', 'venues/pda.ts', 'venues/programs.ts', 'core/solana.ts', 'safety/policy.ts'],
+    why: 'the deploy watch reads through the injected client and judges with its decoder only (A12)',
+  },
+  'venues/program-data.ts': {
+    files: ['venues/bytes.ts', 'venues/pda.ts', 'core/solana.ts'],
+    why: 'a ProgramData decoder reads bytes only: no other venue file, no node: module (s.18.1, A12)',
+  },
+  'venues/metaplex.ts': {
+    files: ['venues/bytes.ts', 'venues/pda.ts', 'core/solana.ts', 'core/encode.ts'],
+    why: 'the Metaplex decoder reads bytes only and derives its PDA through pda.ts: no node: module of its own (s.18.1, s.18.10, A12)',
+  },
 };
 
 /**
@@ -3612,6 +3629,98 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       'export const f = [HARD_CAPS, U64_MAX, ceilDiv, units, FEE_RULES, minOut];',
     ].join('\n');
     assert.deepEqual(checkSource('safety/cost.ts', cost), []);
+  });
+
+  it('CANARY: A12, safety/deploy.ts imports at runtime only venues/program-data.ts, venues/pda.ts, venues/programs.ts, core/solana.ts and safety/policy.ts; ingest/pools.ts never (PHASE3_DESIGN s.18.10)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      // s.18.10's canary: ingest/pools.ts at run time, by name, as a namespace, a default, a dynamic import and a re-export
+      ['safety/deploy.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", runs],
+      ['safety/deploy.ts', "import * as pools from '../ingest/pools.ts';\nexport const f = pools;", runs], // a namespace
+      ['safety/deploy.ts', "import pools from '../ingest/pools.ts';\nexport const f = pools;", runs], // a default
+      ['safety/deploy.ts', "export const load = async (): Promise<unknown> => import('../ingest/pools.ts');", runs], // dynamic
+      ['safety/deploy.ts', "export { poolReadOf } from '../ingest/pools.ts';", runs], // a re-export
+      ['safety/deploy.ts', "export * from '../ingest/pools.ts';", runs], // a re-export of all
+      // `import { type X }` survives type stripping: a runtime import of the module
+      ['safety/deploy.ts', "import { type PoolRefusal } from '../ingest/pools.ts';\nexport type R = PoolRefusal;", runs],
+      ['safety/deploy.ts', "import { x } from '../Ingest/Pools.ts';\nexport const f = x;", runs], // case
+      ['safety/Deploy.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", runs], // a look-alike name
+      // and nothing else beside its five files: no client, no clock, no config, no other safety/ or venue file, no encode
+      ['safety/deploy.ts', "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs],
+      ['safety/deploy.ts', "import { calls } from '../chain/rpc.ts';\nexport const f = calls;", runs],
+      ['safety/deploy.ts', "import { systemMono } from '../core/clock.ts';\nexport const f = systemMono;", runs],
+      ['safety/deploy.ts', "import { HARD_CAPS } from '../config/caps.ts';\nexport const f = HARD_CAPS;", runs],
+      ['safety/deploy.ts', "import { parseMint } from './mint.ts';\nexport const f = parseMint;", runs],
+      ['safety/deploy.ts', "import { holdersOf } from './holders.ts';\nexport const f = holdersOf;", runs],
+      ['safety/deploy.ts', "import { costAt } from './cost.ts';\nexport const f = costAt;", runs],
+      ['safety/deploy.ts', "import { metadataPda } from '../venues/metaplex.ts';\nexport const f = metadataPda;", runs],
+      ['safety/deploy.ts', "import { u64 } from '../venues/bytes.ts';\nexport const f = u64;", runs],
+      ['safety/deploy.ts', "import { base58Exact } from '../core/encode.ts';\nexport const f = base58Exact;", runs],
+      ['safety/deploy.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+    ]);
+    const deploy = [
+      "import type { ReadClient } from '../chain/client.ts';",
+      "import type { Account } from '../chain/decode.ts';",
+      "import type { ChainFailure, ChainResult } from '../chain/rpc.ts';",
+      "import type { MonoClock } from '../core/clock.ts';",
+      "import type { Venue } from '../risk/plan.ts';",
+      "import type { PoolRead } from '../execution/paper-model.ts';",
+      "import { slot, type Address, type Slot } from '../core/solana.ts';",
+      "import { decodeProgramData } from '../venues/program-data.ts';",
+      "import { UPGRADEABLE_LOADER, programDataPda } from '../venues/pda.ts';",
+      "import { PROGRAMS } from '../venues/programs.ts';",
+      "import { checkResult, type CheckResult } from './policy.ts';",
+      "import * as policy from './policy.ts';",
+      'export const f = [slot, decodeProgramData, UPGRADEABLE_LOADER, programDataPda, PROGRAMS, checkResult, policy];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/deploy.ts', deploy), []);
+  });
+
+  it('CANARY: A12, venues/program-data.ts imports at runtime only venues/bytes.ts, venues/pda.ts and core/solana.ts; venues/metaplex.ts those and core/encode.ts, and node:crypto only through pda.ts (PHASE3_DESIGN s.18.1, s.18.10)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      ['venues/program-data.ts', "import { base58Exact } from '../core/encode.ts';\nexport const f = base58Exact;", runs],
+      ['venues/program-data.ts', "import { PROGRAMS } from './programs.ts';\nexport const f = PROGRAMS;", runs],
+      ['venues/program-data.ts', "import { decodeMintBase } from './spl.ts';\nexport const f = decodeMintBase;", runs],
+      ['venues/program-data.ts', "import { decodeCurve } from './pump-curve.ts';\nexport const f = decodeCurve;", runs],
+      ['venues/program-data.ts', "import { metadataPda } from './metaplex.ts';\nexport const f = metadataPda;", runs],
+      ['venues/program-data.ts', "import { U64_MAX } from '../core/units.ts';\nexport const f = U64_MAX;", runs],
+      ['venues/program-data.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+      ['venues/program-data.ts', "import * as programs from './programs.ts';\nexport const f = programs;", runs], // a namespace
+      ['venues/program-data.ts', "export { PROGRAMS } from './programs.ts';", runs], // a re-export
+      ['venues/program-data.ts', "export * from './spl.ts';", runs], // a re-export of all
+      ['venues/program-data.ts', "import { x } from './Programs.ts';\nexport const f = x;", runs], // case
+      ['venues/Program-Data.ts', "import { PROGRAMS } from './programs.ts';\nexport const f = PROGRAMS;", runs], // a look-alike name
+      // the Metaplex decoder: sha256 only through pda.ts's findPda, and no other venue file
+      ['venues/metaplex.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+      ['venues/metaplex.ts', "import * as crypto from 'node:crypto';\nexport const f = crypto;", runs], // a namespace
+      ['venues/metaplex.ts', "import { PROGRAMS } from './programs.ts';\nexport const f = PROGRAMS;", runs],
+      ['venues/metaplex.ts', "import { decodeMintBase } from './spl.ts';\nexport const f = decodeMintBase;", runs],
+      ['venues/metaplex.ts', "import { decodeProgramData } from './program-data.ts';\nexport const f = decodeProgramData;", runs],
+      ['venues/metaplex.ts', "import { feeConfigOf } from './fee-config.ts';\nexport const f = feeConfigOf;", runs],
+      ['venues/metaplex.ts', "import { U64_MAX } from '../core/units.ts';\nexport const f = U64_MAX;", runs],
+      ['venues/metaplex.ts', "export { findPda } from './pda.ts';\nexport { PROGRAMS } from './programs.ts';", runs], // a re-export
+      ['venues/Metaplex.ts', "import { PROGRAMS } from './programs.ts';\nexport const f = PROGRAMS;", runs], // a look-alike name
+    ]);
+    const programData = [
+      "import type { Account } from '../chain/decode.ts';",
+      "import { accountBytes, u32, u64, u8 } from './bytes.ts';",
+      "import { UPGRADEABLE_LOADER } from './pda.ts';",
+      "import { slot, type Slot } from '../core/solana.ts';",
+      'export const f = [accountBytes, u32, u64, u8, UPGRADEABLE_LOADER, slot];',
+    ].join('\n');
+    assert.deepEqual(checkSource('venues/program-data.ts', programData), []);
+    const metaplex = [
+      "import type { Account } from '../chain/decode.ts';",
+      "import { base58Exact } from '../core/encode.ts';",
+      "import { address, type Address } from '../core/solana.ts';",
+      "import { accountBytes, key, u32, u8 } from './bytes.ts';",
+      "import { findPda } from './pda.ts';",
+      "export const utf8 = new TextDecoder('utf-8', { fatal: true });",
+      "export const seed = new TextEncoder().encode('metadata');",
+      'export const f = [base58Exact, address, accountBytes, key, u32, u8, findPda];',
+    ].join('\n');
+    assert.deepEqual(checkSource('venues/metaplex.ts', metaplex), []);
   });
 
   it('CANARY: the audit writers reach only their callers: the chain only its three files, the owner\'s only app/owner.ts and cli/, the server\'s only cli/, app/owner.ts only its wiring file; none is re-exported or imported dynamically (reviews P, Q)', () => {
