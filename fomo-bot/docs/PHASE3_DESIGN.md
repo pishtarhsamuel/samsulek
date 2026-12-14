@@ -3498,7 +3498,7 @@ New conditions:
 | C97 | s.18.7 | Phase 4's strategy designs state what the cost rule leaves tradeable (today: no curve coin at 0.06 SOL); a change that lets one pass loosens a limit and is the owner's decision | Phase 4 | the strategy design notes |
 | C98 | P50 | cost.ts prices only through the injected Pricer, and app/data-plane.ts wires paper-model's exactQuote for the vet and entryCostOf alike (a test pins both); the agreement property (roundTrip's overlay against overlayOf) runs with any change to either file (C85's fix included) | always | tests/unit/safety/cost-agreement.test.ts |
 | C99 | s.18.8 | Phase 4's T1 caller takes a verdict only from SafetyService.vet and entryVerdictOf with the version in force, never from storage (3i's rows are records, not approvals), and passes `creatorKey` as the signal's creator | Phase 4 | the T1 caller |
-| C100 | s.18.11 | 3h counts 3e's codes for C78 (venue-changed by program and why, curve-progress, too-young by why, cost-rule by why, metadata-unreadable by why and source, busy by why) and alerts on a vet running over 60 s | 3h | app/health.ts |
+| C100 | s.18.11, s.18.14 | 3h counts 3e's codes for C78 (venue-changed by program and why, curve-progress by why and by the curve's mayhem flag (P60), too-young by why, cost-rule by why, metadata-unreadable by why and source, busy by why) and alerts on a vet running over 60 s | 3h | app/health.ts |
 
 Owner questions: none. Nothing here loosens a limit, and DECISIONS.md already answers the rest (D4 (8) for the
 deploy check). For the owner to know (STATUS, plain English, no decision now): "The safety check is complete except
@@ -3520,3 +3520,60 @@ and D14's full review. All are **M**. R3 reviews them with 3f, in this order, ea
 | 3e-4 | M | the cost rule at risk's own size: risk/approve.ts, risk/recheck.ts, app/caps.ts, app/entry-step.ts, data-plane's entryCostOf wired into EntryStepDeps; RISK_POLICY s.12 limit 14's row | 'cost-above-rule' at rule + 1, a pass at the rule, null refused, a non-integer refused, HARD 500 over a tunable of 500, a tunable of 200 applied (P each: `<`, null passes, the tunable ignored); never on an exit (P); approveBuy reads costBps once and previewBuy not at all (P); the entry step's figure at the plan's inAmount on its own read (P: at poolMinTrade, on another read); a PumpSwap size above the `all` switch refused at T1 though poolMinTrade passed (P); exitPlanCapsOf's field (P); step 8's tests changed only by the new field, never a loosened assertion (the diff reviewed) | 3e-1, 3e-3 |
 
 This design is UNREVIEWED: review R3 reads it with 3e-1 to 3e-4 and 3f.
+
+### 18.14 What the 3e research found, and what it changes (2026-12-14; UNREVIEWED, to review R3)
+
+The researcher's pass (VERIFIED_FACTS s.17, docs/research/phase3e-vet.md; 718 read-only calls) closes C92 and U37,
+settles most of U35 and U36, and found one fact that moved: **rent**. The main session re-read rent itself
+(getMinimumBalanceForRentExemption, 2026-12-14 14:41Z: 0 B 329,600; 137 B 682,375; 165 B 754,475; 170 B 767,350).
+Nothing found loosens a limit, and no owner question follows.
+
+- **C92, met.** The four ProgramData read at 09:49Z and again at 14:47Z: the slots of s.18.3's DEPLOY_SLOTS, the
+  same upgrade authorities, and the venue accounts at s.13's lengths and discriminators. The table stands; 3e-2's test
+  cites VERIFIED_FACTS s.17. decodeProgramData never reads the authority's body (s.18.3), which the finding that
+  Metaplex's ProgramData keeps a non-zero body under tag 0 confirms is right.
+- **U37 / C79, met.** 0 of 1,382 Token-2022 pump coins (150 fresh create_v2 mints read twice up to 15.4 h old, and
+  1,247 coins seen trading, up to 16.3 days old) have any account at their Metaplex PDA, so s.18.5's
+  `second-metadata` reject costs no coin seen. On the SPL side, 19 trading coins and the 4 public vectors all decode
+  with s.15's layout to `is_mutable` 0 (19 pass, 0 rejects). Lengths 607 B and **679 B**: s.18.5 already needs no
+  fixed length (the copy must equal `space`, and `is_mutable` must not be the last byte); 3e-2's tests add a 679 B
+  vector (zeros after the fields). SPL coins are a small share (18 of 312 trading pools, 0 of 996 curves).
+- **U35, partly met.** Each curve starts from Global's values (I = 7.931e14 of S = 1e15; docs, SDK and 920 live curves
+  agree). pump publishes no progress metric, so s.18.6's bound stays (P43, C96): on a non-mayhem curve it reads
+  0.2069 + 0.7931 p, 2,069 bps at creation, and the HARD 9,500 fires at p of about 93.7% sold (stricter, as designed).
+  **Mayhem curves break the bound's premise** (R above I on 232 of 482, above S on 81). Every such coin still rejects
+  ('mayhem' in stage D by the curve's flag), but stage C stops first, so about 17% of active mayhem curves carry
+  `curve-progress` {why: 'unreadable'} instead of `mayhem` (P60 below). C96 stays open for the progress definition.
+- **U36, met in substance; C93 stays Phase 4.** A first buy on pump.fun creates the buyer's user volume accumulator
+  (seeds ["user_volume_accumulator", user], 137 B, 682,375 lamports at today's rent), kept by the venue; PumpSwap keeps
+  its own (same seed under its program, same size). One per wallet per program, not per buy; closable only by the user,
+  its lamports returning to the user (from the account list; the close conditions UNVERIFIED). 3e keeps
+  `COST_RULES.keptRentLamports` null (every cost check fails `kept-rent-unknown`), as designed: 3e rejects every coin
+  anyway (NEVER_SEEN, NOT_BUILT), and the value is a Phase 4 decision with a test (C93). **Recommendation for C93**:
+  count the rent of one 137 B account per venue on every entry (stricter than once per wallet, and true until the bot
+  closes its accumulators), priced from the node's rent at 137 B rather than a constant (the rate moved within two
+  weeks), so the caller passes `rentFor(137)` as `keptRentLamports`; the input of s.18.1 already allows it.
+- **Rent fell to (128 + bytes) x 2,575 lamports** (Rent sysvar: 2,575 per byte-year, threshold 1.0; 5,080 on
+  2026-11-29). The bot already takes rent from the node (chain/client.ts; RentSource), so no amount was wrong; lower
+  rent only makes every rent margin wider. Two follow-ups:
+  - chain/decode.ts's `RENT_LAMPORTS_PER_BYTE = 5_080n`, the formula the client compares against, is stale, so the
+    `chain-rent-formula` event fires on every rent read. **3e-0** (its own commit, reviewed code, R3): the constant
+    becomes 2,575 with VERIFIED_FACTS s.17 cited, and the tests that pin the formula follow; nothing else changes.
+  - s.18.7's worked figures at today's rent: rent share 76,735 at 170 B and 75,448 at 165 B (the formula is
+    unchanged; tests pin it at any rent). **C97 recomputed**: on a curve at 1.25% per side the fixed costs are now
+    250,000 + 76,735 = 326,735, needing s of about 63,400,000 lamports (0.063 SOL) with kept rent 0: still above the
+    0.06 SOL cap, so **still no bonding-curve coin passes**, now by a narrow margin. PumpSwap at 0.30% per side passes
+    from about 0.0136 SOL with kept rent 0, or about 0.042 SOL with C93's recommended 682,375 counted on every entry.
+    The plain-English note of s.18.12 stays true.
+- **A 115 B graduated curve exists** (2 of 1,247; s.13 knew 150, 166 and 206 B). The curve decoder refuses it, which
+  is harmless while a graduated coin's venue comes from its pool; 3e-3's tests pin that a 115 B curve is
+  `venue-unsupported` {why: 'malformed'}, never a pass (fail closed).
+
+New design point:
+- **P60 (counting only)**: stage C ('venue') runs before 'mayhem', so a mayhem curve whose real reserve is above its
+  supply field rejects as `curve-progress` {why: 'unreadable'}, not `mayhem`. Equal on what passes (nothing). Not
+  reordered: moving the mayhem test ahead of 'venue' would put a mint parse before the curve read, against s.18.2's
+  order. C100 (3h) counts `curve-progress` {why: 'unreadable'} by the curve's mayhem flag so C78 can tell the two apart.
+
+Still UNVERIFIED after s.17, each designed around: pump's progress definition (U35, C96); mayhem's initial reserves;
+which PumpSwap buy kinds create the accumulator alone; the accumulator's close conditions; when and why rent fell.
