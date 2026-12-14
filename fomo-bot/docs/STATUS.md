@@ -38,6 +38,23 @@ PHASE3_DESIGN s.17.10). In this order:
    planted bugs 60 of 61 (the one left changes no output); 165 tests; docs/handoff/ deleted.
 5. **R2 part 4** (3d-1, 3d-2, 3d-3 and the fix round of parts 1 to 3), fresh reviewers, then the fix round, then
    review R2 is closed. Overall progress: about 75%.
+   Started 2026-12-14 in the 2026-12-13 session: a fresh risk-guardian and a fresh security-auditor over
+   95f4701..807677c (51907a6 3d-1; d5d2416 the Raydium refusal; 1dd2a75 3d-2; 481b09a the fix round; b3148dd C77;
+   0a15d70 the stale decoder property; 807677c 3d-3). Both stopped once on the 5-hour usage limit and were resumed.
+   If REVIEWS.md has no "(R2, part 4)" rows when you start, start the two again, each with: the commit list above;
+   the design (PHASE3_DESIGN s.17, s.17.9 to s.17.12 as built, s.6's C72 to C86; VERIFIED_FACTS s.11, s.15, s.16);
+   its own `git worktree add --detach` copy in the scratchpad with node_modules linked, removed at the end; only
+   the risk-guardian runs the whole suite (16 GB); report = verdict, what it ran, numbered findings (severity,
+   commit, file:line, the failing input, the fix, when due), what it could not check; no repository edits.
+   Risk focus: caps.ts's four bounds against s.17.5 and the owner's prompt, rule directions, P38, C80; holders' exact
+   sum and ceil shares, every failure a reject or error; s.17.2's rules fail closed, only 18 and 19, tags only
+   (P28), mayhem, accountBytesFor (C39); whether to keep refusing the 357-byte pump mint (P27, weakened by C77);
+   the fix round (Raydium never priced, 355, u63 and judged slots, creator-0 fees); planted-bug counts; C72 to C86.
+   Security focus: never a throw and frozen results on hostile input (getters, proxies, detached or resized
+   buffers, lying lengths); no address or third-party text leaves a check (assertNoAddress; metadata text only
+   length- and UTF-8-checked); D13 and P7 in fixtures and docs, the fixture scan; C77 kept no address (its script
+   stayed in the session scratchpad, not committed); rule A11 and its canaries; no new dependency, lockfile
+   approved, no new network call outside chain/; the fix round's security items.
 
 ## Handoff for the next session (written 2026-12-02)
 
