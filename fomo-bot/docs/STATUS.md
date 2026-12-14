@@ -19,7 +19,18 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-13): R2 part 4
+## FIRST in the next session (written 2026-12-14): step 3e
+
+Review R2 is closed (2026-12-14, PHASE3_DESIGN s.17.13): part 4's two fresh reviewers both APPROVED WITH NOTES; the
+fix round (accountBytes' `instanceof` inside its try, holders.ts copies before it checks, a type 0 facts test;
+planted bugs 4 of 4) is UNREVIEWED and goes to review R3 first. New conditions C87 to C90 (s.6): C87 and C88 bind
+3e's vet (only CheckResults leave it; it enters only when every expected check is present with `pass`). Next: step
+3e (PHASE3_DESIGN s.6's 3e row: safety/cost.ts, the deploy-slot check, vet.ts, cache.ts, `entryVerdictOf`; C79,
+C87, C88), designed and tested first as before, then 3f, then review R3. The owner asked (2026-12-14) about the
+community "ECC" plugin; the recommendation was not to add it (third-party hooks in a project that will hold a key;
+it would clash with the project's own agents and guard). Nothing was installed. Overall progress: about 76%.
+
+## Done 2026-12-13 and 14: 3d-2, the R2 fix round, 3d-3 and R2 part 4
 
 The 2026-12-09 session stopped on a usage limit in the middle of 3d-2 and review R2; the unfinished files were saved
 in fomo-bot/docs/handoff/ as plain text. The 2026-12-13 session put 3d-2 back and finished it (items 1 and 2 done:
@@ -36,12 +47,12 @@ PHASE3_DESIGN s.17.10). In this order:
    draft; 164 tests written first without reading the code, no bug found; C77 on 160 live create_v2 mints as
    expected (VERIFIED_FACTS s.16; it weakened P27's reason for the 357-byte refusal, kept for the reviewers);
    planted bugs 60 of 61 (the one left changes no output); 165 tests; docs/handoff/ deleted.
-5. **R2 part 4** (3d-1, 3d-2, 3d-3 and the fix round of parts 1 to 3), fresh reviewers, then the fix round, then
-   review R2 is closed. Overall progress: about 75%.
+5. Done 2026-12-14: **R2 part 4** (3d-1, 3d-2, 3d-3 and the fix round of parts 1 to 3), fresh reviewers, then the
+   fix round (s.17.13), and review R2 is closed. The brief the reviewers had, kept for review R3:
    Started 2026-12-14 in the 2026-12-13 session: a fresh risk-guardian and a fresh security-auditor over
    95f4701..807677c (51907a6 3d-1; d5d2416 the Raydium refusal; 1dd2a75 3d-2; 481b09a the fix round; b3148dd C77;
    0a15d70 the stale decoder property; 807677c 3d-3). Both stopped once on the 5-hour usage limit and were resumed.
-   If REVIEWS.md has no "(R2, part 4)" rows when you start, start the two again, each with: the commit list above;
+   Each had: the commit list above;
    the design (PHASE3_DESIGN s.17, s.17.9 to s.17.12 as built, s.6's C72 to C86; VERIFIED_FACTS s.11, s.15, s.16);
    its own `git worktree add --detach` copy in the scratchpad with node_modules linked, removed at the end; only
    the risk-guardian runs the whole suite (16 GB); report = verdict, what it ran, numbered findings (severity,
@@ -61,7 +72,7 @@ PHASE3_DESIGN s.17.10). In this order:
 The owner starts fresh sessions at 50-60% context to save tokens (D17: no progress messages; a short
 summary only when asked; ask only when a decision is needed, one question with a recommendation, and always
 before anything that touches money). The owner writes in Greek: answer in Greek. Give the overall progress
-percentage with every report (now: the whole build about 75%; R2 part 4 next, see "FIRST" above; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8; 3c-3 built 2026-12-09, s.16.9; 3d designed 2026-12-09, s.17; 3d-1 built 2026-12-09, s.17.9; 3d-2 built 2026-12-13, s.17.10; the R2 fix round of parts 1 to 3 2026-12-13, s.17.11; 3d-3 built 2026-12-13, s.17.12). The plain-English
+percentage with every report (now: the whole build about 76%; step 3e next, see "FIRST" above; Phase 2 is built and reviewed; Phase 3 started 2026-12-03, D22; 3a built 2026-12-06, 3b 2026-12-07, review R1 closed 2026-12-07; 3c researched and designed 2026-12-08, s.16; 3c-1 built 2026-12-08, s.16.7; 3c-2 built 2026-12-09, s.16.8; 3c-3 built 2026-12-09, s.16.9; 3d designed 2026-12-09, s.17; 3d-1 built 2026-12-09, s.17.9; 3d-2 built 2026-12-13, s.17.10; the R2 fix round of parts 1 to 3 2026-12-13, s.17.11; 3d-3 built 2026-12-13, s.17.12). The plain-English
 story so far is in docs/HISTORY.md: do not read it at the start of a session.
 
 Start of session:

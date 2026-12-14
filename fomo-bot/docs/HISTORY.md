@@ -702,3 +702,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
   or when it is a "mayhem" coin (pump.fun's double-supply kind). Only numbers leave the check, never a wallet or the
   coin's text. The tests, written without looking at the code, found no mistake. A fresh look at 160 real pump.fun
   coins from today: every normal one passes, every mayhem one (59% of them) is refused for that reason alone.
+- Dec 14, review R2 closed: two fresh reviewers read all of part 3d and the earlier fixes. Both approved, with
+  notes; nothing could lose money, leak an address or let an unsafe coin through. Fixed: two places that could
+  still trip over deliberately strange input from our own code, and one missing test. Four notes became
+  conditions for later steps (above all: the coming safety step must let a coin through only when every check
+  said yes).

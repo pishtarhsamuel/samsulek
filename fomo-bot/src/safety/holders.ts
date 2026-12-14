@@ -9,7 +9,7 @@ import type { ChainResult, ProgramQuery } from '../chain/rpc.ts';
 import { base58Exact } from '../core/encode.ts';
 import { address, slot, type Address, type Slot } from '../core/solana.ts';
 import type { Bps, TokenUnits } from '../core/units.ts';
-import { key, u64 } from '../venues/bytes.ts';
+import { accountBytes, key, u64 } from '../venues/bytes.ts';
 import { PROGRAMS } from '../venues/programs.ts';
 import type { TokenProgram } from '../venues/spl.ts';
 
@@ -218,10 +218,12 @@ function judge(i: HoldersInput): HoldersOutcome {
       const okSpace = extended
         ? typeof space === 'number' && Number.isSafeInteger(space) && space >= HOLDER_RULES.extendedMinBytes && space !== MULTISIG_BYTES
         : space === HOLDER_RULES.plainBytes;
-      if (owner !== programId || !okSpace || !(data instanceof Uint8Array) || data.length !== HOLDER_RULES.slice) {
+      // read once, from a copy made before any check reads it: the caller's slice() or length getter decides nothing
+      // (review R2 part 4, security 2; accountBytes copies the typed array's own bytes, or gives null)
+      const d = accountBytes(data);
+      if (owner !== programId || !okSpace || d === null || d.length !== HOLDER_RULES.slice) {
         return breach();
       }
-      const d = data.slice(); // read once, from a copy
       if (!mintBytes.every((b, j) => d[j] === b)) {
         return breach();
       }

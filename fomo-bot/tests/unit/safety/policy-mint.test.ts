@@ -413,6 +413,18 @@ describe("mintChecks on a hostile input: one 'token-program' error internal { wh
     }
   });
 
+  it('a facts object with a type 0 entry (the parse never gives one, rule 9d) is internal in every check (R2 part 4, risk 3)', () => {
+    for (const extensions of [[entry(0)], [E18(), E19(), entry(0)], [entry(0, 166, 64), E19()]]) {
+      const f = { ...facts(), extensions };
+      assert.deepEqual(checksOf({ ok: true, facts: f }), MINT_INTERNAL, show(extensions));
+      const m = inMintMetadataCheck(f);
+      assert.ok(m !== null && m.result === 'error' && m.code === 'internal', show(m));
+      const y = mayhemCheck(f, false);
+      assert.ok(y.result === 'error' && y.code === 'internal', show(y));
+      assert.equal(accountBytesFor(f), null);
+    }
+  });
+
   it('an SPL mint with extension entries (the parse never gives one: SPL has no TLV area) is internal in every check', () => {
     // Added by the main session after the planted-bug run: "an SPL mint with entries accepted" survived.
     for (const extensions of [[E18(), E19()], [entry(1, 166, 108)], [entry(29)]]) {

@@ -10,14 +10,12 @@ export type Decoded<T> = T | 'newer' | null;
 
 /**
  * A frozen-shape copy of the account bytes, or null when they are not a Uint8Array or cannot be copied (a detached or
- * out-of-bounds view, a Proxy of a Uint8Array: review R2 part 2, security 1). Never throws.
+ * out-of-bounds view, a Proxy of a Uint8Array: review R2 part 2, security 1). Never throws: the `instanceof` check is
+ * inside the `try` too, as a Proxy's getPrototypeOf trap can throw (review R2 part 4, security 1).
  */
 export function accountBytes(data: unknown): Uint8Array | null {
-  if (!(data instanceof Uint8Array)) {
-    return null;
-  }
   try {
-    return new Uint8Array(data);
+    return data instanceof Uint8Array ? new Uint8Array(data) : null;
   } catch {
     return null;
   }

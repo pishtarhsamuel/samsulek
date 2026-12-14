@@ -1744,6 +1744,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - C77 (VERIFIED_FACTS s.16): 160 live create_v2 mints through this code, as expected.
    - Planted bugs: 61 against mint.ts and policy.ts (s.17.7's row), 60 caught; the one left (19's string length
      check removed) changes no output, as every later step refuses the same way (s.17.12 item 5).
+   Done in the review R2 part 4 fix round (PHASE3_DESIGN.md s.17.13; UNREVIEWED, to review R3), tests first:
+   - tests/unit/venues/bytes.test.ts (+1, and +7 decoder cases): a Proxy whose getPrototypeOf trap throws is null in
+     accountBytes and in every decoder (`instanceof` itself throws on it).
+   - tests/unit/safety/holders.test.ts (+1): a Uint8Array subclass whose slice() or length lies is `internal`.
+   - tests/unit/safety/policy-mint.test.ts (+1): a facts object with a type 0 entry is `internal` in every check.
+   - Planted bugs: 4 (each fix undone, the type 0 guard loosened), 4 caught.
 
 ## 4. Property-based tests (fast-check)
 

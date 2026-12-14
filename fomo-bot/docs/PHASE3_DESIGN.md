@@ -798,6 +798,10 @@ From the 3c design update (s.16; VERIFIED_FACTS s.13):
 | C84 | R2 3c-2 security 3 | tests/unit/venues/pda-bumps.test.ts is confined only by the test runner's one process per file: never add --test-isolation=none to the scripts | always | package.json |
 | C85 | R2 3c-1 risk 2 (pre-existing) | overlayOf's `quoteRemoved += output + fee` keeps the sell's competition share in the pool, so a later partial sell sees slightly more SOL: fix with the next ENGINE_DESIGN s.4 "Own impact" change | at the latest before the 3e or 3g paper soak | execution/paper-model.ts |
 | C86 | R2 3c-1 risk 4 | a 2x shadow sell can be refused by its halved payout cap while the 1x sell fills (the shadow keeps the tokens and pays the attempt fees): reported as such in Phase 5's shadow reports | Phase 5 | the shadow reports |
+| C87 | R2 part 4 security 3 | a passing holdersOf keeps the holder list (other people's addresses) in memory for 3f's sell probe: 3e and 3f log, store and send only CheckResults and counts, never a HoldersOutcome or a holder list | 3e, 3f | a test that runs assertNoAddress on everything the vet logs, stores or sends |
+| C88 | R2 part 4 risk 1 | the 3d checks are independent: after an `extension-*` reject mintChecks gives no 'authorities', inMintMetadataCheck and mayhemCheck still judge such a mint, inMintMetadataCheck is null for SPL, accountBytesFor can be null. 3e's vet enters only when every expected check name is present with `pass`: a missing result is "not passed", SPL's null means the Metaplex check is still due (never a pass), a null size is no verdict (C39) | 3e | tests that a missing 'authorities' or 'metadata' result, SPL's null and a null size never give an entry |
+| C89 | R2 part 4 risk 2, P27 | the 357-byte pump mint stays refused (both reviewers: keep it). C78 counts `tlv-malformed` why `header` on a 357-byte Token-2022 mint separately; if the shadow or the soak shows real coins lost to it, accepting exactly 2 zero bytes after entries ending at 355 is a reviewed change, never a quiet one | 3h; the shadow | app/health.ts's counter |
+| C90 | R2 part 4 risk 7, P31 | the top-10 share's denominator is the whole supply, so on a young curve (most tokens still in the curve) it understates concentration (90% in the curve and one wallet holding the rest reads 10%). Approved as designed; Phase 4 weighs it when it sets the safety and launch placeholders | Phase 4 | the strategy design notes |
 
 ## 7. Fixtures from real mainnet data, with no person's address in them
 
@@ -2776,3 +2780,27 @@ Built as s.17.1 to s.17.3 say, with these notes for the reviewers:
 6. Checks (2026-12-13), all exit 0, in the checkout with this commit and the property fix before it: typecheck,
    lockfile, 3,434 of 3,434 with the coverage gate (99.71% lines; policy.ts 100%, mint.ts 99.28%: lines 195-196,
    parseMint's last catch, are not reached); the root pytest, ruff, mypy and guard-hook tests.
+
+### 17.13 Review R2 part 4 and its fix round (2026-12-14); review R2 closed
+
+Review R2 part 4 read 95f4701..807677c (3d-1, d5d2416's Raydium refusal, 3d-2, the fix round of parts 1 to 3, C77,
+the stale decoder property and 3d-3) with a fresh risk-guardian and a fresh security-auditor: both APPROVED WITH
+NOTES, none BLOCKED (REVIEWS.md, 2026-12-14). Both had stopped once on the account's 5-hour usage limit and were
+resumed where they stopped. The fixes, tests first, in one commit:
+1. Security 1 (LOW): venues/bytes.ts accountBytes ran `instanceof Uint8Array` outside its `try`, so a Proxy whose
+   getPrototypeOf trap throws made it, and the five decoders behind it, throw. The check is now inside the `try`
+   (null). tests/unit/venues/bytes.test.ts: the case itself and the seven decoders on it.
+2. Security 2 (INFO): safety/holders.ts read the caller's `length` and called the caller's `slice()`; a Uint8Array
+   subclass could decide which bytes were read. It now copies with accountBytes first and checks the copy
+   (tests/unit/safety/holders.test.ts: a lying slice() and a lying length are `internal`).
+3. Risk 3 (LOW): a hand-made facts object with a type 0 entry is `internal` in every check; the test was missing
+   (tests/unit/safety/policy-mint.test.ts).
+4. Risk 2 (LOW): both keep refusing the 357-byte pump mint (P27); C89 counts it in the shadow and the soak.
+The rest are conditions C87 to C90 (s.6): only CheckResults leave the vet (C87); the vet needs every expected check
+present with `pass` (C88); the 357-byte count (C89); P31's denominator on young curves for Phase 4 (C90). Notes
+needing nothing: the creator-0 fee sets can grow the candidate list (over 128 it fails closed, and the worst
+candidate is still paid); C81 stays open (exit marks).
+Planted bugs: 4 (each fix undone, and the type 0 guard loosened), 4 caught. Checks (2026-12-14), all exit 0: typecheck,
+lockfile, 3,444 of 3,444 with the coverage gate (99.71% lines; a type-only fix to the new holders test after that
+run, the file then 71 of 71); the root pytest, ruff, mypy and guard-hook tests.
+This fix round is UNREVIEWED: review R3 (3e and 3f) reads it first.

@@ -37,6 +37,14 @@ const HOSTILE: readonly (readonly [string, () => Uint8Array])[] = [
   ['a Proxy of a Uint8Array', proxied],
 ];
 
+/** A Proxy whose getPrototypeOf trap throws: `instanceof Uint8Array` itself throws on it (review R2 part 4, security 1). */
+const protoThrows = (): Uint8Array =>
+  new Proxy(new Uint8Array(200), {
+    getPrototypeOf(): never {
+      throw new Error('proto');
+    },
+  });
+
 describe('accountBytes: a copy, or null; never a throw (R2 security 1)', () => {
   for (const [what, make] of HOSTILE) {
     it(`${what} is null, not a throw (and copying it directly does throw: the case is real)`, () => {
@@ -63,6 +71,12 @@ describe('accountBytes: a copy, or null; never a throw (R2 security 1)', () => {
     assert.deepEqual(accountBytes(new Uint8Array(buffer, 2, 3)), Uint8Array.of(3, 4, 5));
   });
 
+  it('a Proxy whose getPrototypeOf throws is null, not a throw (and `instanceof` itself throws: the case is real)', () => {
+    const data = protoThrows();
+    assert.throws(() => data instanceof Uint8Array, /proto/);
+    assert.equal(accountBytes(data), null);
+  });
+
   it('not a Uint8Array: null (an array, an ArrayBuffer, a DataView, a string, undefined)', () => {
     for (const bad of [[1, 2], new ArrayBuffer(4), new DataView(new ArrayBuffer(4)), 'ab', undefined]) {
       assert.equal(accountBytes(bad), null);
@@ -81,7 +95,7 @@ describe('every decoder answers null on those views, never a throw (R2 security 
     ['decodeFeeConfig', decodeFeeConfig, PROGRAMS['pump-fees']],
   ];
   for (const [name, decode, owner] of decoders) {
-    for (const [what, make] of HOSTILE) {
+    for (const [what, make] of [...HOSTILE, ['a Proxy whose getPrototypeOf throws', protoThrows] as const]) {
       it(`${name}: ${what} is null`, () => {
         assert.equal(decode(owner, make()), null);
       });

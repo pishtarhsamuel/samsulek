@@ -548,6 +548,27 @@ describe('holdersOf step 4: each account against its own query, else internal (P
     }
   });
 
+  it('a Uint8Array whose slice() or length lies: the copy of its own bytes decides (R2 part 4, security 2)', () => {
+    // its own bytes are another mint's; its slice() answers this mint's good slice
+    class LyingSlice extends Uint8Array {
+      override slice(): Uint8Array<ArrayBuffer> {
+        return new Uint8Array(holderSlice(MINT, O3, 100n));
+      }
+    }
+    const lyingSlice = new LyingSlice(holderSlice(OTHER_MINT, O3, 100n));
+    // its own bytes are 73 long; its length answers 72
+    class LyingLength extends Uint8Array {
+      override get length(): number {
+        return 72;
+      }
+    }
+    const lyingLength = new LyingLength(sliceWith(grown(73)));
+    for (const data of [lyingSlice, lyingLength]) {
+      assert.deepEqual(run(oneBad('spl', { owner: O3, data }).input), REF_INTERNAL, 'SPL');
+      assert.deepEqual(run(oneBad('token-2022', { owner: O3, query: 2, data }).input), REF_INTERNAL, '(b)');
+    }
+  });
+
   it('bytes 32..72 are data, not a step 4 matter: another owner byte is still ok, another amount byte breaks only the sum', () => {
     assert.equal(run(oneBad('spl', { owner: O3, data: sliceWith(flipped(40)) }).input).ok, true);
     const o = run(oneBad('spl', { owner: O3, data: sliceWith(flipped(70)) }).input);
