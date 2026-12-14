@@ -707,3 +707,17 @@ blocks; nothing can trade, and no key or account exists anywhere.
   still trip over deliberately strange input from our own code, and one missing test. Four notes became
   conditions for later steps (above all: the coming safety step must let a coin through only when every check
   said yes).
+- Dec 14, the plan for part 3e and a fresh look at the chain: the architect designed the rest of the safety check
+  (the program-version check, the cost check, the check list, the verdict store). A read-only look at live data
+  found that pump.fun's and PumpSwap's programs are unchanged since Dec 4, that no new-style pump.fun coin has a
+  second name record, and that Solana's account rent has fallen to about half (the bot always asks the network for
+  it, so no amount was ever wrong). A first buy on each venue also leaves a small account (about 0.0007 SOL) that
+  the venue keeps until we close it; the cost check will count it before any paper trade (Phase 4).
+- Dec 14, parts 3e-0 and 3e-1: the cost check. Before a paper buy the bot will add up everything a round trip would
+  cost (both venue fees, our own price impact, a 1% slippage margin each way, network fees at the highest allowed
+  settings with failed attempts included, part of the account rent) and refuse a trade whose costs pass 5%; it also
+  finds a pool's smallest trade that passes. It prices exactly as the paper trades do, so the two can never disagree.
+  The tests, written without looking at the code, found two small mistakes (a very large cost limit refused, and a
+  huge cost shown rounded); both are fixed. Honest result: with today's limits a coin still on pump.fun's curve just
+  fails (5.02% at our largest trade of 0.06 SOL); coins on PumpSwap can pass. Also fixed: the bot's note of the
+  expected rent, so it no longer raises a warning on every rent reading.

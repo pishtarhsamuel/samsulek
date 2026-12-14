@@ -240,6 +240,12 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: [...SAFETY_JUDGE_IMPORTS, 'safety/holders.ts'],
     why: 'the safety checks only judge what the vet read: no client, no config (A11)',
   },
+  // Phase 3 step 3e-1 (PHASE3_DESIGN s.18.10, A12): the cost rule prices only through the injected Pricer (P50, C98),
+  // so it reaches the venue rules, the hard caps and the units at run time and nothing of execution/ (types are free)
+  'safety/cost.ts': {
+    files: ['venues/math.ts', 'venues/fees.ts', 'config/caps.ts', 'core/units.ts'],
+    why: 'the cost rule prices only through the injected Pricer, never a copy of the fill (A12, P50)',
+  },
 };
 
 /**
@@ -3566,6 +3572,46 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       'export const f = [holdersOf, parseMint, address];',
     ].join('\n');
     assert.deepEqual(checkSource('safety/policy.ts', policy), []);
+  });
+
+  it('CANARY: A12, safety/cost.ts imports at runtime only venues/math.ts, venues/fees.ts, config/caps.ts and core/units.ts; execution/paper-model.ts only as types (PHASE3_DESIGN s.18.10)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      // s.18.10's canary: paper-model's exactOut at run time, by name, as a namespace, a default, a dynamic import and a re-export
+      ['safety/cost.ts', "import { exactOut } from '../execution/paper-model.ts';\nexport const f = exactOut;", runs],
+      ['safety/cost.ts', "import * as model from '../execution/paper-model.ts';\nexport const f = model;", runs], // a namespace
+      ['safety/cost.ts', "import model from '../execution/paper-model.ts';\nexport const f = model;", runs], // a default
+      ['safety/cost.ts', "export const load = async (): Promise<unknown> => import('../execution/paper-model.ts');", runs], // dynamic
+      ['safety/cost.ts', "export { exactOut } from '../execution/paper-model.ts';", runs], // a re-export
+      ['safety/cost.ts', "export * from '../execution/paper-model.ts';", runs], // a re-export of all
+      // `import { type X }` survives type stripping: a runtime import of the module, even with types only inside
+      ['safety/cost.ts', "import { type PoolRead } from '../execution/paper-model.ts';\nexport type R = PoolRead;", runs],
+      ['safety/cost.ts', "import { exactQuote, type Overlay } from '../execution/paper-model.ts';\nexport const f = exactQuote;\nexport type O = Overlay;", runs],
+      ['safety/cost.ts', "import { x } from '../Execution/Paper-Model.ts';\nexport const f = x;", runs], // case
+      ['safety/Cost.ts', "import { exactOut } from '../execution/paper-model.ts';\nexport const f = exactOut;", runs], // a look-alike name
+      // and nothing else beside its four files: no other execution/ file, no client, no tunables, no other safety/ file,
+      // no other venue or core file, no node: module
+      ['safety/cost.ts', "import { planBuy } from '../execution/planner.ts';\nexport const f = planBuy;", runs],
+      ['safety/cost.ts', "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs],
+      ['safety/cost.ts', "import { checkTunables } from '../config/tunables.ts';\nexport const f = checkTunables;", runs],
+      ['safety/cost.ts', "import { holderChecks } from './policy.ts';\nexport const f = holderChecks;", runs],
+      ['safety/cost.ts', "import { decodeCurve } from '../venues/pump-curve.ts';\nexport const f = decodeCurve;", runs],
+      ['safety/cost.ts', "import { base58Exact } from '../core/encode.ts';\nexport const f = base58Exact;", runs],
+      ['safety/cost.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+    ]);
+    const cost = [
+      "import type { Overlay, PoolRead } from '../execution/paper-model.ts';",
+      "import type { CurveState, FeeParts } from '../venues/math.ts';",
+      "import type { Venue } from '../risk/plan.ts';",
+      "import { HARD_CAPS } from '../config/caps.ts';",
+      "import { U64_MAX, ceilDiv, type Lamports, type TokenUnits } from '../core/units.ts';",
+      "import * as units from '../core/units.ts';",
+      "import { FEE_RULES } from '../venues/fees.ts';",
+      "import { minOut } from '../venues/math.ts';",
+      "export type { PoolRead } from '../execution/paper-model.ts';",
+      'export const f = [HARD_CAPS, U64_MAX, ceilDiv, units, FEE_RULES, minOut];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/cost.ts', cost), []);
   });
 
   it('CANARY: the audit writers reach only their callers: the chain only its three files, the owner\'s only app/owner.ts and cli/, the server\'s only cli/, app/owner.ts only its wiring file; none is re-exported or imported dynamically (reviews P, Q)', () => {

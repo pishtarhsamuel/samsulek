@@ -1750,6 +1750,34 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/unit/safety/holders.test.ts (+1): a Uint8Array subclass whose slice() or length lies is `internal`.
    - tests/unit/safety/policy-mint.test.ts (+1): a facts object with a type 0 entry is `internal` in every check.
    - Planted bugs: 4 (each fix undone, the type 0 guard loosened), 4 caught.
+   Done in step 3e-0 (PHASE3_DESIGN.md s.18.15 item 1; UNREVIEWED, to review R3), tests first: rent is now (128 +
+   bytes) x 2,575 (VERIFIED_FACTS s.17).
+   - tests/unit/chain/decode.test.ts, decode-7h.test.ts and client.test.ts: rentFormula at s.17's six live values (0
+     to 170 B) and the formula-backed fake at 165 B; rents used as plain inputs elsewhere unchanged.
+   - Planted bugs: 5 (the old rate, the rate off by one each way, the 128-byte overhead off by one or dropped), 5
+     caught.
+   Done in step 3e-1 (PHASE3_DESIGN.md s.18.15; UNREVIEWED, to review R3). The tests were written by the
+   test-engineer from s.18 without reading safety/cost.ts; against the code all passed on the first run but one
+   property (an integer cost rule above 2^53, which the text allows; the code was fixed); two were added by the main
+   session after the planted-bug run:
+   - tests/unit/safety/cost.test.ts (61): RISK_POLICY s.5 item by item with hand-worked numbers and fake pricers
+     (network 87,500 + 162,500 at p 2,000 from HARD_CAPS, slippage on s for both legs, rent share at the old and the
+     new rent, kept rent in full, every ceiling, the rule at rule and rule + 1, HARD 500 over a tunable); the input
+     checks in order (R1 to R10 in its header); every no-quote case and the two pricer calls with their overlay;
+     poolCost's bounds from quoteReserve and the HARD values, atMin, atMax, every why; smallestPassing by hand (only
+     `true` passes); C93's null on both venues; C97 at today's rent (502 bps, and the rent that would make 500).
+   - tests/unit/safety/cost-agreement.test.ts (8, C98): roundTrip through paper-model's exactQuote against exactOut
+     and overlayOf on random curve and pool reads; the 1% switch and the payout cap after our own buy; the worst
+     candidate on both legs.
+   - tests/unit/execution/paper-model-quote.test.ts (10): exactQuote's out is exactOut's on every read, its fee the
+     fill's rule, its throws exactOut's; paper-model.test.ts's export list gains `exactQuote`.
+   - tests/property/safety/cost.property.test.ts (11): costAt and poolCost against cost-ref.ts (no src/ import) on
+     random input, the pass path reached at least 30 times in 1,000 runs; smallestPassing against brute force (sound,
+     exact on up-sets, at most 29 evaluations at the real range); never a throw, every result frozen, on hostile
+     input; C97 at today's rent and above.
+   - tests/architecture/import-graph.test.ts: rule A12 for safety/cost.ts with a canary of every import form.
+   - Planted bugs: 96 against cost.ts and exactQuote, 95 caught after the two added tests; the one left (cost's
+     "not an object" input guard removed) answers bad-input on every input the contract names. A12: 4 of 4.
 
 ## 4. Property-based tests (fast-check)
 

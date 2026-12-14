@@ -3577,3 +3577,84 @@ New design point:
 
 Still UNVERIFIED after s.17, each designed around: pump's progress definition (U35, C96); mayhem's initial reserves;
 which PumpSwap buy kinds create the accumulator alone; the accumulator's close conditions; when and why rent fell.
+
+### 18.15 As built in steps 3e-0 and 3e-1 (2026-12-14; UNREVIEWED, to review R3)
+
+Built as s.18.1, s.18.7 (amended with `keptRentLamports`) and s.18.14 say, in two commits, with these notes for the
+reviewers:
+1. **3e-0** (its own commit): chain/decode.ts's `RENT_LAMPORTS_PER_BYTE` is 2,575 (VERIFIED_FACTS s.17), the
+   comment cites it; nothing else changed. The formula is only compared with the node's answer (the chain's value
+   wins), so this only stops `chain-rent-formula` firing on every rent read. Tests first (the test-engineer):
+   decode.test.ts, decode-7h.test.ts (its table is now s.17's six live values, 0 to 170 B; the 82 B row, never read
+   live at the new rate, is gone) and client.test.ts's formula-backed fake. Rents used as plain inputs elsewhere are
+   inputs, not the formula, and stay.
+2. **3e-1 files**: safety/cost.ts (COST_RULES, Pricer, CostInputs, CostParts, CostAt, PoolCost, legAttemptLamports,
+   roundTrip, costAt, smallestPassing, poolCost); execution/paper-model.ts's `exactQuote` (exactOut's body returning
+   the worst candidate's frozen {out, venueFee}; exactOut is now its `out`, behaviour unchanged, P50); rule A12's
+   entry for cost.ts (runtime imports only venues/math.ts, venues/fees.ts, config/caps.ts, core/units.ts; cost.ts
+   uses the last two) with a canary test of every import form. Nothing calls cost.ts yet (3e-3 and 3e-4 will).
+3. **Readings of open points, now the contract** (the test-engineer's R1 to R10, named in the test headers):
+   - R1 the steps in order, the first failure answers (bad-input, then kept-rent-unknown, then no-quote);
+   - R2 a throwing input read is bad-input; R3 costAt does not judge the read (the pricer does: no-quote);
+   - R4 both answers must be two u64 bigints, the sell's venueFee included, and fb equal to s is a quote;
+   - R5 poolCost: a quoteReserve that is not a u64 is bad-input (maxSize 0); R6 pool-too-small before any pricing,
+     atMax null then; R7 a buy with no answer is the only pricer call; R8 smallestPassing returns null for a floor
+     under 1 (the doubling of 0 never grows);
+   - R9, settled by the main session after the planted-bug run: only an answer of exactly `true` passes (1, 'yes'
+     or an object is a fail; stricter), with a test;
+   - R10 a total past 2^64 - 1 (only with a kept rent or size near 2^64): the exact bigint sums, never a throw.
+   Main-session choices, each tested: `costRuleBps` any integer (`Number.isInteger`, as the text says; a huge one is
+   500, a negative one passes nothing); `costBps` is the formula's number, `Number(ceil(10,000 x total / s))`, exact
+   up to 2^53 and judged for `passes` on the exact bigint (a first version clamped it to 2^53 - 1, which the
+   reference property caught about one run in ten; fixed); the pricer's `exactQuote` is read once in the input check
+   and that function is the one called; roundTrip refuses a size of 0 or outside u64 before any pricer call; poolCost
+   prices each size once (a size the search revisits, M or the minimum, is not priced again), so at most 29 costAt
+   calls at today's caps, as s.18.7 counts.
+4. **Two text points the tests settled**: s.18.7 step 3 lists "over the curve's real tokens" among no-quote, but the
+   fill's rule (exactOut's, the pricer's) caps such a buy at the real tokens and quotes it, the unspent input counted
+   in fb and so in the venue loss (stricter); the tests follow the pricer. RISK_POLICY s.5 prices the sell fee "at an
+   unchanged price"; the tests follow P46 (our own buy in the exit quote: stricter).
+5. **C97 at today's rent** (s.18.14): a pump.fun curve at 1.25% a side costs 502 bps at 0.06 SOL with kept rent 0, so
+   "no curve coin passes" now holds by 2 bps: a token-account rent of 685,170 (about 9% below today's 754,475 or
+   767,350) makes it exactly 500, a pass (pinned in cost.test.ts). That is the rule working (lower real costs), not
+   a loosened limit; with C93's recommended kept rent (682,375 a venue, on every entry) it stays far above. Phase 4's
+   C97 note must say so. Pinned at today's rent: DEEP_POOL's minimum trade 13,604,020 (42,015,040 with the
+   accumulator kept); on a 1,000 SOL pool the 1.20% fee tier passes at 0.06 SOL and 1.25% does not.
+6. **Tests first**: written by the test-engineer from s.18 without reading cost.ts (D14). It disclosed that it read
+   paper-model.ts in full early in its task, before it was told to keep to its exported types; the exactQuote tests
+   hold it to an independent oracle and to exactOut. It checked its tests on a stand-in of its own (88 tests, 52 of 56
+   planted bugs at first, then a test added). Against the real code, all passed on the first run but one property
+   (a costRuleBps of 2^53: the code then demanded a safe integer; fixed as item 3 says).
+   - tests/unit/safety/cost.test.ts (61; 2 added by the main session after the planted-bug run, see item 7): every s.5
+     item pinned by hand-worked numbers and fake pricers (network 87,500 + 162,500 at p 2,000, slippage on s for both
+     legs, rent share at both rents, kept rent, every ceiling, the rule at rule and rule + 1 with HARD 500 over a
+     tunable), the input checks in order, every no-quote case, roundTrip's two calls and overlay, poolCost's bounds
+     from quoteReserve and the HARD values, smallestPassing by hand, C93 (null on both venues), C97 at both rents.
+   - tests/unit/safety/cost-agreement.test.ts (8, C98): roundTrip with paper-model's exactQuote equals exactOut on the
+     buy and exactOut with overlayOf([that buy]) on the sell, on random curve and pool reads; the 1% switch counts our
+     own buy; the payout cap after our buy; the worst candidate on both legs.
+   - tests/unit/execution/paper-model-quote.test.ts (10): exactQuote's out equals exactOut on every read; its fee is
+     the fill's rule (the worst set's own fee, capped at the budget on a buy, the larger fee on a tie); it throws where
+     exactOut throws, with the same codes. tests/unit/execution/paper-model.test.ts's exact export list gained
+     `exactQuote` (one line in a reviewed test: for the reviewers).
+   - tests/property/safety/cost.property.test.ts (11): costAt and poolCost equal tests/unit/safety/cost-ref.ts (a
+     reference that imports nothing from src/) on random reads, sizes and inputs, each property reaching the pass
+     path at least 30 times in 1,000 runs; smallestPassing against brute force on ranges up to 600 and on random sets
+     (the result passes, the size below fails or is the floor, null only when no doubling point passes, at most 29
+     evaluations at the real range); never a throw and every result frozen and well formed on hostile input; C97 at
+     rents of 754,475 and more.
+   - Every random test was repeated to look for flakiness (the hostile-input property 40 times, the property file 15,
+     the agreement and quote files 10 each, the unit file 5): no failure.
+7. **Planted bugs** (ops/mutate.py, each `old` checked unique): 96 against cost.ts and exactQuote (s.18.13's 3e-1 row
+   and the test-engineer's 62 targets), 93 caught; three of them (a floor of 0 unguarded, a linear scan, mid - 1)
+   only by the runner's 600 s timeout, as the targets file foresaw. Of the 3 survivors, 2 gained a test each and are
+   now caught: roundTrip's own size-0 guard removed (a fake pricer answering tokens for 0 lamports) and a truthy
+   predicate answer taken as a pass (R9). The one left removes inputsOf's "not an object" guard: every input the
+   contract names still answers bad-input (costAt's catch turns the failed read of null or undefined into it, and a
+   primitive has no fields); only a function object carrying valid fields would be accepted, which no caller makes.
+   A12 on the real file: 4 of 4 (exactOut, the tunables, chain/ imported at run time; a clock read). 3e-0: 5 of 5
+   (the old rate, the rate off by one each way, the overhead off by one or dropped).
+8. **Checks** (2026-12-14), all exit 0: typecheck; lockfile; 3,535 of 3,535 with the coverage gate (99.71% lines;
+   cost.ts 99.31%, lines 242-243 unreached: smallestPassing's outer catch, which the predicate's own catch makes
+   unreachable; paper-model.ts 99.55%, the same lines 533-534 and 579-580 unreached as before; decode.ts 100%); the
+   root pytest, ruff, mypy and the 47 guard-hook tests.

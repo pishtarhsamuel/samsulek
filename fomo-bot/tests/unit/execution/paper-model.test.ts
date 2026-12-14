@@ -176,6 +176,7 @@ describe('the paper model file: exactly what it exports', () => {
       'bidClamped',
       'checkedRead',
       'exactOut',
+      'exactQuote', // step 3e-1 (PHASE3_DESIGN s.18.1, P50): exactOut's body returning {out, venueFee}
       'fillQuote',
       'landedTip',
       'latencyMs',

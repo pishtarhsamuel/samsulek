@@ -775,6 +775,16 @@ function readOf(read: PoolRead): PoolRead {
  * 'bad-reserves' is no quote.
  */
 export function exactOut(side: 'buy' | 'sell', amount: bigint, read: PoolRead, overlay: Overlay): bigint | 'curve-complete' | 'bad-reserves' {
+  const q = exactQuote(side, amount, read, overlay);
+  return typeof q === 'string' ? q : q.out;
+}
+
+/**
+ * exactOut's quote with the worst candidate's venue fee too (PHASE3_DESIGN s.18.7, P50): the one pricing the fill, T1's
+ * quote and safety/cost.ts's cost rule share (cost.ts takes it injected, as its Pricer). The fee is the fill's rule: a
+ * buy's, what did not reach the venue's reserve (capped at the budget); a sell's, the SOL the fee cost it.
+ */
+export function exactQuote(side: 'buy' | 'sell', amount: bigint, read: PoolRead, overlay: Overlay): Quote | 'curve-complete' | 'bad-reserves' {
   if (side !== 'buy' && side !== 'sell') {
     throw new PaperModelError('not-a-swap', 'a quote is of a buy or a sell');
   }
@@ -792,7 +802,7 @@ export function exactOut(side: 'buy' | 'sell', amount: bigint, read: PoolRead, o
     return one;
   }
   const p = worstAt(one, candidatesFor(r, ov, one, side, amount), 1, side, amount);
-  return typeof p === 'string' ? p : p.out;
+  return typeof p === 'string' ? p : Object.freeze({ out: p.out, venueFee: p.venueFee as Lamports });
 }
 
 /**
