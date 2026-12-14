@@ -245,9 +245,12 @@ interface VetRequest { mint: Address; venue: Venue; pool: Address; priority: 'P1
 interface SafetyService { vet(r: VetRequest): Promise<VetVerdict> }   // never throws: a throw is 'internal', reject
 interface VerdictCache { get(mint: Address, pool: Address, nowMs: number): VetVerdict | null;
   put(v: VetVerdict): void; voidVenue(v: Venue): void; voidAll(): void }
+// (s.18) VetVerdict gains `reason`, `busy`, `tokenAccountBytes` and a nullable `slot`; `vet` returns
+// VetVerdict | 'bad-request'; VerdictCache.get takes the venue and the version in force: s.18.1
 
 // ---- app/data-plane.ts: step 8's SafetyVerdict (app/entry-step.ts) from a pass, or null (s.5.5)
 function entryVerdictOf(v: VetVerdict, nowMs: number): SafetyVerdict | null;  // null unless pass, unexpired, min set
+// (s.18) entryVerdictOf(v, nowMs, ruleVersion, reserve), with more conditions: s.18.8
 
 // ---- safety/holders.ts (s.5.6): the list itself lives in one vet only
 // (s.17) HolderAccount gains `rank` and HolderStats gains `owners`; s.17.1 holds 3d's full interfaces
@@ -511,7 +514,7 @@ only stricter by the AI; placeholders in git, D2) and `risk.tokenAgeMs` and `ris
 0. deploy: the ProgramData of pump.fun and pump fees (a curve) or PumpSwap and pump fees (a pool), and of Token-2022
    for a Token-2022 mint, read at P1 with slice 0..45 at most once per 10 minutes (cached across vets); a slot other
    than the known one rejects (`venue-changed`) and opens VENUE_CHANGED (s.5.4). SPL Token is immutable (s.11) and is
-   not read.
+   not read. (s.18) Token-2022 is read and judged for every mint, and a change stays latched in 3e (s.18.3).
 1. venue: a pump.fun curve (not complete, progress under `risk.curveProgressBps`) or a PumpSwap pool whose base mint
    is the token and quote mint wSOL; anything else is `venue-unsupported` or `quote-not-sol`. A curve with a
    non-zero `creatorFeeBps` is a custom pair (quote other than SOL or USDC, at any `max_curve_depth`):
@@ -532,7 +535,8 @@ only stricter by the AI; placeholders in git, D2) and `risk.tokenAgeMs` and `ris
 5. mayhem: the curve's mayhem flag or a 2B supply pump coin rejects (half its supply sits in a vault that trades).
    (s.17) s.17.3: the curve's or pool's flag, or a supply above 1e15 (a burn cannot hide a mayhem coin).
 6. age: the time since the bot first saw the token (first trade or pool event, in memory) at least
-   `risk.tokenAgeMs`. The true age is never less, so this errs toward "too young"; a restart starts again.
+   `risk.tokenAgeMs`. The true age is never less, so this errs toward "too young"; a restart starts again. (s.18)
+   The first-seen source is injected; unknown is too young; 3e wires none (s.18.6).
 7. liquidity: the real SOL reserve (s.5.10) at least `safety.minLiquidityLamports`.
 8. holders (s.5.6), creator: the curve's `creator` or the pool's `coinCreator`; a zero key (the prefix rule's
    default for a field the account predates) or an unreadable one rejects for a venue whose layout has the field
@@ -542,14 +546,14 @@ only stricter by the AI; placeholders in git, D2) and `risk.tokenAgeMs` and `ris
    leg, network fees at the hard caps over 1 - pFail, 10% of the rent) give `poolMinTrade`, the smallest input at
    or above the hard minimum-trade floor that meets the cost rule (a doubling search to the hard per-trade cap, then
    a binary search in bigint lamports); none: `cost-rule`. Risk applies the rule again exactly at its own size
-   (RISK_POLICY s.6).
+   (RISK_POLICY s.6). (s.18) No code did; step 3e-4 adds it, and the check order changes (s.18.4, s.18.7).
 10. sell probe (s.5.7), last because it is the most expensive. Until 3f, "no probe" rejects.
 
 `entryVerdictOf` (app/data-plane.ts) gives step 8's entry step what it needs (app/entry-step.ts `SafetyVerdict`),
 only from a pass whose `expiresAt` is ahead and whose `poolMinTrade` is set: `pool` {id, venue, quoteMint wSOL};
 `poolMinTrade`; `newPositionP95ExitCost` = risk/reserve.ts `positionExitBudget` at the reserve caps in effect (paper
 cannot measure a p95, so the worst case stands in); `wsolHelper` true where the venue pays out wSOL (PumpSwap), as
-the planner assumes; `tokenAccountBytes` 165 for SPL Token, else 165 + 1 + 4 (ImmutableOwner) plus the account
+the planner assumes ((s.18) true on both venues, s.18.8); `tokenAccountBytes` 165 for SPL Token, else 165 + 1 + 4 (ImmutableOwner) plus the account
 extensions the mint's extensions force (s.11's table: 170 for every mint that can pass today) (C39).
 
 ### 5.6 safety/holders.ts (CHAIN_DESIGN s.30.4c; s.11)
@@ -629,6 +633,7 @@ Keyed by (mint, pool) and `ruleVersion` (a hash of the safety constants, the kno
 force). A pass lives 60 s, a reject 5 minutes, a reject whose checks hold an `error` 30 s; `busy` is never cached.
 VENUE_CHANGED voids that venue; a settings version voids all. One vet in flight; a queue of 20; beyond it `busy`.
 Phase 4's T1 caller accepts only a pass of the same pool and venue whose `expiresAt` is ahead (`entryVerdictOf`).
+(s.18) s.18.9 makes this exact (the key, the version, the TTLs, joins, the queue, a vet voided while running).
 
 ### 5.9 D13 in practice: tags and the address scan
 
@@ -803,6 +808,9 @@ From the 3c design update (s.16; VERIFIED_FACTS s.13):
 | C89 | R2 part 4 risk 2, P27 | the 357-byte pump mint stays refused (both reviewers: keep it). C78 counts `tlv-malformed` why `header` on a 357-byte Token-2022 mint separately; if the shadow or the soak shows real coins lost to it, accepting exactly 2 zero bytes after entries ending at 355 is a reviewed change, never a quiet one | 3h; the shadow | app/health.ts's counter |
 | C90 | R2 part 4 risk 7, P31 | the top-10 share's denominator is the whole supply, so on a young curve (most tokens still in the curve) it understates concentration (90% in the curve and one wallet holding the rest reads 10%). Approved as designed; Phase 4 weighs it when it sets the safety and launch placeholders | Phase 4 | the strategy design notes |
 
+(s.18) C91 to C100, from the 3e design, are in s.18.12's table; s.18.12 also says where C4, C31, C39, C59, C71, C72,
+C79, C87 and C88 are met.
+
 ## 7. Fixtures from real mainnet data, with no person's address in them
 
 Who: the researcher records, in the scratchpad only, read-only and paced under s.9's budget; the test-engineer turns
@@ -875,7 +883,7 @@ exit: the exit path never calls safety, ingest or fomo, and the pool reader's ex
 | unknown event discriminator in a pump frame | decoder | counted; five in 10 min: VENUE_CHANGED for the venue, alert |
 | a longer event payload (fields appended) | decoder | decoded by its prefix, `newer` counted; info alert after five in 10 min |
 | an account longer than the newest known layout | prefix rule | at P0 or P1: `layout-newer`, VENUE_CHANGED, alert; at P3: null only |
-| pump.fun, PumpSwap, pump fees or Token-2022 redeployed | the vet's deploy-slot check (P1, 10 min) | VENUE_CHANGED, verdicts voided, alert; clears after a self-test (D4 (8)) |
+| pump.fun, PumpSwap, pump fees or Token-2022 redeployed | the vet's deploy-slot check (P1, 10 min) | VENUE_CHANGED, verdicts voided, alert; clears after a self-test (D4 (8)); (s.18) in 3e latched until a restart with reviewed slots, the self-test is 3h's (C91) |
 | fee recipients rotate again | `sell_v3` names none; v2 and PumpSwap read them live | a stale one gives an Anchor constraint error: `inconclusive`, the builder self-test counts it |
 | a custom-pair coin (s.16: a pool creator fee and non-zero virtual reserves are now read, s.16.3's table) | venue check | `quote-not-sol` reject |
 | pool to mint unknown | pool cache miss | leg pending; windows incomplete; one batched P3 read next tick |
@@ -914,7 +922,7 @@ exit: the exit path never calls safety, ingest or fomo, and the pool reader's ex
 | anchors and the stream audit | 2 min | getSignaturesForAddress x 3 | P3 `anchors`, `audit` | 0.25 (3 / 2 / 0) |
 | clock | 5 min (+ one retry) | getSlot finalized, getBlockTime | P0 | under 0.1 each |
 | cluster, rent | hourly; once per size a day | getGenesisHash, rent | P0 | under 0.01 |
-| a vet | on demand, one at a time | gMA 1 + 1 per probe holder (+1 deploy check at most every 10 min); gPA 1 (SPL) or 2 (Token-2022); simulate 1 to 3 | P1 `safety` | gPA 4 / 0 / 4; simulate 4 / 2 / 2: about one vet per 10 s at most |
+| a vet | on demand, one at a time | gMA 1 + 1 per probe holder (+1 deploy check at most every 10 min); gPA 1 (SPL) or 2 (Token-2022); simulate 1 to 3 | P1 `safety` | gPA 4 / 0 / 4; simulate 4 / 2 / 2: about one vet per 10 s at most; (s.18) gMA 1 (curve) or 2 (PumpSwap) plus the deploy read, simulate 0 until 3f: s.18.11 |
 | step 8's pool reads | entry 1; each buy attempt 1 (at most 3); each sell attempt 1; each shadow attempt 1 | getMultipleAccounts | P1, P0, P3 `twins` | within the gMA row's reserves |
 | decode audit | not built | getTransaction | - | 0 |
 | stream | always | slotSubscribe + 1 logs (the marker) | P0 / shared | 12.6 KiB/s at 1.68 notes/s on 2026-11-30 (one 40 s window, s.11); s.1's 54 KB/s, 83 at peak, at early-November rates stays the planning ceiling |
@@ -951,6 +959,7 @@ per position per 5 minutes): both fit the P0 reserves above. P1 is never shed; i
   deletes past retention) and RUNTIME_IMPORTS_ONLY (codec.ts, repo-util.ts, schema-v4.ts, sqlite.ts), as
   repo-shadow.ts has (ES s.36.1 item 4, s.36.2 item 4). Canaries as there.
 - A10 (3j) the brand rule's gaps of ES s.36.2 (a) to (f), each with its canaries.
+- (s.18) A12 (runtime import lists for the 3e files) and A13 (safety/vet.ts may import ingest/pools.ts): s.18.10.
 
 ## 11. The split
 
@@ -969,7 +978,7 @@ gates an entry or an exit, or the storage it writes). Reviewed two at a time; ea
 | 3c-3 | M | (s.16) venues/fees.ts; ingest/pools.ts; app/pool-reader.ts | s.16.5's 3c-3 row: curve and PumpSwap candidates, canonical only, market cap from the live supply, the 3% band at its edges, Q and `quoteReserve`, refusals; `quoteReserve` the real SOL reserve (C38); every non-null answer passes `checkedRead` (property, C46); 6 s bound over both reads (C45); shed P3 null (C48, C49); below `minSlot` or the last slot null (C2) (P throughout) | 3c-2 |
 | 3d | M | (s.17) split into 3d-1 (config), 3d-2 (holders), 3d-3 (mint), s.17.7. safety/mint.ts, policy.ts, holders.ts (with the creator's share); the `safety` tunables and bounds (the permission prompt for config/caps.ts) | every TLV type, an unknown type, bad lengths and padding, AccountType, the jsonParsed trap (P); COption tags other than 0 and 1 (P); each ALLOW-IF edge (P); SPL one query, Token-2022 two, a sum off by one (P), `too-large` as 'TOKEN' (P); vault exclusion; the creator's accounts summed; s.7's mint fixtures | 3c-2 (venues/spl.ts) (s.16) |
 | R2 | | review of 3c-1, 3c-2, 3c-3 and 3d in one round, part by part in that order, each its own commit range (s.16) | | |
-| 3e | M | safety/cost.ts (`poolMinTrade`, the cost estimate), the deploy-slot check, vet.ts (no probe: reject), cache.ts; `entryVerdictOf` in app/data-plane.ts | a changed deploy slot rejects, opens VENUE_CHANGED and voids the venue (P); a creator unreadable or zero rejects (C31, P); cost at the minimum and the cap; `poolMinTrade` the smallest passing size (P); an `error` check rejects (P); TTLs, `ruleVersion`, `busy` never cached; `entryVerdictOf` null unless a fresh pass (P), `tokenAccountBytes` 165 and 170 (C39, P); a `creatorKey` through the real entry step and T1 | 3d |
+| 3e | M | (s.18) split into 3e-1 to 3e-4, s.18.13. safety/cost.ts (`poolMinTrade`, the cost estimate), the deploy-slot check, vet.ts (no probe: reject), cache.ts; `entryVerdictOf` in app/data-plane.ts | a changed deploy slot rejects, opens VENUE_CHANGED and voids the venue (P); a creator unreadable or zero rejects (C31, P); cost at the minimum and the cap; `poolMinTrade` the smallest passing size (P); an `error` check rejects (P); TTLs, `ruleVersion`, `busy` never cached; `entryVerdictOf` null unless a fresh pass (P), `tokenAccountBytes` 165 and 170 (C39, P); a `creatorKey` through the real entry step and T1 | 3d |
 | 3f | M | safety/probe-tx.ts (`sell_v3`, `sell_v2`, PumpSwap `sell`, unsigned v0), probe.ts | each pass condition removed in turn rejects or is inconclusive (P); the attribution table, code by code with its program, a hook failing inside Token-2022, truncated logs (P); 6094 then one `sell_v2` (P); 6021 `venue-disabled`; held stuck only under a green self-test (P); three inconclusive then reject; `lines` (P); the slot window; five builder errors open VENUE_CHANGED; a program-owned payer refused (P); no holder address or signature in any output, event or error (property, P) | 3e; U23, U29 |
 | R3 | | review of 3e and 3f | | |
 | 3g | - | venues/events.ts; fomo/addresses.ts, trades.ts, flow.ts, anchors.ts, audit.ts (pure rules, baselines); ingest/notes.ts, gaps.ts; app/tags.ts | events by (program id, discriminator), a CPMM and a DFlow `40c6...` event never decoded (P); 35- and 37-field TradeEvents, `newer` (P); every completeness flag, `pending` legs (P); tags differ across boot keys and expire at 15 min; dedupe across subs and generations (P); slot judgement (P); every gap code from its stats delta (P); a cloned line is `note-unreadable`, the next note decoded (P); windows, sybil shares, acceleration null when incomplete; baselines learned, none before 2 hours (P); each FOMO_SIGNAL reason opens and clears from its evidence (P); replay 1x and 10x, duplicates and shuffles identical | 3b, 3c; U22 |
@@ -1042,6 +1051,7 @@ Design points for the reviewers (no owner decision: each follows or tightens wha
 - (s.17) P26 to P38: the 3d design's points, s.17.8. U30 to U34 (the TLV rules, the 18 and 19 layouts, create_v2's
   extension set, the Metaplex layout, the COption body): settled by VERIFIED_FACTS s.15 (U32 in part); what stays
   UNVERIFIED is in s.17.6.
+- (s.18) P39 to P59, U35 to U37 and C91 to C100: the 3e design, s.18.12.
 - P7, exact amounts (s.11's residual risk): the rounding replay of real trades runs in the scratchpad only, with
   counts and the largest difference recorded; committed fixtures carry scaled or synthetic amounts. Stricter than
   the research note's "exact amounts in math fixtures only".
@@ -2804,3 +2814,704 @@ Planted bugs: 4 (each fix undone, and the type 0 guard loosened), 4 caught. Chec
 lockfile, 3,444 of 3,444 with the coverage gate (99.71% lines; a type-only fix to the new holders test after that
 run, the file then 71 of 71); the root pytest, ruff, mypy and guard-hook tests.
 This fix round is UNREVIEWED: review R3 (3e and 3f) reads it first.
+
+## 18. The 3e design detail (UNREVIEWED, to review R3)
+
+Architect, 2026-12-14. Design only, no code. Facts used: VERIFIED_FACTS s.3 (the rent formula (128 + bytes) x 5,080,
+so 165 B is 1,488,440 and 170 B is 1,513,840; pump.fun's curve fee 1.25% per side), s.11 (holder queries, SPL Token
+immutable), s.13 (venue layouts and rounding), s.14 (the six ProgramData PDAs, their layout: owner the upgradeable
+loader, tag u32 3 at 0..4, deploy slot u64 at 4..12, Option authority at 12..45, `space` the full length under a
+slice; the row "pump.fun and PumpSwap redeployed 2026-12-04": the slots below, layouts still matching s.13; Fartcoin's
+Metaplex PDA), s.15 (Metaplex: program id, immutable ProgramData, seeds, layout, the `is_mutable` offset formula and
+vectors, SEED_AUTHORITY), s.16 (C77). RISK_POLICY s.3 (limits 2, 7, 14, 15, 18, 19, 22, 23, 29), s.5 (the cost rule,
+item by item) and s.6 step 4. Code read: safety/policy.ts, mint.ts, holders.ts; venues/math.ts, pda.ts, programs.ts,
+bytes.ts, spl.ts, pump-curve.ts, pumpswap.ts, fees.ts, fee-config.ts; ingest/pools.ts; app/pool-reader.ts,
+entry-step.ts, caps.ts; execution/paper-model.ts; risk/sizing.ts, approve.ts, recheck.ts, reserve.ts, blocks.ts;
+config/caps.ts, tunables.ts; chain/client.ts, rpc.ts, decode.ts; core/tags.ts, clock.ts, redact.ts;
+tests/architecture/import-graph.test.ts. Text this section supersedes is marked "(s.18)" in s.3, s.5.5, s.5.8, s.6,
+s.8, s.9, s.10, s.11 and s.12; where this section and those differ, this section wins. Nothing here loosens an
+approved rule. Two points are flagged for the reviewers instead of decided quietly: the reading of the cost rule's
+venue items as one round trip (P46) and one new import edge, safety/vet.ts to ingest/pools.ts (A13, P58).
+
+What 3e builds, in one paragraph: the vet without its sell probe. `safety/vet.ts` reads a token's accounts one call at
+a time at P1 `safety`, runs 3d's checks and five new ones (deploy, venue, age, liquidity, cost rule), and returns a
+`VetVerdict` of codes and numbers. `safety/deploy.ts` checks the deployed program versions every 10 minutes;
+`venues/metaplex.ts` and `venues/program-data.ts` decode two more account kinds; `safety/cost.ts` is RISK_POLICY s.5
+in bigint lamports with the pool's minimum trade; `safety/cache.ts` holds verdicts and runs one vet at a time;
+`app/data-plane.ts` (new) wires them and turns a fresh pass into step 8's `SafetyVerdict`. In 3e **every vet rejects**,
+by construction and on purpose: there is no probe yet (`probe-inconclusive`, why `not-built`) and no first-seen source
+yet (`too-young`) until 3f and 3g. A fifth part, 3e-4, closes a gap found here: no code in src/risk applies the cost
+rule at risk's own size, though s.5.5 item 9 says it does (s.18.7).
+
+### 18.1 Interfaces
+
+Every returned object is frozen; every field `readonly` (left out for width). No export throws on any input: a
+hostile input gives the `internal` result named below. Amounts are bigint base units; bps and counts are numbers.
+
+```ts
+// ---- venues/program-data.ts (3e-2). Runtime imports: venues/bytes.ts, venues/pda.ts, core/solana.ts. Pure.
+const PROGRAM_DATA_RULES = Object.freeze({ tag: 3, slotAt: 4, optionAt: 12, bytes: 45 });   // VERIFIED_FACTS s.14
+type ProgramDataParse =
+  | { ok: true; slot: Slot; authority: 'none' | 'set' }   // the authority's key never leaves the parse
+  | { ok: false; why: 'owner' | 'layout' };
+function decodeProgramData(account: Account): ProgramDataParse;
+// venues/pda.ts (reviewed code, one line): its existing loader constant is exported as UPGRADEABLE_LOADER, value unchanged
+
+// ---- venues/metaplex.ts (3e-2). Runtime imports: venues/bytes.ts, venues/pda.ts, core/solana.ts. Pure.
+const METAPLEX_PROGRAM: Address;   // metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s (s.15); NOT added to PROGRAMS (the log
+                                   // parser's KnownProgram stays as it is)
+const METAPLEX_RULES = Object.freeze({ key: 4, mintAt: 33, headBytes: 65, nameMax: 32, symbolMax: 10, uriMax: 200,
+  creatorsMax: 5, creatorBytes: 34 });
+function metadataPda(mint: Address): Address;   // ["metadata", METAPLEX_PROGRAM, mint] under METAPLEX_PROGRAM (s.15)
+type MetaplexParse =
+  | { ok: true; isMutable: boolean; creators: number; isMutableAt: number }   // no address, no text
+  | { ok: false; why: 'owner' | 'layout' | 'mint-differs'; at: number | null };
+type MetaplexRead = 'absent' | MetaplexParse;    // 'absent': no account at the PDA
+function decodeMetaplexMetadata(account: Account, mint: Address): MetaplexParse;
+
+// ---- safety/policy.ts (3e-2 adds two exports; runtime imports unchanged, so A11 is unchanged)
+function checkResult(name: SafetyCheck, result: 'pass' | 'reject' | 'error', code: RejectCode | null,
+  numbers: Readonly<Record<string, number | string>>): CheckResult;
+  // the existing private `check` helper, exported: frozen, numbers frozen; code null exactly on a pass, a code on
+  // anything else, every string passes assertNoAddress; any other input gives the 'internal' error of that name
+function metadataCheck(f: MintFacts, metaplex: MetaplexRead): CheckResult;   // the one 'metadata' result (s.18.5)
+
+// ---- safety/deploy.ts (3e-2). Runtime imports: A12 (s.18.10). Types: chain/client.ts, chain/rpc.ts, core/clock.ts.
+type DeployProgram = 'pump' | 'pumpswap' | 'pump-fees' | 'token-2022';
+type DeployWhy = 'missing' | 'owner' | 'layout' | 'slot';
+const DEPLOY_SLOTS: Readonly<Record<DeployProgram, Slot>>;        // s.18.3
+const DEPLOY_RULES = Object.freeze({ maxAgeMs: 600_000, slice: { offset: 0, length: 45 },
+  order: ['pump', 'pumpswap', 'pump-fees', 'token-2022'] });
+const VENUE_PROGRAMS: Readonly<Record<'pump-curve' | 'pumpswap', readonly DeployProgram[]>>;
+  // 'pump-curve': pump, pump-fees, token-2022; 'pumpswap': pumpswap, pump-fees, token-2022
+interface DeployNotes { deployChanged(venue: Venue, program: DeployProgram): void }   // 3h: VENUE_CHANGED and its alert
+interface DeployWatch {
+  check(venue: 'pump-curve' | 'pumpswap'): Promise<CheckResult>;  // the 'deploy' CheckResult
+  latched(): readonly { program: DeployProgram; why: DeployWhy }[];
+}
+function createDeployWatch(o: { client: Pick<ReadClient, 'accounts'>; mono: MonoClock; notes: DeployNotes;
+  voidVenues(venues: readonly Venue[]): void }): DeployWatch;
+
+// ---- safety/cost.ts (3e-1). Runtime imports: A12. Types: execution/paper-model.ts (PoolRead, Overlay), venues/math.ts.
+// (main session, P50) The pricing is injected, never copied: production wires execution/paper-model.ts's exactQuote.
+interface Pricer { exactQuote(side: 'buy' | 'sell', amount: bigint, read: PoolRead, overlay: Overlay)
+  : { out: bigint; venueFee: bigint } | 'curve-complete' | 'bad-reserves' }
+// execution/paper-model.ts (reviewed code, 3e-1): exactQuote is exactOut's body returning the worst candidate's
+// { out, venueFee } (the fill's Quote shape); exactOut becomes exactQuote's `out`, its behaviour unchanged
+const COST_RULES = Object.freeze({
+  slippageBpsPerLeg: 100,            // RISK_POLICY s.5: 1.0% per leg (P), until our own fills are measured
+  rentShareBps: 1_000,               // s.5: token-account rent x 10% (P)
+  baseFeePerSignature: 5_000n, signaturesPerLeg: 1,
+  keptRentLamports: Object.freeze({ 'pump-curve': null, pumpswap: null }),  // U36: unknown, so every size fails
+  partialSells: 0, moonbagRentLamports: 0n, jupiterFeeBps: 0 });           // s.18.7
+interface CostInputs { pFailBps: number; costRuleBps: number; tokenAccountRent: Lamports; pricer: Pricer }
+interface CostParts { venueLoss: Lamports; slippage: Lamports; network: Lamports; rentShare: Lamports;
+  keptRent: Lamports; total: Lamports }
+type CostAt =
+  | { ok: true; costBps: number; passes: boolean; parts: CostParts }
+  | { ok: false; why: 'no-quote' | 'kept-rent-unknown' | 'bad-input' };
+function legAttemptLamports(side: 'buy' | 'sell'): Lamports;   // from HARD_CAPS: 70,000 and 130,000 today
+function roundTrip(read: PoolRead, size: Lamports, pricer: Pricer)
+  : { tokens: TokenUnits; buyVenueFee: Lamports; net: Lamports } | 'no-quote';  // exported for the agreement test
+function costAt(read: PoolRead, size: Lamports, i: CostInputs): CostAt;
+function smallestPassing(pass: (s: bigint) => boolean, floor: bigint, cap: bigint): bigint | null;
+interface PoolCost { poolMinTrade: Lamports | null; atMin: number | null; atMax: number | null; maxSize: Lamports;
+  why: 'none-passes' | 'no-quote' | 'kept-rent-unknown' | 'pool-too-small' | 'bad-input' | null }  // null exactly with a min
+function poolCost(read: PoolRead, i: CostInputs): PoolCost;
+
+// ---- safety/vet.ts (3e-3). Runtime imports: A12. Types: chain/client.ts, core/clock.ts, core/tags.ts,
+// config/tunables.ts, execution/paper-model.ts, s.3's and s.17's safety types.
+interface RuleSnapshot { version: string; tunables: Tunables }    // read once per vet: thresholds and version agree
+interface RuleSource { snapshot(): RuleSnapshot }
+interface FirstSeen { firstSeenMono(mint: Address): number | null }    // 3g; 3e wires NEVER_SEEN (always null)
+interface RentSource { rentFor(bytes: number): Lamports | null }       // app/entry-step.ts's AccountRent fits
+interface VenueNotes { layoutNewer(venue: Venue): void }              // app/pool-reader.ts's VenueNotes fits
+interface ProbeContext { request: VetRequest; read: PoolRead; holders: readonly HolderAccount[]; creator: Address }
+interface ProbeStep { run(c: ProbeContext): Promise<{ check: CheckResult; summary: ProbeSummary }> }  // 3f refines
+const NOT_BUILT: ProbeStep;     // 3e's only probe in production (s.18.4 stage G)
+interface VetDeps { client: Pick<ReadClient, 'accounts' | 'programAccounts'>; deploy: DeployWatch;
+  firstSeen: FirstSeen; mono: MonoClock; wall: WallClock; rent: RentSource; tagger: Tagger; notes: VenueNotes;
+  voidVenues(venues: readonly Venue[]): void; probe: ProbeStep;
+  pricer: Pricer }   // (main session, P50) createSafety fixes it to paper-model's exactQuote, never handed in
+const VET_CHECKS: readonly SafetyCheck[];   // the 13 names in run order: deploy, venue, token-program, extensions,
+  // authorities, metadata, mayhem, age, liquidity, cost-rule, holders, creator, sell-probe
+function passed(checks: readonly CheckResult[]): boolean;   // C88: each of the 13 exactly once, each a pass
+function vetOnce(d: VetDeps, r: VetRequest, rules: RuleSnapshot): Promise<VetVerdict>;
+
+// ---- safety/cache.ts (3e-3). Runtime imports: A12.
+const CACHE_RULES = Object.freeze({ passMs: 60_000, rejectMs: 300_000, errorMs: 30_000, queue: 20,
+  maxEntries: 2_048 });
+interface VerdictCache {         // (s.18) replaces s.3's: get takes the venue and the version in force
+  get(mint: Address, pool: Address, venue: Venue, nowMs: number, version: string): VetVerdict | null;
+  put(v: VetVerdict): void; voidVenue(v: Venue): void; voidAll(): void;
+  generation(v: Venue): { venue: number; all: number } }
+function createVerdictCache(): VerdictCache;
+function ttlOf(v: VetVerdict): number | null;   // null: never cached (busy)
+interface SafetyService {        // (s.18) replaces s.3's
+  vet(r: VetRequest): Promise<VetVerdict | 'bad-request'>;   // never throws, never rejects its promise
+  voidVenue(v: Venue): void; voidAll(): void }
+function createSafetyService(d: Omit<VetDeps, 'voidVenues'>, rules: RuleSource, cache: VerdictCache): SafetyService;
+
+// ---- s.3's VetVerdict, (s.18) exactly; s.18.8
+interface VetVerdict { mint: Address; venue: Venue; pool: Address; verdict: 'pass' | 'reject';
+  reason: RejectCode | null;            // (s.18) the first non-pass code in run order; 'busy' for busy; null exactly on a pass
+  busy: 'queue-full' | 'voided' | null; // (s.18)
+  checkedAt: UtcMs; expiresAt: UtcMs; ruleVersion: string;
+  slot: Slot | null;                    // (s.18) the batch's context slot; null when the vet ended before it
+  checks: readonly CheckResult[];       // run order, each name at most once
+  tokenProgram: 'spl' | 'token-2022' | null; extensionTypes: readonly number[]; liquidityLamports: Lamports | null;
+  poolMinTrade: Lamports | null; estCostBps: { atMin: number | null; atMax: number | null };
+  holders: HolderStats | null;
+  creatorKey: Tag | null;               // null when the creator was unreadable or the vet ended before it
+  tokenAccountBytes: 165 | 170 | null;  // (s.18) accountBytesFor (C39)
+  probe: ProbeSummary }
+
+// ---- app/data-plane.ts (3e-3 creates it; 3h adds the rest). RESTRICTED (A4): app/engine.ts and cli/ only.
+interface SafetyWiring { client: Pick<ReadClient, 'accounts' | 'programAccounts'>; mono: MonoClock; wall: WallClock;
+  rent: AccountRent; tagger: Tagger; tunables(): Tunables; notes: VenueNotes & DeployNotes }
+function createSafety(w: SafetyWiring): SafetyService;   // NEVER_SEEN, NOT_BUILT and the pricer fixed here, never handed in
+function ruleVersionOf(t: Tunables): string;             // "r1-" + 16 hex (s.18.9)
+function entryVerdictOf(v: VetVerdict, nowMs: number, ruleVersion: string, reserve: ReserveCaps)
+  : SafetyVerdict | null;                                 // (s.18) two more parameters; s.18.8
+function entryCostOf(tunables: () => Tunables): EntryCost;   // 3e-4
+
+// ---- 3e-4, reviewed step 8 code (s.18.7)
+// app/entry-step.ts:  interface EntryCost { costBpsAt(read: PoolRead, inAmount: Lamports, tokenAccountRent: Lamports)
+//                       : number | null }    EntryStepDeps gains `cost: EntryCost`
+// risk/approve.ts:    BuyMarket gains `costBps: number | null` (previewBuy does not read it, as quotedOut)
+// risk/recheck.ts:    PlanCaps gains `costRuleBps: Bps`; BuyPlanContext gains `costBps: number | null`;
+//                     RecheckProblem gains 'cost-above-rule'
+// app/caps.ts:        exitPlanCapsOf sets costRuleBps from t.risk.costRuleBps
+```
+
+```mermaid
+sequenceDiagram
+  participant S as safety/cache.ts service (one vet at a time)
+  participant V as safety/vet.ts
+  participant D as safety/deploy.ts
+  participant RC as counting ReadClient (P1, safety)
+  participant P as policy, mint, holders, cost, pools.ts (pure)
+  participant PR as ProbeStep (3e: NOT_BUILT)
+  S->>S: request checked; cache hit (same venue, version, unexpired) returns at once; same key joins; queue <= 20
+  S->>V: vetOnce(request, the rule snapshot read now)
+  V->>D: check(venue)
+  D->>RC: accounts(4 ProgramData, slice 0..45) only when the last good read is 10 min old or none
+  D-->>V: 'deploy' pass, or venue-changed (latched, venues voided, note)
+  V->>RC: PumpSwap only: accounts([pool])
+  V->>P: learnPoolKeys
+  V->>RC: accounts(the batch: venue keys, mint, Metaplex PDA) at one context slot
+  V->>P: poolReadOf, decode curve or pool again, parseMint, mint/metadata/mayhem checks, age, liquidity
+  V->>P: creator null: 'creator' reject, stop; else poolCost (CPU only)
+  loop holder query 1 then 2, one at a time, stop at the first failure
+    V->>RC: programAccounts(query, P1, safety)
+  end
+  V->>P: holdersOf, holderChecks
+  V->>PR: run(request, read, holder list, creator) - the list goes nowhere else
+  PR-->>V: 'sell-probe' CheckResult, ProbeSummary
+  V-->>S: VetVerdict (codes and numbers; assertNoAddress passed)
+  S->>S: voided while running: busy 'voided', uncached; else cached by its TTL
+```
+
+### 18.2 The vet's reads and their order (C59)
+
+One call at a time, each awaited before the next (C59's first form): no `Promise.all`, no overlap with another vet
+(the service runs one). Every call is P1, feature `safety`, base64, never jsonParsed. In this order:
+1. The request (no read): `mint` and `pool` canonical addresses, `venue` one of VENUES, priority 'P1', feature
+   'safety', else `'bad-request'`. A venue other than 'pump-curve' or 'pumpswap' is a 'venue' reject
+   `venue-unsupported` {why: 'venue'} with no read at all.
+2. The deploy check (s.18.3): one `accounts` call of the four ProgramData with slice {0, 45}, only when due.
+3. PumpSwap only: `accounts([pool])`, then `learnPoolKeys(want, account)`. The vet keeps no key memory across vets
+   (P39): one more gMA per PumpSwap vet, and the vault keys are always the pool's current ones.
+4. The batch, one `accounts` call, one context slot:
+   - curve: `poolKeys(want, null)` = [curve, curve FeeConfig, Global], then the mint, then `metadataPda(mint)`
+     (5 keys; the mint at index 3, the PDA at 4);
+   - pool: `poolKeys(want, learned)` = [pool, base vault, quote vault, mint, PumpSwap FeeConfig, GlobalConfig], then
+     `metadataPda(mint)` (7 keys; the mint already at index 3, the PDA at 6).
+   The venue's slice of the answer goes to `poolReadOf(want, contextSlot, slice, learned)`. The vet decodes the
+   curve (`decodeCurve`) or the pool (`decodeSwapPool`) at index 0 again for what poolReadOf drops: creator or
+   coinCreator, mayhem, supply. A decode that fails after poolReadOf accepted the same bytes is a 'venue' error
+   `internal` {why: 'decode'}.
+5. The holder queries, `holderQueries(mint, program)` in order, one at a time, stopping at the first failure (C79).
+6. The probe (3e: NOT_BUILT, no read; 3f: simulate 1 to 3).
+
+How every answer of steps 2 to 4 is judged, in this order (P41); the result goes on the check that read feeds
+('deploy', 'venue'); holder answers go to `holdersOf` unchanged, which maps them (s.17.4):
+1. the call throws or its promise rejects: error `read-failed` {why: 'throw'} (the message is never kept);
+2. a failure of kind 'stale': error `stale-read` {why: 'stale'}; any other kind: error `read-failed` {why: the kind};
+3. `judged` not true: error `stale-read` {why: 'unjudged'} (stricter: an age nobody judged is no fresh read);
+4. `contextSlot` null: error `read-failed` {why: 'no-context'};
+5. a value that is not an array of exactly as many entries as keys: error `read-failed` {why: 'length'}.
+The client keeps its own minimum context slot, so the batch's slot is never below the first read's.
+
+### 18.3 The deploy-slot check (safety/deploy.ts)
+
+`DEPLOY_SLOTS`, from VERIFIED_FACTS s.14's row "pump.fun and PumpSwap redeployed 2026-12-04", the newest row that
+also records that the layouts still match (C92 refreshes it before 3e-2 is final):
+
+| Program | ProgramData (s.14) | Deploy slot |
+|---|---|---|
+| pump | B5MvUwXdiW1NMM6QFFD3ssPKBujD4zMohncbM73Z2BQu | 477,469,970 |
+| pumpswap | 6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc | 477,469,907 |
+| pump-fees | 75Uu23mqWBb8LM8vDppqC1mQAnCcBuLXhVaDezVMQLRw | 471,854,409 |
+| token-2022 | DoU57AYuPFu2QU514RktNPG22QhApEjnKxnBcu4BHDTY | 460,497,271 |
+
+SPL Token (no authority, s.11) and Metaplex (no authority, s.15) are immutable and never read. Raydium CPMM is not a
+venue the vet admits.
+
+`decodeProgramData(account)`, in this order, the first that fails decides: owner not UPGRADEABLE_LOADER: `owner`;
+`data` not exactly 45 bytes, `space` under 45, the u32 LE at 0 not 3, the Option tag at 12 not 0 or 1: `layout`;
+else the u64 LE at 4..12 as the slot. The authority's 32 bytes are never read.
+
+`check(venue)`, in this order:
+1. A program of VENUE_PROGRAMS[venue] already latched: reject `venue-changed` {program, why, known, read} (the first
+   latched in DEPLOY_RULES.order; `read` only for 'slot'), with no read.
+2. A last good read whose age by `mono.nowMs()` is at least 0 and under 600,000 ms: pass {programs: 3}, no read. A
+   monotonic reading below the last good one counts as due (re-read).
+3. Else one `accounts` call of the four ProgramData in DEPLOY_RULES.order, slice {0, 45} (without the slice pump's is
+   10,485,760 B). The answer judged as s.18.2; a failure is that error, nothing latched, nothing cached as good: the
+   next vet reads again.
+4. All four are judged: null is `missing` (C4), then decodeProgramData's why, then a slot other than DEPLOY_SLOTS is
+   `slot`. Each newly changed program is latched (memory only). For it, for each venue it affects (pump: the curve;
+   pumpswap: the pool; pump-fees and token-2022: both), `notes.deployChanged(venue, program)` in its own try/catch
+   (a throwing note changes nothing), then `voidVenues(those venues)` once.
+5. No change among the four: the read becomes the last good one.
+6. The result for `venue` as in step 1, else pass {programs: 3}.
+
+3e keeps a latch until the process restarts with reviewed DEPLOY_SLOTS (stricter than D4 (8), which lets paper resume
+after a builder self-test; 3h adds that, C91). Token-2022 is judged for every mint, SPL ones too (stricter than s.5.5
+item 0: the check runs before the mint is read). Numbers: pass {programs: 3}; reject `venue-changed` {program: the
+name, why, known: digits, read: digits (slot only)}; errors as s.18.2.
+
+### 18.4 The check list, its order and its stop rules (C88)
+
+Stages, each run in full on the inputs it has, then stopping when any of its results is not a pass:
+
+| Stage | Checks, in this order | Stops the vet when |
+|---|---|---|
+| A | request (s.18.2 step 1, no CheckResult unless the venue is unsupported); 'deploy' | not a pass |
+| B | PumpSwap: the first read and learnPoolKeys, judged as 'venue' | not a pass |
+| C | the batch read, then 'venue' (s.18.6) | not a pass |
+| D | 'token-program', 'extensions', 'authorities' (mintChecks); 'metadata' (s.18.5) and 'mayhem' (`mayhemCheck(facts, the decoded flag)`) only on a parse that is ok; 'age'; 'liquidity' | any result not a pass (all of D's are run first, so C78 counts every reason on one coin) |
+| E | creator null (the curve's `creator` or the pool's `coinCreator`, 3c-2): 'creator' reject `creator-unreadable` {} and stop, before any holder read (C31); else 'cost-rule' (s.18.7, CPU only) | not a pass |
+| F | the holder reads (s.18.2 step 5), `holdersOf({mint, program, supply: facts.supply, excludeOwner: request.pool, creator, answers})`, `holderChecks(outcome, tunables.safety)`: 'holders', then 'creator' | not a pass |
+| G | 'sell-probe': `probe.run(...)`; its result is checked (name 'sell-probe', a CheckResult as `checkResult` makes, a ProbeSummary of s.3's shape, both passing assertNoAddress), else 'sell-probe' error `internal` {why: 'probe'} | - |
+
+Further rules: a null mint account is 'token-program' reject `mint-malformed` {bytes: 0, why: 'missing'} (C4);
+`holderQueries` null is 'holders' error `internal`; a null `accountBytesFor` after D passed is 'cost-rule' error
+`internal` {why: 'bytes'} (C39); rent unknown is 'cost-rule' error `read-failed` {why: 'rent'}. Any throw inside the
+vet ends it with an error `internal` {} on the check being run (the message never kept). The vet's last act is
+`assertNoAddress(verdict, [mint, pool], 'vet-verdict')`; a refusal turns the verdict into a reject with 'internal'
+{why: 'address'} on the check that was running (P59).
+
+NOT_BUILT (3e) returns 'sell-probe' reject `probe-inconclusive` {why: 'not-built'} and the ProbeSummary {method:
+'none', instruction: null, outcome: 'inconclusive', attempts: 0, lossBps: null, simSlot: null}. No RejectCode and no
+ProbeOutcome is added.
+
+**C88.** `verdict` is 'pass' exactly when `passed(checks)`: the 13 names of VET_CHECKS each present exactly once, each
+with `result` 'pass' and `code` null. A missing result (an `extension-*` reject has no 'authorities'), SPL's null from
+inMintMetadataCheck (the Metaplex row is due; metadataCheck always gives one), a null size, a duplicated name: never a
+pass. `reason` is the code of the first result in run order that is not a pass ('busy' for busy).
+
+### 18.5 The Metaplex decoder and the 'metadata' check (C79)
+
+`decodeMetaplexMetadata(account, mint)`, in this order (s.15's layout; s.17.3's decision for 3e):
+1. `owner`, `space`, `data` read once in a try/catch, the bytes copied once with `accountBytes`; a throw or no bytes:
+   `layout` at null.
+2. owner not METAPLEX_PROGRAM: `owner`.
+3. Layout, each failure `layout` with its offset: the copy's length not `space`; byte 0 not 4; bytes 1..33 (update
+   authority) skipped, never kept; bytes 33..65 the mint, compared only in rule 4; then name, symbol and uri, each a
+   u32 LE length of at most 32, 10 and 200 bytes and within the data, each valid UTF-8 (a fatal decoder, as mint.ts;
+   stricter than s.15's list, as borsh refuses invalid UTF-8 too); seller fee u16 (not judged); creators: tag 0, or tag
+   1 with a u32 count of at most 5 and 34 bytes each whose verified byte (offset 32 of each) is 0 or 1 (addresses
+   skipped); `primary_sale_happened` 0 or 1; `is_mutable` 0 or 1 at isMutableAt = 65 + 12 + name + symbol + uri + 2 +
+   (1, or 5 + 34 x creators) + 1, which must not be the account's last byte (s.15: the last byte is a fee flag).
+4. bytes 33..65 not the mint: `mint-differs`.
+5. else `{ok: true, isMutable: byte == 1, creators, isMutableAt}`.
+
+`metadataCheck(f, metaplex)`, the one 'metadata' result:
+- Token-2022 (`f.program`): `inMintMetadataCheck(f)`'s result, unless it passed and `metaplex` is not 'absent' (any
+  account at the PDA, whatever its owner, even System-owned lamports): then reject `metadata-unreadable` {why:
+  'second-metadata', source: 'token-2022'} (s.17.3; anyone can make an account exist at the PDA by sending lamports
+  to it: a griefing cost accepted as fail-closed, counted by C78).
+- SPL: 'absent': reject `metadata-unreadable` {why: 'absent', source: 'metaplex'}; a failed parse: the same with its
+  why; `isMutable`: reject `metadata-mutable` {source: 'metaplex', mutable: 1}; else pass {source: 'metaplex'}.
+- Any other input: error `internal` {}.
+So s.17.3's table gains: pass {source: 'metaplex'}; `metadata-unreadable` whys `absent`, `owner`, `layout`,
+`mint-differs`, `second-metadata`, each with `source`; `metadata-mutable` {source: 'metaplex', mutable: 1}.
+
+### 18.6 Venue, age, liquidity and creator (C31, C71)
+
+**'venue'** (stage B or C). PoolRefusal and findings, in this order:
+
+| Input | Result, code | numbers |
+|---|---|---|
+| a read failure (s.18.2) | error `stale-read` or `read-failed` | {read: 'pool' or 'batch', why} |
+| 'venue-unsupported', 'not-canonical', 'wrong-mint', 'missing' (C4), 'malformed' | reject `venue-unsupported` (C71) | {why: the refusal} |
+| 'venue-disabled' | reject `venue-disabled` (C71) | {} |
+| 'newer' | reject `layout-newer`; `notes.layoutNewer(venue)` in a try/catch; `voidVenues([venue])` | {} |
+| 'quote-not-sol', 'fee-unexpected' | reject with the same code | {} |
+| a curve whose read says complete | reject `curve-complete` | {} |
+| curve: supply 0 or realToken above the curve's supply | reject `curve-progress` | {why: 'unreadable'} |
+| curve: progressBps >= min(risk.curveProgressBps, HARD 9,500) | reject `curve-progress` | {progressBps, limit} |
+| a second decode fails | error `internal` | {why: 'decode'} |
+| else | pass | {venue, sets: count of `near`, progressBps (curve only)} |
+
+progressBps = ceil((supply - realToken) x 10,000 / supply) with the curve's own `supply` (token_total_supply).
+Because pump's initial real token reserves and its progress definition are UNVERIFIED (U35), this is an upper bound:
+for any initial real reserve I <= supply S, (S - R) / S - (I - R) / I = R (1/I - 1/S) >= 0, so the bound never reads
+a curve as less advanced than it is (P43; stricter; C96).
+
+**'age'**: limit = max(risk.tokenAgeMs, HARD tokenAgeMinMs 180,000). `firstSeen.firstSeenMono(mint)` null: reject
+`too-young` {why: 'unseen', limitMs}; age = mono now minus it; under the limit: reject `too-young` {why: 'young',
+ageMs, limitMs}; a negative age: error `internal`; else pass {ageMs, limitMs}. 3e wires NEVER_SEEN, so every vet
+rejects here until 3g gives the stream's first-seen (P44).
+
+**'liquidity'**: `read.quoteReserve` (the real payable SOL, never `effectiveQuote`, C71) at least
+max(safety.minLiquidityLamports, the HARD lower bound 1 SOL): pass, else reject `liquidity-low`; numbers {reserve,
+limit} as digits.
+
+**Creator** (C31): the decoded curve's `creator` or pool's `coinCreator`; null (the zero key or a layout before the
+field, 3c-2) is stage E's reject. Else `creatorKey = tagger.tag('creator', the 32 address bytes)`; the address goes
+only to holdersOf and the probe, in this call. A throwing tagger: 'creator' error `internal`.
+
+### 18.7 safety/cost.ts: the cost rule and poolMinTrade, and the cost rule in T1 (3e-4)
+
+**costAt(read, s, i)**, RISK_POLICY s.5 item by item, all bigint lamports, every rounding against us:
+1. Inputs: s a u64 above 0; `i.pFailBps` an integer 0..9,999, used as p = max(i.pFailBps, HARD paperPFailMinBps
+   2,000); `i.costRuleBps` an integer, used as rule = min(i.costRuleBps, HARD costRuleBps 500); rent a u64; `i.pricer`
+   an object whose `exactQuote` is a function. Else `bad-input`.
+2. Kept rent: `COST_RULES.keptRentLamports[read.venue]` null: `kept-rent-unknown` (s.5: 100% of rent the venue
+   creates and keeps; pump's user volume account is UNVERIFIED, U36; counted on every entry, stricter, C93).
+3. Venue fees and impact, both legs, our own buy in the exit quote (`roundTrip`, through the injected pricer, P50):
+   the buy is `pricer.exactQuote('buy', s, read, the zero overlay)`, giving tokens t = out and buyVenueFee fb =
+   venueFee (the worst candidate of `near`, or `all` on a pool when s is over 1% of the effective quote; fb = s -
+   spent + fee, capped at s: the fill's rule); the overlay of that one landed buy, {quoteAdded: s - fb, quoteRemoved:
+   0, tokensRemoved: t, tokensAdded: 0} (overlayOf's rule for it); the sell is `pricer.exactQuote('sell', t, read,
+   that overlay)` (candidates by the same 1% rule counting the overlay, the payout cap on `quoteReserve` after the
+   overlay), its out the worst candidate's net n. No buy or no sell ('curve-complete' or 'bad-reserves': a complete
+   curve, bad reserves, over the curve's real tokens, over the payout cap), t = 0, fb above s, an answer that is not
+   two u64 bigints, or a pricer that throws: `no-quote`. venueLoss = max(0, s - n) (P46).
+4. Slippage allowance: ceil(s x 100 / 10,000) per leg, both legs on s (the sell's on s, not on n: stricter).
+5. Network, per leg: ceil(attempt x 10,000 / (10,000 - p)), attempt = 5,000 x 1 signature + ceil(HARD cuLimit
+   300,000 x the leg's HARD CU price / 1,000,000) + the largest HARD tip 5,000: buy 5,000 + 60,000 + 5,000 = 70,000,
+   sell 5,000 + 120,000 + 5,000 = 130,000; at p = 2,000: 87,500 and 162,500, so 250,000 in all.
+6. Rent share: ceil(rent x 1,000 / 10,000) (170 B: 151,384; 165 B: 148,844).
+7. Extra sells 0 (no exit policy in force plans a partial sell; C94); moonbag rent 0; Jupiter fee 0 (no /order route);
+   FOMO's fee, the wSOL helper rent and taxes are not counted (s.5).
+8. total = venueLoss + slippage + network + rentShare + keptRent; costBps = ceil(10,000 x total / s);
+   passes = costBps <= rule.
+
+(main session, P50) The pricing is the fill's own, injected: safety/ cannot import execution/ at run time (A1, A5's
+spirit), so cost.ts takes a `Pricer` and production (app/data-plane.ts) wires execution/paper-model.ts's `exactQuote`,
+a new export holding exactOut's body unchanged and returning the worst candidate's {out, venueFee} (exactOut becomes
+its `out`; a refactor of reviewed step 8 code with no change of behaviour, held by exactOut's existing tests and one
+new test that exactOut equals exactQuote's out on random reads). One pricing, no copy. An agreement property still
+holds the overlay cost.ts builds (C98): for random curve and pool reads and sizes, `roundTrip` with the real pricer
+gives tokens equal to exactOut('buy', s, read, NO_OVERLAY) and a net equal to exactOut('sell', t, read,
+overlayOf([that landed buy], pool)).
+
+**poolCost(read, i)**: floor = HARD minTradeFloorLamports 10,000,000; maxSize M = min(HARD positionLamports
+60,000,000, floor(2 x read.quoteReserve x HARD poolShareBps 50 / 10,000)) (the largest size sizing could ever allow:
+P48; `quoteReserve`, never `effectiveQuote`, C71). M < floor: `pool-too-small`. Else poolMinTrade =
+smallestPassing(s -> costAt(read, s, i) is ok and passes, floor, M); null: the why of costAt at M when not ok, else
+`none-passes`. atMin = costBps at poolMinTrade (null without one); atMax = costBps at M (null when costAt is not ok).
+The vet never judges atMax: risk judges its own size (3e-4).
+
+**smallestPassing(pass, floor, cap)**: floor > cap: null. Doubling: hi = floor, lo = none; while not pass(hi): if hi
+== cap return null; lo = hi; hi = min(2 x hi, cap). Then, if lo is none, return hi. Binary: while hi - lo > 1: mid =
+lo + (hi - lo) / 2 (bigint); if pass(mid) hi = mid else lo = mid. Return hi.
+Proof. Invariant after the doubling loop and at every binary step: pass(hi) is true, and lo is none or pass(lo) is
+false with lo < hi. The doubling loop ends (hi strictly grows to cap), the binary loop ends (hi - lo halves).
+Soundness: the result is hi, which passes. If lo is none the result is floor, the smallest candidate. Exactness: when
+the passing sizes in [floor, cap] are an up-set {s >= a}, pass(lo) false gives lo < a and pass(hi) true gives hi >= a,
+so hi = lo + 1 at the end is a. Otherwise the result r passes and r - 1 fails (or r = floor); a passing size below a
+failing doubling point can be missed (a larger minimum trade: stricter), and a passing interval strictly between two
+failing doubling points is missed entirely (null: a reject). The search never returns a size that fails (P49).
+Evaluations at today's caps: doubling points 10, 20, 40 and 60 million (at most 4), binary at most 25: at most 29
+costAt calls, each at most 128 candidates per leg.
+Where the real cost is not monotone: the ceilings; on a pool, the sell leg switching to `all` once s - fb plus its
+gross passes 1% of Q (about 2s > Q / 100, inside [floor, M] when Q is under about 12 SOL); the curve's real-token cap
+and the payout cap (no quote above them). So the pass set is an interval [a, b) or empty, and a size inside [a, b)
+can still fail at another read: that is why risk must apply the rule at its own size.
+
+**An honest result for the owner and Phase 4 (C97).** On a pump.fun curve at 1.25% per side the round trip loses
+about 1 - 0.9875^2 = 248 bps, slippage adds 200 bps, so 448 bps of the 500 are gone before the fixed costs; the fixed
+costs (network 250,000 plus rent share 151,384) need s >= 401,384 x 10,000 / 51.6, about 78,000,000 lamports (0.078
+SOL), above the hard per-trade cap of 0.06 SOL, even with kept rent at 0. So under today's s.5 items and caps **no
+bonding-curve coin passes the cost rule**; PumpSwap pools pass when their total fee per side is below about 1.16% at
+0.06 SOL (for example from about 0.017 SOL at 0.30%). These follow from approved numbers; nothing here changes them.
+Any change that lets curve coins pass (the 1% slippage placeholder, network at the hard caps, p_fail 0.20, the 0.06
+SOL cap) loosens a limit and is the owner's decision in Phase 4.
+
+**The gap, and the least change (3e-4).** s.5.5 item 9 says "Risk applies the rule again exactly at its own size
+(RISK_POLICY s.6)". It does not: `risk.costRuleBps` appears only in config/caps.ts and config/tunables.ts (Grep), and
+risk uses the vet's `poolMinTrade` only as a minimum (risk/sizing.ts tradeMinimum). A minimum is not the rule: the
+entry step's read is later than the vet's (a pass lives 60 s), and the pass set can end above the minimum (the `all`
+switch). Two options were weighed:
+- a Phase 4 condition (no code touched now; nothing enters before Phase 4); or
+- **chosen**: 3e-4, the smallest code change that makes the sentence true, in reviewed step 8 code with D14's full
+  review. app/entry-step.ts, after `quotedOut`, computes `costBps = deps.cost.costBpsAt(read, inAmount, rent)` on its
+  own read at the plan's input and puts it in the market; data-plane's `entryCostOf` is costAt with the tunables in
+  force (ok: its costBps; not ok: null). risk/approve.ts reads `costBps` once with `quotedOut` and passes it to the
+  plan re-check; risk/recheck.ts refuses a buy with 'cost-above-rule' when costBps is null, not a safe integer >= 0,
+  or above min(caps.costRuleBps, HARD_CAPS.costRuleBps). previewBuy does not read it; exits are never checked.
+  RISK_POLICY s.12's limit 14 row says so in the same commit.
+It only adds a refusal (stricter, P51); it trusts app's number exactly as risk already trusts app's `quotedOut`
+(both from one read, by one file); no HARD_CAPS change. Its own test is a size above PumpSwap's `all` switch, refused
+at T1 though the vet's poolMinTrade passed.
+
+```mermaid
+sequenceDiagram
+  participant E as app/entry-step.ts
+  participant PR as PoolReader (P1)
+  participant C as EntryCost (data-plane: safety/cost.ts)
+  participant T as T1 (risk/approve.ts, recheck.ts)
+  E->>PR: read(pool, mint)
+  PR-->>E: PoolRead (checkedRead)
+  E->>E: preview, inAmount, quotedOut = exactOut('buy', inAmount, read)
+  E->>C: costBpsAt(read, inAmount, rent for tokenAccountBytes)
+  C-->>E: costBps or null
+  E->>T: approveBuyTx(plan, market {..., quotedOut, costBps})
+  T-->>E: refused 'plan:cost-above-rule' when null or above min(caps, HARD 500); else as today
+```
+
+### 18.8 VetVerdict, C87 and entryVerdictOf (C39, C72)
+
+VetVerdict's fields are s.18.1's. `liquidityLamports` = read.quoteReserve; `extensionTypes` the facts' types in TLV
+order; `tokenAccountBytes` = accountBytesFor(facts) (C39); `estCostBps` = {atMin, atMax}; `holders` the HolderStats;
+`checkedAt` = `wall.now()` when the vet starts running, not when it was queued (P54); `expiresAt` = checkedAt +
+ttlOf(v) (busy: checkedAt).
+
+**C87.** Only CheckResults, counts, HolderStats, a Tag and the request's own mint and pool leave the vet. The holder
+list and the creator's address live in the call's locals and reach only `holdersOf`, the tagger (bytes) and the probe.
+No dep receives an address but these: `firstSeen` gets the request's mint; `notes` and `voidVenues` get venue and
+program names. A throw's message is never kept. The test: over every fixture (each pass and reject path, with a stub
+pass probe), `assertNoAddress(verdict, [mint, pool], 'vet-verdict')` passes, every argument the notes, voidVenues,
+rent and rules deps receive passes `assertNoAddress(arg, [], ...)`, and no holder account, owner or creator address
+appears in the verdict as base58 text.
+
+**entryVerdictOf(v, nowMs, ruleVersion, reserve)** returns null unless all of these hold (P53), each read once:
+1. `verdict` 'pass', `reason` null, `busy` null, `passed(checks)` (C88);
+2. `checkedAt` <= nowMs < `expiresAt`, and expiresAt - checkedAt <= 60,000;
+3. `ruleVersion` equals the one passed in (the version in force);
+4. `venue` 'pump-curve' or 'pumpswap'; `mint` and `pool` canonical addresses;
+5. `poolMinTrade` set, at least HARD minTradeFloorLamports and at most HARD positionLamports;
+6. `tokenAccountBytes` 165 with `tokenProgram` 'spl', or 170 with 'token-2022' (C39);
+7. `creatorKey` set; `probe.outcome` 'pass'.
+Then `SafetyVerdict` {pool: {id: pool, venue, quoteMint: wSOL}, poolMinTrade, newPositionP95ExitCost:
+positionExitBudget(reserve) (3,380,000 at today's caps: 27 x 125,000 + 5,000), wsolHelper: **true on both venues**
+(a curve position exits on PumpSwap after graduation; stricter than s.5.5's PumpSwap only, P52), tokenAccountBytes}.
+Tests import app/data-plane.ts directly (A4 scans src/ only).
+
+**C72 through the real entry step.** With safety/cache.ts's service built in the test with a stub pass probe and a
+fixed first-seen (never wired in production: data-plane's own test pins NOT_BUILT and NEVER_SEEN), a pump create_v2
+fixture passes the vet, entryVerdictOf gives a SafetyVerdict and app/entry-step.ts's entryStep reaches T1 with a plan.
+The same fixture with a TransferFeeConfig (type 1, 0 bps, null authorities) rejects at 'extensions', entryVerdictOf is
+null and no plan exists. 3f repeats it with the real probe (C95).
+
+**creatorKey through the real entry step and T1.** The caller passes `creatorKey` as EntrySignal's `creator` (C99).
+With the tag in T1's blocked creators the entry is refused 'creator-blocked'; without it, sent; after a sent entry no
+stored row holds the tag (a scan of every text cell).
+
+### 18.9 safety/cache.ts: the cache and the service
+
+The cache: a Map keyed `mint + '|' + pool`. `get` returns the entry only when its `venue` is the one asked, its
+`ruleVersion` is the version in force, and checkedAt <= nowMs < expiresAt (a wall clock stepped back makes it a miss:
+stricter). `put` stores nothing whose ttlOf is null, first drops expired entries, then the oldest while at 2,048.
+TTLs (s.5.8): pass 60,000 ms; any result 'error' among the checks (or reason 'internal'): 30,000; any other reject
+300,000; busy: never cached. `voidVenue(v)` drops that venue's entries and raises its generation; `voidAll()` drops
+all and raises the global generation.
+
+The service's `vet(r)`, in this order:
+1. the request checked (s.18.2 step 1): `'bad-request'` (P56);
+2. `rules.snapshot()` read once (a throw: a reject 'internal', uncached); a cache hit: returned;
+3. the same (mint, pool, venue) running or queued: the caller joins that promise and takes no slot;
+4. one running and 20 waiting: a reject, reason 'busy', busy 'queue-full', checks [], uncached;
+5. else queued, FIFO; when it runs, the generations of its venue and of all are read, `vetOnce` runs, and if either
+   changed meanwhile (the deploy watch, a 'newer' layout, a settings change) the verdict is returned with verdict
+   'reject', reason 'busy', busy 'voided', expiresAt = checkedAt, its checks kept for the counts, uncached (P55);
+   joiners get the same object. Else it is put and returned. A throw anywhere is a reject 'internal'.
+The deploy watch's and the vet's `voidVenues` go to `cache.voidVenue`. Phase 4's caller (or 3h) calls `voidAll` on a
+settings change; the version check makes it a backstop.
+
+`ruleVersionOf(t)` (app/data-plane.ts, which may use node:crypto; safety/ may not): "r1-" + the first 16 hex
+characters of sha256 over canonical JSON (keys sorted, bigints as digits) of: HOLDER_RULES, MINT_RULES,
+EXTENSION_POLICY, PUMP_SUPPLY, METAPLEX_RULES, PROGRAM_DATA_RULES, DEPLOY_SLOTS, DEPLOY_RULES, COST_RULES,
+CACHE_RULES, VET_CHECKS, FEE_RULES, and the tunables `safety.*`, `risk.tokenAgeMs`, `risk.curveProgressBps`,
+`risk.costRuleBps`, `paper.pFailBps`. The vet never sees the hash function, only the snapshot's string.
+
+### 18.10 Purity and architecture rules (A1, A3, A5, A11, A12, A13)
+
+- A1: every new safety/ and venues/ file is pure: no timers, no clock (the clocks are injected types), no node:
+  module but venues' createHash (metaplex.ts through pda.ts). safety/cache.ts needs only promises.
+- A3: no new `simulate` caller (NOT_BUILT reads nothing).
+- A5: execution/, exits/, risk/ import nothing from safety/ (3e-4 hands risk a number, not a file); safety/ reaches no
+  storage/ file; config/caps.ts stays the only config import (cost.ts, vet.ts read HARD_CAPS; tunables are a type).
+- A11: unchanged; policy.ts's two new exports import types only.
+- **A12 (new)**, RUNTIME_IMPORTS_ONLY for the new files (types are free):
+  - safety/cost.ts: venues/math.ts, venues/fees.ts, config/caps.ts, core/units.ts;
+  - safety/deploy.ts: venues/program-data.ts, venues/pda.ts, venues/programs.ts, core/solana.ts, safety/policy.ts;
+  - safety/vet.ts: SAFETY_JUDGE_IMPORTS, core/units.ts, core/redact.ts, config/caps.ts, safety/mint.ts,
+    safety/holders.ts, safety/policy.ts, safety/cost.ts, safety/deploy.ts, ingest/pools.ts, venues/metaplex.ts,
+    venues/pump-curve.ts, venues/pumpswap.ts;
+  - safety/cache.ts: safety/vet.ts, safety/policy.ts, safety/deploy.ts, core/solana.ts, core/units.ts.
+  Canaries: cost.ts importing execution/paper-model.ts's exactOut; vet.ts importing chain/client.ts's
+  createReadClient; deploy.ts importing ingest/pools.ts; cache.ts importing chain/rpc.ts; each as a namespace, a
+  default, a dynamic import and a re-export, as A11's.
+- **A13 (new)**: ALLOWED.safety gains 'ingest'; a file rule allows a runtime import of ingest/ from safety/ only in
+  safety/vet.ts and only of ingest/pools.ts (the pool-read rules of s.16.3 live there). ingest/ is pure, so the
+  meta-test (ALLOWED targets of a pure folder are pure) still holds. Canaries: safety/x.ts importing ingest/pools.ts;
+  safety/vet.ts importing ingest/logs.ts; safety/policy.ts importing ingest/pools.ts (A11 too). Flagged (P58): a
+  wider graph for the security reviewer; the alternative, the three functions injected from app/, is more wiring for
+  the same code.
+- A4: app/data-plane.ts keeps its rule (app/engine.ts and cli/). venues/metaplex.ts and program-data.ts fall under
+  venues' rules. A6: the allowlist gains METAPLEX_PROGRAM and Fartcoin's Metaplex PDA (s.14) with their reasons, if
+  absent.
+
+### 18.11 Failure modes and budgets
+
+No row touches an exit: exits never call safety/ (A5), and 3e-4 checks buys only.
+
+| What fails | Detected by | What the bot does |
+|---|---|---|
+| a program redeployed, its ProgramData missing or malformed | deploy watch (P1, at most every 10 min) | `venue-changed`; latched; the venues it affects voided; `deployChanged` note (3h: VENUE_CHANGED, alert); entries on that venue stop until a restart with reviewed slots (3h: paper self-test, C91) |
+| the deploy read fails or is unjudged | s.18.2's judgement | error, 30 s TTL; nothing latched or cached as good; the next vet reads again |
+| PumpSwap pool absent, not canonical, another mint, disabled | learnPoolKeys or poolReadOf | `venue-unsupported` or `venue-disabled` (C71, C4) |
+| a newer venue layout at P1 | poolReadOf 'newer' | `layout-newer`; `layoutNewer` note; venue voided |
+| batch answer short, without a context slot, stale or unjudged | s.18.2 | `read-failed` or `stale-read`, 30 s |
+| mint account absent | null in the batch | `mint-malformed` why `missing` |
+| SPL coin without decodable immutable Metaplex data | decodeMetaplexMetadata | `metadata-unreadable` or `metadata-mutable` |
+| any account at a Token-2022 coin's Metaplex PDA (griefing included) | the batch | `second-metadata` reject (fail closed, counted) |
+| first-seen unknown (restart; 3e wires none) | FirstSeen null | `too-young` |
+| curve fields inconsistent; progress definition unknown | supply 0 or real above it; U35 | `curve-progress` (upper bound) |
+| rent unknown | RentSource null | 'cost-rule' `read-failed`, 30 s |
+| kept rent unknown (U36) | COST_RULES | `cost-rule` why `kept-rent-unknown`, on every vet until C93 |
+| no size passes, or the passing sizes lie between doubling points | smallestPassing | `cost-rule` reject (a possible false reject, never a false pass) |
+| the pool moved, or risk's size fails though poolMinTrade passed | 3e-4 at T1 | refused 'plan:cost-above-rule', recorded by T1 |
+| creator unreadable | null creator | `creator-unreadable`; no holder reads (C31) |
+| holder answer too large, stale, failed, or not summing to supply | holdersOf | s.17.4's codes |
+| no probe (3e) | NOT_BUILT | `probe-inconclusive` why `not-built`: every vet rejects |
+| queue full | 20 waiting | busy `queue-full`, uncached |
+| a void or a settings change during a vet | generations | busy `voided`, uncached |
+| wall clock stepped back | checkedAt > now | cache miss; entryVerdictOf null |
+| a dep throws (rules, rent, tagger, firstSeen, probe) | try/catch | 'internal' error, 30 s; notes' throws ignored |
+| a third-party address in a verdict | the vet's assertNoAddress | 'internal' reject (P59); 3i's writer refuses as well |
+| a client call that never settles (a chain/ bug) | none in safety (no timers) | the queue fills and every vet is busy (fail closed); 3h alerts on a vet over 60 s (C100) |
+
+Budgets ((s.18) for s.9's vet row), each call P1 `safety`, one at a time:
+
+| Call | Curve vet | PumpSwap vet |
+|---|---|---|
+| deploy check, gMA of 4 x 45 B | at most once per 10 min (and again after a failed one) | same |
+| gMA [pool] | 0 | 1 (300 B) |
+| gMA batch | 1, 5 keys | 1, 7 keys |
+| gPA holders | 1 (SPL) or 2 (Token-2022) | same |
+| simulate | 0 in 3e (3f: 1 to 3) | same |
+| CPU | at most 29 costAt evaluations, each at most 2 x 128 candidates; holders up to 20,000 accounts | same |
+
+At most 3 gMA and 2 gPA per vet against P1's reserves of 6 gMA and 4 gPA per 10 s: still "about one vet per 10 s at
+most" with the entry step's own P1 reads. Memory: at most 2,048 cached verdicts, 20 queued requests, one holder list.
+
+### 18.12 UNVERIFIED, design points, conditions, owner questions
+
+Still UNVERIFIED, each designed around (researcher, read-only, counts only, P7):
+- U35 (new): pump.fun's initial real token reserves (Global) and its progress definition. Around: the upper bound
+  (s.18.6), C96.
+- U36 (new): whether a pump.fun or PumpSwap buy creates an account for the buyer that it keeps (the user volume
+  accumulator, RISK_POLICY s.5), its size and rent, per wallet or per buy. Around: kept rent unknown fails every
+  size (C93).
+- U37 (new, C79's sample): on recent create_v2 mints (aim 50), how many have any account at their Metaplex PDA (owner
+  and size only); on recent SPL pump mints, that the Metaplex account decodes with s.15's layout to `is_mutable` 0.
+  Before 3e-3 is final; any loss of real coins is a design review, never a quiet change.
+- Carried: graduation timing (limit 23); what the 2026-12-04 redeploys changed; Metaplex accounts other than 607 B
+  (the decoder needs no fixed length).
+
+Design points for the reviewers (P39 to P59; each stricter or equal unless flagged):
+- P39, read order, one call at a time, and no vault-key memory in the vet: +1 gMA per PumpSwap vet. Equal or stricter.
+- P40, the four ProgramData in one read; Token-2022 judged for every mint (stricter than s.5.5 item 0); a change
+  latched until a restart with reviewed slots (stricter than D4 (8) until C91); a failed read never latches.
+- P41, unjudged answers are `stale-read`, a missing context slot `read-failed` (stricter).
+- P42, the cost rule before the holders and the creator-null stop before the holder reads (s.5.5 had holders and
+  creator first). Equal on what passes; fewer reads on rejects; C78 sees no holder numbers on coins rejected earlier.
+- P43, curve progress as an upper bound (stricter).
+- P44, age from an injected first-seen; unknown is too young; 3e wires none (stricter).
+- P45, the Metaplex decoder is stricter than the program's reader (UTF-8, the verified byte, `is_mutable` not the last
+  byte); any account at a Token-2022 coin's PDA rejects, System-owned lamports included (griefable, fails closed).
+- **P46 (flagged, an interpretation)**: s.5's "venue fees, both legs" and "price impact, both legs ... our own buy
+  included in the exit quote" are counted as one round trip, s - n(s): the lamports a buy and an immediate sell at
+  the read's reserves lose, both fees and both impacts included. The sell fee is taken on the real gross (stricter
+  than "on expected proceeds at an unchanged price", which is smaller). A per-leg reading against each leg's own
+  pre-trade price would add t x (P1 - P0), about 2 s^2 / Q (for example 4 bps at s = 0.06 SOL and Q = 30 SOL); not
+  adopted because that move is not money lost and the 1% slippage allowance covers adverse moves; the reviewers may
+  ask for it (stricter, small).
+- P47, slippage on s for both legs (stricter); network at the hard caps over 1 - p with p at least 2,000 (equal to
+  s.5.5); the paper model's +2,000 for a bid clamped under the p75 is not added (equal to s.5's 1/(1 - p_fail): the
+  rule prices the hard CU caps, which no p75 clamps; flagged in case a reviewer reads it otherwise); rent share
+  rounded up (equal); kept rent unknown fails (stricter); extra sells 0 (equal, C94).
+- P48, the search runs from the HARD floor to min(HARD per-trade cap, the HARD pool share of 2 x quoteReserve):
+  sizing can never go above it (equal).
+- P49, the search is sound, exact on up-sets, else stricter (a larger minimum or none).
+- P50 (main session, replacing the architect's copy of paper-model's k = 1 pricing): cost.ts prices through an
+  injected `Pricer`; production wires paper-model's new `exactQuote` (exactOut's body, returning the venue fee too;
+  exactOut unchanged in behaviour). One pricing for the fill, T1's quote and the cost rule, so they cannot drift; the
+  cost of it is a small refactor of reviewed step 8 code (D14's full review), against a copy of about 100 lines of
+  money math guarded only by a property. Equal.
+- P51, 3e-4: T1 applies the cost rule at the plan's own size on its own read (stricter; makes s.5.5 item 9 true).
+- P52, `wsolHelper` true on both venues (stricter).
+- P53, entryVerdictOf's conditions beyond s.5.5's (time order, TTL bound, version, bytes against the program,
+  creatorKey, probe pass) (stricter).
+- P54, a verdict's life counts from the vet's start (stricter).
+- P55, the cache: venue must match; a vet voided while running is busy and uncached; 2,048 entries (equal or
+  stricter).
+- P56, `vet` returns `'bad-request'` for a malformed request (equal: no verdict, no entry, never a throw).
+- P57, the probe is a seam (ProbeStep); production wires NOT_BUILT (equal to s.5.5 item 10); tests use a stub pass
+  only to reach the pass path.
+- **P58 (flagged)**, A13 lets safety/vet.ts import ingest/pools.ts at run time: one new edge.
+- P59, the vet scans its own verdict with assertNoAddress before returning it (stricter, C87).
+
+Against s.5.5, s.5.8 and s.17: looser in none. Two points are interpretations flagged above (P46, P47's clamp), one
+a graph widening (P58).
+
+Conditions met here: C4 (every null account mapped: ProgramData `missing`, curve or pool `venue-unsupported`, mint
+`mint-malformed`, Metaplex `absent`; an empty fee list is no quote), C31 (stage E), C39 (s.18.8), C59 (s.18.2), C71
+(s.18.6, s.18.7), C72 (s.18.8, with 3f's end-to-end in C95), C79 (s.18.2, s.18.5, U37), C87 (s.18.8), C88 (s.18.4,
+s.18.8). Checked: C45 (the vet reads through the client, whose calls carry their own timeouts; the 6 s pool-read
+bound is the entry step's), C48 (P1 is never shed; a denial is `read-failed`), C49 (the deploy check at P1 in the
+vet; 'newer' noted from P1), C55 and C68 (counted in 3h: C100), C85 (unaffected: cost.ts uses a buy overlay only; it
+stays due before a paper soak, and 3e runs none).
+
+New conditions:
+
+| # | Source | Condition | Step | How it is met |
+|---|---|---|---|---|
+| C91 | s.18.3, s.18.9 | 3h wires createSafety in app/engine.ts (the counting client, the daily rent cache, app/tags.ts's Tagger, the notes to VENUE_CHANGED with its alert, voidAll on a settings change, 3g's first-seen) and D4 (8) for paper: a latched deploy change clears after the venue's builder self-test passes (live waits for the owner), never by a restart alone | 3h | app/data-plane.ts, app/health.ts |
+| C92 | s.18.3 | before 3e-2 is final the researcher re-reads the four ProgramData (slice 0..45) and confirms the venue layouts still match s.13; DEPLOY_SLOTS take that row, cited in the test | 3e-2 | VERIFIED_FACTS |
+| C93 | s.18.7, U36 | U36 recorded and COST_RULES.keptRentLamports set from it with a test, before any strategy's paper run; until then every cost check fails `kept-rent-unknown` | Phase 4 | safety/cost.ts |
+| C94 | RISK_POLICY s.5 | an exit policy that plans a partial sell or keeps a moonbag adds its extra-sell costs and kept rent to cost.ts in the same change, or no entry may use it | Phase 5 | safety/cost.ts |
+| C95 | C72 | with 3f's probe, the C72 test runs end to end without a stub probe | 3f | tests |
+| C96 | s.18.6, U35 | the curve-progress bound changes only after U35 is recorded, through a reviewed change with tests at the new edges | after U35 | safety/vet.ts |
+| C97 | s.18.7 | Phase 4's strategy designs state what the cost rule leaves tradeable (today: no curve coin at 0.06 SOL); a change that lets one pass loosens a limit and is the owner's decision | Phase 4 | the strategy design notes |
+| C98 | P50 | cost.ts prices only through the injected Pricer, and app/data-plane.ts wires paper-model's exactQuote for the vet and entryCostOf alike (a test pins both); the agreement property (roundTrip's overlay against overlayOf) runs with any change to either file (C85's fix included) | always | tests/unit/safety/cost-agreement.test.ts |
+| C99 | s.18.8 | Phase 4's T1 caller takes a verdict only from SafetyService.vet and entryVerdictOf with the version in force, never from storage (3i's rows are records, not approvals), and passes `creatorKey` as the signal's creator | Phase 4 | the T1 caller |
+| C100 | s.18.11 | 3h counts 3e's codes for C78 (venue-changed by program and why, curve-progress, too-young by why, cost-rule by why, metadata-unreadable by why and source, busy by why) and alerts on a vet running over 60 s | 3h | app/health.ts |
+
+Owner questions: none. Nothing here loosens a limit, and DECISIONS.md already answers the rest (D4 (8) for the
+deploy check). For the owner to know (STATUS, plain English, no decision now): "The safety check is complete except
+the test sale, so for now it refuses every coin on purpose. Its cost check shows that, with today's limits, coins
+still on pump.fun's bonding curve cannot pass: fees and safety margins eat about 4.5% of a trade before network
+costs, and our largest allowed trade (0.06 SOL) is too small to cover the rest. Coins that have moved to PumpSwap
+can pass. Whether to change that is a Phase 4 question for you, not now."
+
+### 18.13 The split of 3e, and the tests to write first
+
+Four parts, each with tests first, its own commit, its own planted-bug run, "as built" notes here and TEST_PLAN s.3,
+and D14's full review. All are **M**. R3 reviews them with 3f, in this order, each its own commit range.
+
+| Step | M | Contents | Tests to write first (P: planted bugs aimed here) | Needs |
+|---|---|---|---|---|
+| 3e-1 | M | safety/cost.ts; A12 for it; execution/paper-model.ts's exactQuote (P50: exactOut's body, exactOut its `out`) | exactQuote's out equals exactOut and its venueFee the fill's rule on random reads (P: the best candidate's fee); a pricer that throws or answers a non-bigint, t = 0 or fb above s is `no-quote` (P); each s.5 item pinned: network 87,500 and 162,500 at p 2,000 from HARD_CAPS (P: p not raised to 2,000, x(1 + p) for /(1 - p), floor, the exit CU price on the buy, tip 1,000); slippage 100 bps on s for both legs (P: one leg, on n); rent share 151,384 at 170 B (P: floor, whole rent); kept rent null fails (P: read as 0); costBps rounded up (P); the rule min(tunable, 500) at rule and rule + 1 (P: `<`, a tunable above 500 used); the round trip with our buy in the exit quote (P: the sell on the unmoved read, quoteAdded = s); worst candidate on both legs (P: best, first); the 1% switch on the sell counting the overlay (P); the payout cap (P); venue loss never negative (P); the agreement property against exactOut and overlayOf (P: `near` only on the sell); smallestPassing by brute force on every threshold over ranges up to 600 (P: returns lo, mid off by one, last doubling not clamped to cap, cap never tried) and on 10,000 random sets: the result passes, result - 1 fails or result = floor, null only when no doubling point passes (P); at most 29 evaluations at the real range (P: a linear scan); poolCost's bounds from quoteReserve and HARD values (P: effectiveQuote, the tunable share), atMin and atMax, `pool-too-small`; the curve result of s.18.7 pinned as a property of the rule (not a goal); never a throw (property) | 3c, 3d |
+| 3e-2 | M | venues/program-data.ts, venues/metaplex.ts, pda.ts's export, safety/deploy.ts, policy.ts's checkResult and metadataCheck; A12 for deploy.ts; the fixtures | decodeProgramData at each edge (P: owner, 44 and 46 B, tag 2 and 4, Option tag 2, the slot read big-endian); DEPLOY_SLOTS pinned to C92's row (P: any slot off by one); the watch: 599,999 ms cached, 600,000 re-read (P: never re-read), a backward mono re-reads, one call of four keys with slice 0..45 at P1 safety (P: no slice, P0), each why per program (P), latched with no further read (P: cleared by a good read), which venues each program affects (P: pump-fees for one venue), notes and voids once per new latch (P: on every vet), a throwing note (P), a failed read never latches or caches (P); metadataPda equal to Fartcoin's s.14 PDA (P: seed order); every Metaplex layout rule at its edge (P each: key 3 and 5, 32/33, 10/11, 200/201, a length past the end, invalid UTF-8, creators tag 2, count 6, verified 2, flags 2, `is_mutable` as the last byte), the offset formula at 323 and 361 (P: off by one), `mint-differs` only after a valid layout (P), no address in any parse (property); metadataCheck's rows (P: mutable passes, a System-owned PDA ignored for Token-2022, SPL's null kept) | 3e-1; C92; U37 for the Metaplex counts |
+| 3e-3 | M | safety/vet.ts, safety/cache.ts (cache and service), app/data-plane.ts (createSafety, ruleVersionOf, entryVerdictOf, entryCostOf, NEVER_SEEN, NOT_BUILT); A12 for vet.ts and cache.ts; A13 with its canaries | the read order and one call at a time with a recording client (C59, P: Promise.all, the PDA missing for Token-2022, the mint twice for a pool, P0); each answer rule of s.18.2 (P each); the PoolRefusal table (C71, P: not-canonical to venue-disabled), 'newer' notes and voids (P); curve-complete, progress at limit - 1 and limit (P: `<=`), unreadable (P); stage stop rules: D runs all its checks (P: stops at the first), creator null makes no gPA (C31, P), a cost reject makes no gPA (P); the 13-name rule and `reason` (C88, P each: a missing name, a duplicate, SPL's null, a null size); liquidity on quoteReserve at the limit and one under (C71, P); age null, at limit, one ms under (P); creatorKey from the creator's bytes (P: the mint, text); 165 and 170 (C39, P); C87's property (P: the holder list or a throw's message in the verdict); the cache's TTLs at each edge, busy uncached, version and venue mismatch, wall clock back, voidVenue only that venue, voided in flight to busy for every joiner, joins take no slot, 20 waiting then queue-full, FIFO, 2,048 (P each); a deploy change voids both venues for pump-fees (P); ruleVersionOf changes with each listed input and only those (P: one left out); entryVerdictOf: each condition removed in turn (P each), the fields, 3,380,000, wsolHelper on a curve (P); createSafety wires NOT_BUILT and NEVER_SEEN and every vet over the fixtures rejects (P: a stub wired); C72 and the creatorKey through entryStep and T1 (s.18.8, P: type 1 allowed, the tag stored) | 3e-2; U37 |
+| 3e-4 | M | the cost rule at risk's own size: risk/approve.ts, risk/recheck.ts, app/caps.ts, app/entry-step.ts, data-plane's entryCostOf wired into EntryStepDeps; RISK_POLICY s.12 limit 14's row | 'cost-above-rule' at rule + 1, a pass at the rule, null refused, a non-integer refused, HARD 500 over a tunable of 500, a tunable of 200 applied (P each: `<`, null passes, the tunable ignored); never on an exit (P); approveBuy reads costBps once and previewBuy not at all (P); the entry step's figure at the plan's inAmount on its own read (P: at poolMinTrade, on another read); a PumpSwap size above the `all` switch refused at T1 though poolMinTrade passed (P); exitPlanCapsOf's field (P); step 8's tests changed only by the new field, never a loosened assertion (the diff reviewed) | 3e-1, 3e-3 |
+
+This design is UNREVIEWED: review R3 reads it with 3e-1 to 3e-4 and 3f.
