@@ -1051,7 +1051,8 @@ Design points for the reviewers (no owner decision: each follows or tightens wha
 - (s.17) P26 to P38: the 3d design's points, s.17.8. U30 to U34 (the TLV rules, the 18 and 19 layouts, create_v2's
   extension set, the Metaplex layout, the COption body): settled by VERIFIED_FACTS s.15 (U32 in part); what stays
   UNVERIFIED is in s.17.6.
-- (s.18) P39 to P59, U35 to U37 and C91 to C100: the 3e design, s.18.12.
+- (s.18) P39 to P59, U35 to U37 and C91 to C100: the 3e design, s.18.12. P60 in s.18.14 (the research); P61 in
+  s.18.17 (3e-3: newPositionP95ExitCost by a local copy, as C2 refuses positionExitBudget in app/).
 - P7, exact amounts (s.11's residual risk): the rounding replay of real trades runs in the scratchpad only, with
   counts and the largest difference recorded; committed fixtures carry scaled or synthetic amounts. Stricter than
   the research note's "exact amounts in math fixtures only".
@@ -3756,3 +3757,101 @@ Built as s.18.1, s.18.3 and s.18.5 say, with these notes for the reviewers:
    program-data.ts, deploy.ts and policy.ts 100%; metaplex.ts 98.68%, lines 68-69 unreached: the catch around the
    parse of a copied array, which reads only in-range bytes and a fatal decoder it catches itself; pda.ts 100%); the
    root pytest, ruff, mypy and the 47 guard-hook tests.
+
+### 18.17 As built in step 3e-3 (2026-12-15; UNREVIEWED, to review R3)
+
+Built as s.18.1, s.18.2, s.18.4, s.18.6, s.18.8 and s.18.9 say, with these notes for the reviewers:
+1. **Files**: safety/vet.ts (at run time exactly NOT_BUILT, VET_CHECKS, passed, vetOnce; the s.18.1 types),
+   safety/cache.ts (CACHE_RULES, ttlOf, createVerdictCache, createSafetyService), app/data-plane.ts (NEVER_SEEN,
+   createSafety, ruleVersionOf, entryVerdictOf, entryCostOf; the EntryCost type, which 3e-4 moves to entry-step.ts).
+   Nothing in src/ calls createSafety yet (3h wires it into the engine); A4 holds (nobody imports data-plane.ts).
+   Runtime imports are A12's entries exactly; safety/vet.ts is the one safety/ file that imports ingest/, and only
+   ingest/pools.ts (A13), with canaries of every import form. app/ still never names positionExitBudget (C2).
+2. **Main-session choices, for the reviewers**:
+   - **A kept-rent dep (the test-engineer's R1).** As s.18.1 is written no vet can pass the cost rule (C93 keeps both
+     venues' kept rent null), so the pass path, stages F and G, C87 "each pass path" and C72 could not be tested.
+     VetDeps gains `keptRent: {keptRentFor(venue)}`; createSafety fixes it to COST_RULES.keptRentLamports[venue]
+     (null today, so in production every coin that got that far would reject 'cost-rule'), the tests set 0. A source
+     test pins the wiring (firstSeen NEVER_SEEN, probe NOT_BUILT, the paper pricer, COST_RULES' kept rent), since no
+     behaviour shows it while every vet stops at 'age'.
+   - **P61 (new): newPositionP95ExitCost by a local copy.** s.18.8 says positionExitBudget(reserve), but the reviewed
+     import rule C2 (review L) refuses that name anywhere in app/. data-plane.ts computes the same sum from what C2
+     allows (reserveCapsInEffect, attemptCost): retryWindows x attemptsPerWindow x attemptCost(exit signatures, max CU
+     price, max CU limit, no tip) + landedTipMax. A test pins it by value against positionExitBudget itself, at
+     today's caps (3,380,000) and at a raised config, so a drift fails. The alternative, for R3 to choose: a reviewed
+     C2 exception for data-plane.ts.
+   - **The TTLs are set by the vet.** R13 reads s.18.8 literally (expiresAt = checkedAt + ttlOf(v) on every verdict of
+     vetOnce), but cache.ts imports vet.ts, so vet.ts keeps a private copy of the three TTLs; tests pin both copies to
+     the same values (60,000, 30,000, 300,000). The service keeps the vet's expiresAt and only replaces it for busy.
+   - **Two request checks.** R2 forbids a fourth runtime export from vet.ts, so cache.ts has its own requestOf (the
+     same rules: canonical mint and pool, the three venues, P1, 'safety'); both are tested on the same bad requests.
+     vetOnce meets a bad request only when called directly: it answers a reject 'internal' with no check, empty
+     addresses, a life of 0 and no read or dep call (a test pins it).
+   - **passed()** checks 13 entries, each a pass with a null code, naming all 13 checks; the separate "seen twice" test
+     was dropped as redundant (13 entries naming 13 names cannot repeat one), after a planted bug showed it changed
+     nothing.
+3. **Readings of open points, now the contract** (the test-engineer's R1 to R25, each named in its test file's
+   header): R1 above; R2 the export lists; R3 a non-canonical PumpSwap pool is refused before its first read (no
+   batch); R4 s.18.6's "a second decode fails" row sits where the decode is, before the progress rows (the decode
+   gives the curve's supply); R5 a deploy answer that is not a 'deploy' CheckResult is 'deploy' internal; R6, settled
+   by the main session: a thrown holder read is 'holders' read-failed {why: 'throw', query: n}; R7, settled: anything
+   wrong from the probe is 'sell-probe' internal {why: 'probe'}; R8 a vet that ends before stage G carries NOT_BUILT's
+   summary shape; R9 the final scan's refusal: a reject, reason 'internal', an internal {why: 'address'} on the check
+   that was running (P59), the creator tag, holders and probe cleared; R10 a negative age is internal, checked before
+   'young'; R11 a throwing tagger is 'creator' internal and ends the vet; R12 a cost reject pins only numbers.why;
+   R13 above; R14 passed() is exact (any 14th entry, non-array or throwing entry is false); R15 the creator tag is
+   taken before the cost rule; R16 put's "expired" is judged at the new verdict's checkedAt (the cache has no clock);
+   R17 a snapshot that throws is a reject 'internal', uncached, and (main session) never replaces a cached verdict;
+   R18 busy verdicts carry the request's mint, venue and pool, queue-full with checks [], voided with the vet's;
+   R19 cache.ts's exports; R20 one running and 20 waiting, then queue-full; R21 data-plane.ts's exports; R22 what
+   no behaviour shows is pinned by parsing the source (identifiers only); R23 above (P61); R24 entryVerdictOf reads
+   each field once and never throws; R25 the service's wall clock is the entry step's clock.
+   Further as-built points: an unknown chain-failure kind longer than 31 characters cannot be a CheckResult string
+   (s.18.16 item 2), so it becomes that check's internal error (fails closed); the internal error of a throw inside
+   the stages goes on the check that was running, replacing its result if it had one.
+4. **Defensive lines no test reaches** (left in, each fails closed), all in vet.ts: requestOf's catch (a request
+   whose fields throw when read); the PoolRefusal switch's default (every refusal kind has its case); a curve whose
+   second decode returns null, and that decode's catch; accountBytesFor null after stage D passed; holderQueries null
+   for a mint that parsed; base58Exact null on a creator the decoder gave; the liquidity check's catch, which only
+   some property runs reach. Coverage: vet.ts 98.05% lines, cache.ts 100%, data-plane.ts 100% (one function never
+   called: the kept rent's, as every vet through createSafety stops at 'age').
+5. **Tests first**: written by the test-engineer from s.18 without reading the new code (D14), checked on a stand-in
+   of its own in the scratchpad first. Against the real code all 225 tests of the seven files passed on the first run
+   (one cache run failed three join tests only because it ran while a planted "no joins" bug was in the file; clean,
+   25 of 25). The main session added 9 tests and tightened 3 (marked in the files) for the planted-bug survivors and
+   coverage:
+   - tests/unit/safety/vet-reads.test.ts (44): the read order and one call at a time on each venue and program, the
+     batch keys and the PDA's place, each answer rule of s.18.2 in order, the PoolRefusal table, 'newer' notes and
+     voids (and none on any other refusal, a throwing note or void changing nothing), curve-complete, progress at
+     limit - 1 and limit, unreadable, the second decode (R4), the export list, a bad request.
+   - tests/unit/safety/vet-stages.test.ts (51): the stop rules (D runs all seven, a null creator and a cost reject make
+     no holder read), every stage-D row end to end, age and liquidity at their edges, the creator tag from the
+     creator's bytes, 165 and 170, the cost rule's pass and reject, the holder reads one by one (a throw at query 1 or
+     2), the probe step (hostile answers, a summary copied and frozen), NOT_BUILT, passed() and `reason`, the TTLs, a
+     throw inside each stage, the final address scan, the verdict's fields.
+   - tests/property/safety/vet.property.test.ts (4): C87 and C88 over ~30 faults on random venues, programs and
+     indexes; passed() against an oracle; never a throw on hostile deps.
+   - tests/unit/safety/cache.test.ts (29): ttlOf; the cache's TTL edges, a clock stepped back, version and venue,
+     busy never stored, replacement, voids and generations, 2,048 and expired-first eviction (a live oldest entry
+     kept); the service's request check, snapshot (a throw neither cached nor replacing), hits, joins, the queue of
+     20, FIFO, checkedAt at run time, voided vets and joiners, a hostile cache (a throwing get, voids or generation),
+     hostile input to ttlOf, get and put, a snapshot version that is no string.
+   - tests/unit/app/data-plane.test.ts (25): exports and the source pins (R22, the wiring); ruleVersionOf (shape, each
+     listed input, nothing else); entryVerdictOf's seven conditions one by one, its fields, 3,380,000, a raised
+     config, hostile verdicts; entryCostOf (null today at every size, never a throw); createSafety (NEVER_SEEN and
+     NOT_BUILT wired, the real deploy watch through the client, a settings change, a pump-fees redeploy voids both
+     venues, a newer layout noted).
+   - tests/unit/app/safety-entry.test.ts (3): C72 and C99 through the real entry step and T1.
+   - tests/architecture/import-graph.test.ts: A12 for vet.ts and cache.ts (RUNTIME_IMPORTS_ONLY), A13, canaries.
+6. **Planted bugs** (ops/mutate.py, three sets, each `old` checked unique; the test-engineer's targets and s.18.13's
+   3e-3 row): 128 (vet 79, cache 25, data-plane 24), 119 caught on the first runs. Of the 9 survivors, 8 gained a
+   test and are now caught: a 'venue-disabled' that also noted and voided; a throw at the second holder query reported
+   as query 1; a wrong probe answer without {why: 'probe'}; a probe summary kept as given (an extra field, not
+   frozen); put not dropping expired entries first (the old test's expired entry was also the oldest); a snapshot
+   throw's internal verdict cached over a good one; a throw escaping the service's runner (the queue stuck for good);
+   a kept rent of 0 wired by createSafety (caught by the source pin only, item 2). The ninth, passed() without its
+   "seen twice" test, changed no answer: the test was dropped from the code and the mutant replaced by one that drops
+   the 13-name check (caught). Two cache bugs (a queue of 21, no joins) had been caught only by the runner's timeout;
+   with the tests' `within()` helper they now fail fast. Final: 128 of 128, none by timeout.
+7. **Checks** (2026-12-15), all exit 0: typecheck; lockfile; 3,929 of 3,929 with the coverage gate (99.67% lines);
+   the root pytest, ruff, mypy and the 47 guard-hook tests.

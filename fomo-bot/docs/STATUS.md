@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-14
+Updated: 2026-12-15
 
 ## FIRST: make sure this is the newest handoff
 
@@ -19,7 +19,24 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-14, latest): step 3e-3
+## FIRST in the next session (written 2026-12-15, latest): step 3e-4
+
+Done on 2026-12-15: **step 3e-3** (safety/vet.ts, safety/cache.ts and its service, app/data-plane.ts with
+createSafety, ruleVersionOf, entryVerdictOf and entryCostOf; A12's vet and cache entries, A13): tests first by the
+test-engineer (225, all passed on the first run; readings R1 to R25), planted bugs 128 of 128, s.18.17 as built.
+Main-session choices for the reviewers (s.18.17 item 2): a `keptRent` dep, fixed by createSafety to COST_RULES' null
+(the tests set 0 to reach the pass path); **P61**: newPositionP95ExitCost is a local copy of positionExitBudget's sum, because the
+reviewed rule C2 refuses that name in app/ (pinned by value against it; R3 may prefer a C2 exception); the vet sets
+expiresAt from a private copy of the TTLs; cache.ts has its own request check. Today every coin is refused on purpose
+(no first-seen source until 3g, no probe until 3f).
+Next, in order, each tests first (D14) with its planted-bug run, as built notes, TEST_PLAN s.3, STATUS and HISTORY:
+**3e-4** (the cost rule at T1: s.18.7, s.18.13's 3e-4 row; risk/approve.ts, risk/recheck.ts, app/caps.ts,
+app/entry-step.ts, entryCostOf wired into EntryStepDeps and EntryCost moved there; RISK_POLICY s.12 limit 14's row),
+then 3f, then review R3 (fresh risk-guardian and security-auditor over 3e-0 to 3f; R3 also reads the R2 part 4 fix
+round, s.17.13). Session setup as before: Node 26.13.0 in /opt/node26, `npm ci --ignore-scripts`. Overall progress:
+about 82%.
+
+## Earlier FIRST section (written 2026-12-14): step 3e-3
 
 Done on 2026-12-14 in the session after R2:
 1. The 3e design (PHASE3_DESIGN s.18, architect; P50 and `keptRentLamports` main-session amendments), UNREVIEWED.

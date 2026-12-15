@@ -727,3 +727,12 @@ blocks; nothing can trade, and no key or account exists anywhere.
   Second, the name-record check for older-style coins: their name and picture must be locked for good, or the coin is
   refused. The tests were written without looking at the code and found two small differences in how a damaged record
   is reported (both were refusals either way); the planted-mistake run caught all 114 after five extra tests.
+- Dec 15, part 3e-3: the safety check itself. The pieces built so far now run together, in a fixed order, as one
+  check per coin: program versions, the venue and its pool, the token's settings, its name record, its age, the
+  pool's size, the cost rule, the holders, and last a test sale. It stops at the first refusal, says which check
+  refused and why, and never lets a wallet address into its answer. Answers are remembered for a short time (one
+  minute for a pass, five for a refusal, 30 seconds for an error), at most 20 coins wait in line, and a program
+  change clears what was remembered. Honest state: the test sale is not built yet (3f) and the bot does not yet know
+  when it first saw a coin (3g), so today every coin is refused, on purpose. All 225 tests, written without looking
+  at the code, passed on the first run; the planted-mistake run caught 119 of 128 at first and all 128 after eight
+  extra tests (the ninth mistake changed nothing: the line it touched was redundant and is gone).

@@ -34,7 +34,9 @@ const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   venues: ['core'],
   ingest: ['core', 'chain', 'venues', 'fomo'],
   fomo: ['core', 'venues'],
-  safety: ['core', 'chain', 'venues'],
+  // 3e-3 (PHASE3_DESIGN s.18.10, A13, P58): ingest/ too, but at run time only safety/vet.ts and only ingest/pools.ts
+  // (the A13 rule in checkSource); ingest/ is pure, so the meta-test below still holds
+  safety: ['core', 'chain', 'venues', 'ingest'],
   strategies: ['core'],
   exits: ['core'],
   // risk/ and portfolio/ are pure: at runtime they may import only pure folders (a meta-test below
@@ -205,6 +207,12 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
  * sees only its own SQL: AK re-check, security 4). Compared in lower case (a look-alike name on Windows or macOS is the
  * same file); a node: module or a package is not listed, so none.
  */
+/** A13 (PHASE3_DESIGN s.18.10): the one runtime edge from safety/ to ingest/ (compared exactly: a look-alike is refused). */
+const SAFETY_INGEST = Object.freeze({
+  from: 'safety/vet.ts',
+  to: 'ingest/pools.ts',
+  rule: 'A13: safety/ imports ingest/ at runtime only as safety/vet.ts importing ingest/pools.ts statically (types are fine)',
+});
 /** A11 (PHASE3_DESIGN s.17.6): what the safety checks may import at run time besides each other. */
 const SAFETY_JUDGE_IMPORTS: readonly string[] = ['core/encode.ts', 'core/solana.ts', 'venues/bytes.ts', 'venues/spl.ts', 'venues/programs.ts'];
 const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly string[]; readonly why: string }>> = {
@@ -254,6 +262,32 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
   'safety/deploy.ts': {
     files: ['venues/program-data.ts', 'venues/pda.ts', 'venues/programs.ts', 'core/solana.ts', 'safety/policy.ts'],
     why: 'the deploy watch reads through the injected client and judges with its decoder only (A12)',
+  },
+  // Phase 3 step 3e-3 (PHASE3_DESIGN s.18.10, A12): the vet reads only through the injected client and judges with
+  // the safety checks, the cost rule, the deploy watch's type, the pool-read rules of ingest/pools.ts (A13) and the
+  // three venue decoders; the cache and service reach only the vet, the checks' result maker, the deploy types and the
+  // address and unit types. No client, no clock, no tunables, no execution/ file at run time (types are free).
+  'safety/vet.ts': {
+    files: [
+      ...SAFETY_JUDGE_IMPORTS,
+      'core/units.ts',
+      'core/redact.ts',
+      'config/caps.ts',
+      'safety/mint.ts',
+      'safety/holders.ts',
+      'safety/policy.ts',
+      'safety/cost.ts',
+      'safety/deploy.ts',
+      'ingest/pools.ts',
+      'venues/metaplex.ts',
+      'venues/pump-curve.ts',
+      'venues/pumpswap.ts',
+    ],
+    why: 'the vet reads through the injected client and judges with the safety checks and the pool-read rules only (A12)',
+  },
+  'safety/cache.ts': {
+    files: ['safety/vet.ts', 'safety/policy.ts', 'safety/deploy.ts', 'core/solana.ts', 'core/units.ts'],
+    why: 'the verdict cache and the service run the vet and nothing else: no client, no clock (A12)',
   },
   'venues/program-data.ts': {
     files: ['venues/bytes.ts', 'venues/pda.ts', 'core/solana.ts'],
@@ -727,6 +761,11 @@ export function checkSource(rel: string, text: string): string[] {
         problems.push(`${rel}: only app/authority.ts may import risk/approval.ts at runtime (types are fine)`);
       }
       const targetFolder = target.split('/')[0] ?? '';
+      // A13 (PHASE3_DESIGN s.18.10, P58): safety/ reaches ingest/ at run time only from safety/vet.ts, only
+      // ingest/pools.ts, and only by a static import (never re-exported or loaded whole: stricter than the text)
+      if (!typeOnly && folder === 'safety' && targetFolder.toLowerCase() === 'ingest' && (rel !== SAFETY_INGEST.from || target !== SAFETY_INGEST.to || reexport || dynamic)) {
+        problems.push(`${rel}: ${SAFETY_INGEST.rule} ("${spec}")`);
+      }
       const onlyFrom = RUNTIME_ONLY_FROM[targetFolder.toLowerCase()];
       if (onlyFrom !== undefined && !typeOnly && !onlyFrom.includes(folder.toLowerCase())) {
         problems.push(`${rel}: ${target} may be imported at runtime only from ${onlyFrom.join(' and ')} (types are fine)`);
@@ -3674,6 +3713,137 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       'export const f = [slot, decodeProgramData, UPGRADEABLE_LOADER, programDataPda, PROGRAMS, checkResult, policy];',
     ].join('\n');
     assert.deepEqual(checkSource('safety/deploy.ts', deploy), []);
+    // 3e-3 (A13): the deploy watch still may not reach ingest/pools.ts, now by A13 as well as A12
+    assert.ok(checkSource('safety/deploy.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;").some((p) => p.includes('A13:')));
+  });
+
+  it('CANARY: A12, safety/vet.ts imports at runtime only its s.18.10 list; chain/client.ts\'s createReadClient never (PHASE3_DESIGN s.18.10)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      // s.18.10's canary: createReadClient by name, as a namespace, a default, a dynamic import and a re-export
+      ['safety/vet.ts', "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs],
+      ['safety/vet.ts', "import * as client from '../chain/client.ts';\nexport const f = client;", runs], // a namespace
+      ['safety/vet.ts', "import client from '../chain/client.ts';\nexport const f = client;", runs], // a default
+      ['safety/vet.ts', "export const load = async (): Promise<unknown> => import('../chain/client.ts');", runs], // dynamic
+      ['safety/vet.ts', "export { createReadClient } from '../chain/client.ts';", runs], // a re-export
+      ['safety/vet.ts', "export * from '../chain/client.ts';", runs], // a re-export of all
+      ['safety/vet.ts', "import { type ReadClient } from '../chain/client.ts';\nexport type C = ReadClient;", runs], // survives type stripping
+      ['safety/vet.ts', "import { x } from '../Chain/Client.ts';\nexport const f = x;", runs], // case
+      ['safety/Vet.ts', "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs], // a look-alike name
+      // and nothing else beside its list: no rpc calls, no clock, no tunables, no execution/ value, no cache, no
+      // other venue or ingest file, no node: module
+      ['safety/vet.ts', "import { calls } from '../chain/rpc.ts';\nexport const f = calls;", runs],
+      ['safety/vet.ts', "import { systemWall } from '../core/clock.ts';\nexport const f = systemWall;", runs],
+      ['safety/vet.ts', "import { checkTunables } from '../config/tunables.ts';\nexport const f = checkTunables;", runs],
+      ['safety/vet.ts', "import { exactQuote } from '../execution/paper-model.ts';\nexport const f = exactQuote;", runs],
+      ['safety/vet.ts', "import { createVerdictCache } from './cache.ts';\nexport const f = createVerdictCache;", runs],
+      ['safety/vet.ts', "import { curvePda } from '../venues/pda.ts';\nexport const f = curvePda;", runs],
+      ['safety/vet.ts', "import { VENUES } from '../risk/plan.ts';\nexport const f = VENUES;", runs],
+      ['safety/vet.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+    ]);
+    const vet = [
+      "import type { ReadClient } from '../chain/client.ts';",
+      "import type { Account, KeyedAccount } from '../chain/decode.ts';",
+      "import type { ChainResult } from '../chain/rpc.ts';",
+      "import type { Tunables } from '../config/tunables.ts';",
+      "import type { MonoClock, WallClock } from '../core/clock.ts';",
+      "import type { Tag, Tagger } from '../core/tags.ts';",
+      "import type { PoolRead } from '../execution/paper-model.ts';",
+      "import type { Venue } from '../risk/plan.ts';",
+      "import { HARD_CAPS, TUNABLE_BOUNDS } from '../config/caps.ts';",
+      "import { base58Exact } from '../core/encode.ts';",
+      "import { assertNoAddress } from '../core/redact.ts';",
+      "import { address } from '../core/solana.ts';",
+      "import { lamports } from '../core/units.ts';",
+      "import { learnPoolKeys, poolKeys, poolReadOf } from '../ingest/pools.ts';",
+      "import { decodeMetaplexMetadata, metadataPda } from '../venues/metaplex.ts';",
+      "import { decodeCurve } from '../venues/pump-curve.ts';",
+      "import { decodeSwapPool } from '../venues/pumpswap.ts';",
+      "import { poolCost } from './cost.ts';",
+      "import { VENUE_PROGRAMS } from './deploy.ts';",
+      "import { holderQueries, holdersOf } from './holders.ts';",
+      "import { parseMint } from './mint.ts';",
+      "import { checkResult, mintChecks } from './policy.ts';",
+      'export const f = [HARD_CAPS, TUNABLE_BOUNDS, base58Exact, assertNoAddress, address, lamports, learnPoolKeys, poolKeys, poolReadOf, decodeMetaplexMetadata, metadataPda, decodeCurve, decodeSwapPool, poolCost, VENUE_PROGRAMS, holderQueries, holdersOf, parseMint, checkResult, mintChecks];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/vet.ts', vet), []);
+  });
+
+  it('CANARY: A12, safety/cache.ts imports at runtime only safety/vet.ts, safety/policy.ts, safety/deploy.ts, core/solana.ts and core/units.ts; chain/rpc.ts never (PHASE3_DESIGN s.18.10)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      // s.18.10's canary: chain/rpc.ts by name, as a namespace, a default, a dynamic import and a re-export
+      ['safety/cache.ts', "import { calls } from '../chain/rpc.ts';\nexport const f = calls;", runs],
+      ['safety/cache.ts', "import * as rpc from '../chain/rpc.ts';\nexport const f = rpc;", runs], // a namespace
+      ['safety/cache.ts', "import rpc from '../chain/rpc.ts';\nexport const f = rpc;", runs], // a default
+      ['safety/cache.ts', "export const load = async (): Promise<unknown> => import('../chain/rpc.ts');", runs], // dynamic
+      ['safety/cache.ts', "export { calls } from '../chain/rpc.ts';", runs], // a re-export
+      ['safety/cache.ts', "export * from '../chain/rpc.ts';", runs], // a re-export of all
+      ['safety/cache.ts', "import { x } from '../Chain/RPC.ts';\nexport const f = x;", runs], // case
+      ['safety/Cache.ts', "import { calls } from '../chain/rpc.ts';\nexport const f = calls;", runs], // a look-alike name
+      // nothing else: no client, no clock, no timers, no tunables, no other safety/ file, no ingest/, no node: module
+      ['safety/cache.ts', "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs],
+      ['safety/cache.ts', "import { systemTimers } from '../core/clock.ts';\nexport const f = systemTimers;", runs],
+      ['safety/cache.ts', "import { DEFAULT_TUNABLES } from '../config/tunables.ts';\nexport const f = DEFAULT_TUNABLES;", runs],
+      ['safety/cache.ts', "import { poolCost } from './cost.ts';\nexport const f = poolCost;", runs],
+      ['safety/cache.ts', "import { holdersOf } from './holders.ts';\nexport const f = holdersOf;", runs],
+      ['safety/cache.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", runs],
+      ['safety/cache.ts', "import { exactQuote } from '../execution/paper-model.ts';\nexport const f = exactQuote;", runs],
+      ['safety/cache.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+    ]);
+    const cache = [
+      "import type { Venue } from '../risk/plan.ts';",
+      "import type { MonoClock, WallClock } from '../core/clock.ts';",
+      "import { address, type Address } from '../core/solana.ts';",
+      "import { lamports } from '../core/units.ts';",
+      "import { checkResult } from './policy.ts';",
+      "import { createDeployWatch } from './deploy.ts';",
+      "import { NOT_BUILT, VET_CHECKS, passed, vetOnce, type VetDeps, type VetVerdict } from './vet.ts';",
+      'export const f = [address, lamports, checkResult, createDeployWatch, NOT_BUILT, VET_CHECKS, passed, vetOnce];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/cache.ts', cache), []);
+  });
+
+  it('CANARY: A13, safety/ reaches ingest/ at runtime only from safety/vet.ts, only ingest/pools.ts, only statically (PHASE3_DESIGN s.18.10, P58)', () => {
+    const a13 = 'A13:';
+    flaggedFor([
+      // s.18.10's three canaries
+      ['safety/x.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", a13],
+      ['safety/vet.ts', "import { decodeLogs } from '../ingest/logs.ts';\nexport const f = decodeLogs;", a13],
+      ['safety/policy.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", a13],
+      ['safety/policy.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", 'may import at runtime only'], // A11 too
+      // every form and look-alike
+      ['safety/x.ts', "import * as pools from '../ingest/pools.ts';\nexport const f = pools;", a13],
+      ['safety/x.ts', "export const load = async (): Promise<unknown> => import('../ingest/pools.ts');", a13],
+      ['safety/x.ts', "import { x } from '../Ingest/Pools.ts';\nexport const f = x;", a13], // case of the folder
+      ['safety/vet.ts', "import { x } from '../ingest/Pools.ts';\nexport const f = x;", a13], // a look-alike file
+      ['safety/Vet.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", a13], // a look-alike importer
+      ['safety/vet.ts', "export { poolReadOf } from '../ingest/pools.ts';", a13], // vet.ts may not hand it on
+      ['safety/vet.ts', "export * from '../ingest/pools.ts';", a13],
+      ['safety/vet.ts', "export const load = async (): Promise<unknown> => import('../ingest/pools.ts');", a13], // nor load it whole
+      ['safety/vet.ts', "import { x } from '../ingest/stream.ts';\nexport const f = x;", a13],
+      ['safety/cache.ts', "import { poolKeys } from '../ingest/pools.ts';\nexport const f = poolKeys;", a13],
+      ['safety/deploy.ts', "import { poolKeys } from '../ingest/pools.ts';\nexport const f = poolKeys;", a13],
+    ]);
+    // the one edge, and types from any ingest/ file anywhere in safety/
+    assert.deepEqual(checkSource('safety/vet.ts', "import { learnPoolKeys, poolKeys, poolReadOf, type PoolRefusal } from '../ingest/pools.ts';\nexport const f = [learnPoolKeys, poolKeys, poolReadOf];\nexport type R = PoolRefusal;"), []);
+    assert.deepEqual(checkSource('safety/x.ts', "import type { PoolRefusal } from '../ingest/pools.ts';\nexport type R = PoolRefusal;"), []);
+    assert.deepEqual(checkSource('safety/policy.ts', "import type { PoolRefusal } from '../ingest/pools.ts';\nexport type R = PoolRefusal;"), []);
+    // ingest/ is pure, so ALLOWED.safety stays inside the pure folders (the meta-test's premise)
+    assert.ok(ALLOWED['safety']?.includes('ingest'));
+    assert.ok(Object.hasOwn(PURE, 'ingest'));
+  });
+
+  it('CANARY: A4, app/data-plane.ts at runtime only from app/engine.ts and cli/, statically; 3e-3 changes nothing there (PHASE3_DESIGN s.18.10)', () => {
+    const why = 'app/data-plane.ts may be imported at runtime only by app/engine.ts and cli/';
+    flaggedFor([
+      ['app/entry-step.ts', "import { entryVerdictOf } from './data-plane.ts';\nexport const f = entryVerdictOf;", why],
+      ['app/x.ts', "import { createSafety } from './data-plane.ts';\nexport const f = createSafety;", why],
+      ['app/engine.ts', "export { createSafety } from './data-plane.ts';", why],
+      ['app/engine.ts', "export const load = async (): Promise<unknown> => import('./data-plane.ts');", why],
+    ]);
+    assert.deepEqual(checkSource('app/engine.ts', "import { createSafety } from './data-plane.ts';\nexport const f = createSafety;"), []);
+    assert.deepEqual(checkSource('app/x.ts', "import type { SafetyWiring } from './data-plane.ts';\nexport type W = SafetyWiring;"), []);
   });
 
   it('CANARY: A12, venues/program-data.ts imports at runtime only venues/bytes.ts, venues/pda.ts and core/solana.ts; venues/metaplex.ts those and core/encode.ts, and node:crypto only through pda.ts (PHASE3_DESIGN s.18.1, s.18.10)', () => {

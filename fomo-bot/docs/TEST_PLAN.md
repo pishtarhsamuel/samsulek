@@ -1806,6 +1806,28 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      venues/metaplex.ts with canaries; fixture-scan.test.ts's allowlist gains METAPLEX_PROGRAM and six public keys.
    - Planted bugs: 114 (program-data 20, metaplex 32, policy 22, deploy 33, import rules 7), 109 caught on the first
      runs, the 5 survivors caught after a test each: 114 of 114.
+   Done in step 3e-3 (PHASE3_DESIGN.md s.18.17; UNREVIEWED, to review R3). The tests were written by the
+   test-engineer from s.18 without reading the new code (readings R1 to R25 in the file headers); against it all
+   225 passed on the first run. The main session added 9 tests and tightened 3 for the planted-bug survivors and
+   coverage:
+   - tests/unit/safety/vet-reads.test.ts (44): the read order, one call at a time, on both venues and programs; the
+     batch keys; each answer rule of s.18.2 in order; the PoolRefusal table, notes and voids only for 'newer'; the
+     curve's completion and progress at its edges; the export list; a malformed request.
+   - tests/unit/safety/vet-stages.test.ts (51): the stop rules; every stage-D row; age, liquidity, creator, cost rule,
+     the holder reads (a throw at either query), the probe step (hostile answers, the summary copied and frozen),
+     NOT_BUILT, passed() and `reason`, the TTLs, a throw in each stage, the final address scan, the verdict's fields.
+   - tests/property/safety/vet.property.test.ts (4): C87 and C88 over about 30 faults; passed() against an oracle;
+     never a throw on hostile deps.
+   - tests/unit/safety/cache.test.ts (29): ttlOf; the cache (TTL edges, clock back, version, venue, busy, voids,
+     2,048, expired entries dropped before a live one is evicted); the service (request, snapshot, hits, joins, the
+     queue of 20, FIFO, voided vets, a hostile cache or snapshot).
+   - tests/unit/app/data-plane.test.ts (25): ruleVersionOf, entryVerdictOf's seven conditions, entryCostOf,
+     createSafety's wiring (behaviour, and a parse of the source where no behaviour shows it).
+   - tests/unit/app/safety-entry.test.ts (3): C72 and C99 through the real entry step and T1.
+   - tests/architecture/import-graph.test.ts: A12 for vet.ts and cache.ts, A13, canaries.
+   - Planted bugs: 128 (vet 79, cache 25, data-plane 24), 119 caught on the first runs; 8 survivors caught after a
+     test each; the ninth changed no answer (passed()'s redundant repeat test, now removed; its mutant replaced by
+     one that is caught): 128 of 128, none by timeout.
 
 ## 4. Property-based tests (fast-check)
 
