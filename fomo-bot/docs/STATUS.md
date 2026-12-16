@@ -38,7 +38,13 @@ Done on 2026-12-16:
    P73 (one more edge from safety/ to ingest/logs.ts), P81 (the cashback-pool sell on an order seen only in the SDK).
    No owner question: C105 (coins with more than about 6,500 holders are refused under the 2 MiB answer cap) waits
    for 3h's measurements.
-Next, in order: U38 (the TradeEvent and SellEvent offsets, a researcher's read-only pass) before 3f-1 is final; then 3f-1 to 3f-4, each tests first (D14) with its planted-bug run, as built notes, TEST_PLAN s.3, STATUS
+4. **U38 settled** (researcher, read-only; VERIFIED_FACTS s.18 "U38 addendum", docs/research/phase3f-probe.md s.9;
+   5 new read-only calls #37 to #41): the exact byte offsets of pump.fun's TradeEvent and PumpSwap's SellEvent, each
+   checked on live simulations. Two corrections went into s.19 (marked "(U38)"): the curve seller's payout also
+   subtracts `cashback` (else every cashback-curve probe would have been a false mismatch), and the pool's virtual
+   quote comes from the SellEvent itself, not the older pre-read. Confirmed: post-trade curve reserves, pre-trade pool
+   reserves, one event per sell, the event's payout equals what reached the seller.
+Next, in order: 3f-1 to 3f-4 (3f-1's tests are being written), each tests first (D14) with its planted-bug run, as built notes, TEST_PLAN s.3, STATUS
 and HISTORY; then C102 (U29 live with our own builder); then review R3 (fresh risk-guardian and security-auditor over
 3e-0 to 3f-4; R3 also reads the R2 part 4 fix round, s.17.13). Overall progress: about 84%.
 

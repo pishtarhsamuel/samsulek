@@ -410,3 +410,94 @@ string plus a bracket expression it read as a glob near the word "state"): a fal
 read; the same analysis was then run from a script file written with the Write tool, as the root CLAUDE.md advises
 for content that trips the hook. One earlier search was refused for a glob pattern (`!**/idl/**`) and re-run on a named
 file.
+
+## 9. U38: the two sell events the probe decodes (research 2026-12-16)
+
+Task: PHASE3_DESIGN s.19.16 U38 (C101), for s.19.1's `venues/events.ts` and s.19.7's quote basis. Facts:
+VERIFIED_FACTS s.18, "U38 addendum". Same rules as above: read-only, nothing signed or sent, no key, nothing under
+`src/` or `tests/` changed, no package installed. Coins, pools, holders and raw answers stay in the scratchpad
+(`research3f/`, files `sim-u38-*`, `state-u38-*`, `scripts/u38_decode.mjs`, `scripts/u38_live.mjs`).
+
+### 9.1 Method
+
+- **Offline first.** A scratch script walks the IDL JSON (`types.TradeEvent` of idl/pump.json and `types.SellEvent`
+  of idl/pump_amm.json at `e244b35`) field by field. Borsh: pubkey 32, u64/i64 8, bool 1, i128 16, string and vec by a
+  u32 count. For every field it records the offset after the 8-byte discriminator.
+- For each saved answer, the script runs the repo's own `parseLossless`, `decodeSimulation` and `parseLogs`
+  (src/core/json.ts, src/chain/decode.ts, src/ingest/logs.ts, imported unchanged). It takes the frame with depth 1 and
+  topIndex = the sell's index, decodes that frame's payload with the walker, and checks the result. The bindings:
+  mint or pool, user = key 0, is_buy, the amount = `plannedTokens`. Then payout against proceeds (payer change + fee,
+  plus the WSOL ATA's change on PumpSwap), the reserves against the answer's balances, and s.13's rounding on them.
+  The script prints numbers and true/false only.
+- **Live, only for two open points.** These were whether the event's `virtual_quote_reserves` is the pool's own value
+  (#18's pre-read file had been overwritten by a later run), and a direct post-state proof for the curve. I re-used
+  the holders of #22 and #36 and read the recipients from the live Global and GlobalConfig. The config was
+  chain/rpc.ts's plus `accounts` (the curve; or the pool and both vaults), which returns their post-simulation state.
+  For the repo decoder `accounts` was blanked, because it rightly refuses answers that have them.
+
+### 9.2 Live calls (continuing s.3)
+
+| # | UTC 12-16 | Method | Purpose | Context slot | Answer |
+|---|---|---|---|---|---|
+| 37 | 07:06:42 | getMultipleAccounts | Global, GlobalConfig, 3 candidates (curve or pool, token account, accumulator or WSOL ATA, vaults, wallet) | 482,116,243 | `sell_v2` and pool holders qualify; #11's `sell_v3` candidate does not (the reason line was not kept) |
+| 38 | 07:06:44 | simulateTransaction | PumpSwap [create, `sell` 24, close] + `accounts` | 482,116,250 (+7) | success, 88,418 CU (answer later overwritten by #41) |
+| 39 | 07:06:45 | simulateTransaction | `sell_v2` 26 + `accounts` (curve) | 482,116,258 (+15) | **success**, 73,391 CU |
+| 40 | 07:06:51 | getMultipleAccounts | accidental repeat of #37 (my error: a flag the script does not have) | 482,116,287 | |
+| 41 | 07:06:53 | simulateTransaction | repeat of #38 | 482,116,294 (+7) | **success**, 88,419 CU |
+
+All HTTP 200, no JSON-RPC error, no 429, apiVersion 4.5.0. By method: getMultipleAccounts 2, simulateTransaction 3.
+The accidental repeat died (closed pipe) before its `sell_v2`. **Totals after U38: 41 requests.**
+
+### 9.3 What each offset was checked against
+
+TradeEvent (offset after the discriminator; n = `ix_name`'s byte length, 4 live). Decoded to the exact end, 399 B, on
+#11, #36, #39:
+
+| Field | Offset | Type | Checked against |
+|---|---|---|---|
+| mint | 0 | pubkey | the coin (#11, #36, #39) |
+| sol_amount | 32 | u64 | the floor formula on the pre-trade reserves (exact, 3 of 3); the curve's lamport drop on `sell_v2` |
+| token_amount | 40 | u64 | `plannedTokens`; the seller's token decrease; the curve vault's rise (3 of 3) |
+| is_buy | 48 | bool | 0 on every sell |
+| user | 49 | pubkey | the payer, key 0 (3 of 3) |
+| virtual_sol_reserves | 89 | u64 | #39's post-state curve byte 16 (equal); pre-read = value + sol_amount (#36, #39) |
+| virtual_token_reserves | 97 | u64 | #39's post-state byte 8 (equal); pre-read = value - token_amount (#36, #39) |
+| real_sol_reserves, real_token_reserves | 105, 113 | u64 | #39's post-state bytes 32, 24 (equal); the vault's post balance - real tokens = 206.9e12, as on #39's post-state (#11 too) |
+| fee | 161 | u64 | s.13's rounded-up 95 bps of the gross; fee recipient + buyback wallet lamports (#36) |
+| creator_fee | 209 | u64 | s.13's rounded-up 30 bps (#11); 0 on the cashback curve |
+| ix_name | 250 | string | u32 length 4 then `"sell"` (3 of 3) |
+| cashback | 263 + n (267) | u64 | the seller's accumulator lamport rise (+29,992, #36); rounded-up 30 bps |
+
+SellEvent (no string or vec). Decoded through `creator_fee_unclaimed` (433); live payloads 449 B, the last 8 zero, on
+#18 and #41:
+
+| Field | Offset | Type | Checked against |
+|---|---|---|---|
+| base_amount_in | 8 | u64 | `plannedTokens`; the seller's decrease; the base vault's rise (2 of 2) |
+| pool_base_token_reserves | 40 | u64 | the base vault's **pre** token balance in the same simulation (2 of 2; not post); #41's pre-read |
+| pool_quote_token_reserves | 48 | u64 | the quote vault's **pre** token balance (2 of 2; not post); #41's pre-read |
+| quote_amount_out | 56 | u64 | floor(Q x b / (B + b)), Q = quote + virtual (exact, 2 of 2) |
+| user_quote_amount_out | 104 | u64 | proceeds = payer change + fee + WSOL ATA change (2 of 2); quote vault drop - protocol - creator fee |
+| pool | 112 | pubkey | the pool (2 of 2) |
+| user | 144 | pubkey | the payer (2 of 2) |
+| virtual_quote_reserves | 384 | i128 | #41: the pool's post-state bytes 245..261 and the pre-read 7 slots earlier (both equal) |
+
+### 9.4 Findings for s.19 (the facts decide; the design changes)
+
+1. **The curve payout has a fourth term.** There is no payout field. `sol_amount - fee - creator_fee - cashback` =
+   proceeds on all three curve sells. Without `- cashback` the result is 29,992 too high on the cashback curve (#36,
+   #39), and s.19.7 step 6 would reject every `sell_v2` probe as `probe-mismatch {why: 'event-net'}`. pump-sdk 4.3.1's
+   own `curveSellProceeds` makes the same omission. `cashback` sits after `ix_name`, so the decoder must read
+   that string by its u32 length (s.19.1's `maxStringBytes` 64 covers the 4 seen). `buyback_fee` and `block0_fee` are
+   parts of `fee`, and `holder_rewards` repeats `creator_fee`: none of them is subtracted again.
+2. **The SellEvent has its own `virtual_quote_reserves`** (384, signed i128). It equals the pool's value before and
+   after the simulated v1 sell, and it reproduces quote_amount_out exactly. The pre-read's value can be stale: three
+   reads of one pool gave three values over 11 hours. So Q should be `poolQuoteBefore` + the event's value, a signed
+   addition that is inconclusive when the sum is at most 0. `SwapSellEvent` needs the field.
+3. **Confirmed as s.19.7 assumes**: curve reserves post-trade (direct on #39); pool reserves pre-trade and equal to the
+   vaults' pre balances (#18, #41); exactly one one-part payload, in the depth-1 venue frame (`data` 1, `oddData` 0),
+   on 5 of 5 successes, and none on 4 of 4 failures; the payload starts with the 8-byte discriminator, with no Anchor
+   event-CPI prefix; the payout = proceeds on all five (with point 1).
+4. Side notes: the SellEvent's 8 trailing bytes (the SDKs' `quote_transfer_fee`) are past the last field read, so the
+   prefix rule ignores them, but 3g's "newer bytes" count will see them on every SellEvent. #39 repeats #36's numbers
+   exactly (the curve had no trade in between). The only live `sell_v3` event is still #11.
