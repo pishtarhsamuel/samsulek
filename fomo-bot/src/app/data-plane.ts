@@ -21,7 +21,7 @@ import { NOT_BUILT, VET_CHECKS, passed, type FirstSeen, type KeptRentSource, typ
 import { FEE_RULES } from '../venues/fees.ts';
 import { METAPLEX_RULES } from '../venues/metaplex.ts';
 import { PROGRAM_DATA_RULES } from '../venues/program-data.ts';
-import type { AccountRent, SafetyVerdict } from './entry-step.ts';
+import type { AccountRent, EntryCost, SafetyVerdict } from './entry-step.ts';
 
 export interface SafetyWiring {
   readonly client: Pick<ReadClient, 'accounts' | 'programAccounts'>;
@@ -162,11 +162,6 @@ function exitBudgetOf(configured: ReserveCaps): Lamports {
   const caps = reserveCapsInEffect(configured);
   const attempt = attemptCost({ signatures: caps.exitSignatures, cuPrice: caps.exitCuPriceMax, cuLimit: caps.cuLimitMax, tip: lamports(0n) }, caps.baseFeePerSignature);
   return lamports(BigInt(caps.retryWindows) * BigInt(caps.attemptsPerWindow) * attempt + caps.landedTipMax);
-}
-
-/** 3e-4's figure for the entry step (s.18.7): the cost of a buy of `inAmount` on `read`, or null. */
-export interface EntryCost {
-  costBpsAt(read: PoolRead, inAmount: Lamports, tokenAccountRent: Lamports): number | null;
 }
 
 /**

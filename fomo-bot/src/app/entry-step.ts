@@ -8,7 +8,8 @@
 // 4. the size preview: T1's own blocks and sizing (risk/approve.ts previewBuy) on a snapshot read in a
 //    transaction that writes nothing;
 // 5. the plan (execution/planner.ts) for the preview's size, or, when the preview refused, for the pool's minimum,
-//    so T1 records the refusal once and spends the window;
+//    so T1 records the refusal once and spends the window; with it the cost rule's figure at that size on the same
+//    read (deps.cost, PHASE3_DESIGN s.18.7), which T1 judges;
 // 6. T1, which re-reads, sizes again and re-checks on its own snapshot, and refuses a plan the world moved past.
 // A failed, wrong or malformed read (execution/paper-model.ts checkedRead, right after the read), an unknown rent,
 // a read or fee config too old for T1, no quote, or a preview that failed runs nothing and records nothing: the
@@ -59,11 +60,21 @@ export interface AccountRent {
   rentFor(bytes: number): Lamports | null;
 }
 
+/**
+ * The cost rule's figure at the plan's own size (PHASE3_DESIGN s.18.7, 3e-4): the expected round-trip cost in bps of
+ * `inAmount` on `read`, with the token account's rent; null when it cannot be priced. app/data-plane.ts's entryCostOf
+ * makes it (safety/cost.ts's costAt with the tunables in force). T1 judges it; this file never does.
+ */
+export interface EntryCost {
+  costBpsAt(read: PoolRead, inAmount: Lamports, tokenAccountRent: Lamports): number | null;
+}
+
 export interface EntryStepDeps {
   readonly engine: EngineDeps;
   readonly pools: PoolReader;
   readonly fees: FeeSource;
   readonly accountRent: AccountRent;
+  readonly cost: EntryCost;
   /** From the engine's Rng. */
   readonly ids: { positionId(): string; orderId(): string };
 }
@@ -196,7 +207,7 @@ async function entryOnce(deps: EntryStepDeps, signal: EntrySignal, verdict: Safe
       const p = previewBuy({
         intent: { strategy, mode: 'paper', mint, creator, sizeHint, positionId, intentId },
         world: snap.world,
-        market: { ...market, quotedOut: 0n, wallet: e.identity.wallet, ownTokenAccount: e.identity.tokenAccountOf(mint), wsolMint: e.identity.wsolMint },
+        market: { ...market, quotedOut: 0n, costBps: null, wallet: e.identity.wallet, ownTokenAccount: e.identity.tokenAccountOf(mint), wsolMint: e.identity.wsolMint },
         caps: snap.caps,
       });
       return { preview: p, caps: snap.caps.plan };
@@ -217,6 +228,9 @@ async function entryOnce(deps: EntryStepDeps, signal: EntrySignal, verdict: Safe
   if (typeof quotedOut !== 'bigint') {
     return notRun('no-quote');
   }
+  // the cost rule's figure at the plan's input on this same read (limit 14 at risk's own size, s.18.7): passed to T1
+  // as it comes, which refuses null or anything above the rule; a throw is the step-error below
+  const costBps = deps.cost.costBpsAt(read, inAmount, rent);
   const plan = planBuy({
     orderId: deps.ids.orderId(),
     intentId,
@@ -249,7 +263,7 @@ async function entryOnce(deps: EntryStepDeps, signal: EntrySignal, verdict: Safe
     reasons,
     inputs,
     plan,
-    market: Object.freeze({ ...market, quotedOut }),
+    market: Object.freeze({ ...market, quotedOut, costBps }),
   });
   return Object.freeze({ kind: 'sent', request, outcome: approveBuyTx(e, request), previewed: preview.ok });
 }

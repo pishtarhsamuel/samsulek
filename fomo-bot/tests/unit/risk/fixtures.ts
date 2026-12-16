@@ -45,6 +45,7 @@ export const CAPS: PlanCaps = {
   landingSpendBuyBps: bps(20),
   landingSpendExitBps: bps(60),
   allowedRoutes: ['direct'],
+  costRuleBps: bps(500),
 };
 
 /** A context under which `plan` passes every re-check rule (its own numbers are the sized, quoted and owned ones). */
@@ -75,6 +76,7 @@ export function passingContext(plan: OrderPlan): PlanContext {
           attemptsAllowed: plan.attempts,
           quotedOut: plan.expectedOut,
           buyOrdersForPosition: 0,
+          costBps: 450,
         }
       : null,
     exit: buy

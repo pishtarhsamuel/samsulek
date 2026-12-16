@@ -60,6 +60,7 @@ const HARD_CU_PRICE_BUY = HARD_CAPS.cuPriceMicroLamports;
 const HARD_CU_PRICE_EXIT = HARD_CAPS.exitCuPriceMicroLamports;
 const HARD_LANDING_BUY_BPS = HARD_CAPS.landingSpendBps;
 const HARD_LANDING_EXIT_BPS = HARD_CAPS.exitLandingSpendBps;
+const HARD_COST_RULE_BPS = HARD_CAPS.costRuleBps;
 /** Limit 19: 0, 1,000 (Jito) or 5,000 (Helius SWQOS-only) lamports; never a 0.001 SOL service. */
 const ALLOWED_TIPS = [
   ['none', HARD_CAPS.tipLamports[0]],
@@ -95,6 +96,11 @@ export interface PlanCaps {
   readonly landingSpendBuyBps: Bps;
   readonly landingSpendExitBps: Bps;
   readonly allowedRoutes: readonly Route[];
+  /**
+   * Limit 14, the cost rule (H 5%; T [2%, 5%]): a buy's expected round trip at its own size at most this. A value above
+   * the hard rule counts as the hard rule (PHASE3_DESIGN s.18.7, 3e-4). Exits are never checked against it.
+   */
+  readonly costRuleBps: Bps;
 }
 
 /** The pool the safety filter approved for this mint: never taken from the plan. */
@@ -118,6 +124,12 @@ export interface BuyPlanContext {
   readonly quotedOut: bigint;
   /** Buy orders already made for this position (must be 0): one buy per position, ever. */
   readonly buyOrdersForPosition: number;
+  /**
+   * The expected round-trip cost in bps of the plan's input, on the entry step's own read (safety/cost.ts's costAt
+   * through app/data-plane.ts's entryCostOf); null when it cannot be priced. Anything but a safe integer from 0 to the
+   * rule refuses the buy ('cost-above-rule', s.18.7).
+   */
+  readonly costBps: number | null;
 }
 
 /** Risk's own read of the quote: the plan must be built from the same reserves and fee config. */
@@ -225,7 +237,8 @@ export type RecheckProblem =
   | 'close-after-buy'
   | 'close-with-swap'
   | 'close-after-close'
-  | 'close-after-partial';
+  | 'close-after-partial'
+  | 'cost-above-rule';
 
 export type PlanProblem = RecheckProblem | ExitProblem;
 
@@ -316,6 +329,8 @@ interface CheckedCaps {
   readonly landingBuyBps: Bps;
   readonly landingExitBps: Bps;
   readonly routes: readonly Route[];
+  /** min(caps.costRuleBps, HARD 500). */
+  readonly costRule: number;
 }
 
 /** The caps, read once, none above its hard value (a bad config can only tighten a check). */
@@ -326,6 +341,7 @@ function checkCaps(capsInput: PlanCaps): CheckedCaps {
   const landingExitBps = bps(caps.landingSpendExitBps);
   const cuPriceBuy = microLamportsPerCu(caps.cuPriceMaxBuy);
   const cuPriceExit = microLamportsPerCu(caps.cuPriceMaxExit);
+  const costRuleBps = bps(caps.costRuleBps); // not a Bps: a throw, like every other bad cap
   if (buySlippage > HARD_BUY_SLIPPAGE_BPS) {
     throw new RiskError('the buy slippage cap is above its hard cap (3%)');
   }
@@ -357,6 +373,8 @@ function checkCaps(capsInput: PlanCaps): CheckedCaps {
     landingBuyBps,
     landingExitBps,
     routes: Object.freeze([...(routes as Route[])]),
+    // above the hard rule counts as the hard rule (s.18.7: min(caps, HARD)); a config can only tighten it
+    costRule: costRuleBps < HARD_COST_RULE_BPS ? costRuleBps : HARD_COST_RULE_BPS,
   };
 }
 
@@ -374,6 +392,8 @@ type KindContext =
       readonly sizedFees: bigint;
       readonly rent: bigint;
       readonly orders: number;
+      /** As given: judged in findProblems, never a throw. */
+      readonly costBps: unknown;
     }
   | {
       readonly type: 'exit';
@@ -397,6 +417,7 @@ function checkBuy(input: BuyPlanContext | null): KindContext {
     sizedFees: lamports(buy.sizedAttemptFees),
     rent: lamports(buy.rentRequired),
     orders: count('buyOrdersForPosition', buy.buyOrdersForPosition),
+    costBps: buy.costBps,
   };
 }
 
@@ -542,6 +563,10 @@ function findProblems(plan: OrderPlan, contextInput: PlanContext): PlanProblem[]
     add('spend-above-hard-max', plan.inAmount + plan.rentLamports + worstFees > HARD_MAX_BUY_SPEND);
     add('rent-mismatch', plan.rentLamports !== k.rent);
     add('close-after-buy', plan.closeAccountAfter);
+    // Limit 14 at the plan's own size, last (s.18.7, 3e-4): a figure that is not a safe integer from 0 to the rule,
+    // null included, refuses the buy.
+    const cost = k.costBps;
+    add('cost-above-rule', !(typeof cost === 'number' && Number.isSafeInteger(cost) && cost >= 0 && cost <= caps.costRule));
   } else {
     if (k.origin.kind === 'automatic') {
       add('auto-exits-stopped', k.origin.automaticStopped);

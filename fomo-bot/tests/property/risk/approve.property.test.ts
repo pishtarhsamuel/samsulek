@@ -112,6 +112,7 @@ function baseInput(strategy: StrategyId, sizeHint: 'min' | 'normal', ramp: boole
       newPositionP95ExitCost: L(125_000n),
       wsolHelper: false,
       liveRampHalf: ramp,
+      costBps: 450,
     },
     caps: { sizing: SIZING_CAPS, reserve: RESERVE_CAPS, plan: CAPS, liveSol: null },
   };
@@ -350,6 +351,7 @@ function model(i: BuyApprovalInput): Verdict {
       attemptsAllowed: i.market.attemptsAllowed,
       quotedOut: i.market.quotedOut,
       buyOrdersForPosition: 0,
+      costBps: i.market.costBps,
     },
     exit: null,
   });

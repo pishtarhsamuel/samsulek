@@ -99,6 +99,7 @@ const BUY_CTX: PlanContext = {
     attemptsAllowed: 3,
     quotedOut: 1_000_000_000n,
     buyOrdersForPosition: 0,
+    costBps: 450,
   },
   exit: null,
 };

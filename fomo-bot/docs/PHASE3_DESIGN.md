@@ -3855,3 +3855,60 @@ Built as s.18.1, s.18.2, s.18.4, s.18.6, s.18.8 and s.18.9 say, with these notes
    with the tests' `within()` helper they now fail fast. Final: 128 of 128, none by timeout.
 7. **Checks** (2026-12-15), all exit 0: typecheck; lockfile; 3,929 of 3,929 with the coverage gate (99.67% lines);
    the root pytest, ruff, mypy and the 47 guard-hook tests.
+
+### 18.18 As built in step 3e-4 (2026-12-16; UNREVIEWED, to review R3)
+
+Built as s.18.7's "The gap, and the least change (3e-4)" says, in reviewed step 8 code (D14's full review at R3):
+1. **Changes**: risk/recheck.ts: PlanCaps.costRuleBps, BuyPlanContext.costBps, the problem 'cost-above-rule' (the
+   last problem of a buy), checkCaps reads the rule with bps() and keeps min(rule, HARD 500); risk/approve.ts:
+   BuyMarket.costBps, read once with quotedOut and simulatedCu and copied into the buy context as given; previewBuy
+   never reads it; app/caps.ts: exitPlanCapsOf's `costRuleBps` = t.risk.costRuleBps (buyCapsOf's plan caps by way of
+   it); app/entry-step.ts: `EntryCost` (moved here from data-plane.ts, which now imports it), EntryStepDeps.cost, and
+   right after quotedOut `costBps = deps.cost.costBpsAt(read, inAmount, rent)` on the checked read, at the plan's
+   inAmount, with the token account's rent; the figure goes into the request's market unchanged (the preview's
+   market carries null, unread). app/approve-tx.ts needed nothing: it spreads the buy market through. RISK_POLICY
+   limit 14 and s.5 say where the rule is applied. No HARD_CAPS change; exits are never checked.
+2. **Main-session answers to the test-engineer's questions**:
+   - a caps.costRuleBps that is not a Bps throws (RiskError via bps()), on buys and exits alike, like every other
+     malformed cap in checkCaps: exitPlanCapsOf builds it from validated tunables, so only a bug can reach it, and
+     the existing caps already behave so;
+   - above 10,000 or Infinity is not a Bps: a throw; 501 to 10,000 counts as 500 (R2);
+   - a deps.cost that throws is the step's existing 'step-error' (nothing recorded, the window not spent): entryCostOf
+     itself never throws;
+   - the step passes any answer through unchanged and T1 refuses what is not a safe integer within the rule (R10).
+3. **Readings, now the contract** (the test-engineer's, in the headers of tests/unit/risk/cost-rule.test.ts, R1 to
+   R8, and tests/unit/app/entry-cost.test.ts, R9 to R15): R1 the path BuyMarket.costBps -> BuyPlanContext.costBps,
+   the rule PlanCaps.costRuleBps; R2 min(caps, HARD 500), never a throw for 501 to 10,000; R3 a pass is a safe integer
+   from 0 to the rule (0 passes), anything else 'cost-above-rule', never a throw; R4 a malformed rule never lets a buy
+   pass; R5 'cost-above-rule' last; R6 never on an exit; R7 read once in approveBuy, never in previewBuy; R8 refused
+   at stage 'plan' after blocks and sizing; R9 one call per intent sent, on the checked read, at the plan's inAmount,
+   with the account's rent (never the wSOL helper's); R10 the step judges nothing; R11 no not-run outcome calls
+   deps.cost; R12 a throwing or missing deps.cost is 'step-error'; R13 EntryCost lives in entry-step.ts only; R14 a
+   lowered tunable applies to the next entry; R15 the production wiring (kept rent null) refuses every entry with
+   exactly 'plan:cost-above-rule', recorded.
+4. **What it means today**: with C93's kept rent null, entryCostOf answers null, so every real entry would be refused
+   at T1 for the cost rule, besides the vet's own refusals (NEVER_SEEN, NOT_BUILT). With kept rent 0 (the tests'
+   seam), s.18.13's own case holds: a PumpSwap read whose pool minimum (13,603,960) and 20,000,000 pass (424 bps at
+   20M) but whose plan size, the pool-share cap of 21,500,000, prices its sell at the `all` switch (507 bps) is refused
+   'plan:cost-above-rule' at T1 though the vet's poolMinTrade passed; with near-only fee sets the same plan costs 412
+   and is approved. These numbers are pinned on purpose (a change of cost.ts or the rent must update them).
+5. **Tests first**: written by the test-engineer from s.18.7 and s.18.13's row without the new code (D14), checked on a
+   stand-in of its own in the scratchpad (34 planted bugs, all caught). Against the real code all passed on the first
+   run. New: tests/unit/risk/cost-rule.test.ts (30), tests/property/risk/cost-rule.property.test.ts (4, 1,000 runs
+   each), tests/unit/app/entry-cost.test.ts (17), tests/property/app/entry-cost.property.test.ts (1, 200 runs, a fresh
+   database each), tests/unit/app/entry-cost-fixtures.ts. Step 8's tests changed only by the new fields (17 lines
+   added, one line rewritten to add a field; reviewed: no assertion loosened): risk fixtures, recheck, approve and its
+   property, planner and its property, tx-world, caps, entry-step, paper-step, steps' property, and 3e-3's
+   safety-entry test (the real rule with kept rent 0, matching the vet's seam).
+6. **Planted bugs** (ops/mutate.py, `old` checked unique; the test-engineer's 34 adapted to the real code): 29, 28
+   caught on the first run. The one left changes no answer: dropping `typeof cost === 'number'` from the check, which
+   Number.isSafeInteger already implies (it is false for every non-number); the typeof stays for the type checker.
+   Caught: `<` for `<=`, rule + 1, null passing, a fraction, a negative, the tunable ignored, HARD 500 not applied, a
+   rule of 0 read as 500, a malformed rule falling back to 500, the problem not last, the rule on PumpSwap only, exits
+   refused under a lower rule, the figure replaced by 0 in the context, read twice in approveBuy, dropped, null turned
+   into 0, a constant rule in exitPlanCapsOf, the figure at poolMinTrade, on the raw read, with the wSOL rent, a throw
+   turned into null, two calls, the figure left out of the market or fixed at 0, the step judging it, a call before
+   quotedOut, entryCostOf with kept rent 0.
+7. **Checks** (2026-12-16), all exit 0: typecheck; lockfile; 3,981 of 3,981 with the coverage gate (99.68% lines;
+   recheck.ts, caps.ts, entry-step.ts and data-plane.ts 100%; approve.ts 99.74%, lines 714-715 the existing hard-limit
+   backstop throw); the root pytest, ruff, mypy and the 47 guard-hook tests.

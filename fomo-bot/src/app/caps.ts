@@ -94,6 +94,7 @@ export function exitPlanCapsOf(t: Tunables): PlanCaps {
     landingSpendBuyBps: landing,
     landingSpendExitBps: landing,
     allowedRoutes: ALLOWED_ROUTES,
+    costRuleBps: bps(t.risk.costRuleBps), // limit 14 at the buy's own size (3e-4); the re-check caps it at HARD 500
   });
 }
 

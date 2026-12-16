@@ -134,6 +134,11 @@ export interface BuyMarket {
   readonly poolMinTrade: Lamports;
   /** Risk's own quote for the plan's input (venues/math on the reserves at the quote slot). */
   readonly quotedOut: bigint;
+  /**
+   * The expected round-trip cost in bps of the plan's input on the same read as quotedOut (the entry step's
+   * EntryCost); null when it cannot be priced. The plan re-check refuses anything above the cost rule (limit 14).
+   */
+  readonly costBps: number | null;
   /** Units a simulation used; null only in paper. */
   readonly simulatedCu: number | null;
   readonly attemptsAllowed: number;
@@ -594,7 +599,7 @@ function blocksAndSizing(intentRaw: unknown, worldRaw: unknown, marketRaw: unkno
 export interface BuyPreviewInput {
   readonly intent: BuyIntent;
   readonly world: BuyWorld;
-  /** Its quotedOut and simulatedCu are not read: they belong to the plan, made after the size. */
+  /** Its quotedOut, costBps and simulatedCu are not read: they belong to the plan, made after the size. */
   readonly market: BuyMarket;
   readonly caps: BuyCaps;
 }
@@ -653,8 +658,9 @@ export function approveBuy(inputRaw: BuyApprovalInput, issuerRaw: ApprovalIssuer
     return refuse(s.stage, s.reasons);
   }
   const { intent, book, state, caps, sizingEquity, reserveAfterBuy } = s;
-  // the market's two plan facts, which blocks and sizing never read
-  const { quotedOut, simulatedCu } = object<BuyMarket>('market', marketRaw);
+  // the market's three plan facts, which blocks and sizing never read (each read once; the cost figure is judged
+  // by the plan re-check, limit 14 at the plan's own size: PHASE3_DESIGN s.18.7)
+  const { quotedOut, simulatedCu, costBps } = object<BuyMarket>('market', marketRaw);
 
   // 3. the plan re-check, against what this snapshot sized and what the engine knows
   const checked = checkPlan(plan, {
@@ -678,6 +684,7 @@ export function approveBuy(inputRaw: BuyApprovalInput, issuerRaw: ApprovalIssuer
       attemptsAllowed: s.attemptsAllowed,
       quotedOut: quotedOut as bigint,
       buyOrdersForPosition: 0, // a new position: its one buy order is made in this transaction
+      costBps: costBps as number | null, // as given: anything but a safe integer within the rule is refused there
     },
     exit: null,
   });

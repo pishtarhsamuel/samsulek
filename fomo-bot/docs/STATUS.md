@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-15
+Updated: 2026-12-16
 
 ## FIRST: make sure this is the newest handoff
 
@@ -19,7 +19,26 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-15, latest): step 3e-4
+## FIRST in the next session (written 2026-12-16, latest): step 3f
+
+Done on 2026-12-16:
+1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
+   reads the figure once, app/caps.ts carries the tunable, app/entry-step.ts computes the figure at the plan's own
+   size on its own read through EntryCost, moved there from data-plane.ts; RISK_POLICY limit 14 and s.5): tests first
+   by the test-engineer (52, all passed on the first run; readings R1 to R15), planted bugs 28 of 29 (the one left
+   changes no answer), s.18.18 as built. Step 8's tests changed only by the new fields. With kept rent null (C93)
+   every real entry is refused at T1 too, on purpose.
+2. **The 3f research** (VERIFIED_FACTS s.18, docs/research/phase3f-probe.md, commit f053168): U23 settled (the three
+   sells' account lists, PumpSwap's remaining accounts: 24 on a normal pool), the error codes, first live simulations
+   of all three sells; s.5.7 needs changes (listed there).
+3. **The 3f design detail** (architect, s.19: P62 to P81, C101 to C108, U38 to U41, the split 3f-1 to 3f-4 and the
+   C102 live gate): drafted, being added to PHASE3_DESIGN as its own commit with its 20 amendments.
+Next, in order: s.19 committed; U38 (the TradeEvent and SellEvent offsets, a researcher's read-only pass) before 3f-1
+is final; then 3f-1 to 3f-4, each tests first (D14) with its planted-bug run, as built notes, TEST_PLAN s.3, STATUS
+and HISTORY; then C102 (U29 live with our own builder); then review R3 (fresh risk-guardian and security-auditor over
+3e-0 to 3f-4; R3 also reads the R2 part 4 fix round, s.17.13). Overall progress: about 84%.
+
+## Earlier FIRST section (written 2026-12-15): step 3e-4
 
 Done on 2026-12-15: **step 3e-3** (safety/vet.ts, safety/cache.ts and its service, app/data-plane.ts with
 createSafety, ruleVersionOf, entryVerdictOf and entryCostOf; A12's vet and cache entries, A13): tests first by the

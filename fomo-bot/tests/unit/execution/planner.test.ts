@@ -35,6 +35,7 @@ const CAPS: PlanCaps = Object.freeze({
   landingSpendBuyBps: 30 as Bps,
   landingSpendExitBps: 60 as Bps,
   allowedRoutes: Object.freeze(['direct' as const]),
+  costRuleBps: 500 as Bps,
 });
 
 const BUY: BuyPlanInput = Object.freeze({
@@ -104,6 +105,7 @@ function buyContext(i: BuyPlanInput, o: Partial<PlanContext['buy'] & object> = {
       attemptsAllowed: i.attempts,
       quotedOut: i.quotedOut,
       buyOrdersForPosition: 0,
+      costBps: 450,
       ...o,
     },
     exit: null,

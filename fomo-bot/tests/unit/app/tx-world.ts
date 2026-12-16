@@ -36,6 +36,7 @@ export const MARKET: EntryRequest['market'] = Object.freeze({
   newPositionP95ExitCost: lamports(125_000n),
   wsolHelper: false,
   liveRampHalf: false,
+  costBps: 450,
 }) as EntryRequest['market'];
 
 /** A 0.025 SOL buy (for the exposure races): 2% slippage, and landing fees inside 0.2% of its input. */

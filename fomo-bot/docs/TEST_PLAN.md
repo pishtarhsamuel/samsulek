@@ -1828,6 +1828,24 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: 128 (vet 79, cache 25, data-plane 24), 119 caught on the first runs; 8 survivors caught after a
      test each; the ninth changed no answer (passed()'s redundant repeat test, now removed; its mutant replaced by
      one that is caught): 128 of 128, none by timeout.
+   Done in step 3e-4 (PHASE3_DESIGN.md s.18.18; UNREVIEWED, to review R3): the cost rule at T1. The tests were written
+   by the test-engineer from s.18.7 and s.18.13's row without the new code (readings R1 to R15); all passed on the
+   first run:
+   - tests/unit/risk/cost-rule.test.ts (30): 'cost-above-rule' at rule + 1, a pass at the rule and at 0, null, a
+     fraction, a negative, non-numbers; HARD 500 over a caps value above it; a tunable of 200; a malformed rule never
+     passing; the problem last; never on an exit; approveBuy reads the figure once, previewBuy never; refused at stage
+     'plan' after blocks and sizing.
+   - tests/property/risk/cost-rule.property.test.ts (4): the rule against an oracle on random figures and rules; exits
+     never refused for it; approveBuy's refusal reasons.
+   - tests/unit/app/entry-cost.test.ts (17) with entry-cost-fixtures.ts: exitPlanCapsOf's field; EntryCost's home; the
+     entry step's one call at the plan's inAmount on its checked read with the account's rent; the figure passed
+     through; no call on any not-run; a throwing cost source is step-error; a lowered tunable; the PumpSwap size above
+     the `all` switch refused at T1 though poolMinTrade passed; the production wiring refusing every entry.
+   - tests/property/app/entry-cost.property.test.ts (1): random figures through the entry step and T1 on a fresh
+     database each run.
+   - Step 8's tests changed only by the new fields (reviewed: no assertion loosened).
+   - Planted bugs: 29 against the real code, 28 caught; the one left changes no answer (a typeof that
+     Number.isSafeInteger already implies). The test-engineer's stand-in run: 34 of 34.
 
 ## 4. Property-based tests (fast-check)
 

@@ -143,6 +143,7 @@ function scenario(patch: Patch = {}): BuyApprovalInput {
       newPositionP95ExitCost: L(125_000n),
       wsolHelper: false,
       liveRampHalf: false,
+      costBps: 450,
       ...patch.market,
     },
     caps: { sizing: SIZING_CAPS, reserve: RESERVE_CAPS, plan: CAPS, liveSol: null, ...patch.caps },

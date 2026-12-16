@@ -60,7 +60,7 @@ the other way round; counting per mode needs the owner's OK).
 | 11 | Fee reserve | computed after the buy, new position included (section 3a); buys can never spend it | H floor 0.01 SOL, multiplier 2, retry budget 9 x 3 | brief: exits always affordable |
 | 12 | Equity sanity | equity at most 2.0 SOL and at most 3 x the configured bankroll; +50% within 1 h (section 4) | H | root: a bug or unannounced deposit halts |
 | 13 | Entries per day | 8 (P); live until decision 9: 5 | H 12; T [1, 12] | root (8 trades/day; memecoin 5) |
-| 14 | Cost rule | expected round trip at most 5% (section 5) | H 5%; T [2%, 5%] | brief |
+| 14 | Cost rule | expected round trip at most 5% (section 5); T1's plan re-check applies it again at the plan's own size, on the entry step's own read: a figure that is null, not a whole number of bps from 0, or above min(the tunable, H) refuses the buy ('cost-above-rule'); exits are never checked (PHASE3_DESIGN s.18.7, 3e-4) | H 5%; T [2%, 5%] | brief |
 | 15 | Minimum trade | smallest size that meets the cost rule, never below 0.02 SOL (P) | H floor 0.01 SOL | brief |
 | 16 | Buy slippage tolerance (minOut) | 2% (P); the plan's minOut is at least expectedOut x (1 - declared slippage), so a plan cannot declare 2% and accept anything | H 3%; T [0.5%, 3%] | root 300 bps |
 | 17 | Sell slippage tolerance | 3% normal (P); protective and emergency 10% (the same minOut floor) | H 5% normal, 10% emergency; T [1%, 5%] | root flatten 1000 bps |
@@ -204,7 +204,9 @@ while they hold), so the engine sets and keeps the persistent flags itself.
 
 cost_bps = 10,000 x (sum of the items below) / position size, rounded up. Entry only if
 cost_bps <= the cost rule. The same estimate at 2x costs is logged for every intent but does
-not gate it.
+not gate it. Where it is applied (3e-4): the safety vet finds the pool's smallest passing size
+(poolMinTrade), and T1 applies the rule again at the plan's own size on the entry step's own
+pool read (src/risk/recheck.ts 'cost-above-rule'; a figure that cannot be computed refuses).
 
 | Item | Counted as |
 |---|---|

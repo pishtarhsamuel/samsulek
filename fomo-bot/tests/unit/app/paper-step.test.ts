@@ -264,7 +264,7 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
     ids,
     running: probe.running,
   };
-  const entry: EntryStepDeps = { engine: w.deps, pools, fees, accountRent: { rentFor: (bytes) => (bytes === 165 ? lamports(2_039_280n) : null) }, ids };
+  const entry: EntryStepDeps = { engine: w.deps, pools, fees, accountRent: { rentFor: (bytes) => (bytes === 165 ? lamports(2_039_280n) : null) }, cost: { costBpsAt: () => 450 }, ids };
   const exit: ExitStepDeps = { engine: w.deps, pools, fees, overlays: createOverlaySource(w.deps), ids };
   return { w, deps, entry, exit, lines, probe };
 }

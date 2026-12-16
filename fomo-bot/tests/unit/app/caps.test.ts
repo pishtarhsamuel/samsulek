@@ -198,6 +198,7 @@ describe('app/caps.ts: exitPlanCapsOf', () => {
         landingSpendBuyBps: t.risk.landingSpendBps,
         landingSpendExitBps: t.risk.landingSpendBps,
         allowedRoutes: [...ALLOWED_ROUTES],
+        costRuleBps: t.risk.costRuleBps,
       },
     );
     assert.equal(caps.allowedRoutes, ALLOWED_ROUTES);

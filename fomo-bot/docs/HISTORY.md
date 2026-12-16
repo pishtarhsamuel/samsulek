@@ -736,3 +736,10 @@ blocks; nothing can trade, and no key or account exists anywhere.
   when it first saw a coin (3g), so today every coin is refused, on purpose. All 225 tests, written without looking
   at the code, passed on the first run; the planted-mistake run caught 119 of 128 at first and all 128 after eight
   extra tests (the ninth mistake changed nothing: the line it touched was redundant and is gone).
+- Dec 16, part 3e-4: the 5% cost rule now also guards the last step before a paper buy. The safety check only knew
+  the pool's smallest trade that passes; the bot's final risk check now prices the exact size it is about to buy,
+  on its own fresh pool reading, and refuses the buy if the round trip would cost more than the rule (or if it
+  cannot be priced). It only adds a refusal, never touches selling. Today this refuses every buy on purpose,
+  because one cost (the rent pump keeps per wallet) is still undecided. The tests, written without looking at the
+  code, passed on the first run; the planted-mistake run caught 28 of 29 (the one left changes nothing: a check
+  that another check already implies).

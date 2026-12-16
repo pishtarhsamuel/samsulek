@@ -30,6 +30,7 @@ const caps = fc.record({
   landingSpendBuyBps: fc.integer({ min: 5, max: 30 }).map((v) => v as Bps),
   landingSpendExitBps: fc.integer({ min: 5, max: 60 }).map((v) => v as Bps),
   allowedRoutes: fc.constant(['direct' as const]),
+  costRuleBps: fc.integer({ min: 200, max: 500 }).map((v) => v as Bps),
 }) as fc.Arbitrary<PlanCaps>;
 
 const common = fc.record({
@@ -100,6 +101,7 @@ describe('planBuy over random valid inputs', () => {
               attemptsAllowed: c.attempts,
               quotedOut,
               buyOrdersForPosition: 0,
+              costBps: 200,
             },
             exit: null,
           };

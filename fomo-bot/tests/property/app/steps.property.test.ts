@@ -119,6 +119,7 @@ describe('the entry and exit steps never throw (review AH, security F1 and risk 
             pools: { read: () => pool(read) },
             fees: { p75: () => answer(p75, microLamportsPerCu(100_000n)) },
             accountRent: { rentFor: () => answer<Lamports | null>(rent, lamports(2_074_080n)) },
+            cost: { costBpsAt: () => 450 },
             ids: {
               positionId: () => answer(posId, `ps_${(n += 1).toString(16).padStart(32, '0')}`),
               orderId: () => answer(orderId, `or_${(n += 1).toString(16).padStart(32, '0')}`),

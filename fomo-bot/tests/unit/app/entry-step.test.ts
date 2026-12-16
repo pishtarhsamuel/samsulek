@@ -91,6 +91,7 @@ function stepWorld(w: TxWorld = txWorld()): { w: TxWorld; deps: EntryStepDeps; p
       },
     },
     accountRent: { rentFor: (bytes) => (bytes === 165 ? probe.rent : null) },
+    cost: { costBpsAt: () => 450 },
     ids: {
       positionId: () => {
         if (probe.ids === 'throw-position') {

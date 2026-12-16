@@ -23,6 +23,7 @@ import { addBan } from '../../../src/storage/repo-flags.ts';
 import { dump } from '../storage/helpers.ts';
 import { concat, createV2Tlv, tlvEntry, transferFeeConfig } from '../safety/mint-fixtures.ts';
 import { MONO_NOW, RENT_165, RENT_170, VERSION, readOf, rules, show, vetDeps, world, type World } from '../safety/vet-fixtures.ts';
+import { KEPT_RENT_ZERO_COST } from './entry-cost-fixtures.ts';
 import { RENT, WINDOW, txWorld, type TxWorld } from './tx-world.ts';
 import { T } from './world.ts';
 
@@ -44,6 +45,7 @@ function stepDeps(tw: TxWorld, w: World): EntryStepDeps {
     pools: { read: () => Promise.resolve(readOf(w)) },
     fees: { p75: () => microLamportsPerCu(100_000n) },
     accountRent: { rentFor: (bytes) => (bytes === 165 ? RENT_165 : bytes === 170 ? RENT_170 : null) },
+    cost: KEPT_RENT_ZERO_COST, // 3e-4: the cost rule at the plan's size on this read, with the kept-rent seam at 0 as the vet's (R1)
     ids: {
       positionId: () => `ps_${(n += 1).toString(16).padStart(32, '0')}`,
       orderId: () => `or_${(n += 1).toString(16).padStart(32, '0')}`,
