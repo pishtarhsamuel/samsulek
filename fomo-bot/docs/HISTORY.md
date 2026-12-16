@@ -753,3 +753,10 @@ blocks; nothing can trade, and no key or account exists anywhere.
   them yet. The tests, written without looking at the code, passed on the first run; the planted-mistake run caught
   68 of 70 at first; one gap was real (a copy of the input that no test checked) and got a test; the one left
   changes nothing.
+- Dec 16, part 3f-2: the builder of the test-sale transactions. It writes, byte by byte, the three kinds of sale
+  (two on pump.fun curves, one on PumpSwap with the wrapping and unwrapping of SOL around it) exactly as the
+  research recorded them, unsigned, for the network to simulate only; it can never sign or send anything. It
+  refuses rather than guesses (a wrong account, a special "mayhem" coin, a creator that does not match). The tests,
+  written without looking at the code, rebuild each transaction from the design's tables and match the sizes seen
+  live; all passed on the first run; the planted-mistake run caught 60 of 65, and the five left change nothing
+  because a second check refuses the same input.

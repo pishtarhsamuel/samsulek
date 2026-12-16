@@ -1867,6 +1867,23 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: 70 against the real code, 68 caught at first; the decoder reading the caller's bytes in place
      survived until the main session's added test, then caught; the one left changes no answer (a length check the
      next one implies, kept for bytes.ts's contract). Final 69 of 70. The test-engineer's stand-in run: 56 of 56.
+   Done in step 3f-2 (PHASE3_DESIGN.md s.19.19; UNREVIEWED, to review R3): safety/probe-tx.ts, the unsigned sells the
+   probe simulates. The tests were written by the test-engineer from s.19.3 without the new code (readings R1 to R13);
+   all passed on the first run:
+   - tests/unit/safety/probe-tx.test.ts (109) with probe-tx-fixtures.ts (an encoder from s.19.3's tables, matching the
+     live sizes and headers of VERIFIED_FACTS s.18): golden bytes of `sell_v3`, `sell_v2` and the 24- and 26-account
+     PumpSwap sells under both token programs; every account in its row, every adjacent pair swapped against its own
+     mutant, the cashback pair, pool_v2's place; every writable and signer flag; header counts; first-appearance
+     order and OR'd flags; data bytes; the helper's create and close; the envelope (zero signature and blockhash, v0
+     prefix, cu16 at 127 and 128, the lookup count); calls.simulate taking every built transaction; each refusal
+     returned frozen, never thrown or built; each field read once; ProbeTx's indexes; `bytes` a fresh copy;
+     probeKeys.
+   - tests/property/safety/probe-tx.property.test.ts (7): random synthetic keys and amounts against the encoder;
+     shared keys; hostile input never throws; probeKeys equal to the builder's own keys.
+   - A12 (safety/probe-tx.ts, with a canary) and more A4 canaries.
+   - Planted bugs: 65 against the real code, 60 caught; the five left change no answer (each refused by a second
+     layer: the payer's flags set twice; a derivation's throw turned into 'input'; a non-object without `kind`). The
+     test-engineer's stand-in run: 66 of 68, the two left equivalent there.
 
 ## 4. Property-based tests (fast-check)
 

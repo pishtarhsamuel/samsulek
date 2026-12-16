@@ -49,10 +49,13 @@ Done on 2026-12-16:
    decoders; A6 and A12 entries): tests first by the test-engineer (181, all passed on the first run; readings R1 to
    R10, all accepted), planted bugs 69 of 70 (one real gap found and closed by a main-session test: the payload
    copy; the one left changes no answer), s.19.18 as built. Nothing calls the new pieces yet.
-Next, in order: 3f-2 (safety/probe-tx.ts: the three sells and the wSOL helper, byte by byte, golden bytes), 3f-3
-(safety/probe.ts), 3f-4 (the data-plane wiring), each tests first (D14) with its planted-bug run, as built notes,
+6. **Step 3f-2** (safety/probe-tx.ts: buildSellTx, probeKeys, cu16; the unsigned v0 `sell_v3`, `sell_v2` and
+   PumpSwap sell with the wSOL helper; A12): tests first by the test-engineer (116, all passed on the first run;
+   readings R1 to R13, all accepted: CurveSell gains `curve`, both inputs `mayhem` and `expectedCreator`), planted
+   bugs 60 of 65 (the five left change no answer: a second layer refuses each), s.19.19 as built. Nothing calls it yet.
+Next, in order: 3f-3 (safety/probe.ts), 3f-4 (the data-plane wiring), each tests first (D14) with its planted-bug run, as built notes,
 TEST_PLAN s.3, STATUS and HISTORY; then C102 (U29 live with our own builder); then review R3 (fresh risk-guardian
-and security-auditor over 3e-0 to 3f-4; R3 also reads the R2 part 4 fix round, s.17.13). Overall progress: about 86%.
+and security-auditor over 3e-0 to 3f-4; R3 also reads the R2 part 4 fix round, s.17.13). Overall progress: about 87%.
 
 ## Earlier FIRST section (written 2026-12-15): step 3e-4
 

@@ -303,6 +303,13 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: ['venues/bytes.ts', 'core/solana.ts'],
     why: 'the sell-event decoders read bytes only: no PDA, no other venue file, no node: module (s.19.12, A12)',
   },
+  // Phase 3 step 3f-2 (PHASE3_DESIGN s.19.12, A12): the probe's builder derives its accounts with venues/pda.ts and
+  // writes bytes; it never checks itself through chain/rpc.ts (calls.simulate checks it again), reads no venue
+  // account and reaches no node: module of its own (pure, A1). Types are free (the unit and token-program types too).
+  'safety/probe-tx.ts': {
+    files: ['venues/pda.ts', 'venues/programs.ts', 'core/encode.ts', 'core/solana.ts'],
+    why: "the probe's builder derives with venues/pda.ts and writes bytes only: no chain/ check of its own, no venue decoder, no node: module (s.19.12, A12)",
+  },
 };
 
 /**
@@ -3927,6 +3934,45 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.deepEqual(checkSource('venues/events.ts', events), []);
   });
 
+  it('CANARY: A12, safety/probe-tx.ts imports at runtime only venues/pda.ts, venues/programs.ts, core/encode.ts and core/solana.ts; chain/rpc.ts never (PHASE3_DESIGN s.19.12)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      // s.19.12's canary: chain/rpc.ts (to "check itself") by name, as a namespace, a default, a dynamic import and a re-export
+      ['safety/probe-tx.ts', "import { calls } from '../chain/rpc.ts';\nexport const f = calls;", runs],
+      ['safety/probe-tx.ts', "import * as rpc from '../chain/rpc.ts';\nexport const f = rpc;", runs], // a namespace
+      ['safety/probe-tx.ts', "import rpc from '../chain/rpc.ts';\nexport const f = rpc;", runs], // a default
+      ['safety/probe-tx.ts', "export const load = async (): Promise<unknown> => import('../chain/rpc.ts');", runs], // dynamic
+      ['safety/probe-tx.ts', "export { calls } from '../chain/rpc.ts';", runs], // a re-export
+      ['safety/probe-tx.ts', "export * from '../chain/rpc.ts';", runs], // a re-export of all
+      ['safety/probe-tx.ts', "import { type RpcCall } from '../chain/rpc.ts';\nexport type C = RpcCall;", runs], // survives type stripping
+      ['safety/probe-tx.ts', "import { x } from '../Chain/RPC.ts';\nexport const f = x;", runs], // case
+      ['safety/Probe-tx.ts', "import { calls } from '../chain/rpc.ts';\nexport const f = calls;", runs], // a look-alike name
+      // and nothing else beside its four files: no other chain/ file, no venue decoder or event, no unit value, no
+      // other safety/ file, no ingest/ file, no node: module
+      ['safety/probe-tx.ts', "import { decodeSimulation } from '../chain/decode.ts';\nexport const f = decodeSimulation;", runs],
+      ['safety/probe-tx.ts', "import { decodeCurve } from '../venues/pump-curve.ts';\nexport const f = decodeCurve;", runs],
+      ['safety/probe-tx.ts', "import { decodeSwapPool } from '../venues/pumpswap.ts';\nexport const f = decodeSwapPool;", runs],
+      ['safety/probe-tx.ts', "import { decodeSwapSellEvent } from '../venues/events.ts';\nexport const f = decodeSwapSellEvent;", runs],
+      ['safety/probe-tx.ts', "import { decodeMintBase } from '../venues/spl.ts';\nexport const f = decodeMintBase;", runs],
+      ['safety/probe-tx.ts', "import { U64_MAX } from '../core/units.ts';\nexport const f = U64_MAX;", runs],
+      ['safety/probe-tx.ts', "import { checkResult } from './policy.ts';\nexport const f = checkResult;", runs],
+      ['safety/probe-tx.ts', "import { createProbe } from './probe.ts';\nexport const f = createProbe;", runs],
+      ['safety/probe-tx.ts', "import { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;", runs],
+      ['safety/probe-tx.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+    ]);
+    const probeTx = [
+      "import type { RpcCall } from '../chain/rpc.ts';",
+      "import type { TokenUnits } from '../core/units.ts';",
+      "import type { TokenProgram } from '../venues/spl.ts';",
+      "import { ataPda, coinCreatorVaultAuthorityPda, creatorVaultPda, curvePda, eventAuthorityPda, feeConfigPda, poolV2Pda, pumpGlobalPda, sharingConfigPda, swapGlobalConfigPda, userVolumeAccumulatorPda } from '../venues/pda.ts';",
+      "import { PROGRAMS, WSOL } from '../venues/programs.ts';",
+      "import { base58Exact } from '../core/encode.ts';",
+      "import { address, type Address } from '../core/solana.ts';",
+      'export const f = [ataPda, coinCreatorVaultAuthorityPda, creatorVaultPda, curvePda, eventAuthorityPda, feeConfigPda, poolV2Pda, pumpGlobalPda, sharingConfigPda, swapGlobalConfigPda, userVolumeAccumulatorPda, PROGRAMS, WSOL, base58Exact, address];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/probe-tx.ts', probeTx), []);
+  });
+
   it('CANARY: the audit writers reach only their callers: the chain only its three files, the owner\'s only app/owner.ts and cli/, the server\'s only cli/, app/owner.ts only its wiring file; none is re-exported or imported dynamically (reviews P, Q)', () => {
     const only = 'may be imported at runtime only by';
     flaggedFor([
@@ -5560,6 +5606,12 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       ['safety/vet.ts', "import { buildSellTx } from './probe-tx.ts'; export const f = buildSellTx;", `${only} safety/probe.ts`],
       ['app/x.ts', "import { buildSellTx } from '../safety/probe-tx.ts'; export const f = buildSellTx;", `${only} safety/probe.ts`],
       ['safety/probe.ts', "export { buildSellTx } from './probe-tx.ts';", only],
+      // 3f-2 (s.19.12): probeKeys as restricted as buildSellTx; a look-alike importer, a case, a dynamic import, a re-export of all
+      ['safety/vet.ts', "import { probeKeys } from './probe-tx.ts'; export const f = probeKeys;", `${only} safety/probe.ts`],
+      ['safety/Probe.ts', "import { buildSellTx } from './probe-tx.ts'; export const f = buildSellTx;", `${only} safety/probe.ts`],
+      ['safety/x.ts', "import { buildSellTx } from './Probe-tx.ts'; export const f = buildSellTx;", `${only} safety/probe.ts`],
+      ['safety/probe.ts', "export const load = async (): Promise<unknown> => import('./probe-tx.ts');", 'with a static import'],
+      ['safety/probe.ts', "export * from './probe-tx.ts';", only],
       ['safety/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;", `${only} fomo/, ingest/ and app/`],
       ['venues/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;", `${only} fomo/, ingest/ and app/`],
       ['execution/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;", `${only} fomo/, ingest/ and app/`],
@@ -5571,6 +5623,8 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       ['cli/x.ts', "import { createTagger } from '../app/tags.ts'; export const f = createTagger;"],
       ['safety/probe.ts', "import { buildSellTx } from './probe-tx.ts'; export const f = buildSellTx;"],
       ['safety/x.ts', "import type { ProbeTx } from './probe-tx.ts'; export type T = ProbeTx;"],
+      ['safety/probe.ts', "import { buildSellTx, probeKeys } from './probe-tx.ts'; export const f = [buildSellTx, probeKeys];"],
+      ['safety/vet.ts', "import type { BuildRefusal, CurveSell, SwapSell } from './probe-tx.ts'; export type T = [BuildRefusal, CurveSell, SwapSell];"],
       ['app/x.ts', "import type { Tagger } from './tags.ts'; export type T = Tagger;"],
       ['fomo/flow.ts', "import { FOMO_SIGNER } from './addresses.ts'; export const a = FOMO_SIGNER;"],
       ['ingest/notes.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;"],

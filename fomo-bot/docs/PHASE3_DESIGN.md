@@ -4028,10 +4028,13 @@ interface CurveSell { kind: 'sell-v3' | 'sell-v2'; mint: Address; tokenProgram: 
   sellerTokenAccount: Address; buybackRecipient: Address;
   feeRecipient: Address | null;        // sell-v2 only (null for v3)
   creator: Address | null;             // sell-v2 only: the curve's creator (creator vault seed)
-  amount: TokenUnits }
+  amount: TokenUnits;
+  curve: Address; expectedCreator: Address; mayhem: boolean }  // (3f-2, readings R1-R3, s.19.19) ctx request.pool,
+                                       // ctx creator (sell_v2's must equal it) and the pre-read's mayhem flag
 interface SwapSell { kind: 'swap-sell'; pool: Address; mint: Address; tokenProgram: TokenProgram; seller: Address;
   sellerTokenAccount: Address; baseVault: Address; quoteVault: Address; coinCreator: Address;
-  protocolFeeRecipient: Address; buybackRecipient: Address; cashback: boolean; amount: TokenUnits }
+  protocolFeeRecipient: Address; buybackRecipient: Address; cashback: boolean; amount: TokenUnits;
+  expectedCreator: Address; mayhem: boolean }                  // (3f-2, R2-R3, s.19.19)
 interface ProbeTx {
   bytes: Uint8Array;                   // the whole unsigned transaction (a fresh copy per read)
   keys: readonly Address[];            // the message's account keys, in order (payer at 0)
@@ -4820,3 +4823,47 @@ Built as s.19.1 says, after U38 (C101 met, s.19.1 and s.19.7 amended from it fir
    refuses every payload under 8 + 271 bytes. Final: 69 of 70.
 5. **What it means today**: nothing calls these yet; 3f-2's builder and 3f-3's probe use them. No production path
    changes, and the reviewed decoders answer exactly as before apart from the new fields.
+
+### 19.19 As built in step 3f-2 (2026-12-16; UNREVIEWED, to review R3)
+
+Built as s.19.3 says, with s.19.1's inputs completed by the readings below:
+1. **Changes**: safety/probe-tx.ts (new): `buildSellTx` (the unsigned v0 `sell_v3`, `sell_v2` and PumpSwap `sell`
+   with the ATA create and close helper, s.19.3's tables in order), `probeKeys` (the seller's ATA, its WSOL ATA, the
+   venue's accumulator and the accumulator's WSOL ATA; the builder takes the same derivations, so the pre-read and
+   the builder agree by construction) and `cu16` (exported for its own test, R8). The input is read field by field
+   once into a plain snapshot, every type checked ('input' otherwise); then 'mayhem'; then the creator (sell_v2's
+   `creator` or the pool's `coinCreator` zero or differing from `expectedCreator`: 'creator'); then the holder's
+   account must be its ATA of this mint under this token program and the curve the mint's curve PDA ('input'); then
+   the message is compiled (the payer first, keys by first appearance in any use, flags merged by OR, writable before
+   readonly), refusing a second signer ('signer'), a writable program id ('program-writable') and more than 64 keys
+   or 1,232 bytes ('size'). A throw anywhere (a hostile getter or proxy, a derivation refusing a bad key) is 'input'.
+   `bytes` is a fresh copy on every read. Runtime imports: venues/pda.ts, venues/programs.ts, core/encode.ts (types
+   from core/solana.ts, core/units.ts and venues/spl.ts). A12's entry; A4 unchanged in rule, with more canaries.
+2. **Main-session answers to the test-engineer's readings** (R1 to R13, in the header of
+   tests/unit/safety/probe-tx.test.ts), all accepted as written: R1 CurveSell gains `curve` (ctx request.pool), which
+   must be curvePda(mint); R2 both inputs gain `mayhem` (true: 'mayhem'); R3 both gain `expectedCreator`, sell_v2
+   without its fee recipient or creator is 'input', sell_v3's creator fields are not read; R4 a wrong type, a non-object
+   or a throwing getter or proxy is 'input'; R5 each field read once; R6 first appearance in any use; R7 a top-level
+   program id merged writable is 'program-writable'; R8 `cu16` exported; R9 `watched` compared as a set, sell_v2 the
+   accumulator only; R10 'signer' and 'size' unreachable from any input, kept as backstops (the 1,232 limit pinned in
+   the source); R11 probeKeys throws a TypeError on a bad venue, token program or key, as venues/pda.ts does; R12 the
+   builder takes the pool and vaults as given (the vet's canonical pool, the pre-read's vaults; 3f-3's probe checks
+   the pool read, s.19.4); R13 the v0 prefix pinned on its own (calls.simulate also takes legacy). s.19.1's interface
+   block now shows the three fields.
+3. **Tests first**: written by the test-engineer from s.19 without the new code (D14), checked on a throwaway stand-in
+   in the scratchpad (68 planted bugs, 66 caught, the two left equivalent there), then deleted. Against the real code
+   all passed on the first run. New: tests/unit/safety/probe-tx.test.ts (109), probe-tx-fixtures.ts (an encoder
+   written from s.19.3's tables alone: its sizes and headers equal the live ones of VERIFIED_FACTS s.18, 692 B with
+   [1, 0, 9], 989 B and 940 B, and s.19.3's 1,006 B for the cashback form), tests/property/safety/probe-tx.property
+   .test.ts (7, 150 to 300 runs each: a build costs about 30 ms). Changed: architecture/import-graph.test.ts (A12's
+   entry and canary; A4's canaries for probeKeys, a look-alike importer, case, a dynamic import, `export *`).
+4. **Planted bugs** (scratchpad mut-3f2.py): 65 against the real code, 60 caught. The five left change no answer,
+   each refused by a second layer: the payer's flags are set both when it is listed first and in every instruction
+   that uses it (two mutants); a sell_v2 without its fee recipient and a token program outside the union make a
+   venues/pda.ts derivation throw, which the builder's catch turns into 'input' (two); a non-object input has no
+   `kind` and is 'input' anyway (one). The layers are kept on purpose (fail closed twice).
+5. **What it means today**: nothing calls the builder yet; 3f-3's probe does. No production path changes.
+6. **Checks** (2026-12-16), all exit 0: typecheck; lockfile; 4,283 of 4,283 with the coverage gate (99.66% lines;
+   probe-tx.ts 98.57%, its uncovered lines exactly the three backstops R10 calls unreachable: a second signer, more
+   than 64 keys, more than 1,232 bytes); the root pytest, ruff, mypy and the guard-hook tests. Step 3f-1's (s.19.18)
+   were 4,166 of 4,166 (99.68%; the new and changed venue files at 100% lines).
