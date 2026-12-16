@@ -258,7 +258,7 @@ interface HolderAccount { account: Address; owner: Address; amount: TokenUnits }
 interface HolderStats { accounts: number; queries: 1 | 2; slotFrom: Slot; slotTo: Slot;
   excludedBps: Bps; top10Bps: Bps; creatorBps: Bps | null; largestBps: Bps }   // numbers only: persisted
 
-// ---- safety/probe.ts (s.5.7; CHAIN_DESIGN s.30.4d and s.33)
+// ---- safety/probe.ts (s.5.7; CHAIN_DESIGN s.30.4d and s.33). (s.19) ProbeRequest is superseded by s.18.1's ProbeContext as amended in s.19.1; ProbeOutcome and ProbeSummary stand.
 interface ProbeRequest { mint: Address; venue: Venue; pool: Address; plannedTokens: TokenUnits;
   holders: readonly HolderAccount[]; creator: Address | null; feeRecipient: Address /* live, s.5.7 */;
   priority: 'P0' | 'P1'; purpose: 'entry' | 'held' }
@@ -578,23 +578,36 @@ extensions the mint's extensions force (s.11's table: 170 for every mint that ca
 
 ### 5.7 safety/probe.ts and probe-tx.ts (CHAIN_DESIGN s.30.4d, s.33; s.11)
 
+(s.19) Superseded by s.19 where they differ (VERIFIED_FACTS s.18): the quote from the venue event's pre-trade
+reserves, not the pre-read; at most 3 pre-reads and 2 simulations; the curve's instruction by its cashback flag;
+PumpSwap's sell with its remaining accounts; buyback recipients read live; the new codes; the wallet floor from the
+node's rent; the candidate filters of P65; pools under 300 B stop the probe. The rest below stands.
+
 - Candidates: holders with at least `plannedTokens` (the venue math's tokens for the hard per-trade cap at the
   vet's reserves), excluding the curve's and pool's vaults, the creator, the top 10 and launch-slot buyers when
   known (Phase 4's launch watcher; in Phase 3 none are known: point P1). Shuffled with the injected `unitInterval`;
-  at most 3 tried, at most 3 simulations in all.
+  at most 3 tried, at most 3 simulations in all. (s.19) At most 3 pre-reads and 2 simulations (P1's simulate room
+  is 2 per 10 s), and only on-curve wallets with their ATA (s.19.4, P64, P65).
 - Pre-read, one `accounts` call at the probe's priority: [wallet, token account, reserve accounts, fee config]. The
-  wallet must be System-owned, `space` 0, with lamports above the 0-byte rent (650,240, s.10) plus 5,000 per
+  wallet must be System-owned, `space` 0, with lamports above the 0-byte rent (read from the node: 329,600 on
+  2026-12-14, VERIFIED_FACTS s.17; s.19.4) plus 5,000 per
   signature and the rent of any account the sell creates; the token account's mint and owner must match and its
   amount cover `plannedTokens`. Protocol accounts are never payers: the pump fee recipients are program-owned and
-  cannot pay a fee (s.11). The quote is the venue math on these reserves.
+  cannot pay a fee (s.11). The quote is the venue math on these reserves. (s.19) No: on the pre-trade reserves
+  the venue's own event reports in the simulation (s.19.7, P62); the pre-read's reserves give only the recorded
+  moveBps.
 - The transaction (probe-tx.ts): unsigned v0, one signature of 64 zero bytes, payer = seller = the holder, zero
   blockhash (`replaceRecentBlockhash`), minimum out 1 (the program must not fail on our slippage; the loss is
   judged here), plus creating and closing the holder's wSOL account where the venue pays out wSOL. The sell:
-  - a curve: `sell_v3` (`1c92de7726c469d5`, 17 accounts, no fee recipient, so the 2026-11-25 rotation cannot break
+  - (s.19) a curve: `sell_v3` on a curve whose cashback flag is 0, `sell_v2` directly on one whose flag is 1 (P63);
+    both take the buyback recipient from the live Global (s.19.3). The original text: a curve: `sell_v3`
+    (`1c92de7726c469d5`, 17 accounts, no fee recipient, so the 2026-11-25 rotation cannot break
     it; same prices and fees as v2). On a pump.fun Custom 6094 (`CashbackCoinNotSupported`, attributed as below)
     one more simulation with `sell_v2` (`5df6823ce7e940b2`, 26 accounts), its fee recipient read from the live
     Global in the vet's batch, never a constant;
-  - a PumpSwap pool: `sell` (`33e685a4017f83ad`, 21 accounts) with a protocol fee recipient from the live
+  - a PumpSwap pool: `sell` (`33e685a4017f83ad`, (s.19) 21 IDL accounts plus remaining accounts: 24 on a normal
+    canonical pool, 26 on a cashback pool, s.19.3; the protocol fee and buyback recipients from the live
+    GlobalConfig; 6079 is a v2 error, our probe wrong, s.19.6) with a protocol fee recipient from the live
     GlobalConfig; 6079 (`CashbackCoinNotSupported`) is inconclusive (a PumpSwap v2 path is a later reviewed change).
   Account order from the IDL at `e244b35` (U23), proven by U29's live probe. It passes chain/rpc.ts's local check by
   construction.
@@ -611,13 +624,17 @@ extensions the mint's extensions force (s.11's table: 170 for every mint that ca
      - token 3, 4 or 18, or an Anchor framework code (100 to 5999) in a venue: our probe is wrong, `inconclusive`,
        counted for the builder self-test (five in 30 minutes with no pass: VENUE_CHANGED);
      - pump 6005 (BondingCurveComplete): `curve-complete`, reject (the pool path is vetted on its own);
-     - pump 6094: the one `sell_v2` simulation above; PumpSwap 6079: `inconclusive`;
+     - (s.19) pump 6094 and PumpSwap 6079: our probe wrong, counted for the self-test, never a retry (s.19.6,
+       P63); the full code table, with 6023, 6003, 6004, 6063, 42 and the buyback, cashback and pool_v2 codes, is
+       s.19.6;
      - PumpSwap 6021 (DisabledSell, protocol-wide): `venue-disabled`, entry reject and an alert; held unchanged;
      - an error on the wSOL create or close instruction, or any other code: `inconclusive`;
   4. any other `err`, or `executed` false: `inconclusive`, next holder;
   5. `err` null: the token balances present, exactly one entry at the seller's token-account index in each list,
      its decrease exactly `plannedTokens` (else `mismatch`, reject); the context slot within 25 slots after the
-     pre-read's (else `inconclusive`); proceeds = the payer's SOL change plus the fee (the post balances already
+     pre-read's (else `inconclusive`); (s.19) the venue's event must bind to this sell and its payout equal
+     proceeds (else `mismatch`), and the quote is taken on its pre-trade reserves (s.19.7, s.19.8); proceeds = the
+     payer's SOL change plus the fee plus the WSOL ATA's lamport change (the post balances already
      have the fee taken, s.11); `lossBps` = ceil((quote - proceeds) x 10,000 / quote): within
      `safety.maxProbeLossBps` passes, above is `loss-high` (reject), and proceeds above the quote by more than that
      bound is `inconclusive` (the state moved).
@@ -884,7 +901,7 @@ exit: the exit path never calls safety, ingest or fomo, and the pool reader's ex
 | a longer event payload (fields appended) | decoder | decoded by its prefix, `newer` counted; info alert after five in 10 min |
 | an account longer than the newest known layout | prefix rule | at P0 or P1: `layout-newer`, VENUE_CHANGED, alert; at P3: null only |
 | pump.fun, PumpSwap, pump fees or Token-2022 redeployed | the vet's deploy-slot check (P1, 10 min) | VENUE_CHANGED, verdicts voided, alert; clears after a self-test (D4 (8)); (s.18) in 3e latched until a restart with reviewed slots, the self-test is 3h's (C91) |
-| fee recipients rotate again | `sell_v3` names none; v2 and PumpSwap read them live | a stale one gives an Anchor constraint error: `inconclusive`, the builder self-test counts it |
+| fee recipients rotate again | (s.19) every sell names a buyback recipient, `sell_v2` and PumpSwap a fee recipient too; all read live on every attempt | a stale one gives a recipient code or an Anchor constraint error: `inconclusive`, the builder self-test counts it (s.19.6) |
 | a custom-pair coin (s.16: a pool creator fee and non-zero virtual reserves are now read, s.16.3's table) | venue check | `quote-not-sol` reject |
 | pool to mint unknown | pool cache miss | leg pending; windows incomplete; one batched P3 read next tick |
 | a P3 read denied, shed, failed or timed out | the governor, the client | nothing counted; the leg stays pending, the audit ages, a shadow attempt fails; never a breaker |
@@ -900,7 +917,7 @@ exit: the exit path never calls safety, ingest or fomo, and the pool reader's ex
 | creator unreadable or the zero key where the layout has one | decoder | `creator-unreadable` reject |
 | unknown Token-2022 extension, bad TLV, a bad COption tag | raw parser | reject |
 | probe: a Custom code without its program (truncated logs) | parser | `inconclusive`, next holder |
-| probe: cashback coin | 6094 from pump.fun | one `sell_v2`; on PumpSwap (6079) `inconclusive` |
+| probe: cashback coin | (s.19) the curve's or pool's cashback flag in the pre-read | `sell_v2` on a cashback curve, the 26-account sell on a cashback pool; a 6094 or 6079 is our probe wrong (s.19.6) |
 | probe: sells disabled on PumpSwap | 6021 | `venue-disabled`: entry reject, alert; held unchanged |
 | probe: no candidate, all inconclusive | s.5.7 | reject |
 | probe: a hook prints more than 2,048 lines | `lines` | `log-flood` reject (entries); nothing for a held position |
@@ -922,7 +939,7 @@ exit: the exit path never calls safety, ingest or fomo, and the pool reader's ex
 | anchors and the stream audit | 2 min | getSignaturesForAddress x 3 | P3 `anchors`, `audit` | 0.25 (3 / 2 / 0) |
 | clock | 5 min (+ one retry) | getSlot finalized, getBlockTime | P0 | under 0.1 each |
 | cluster, rent | hourly; once per size a day | getGenesisHash, rent | P0 | under 0.01 |
-| a vet | on demand, one at a time | gMA 1 + 1 per probe holder (+1 deploy check at most every 10 min); gPA 1 (SPL) or 2 (Token-2022); simulate 1 to 3 | P1 `safety` | gPA 4 / 0 / 4; simulate 4 / 2 / 2: about one vet per 10 s at most; (s.18) gMA 1 (curve) or 2 (PumpSwap) plus the deploy read, simulate 0 until 3f: s.18.11 |
+| a vet | on demand, one at a time | gMA 1 + 1 per probe holder (+1 deploy check at most every 10 min); gPA 1 (SPL) or 2 (Token-2022); simulate 1 to 3 | P1 `safety` | gPA 4 / 0 / 4; simulate 4 / 2 / 2: about one vet per 10 s at most; (s.18) gMA 1 (curve) or 2 (PumpSwap) plus the deploy read, simulate 0 until 3f: s.18.11; (s.19) plus 1 to 3 probe pre-reads and 0 to 2 simulations: s.19.10 |
 | step 8's pool reads | entry 1; each buy attempt 1 (at most 3); each sell attempt 1; each shadow attempt 1 | getMultipleAccounts | P1, P0, P3 `twins` | within the gMA row's reserves |
 | decode audit | not built | getTransaction | - | 0 |
 | stream | always | slotSubscribe + 1 logs (the marker) | P0 / shared | 12.6 KiB/s at 1.68 notes/s on 2026-11-30 (one 40 s window, s.11); s.1's 54 KB/s, 83 at peak, at early-November rates stays the planning ceiling |
@@ -960,6 +977,8 @@ per position per 5 minutes): both fit the P0 reserves above. P1 is never shed; i
   repo-shadow.ts has (ES s.36.1 item 4, s.36.2 item 4). Canaries as there.
 - A10 (3j) the brand rule's gaps of ES s.36.2 (a) to (f), each with its canaries.
 - (s.18) A12 (runtime import lists for the 3e files) and A13 (safety/vet.ts may import ingest/pools.ts): s.18.10.
+  (s.19) A12 entries for safety/probe.ts, safety/probe-tx.ts and venues/events.ts; A13's second edge,
+  safety/probe.ts to ingest/logs.ts; C60's rule in A3: s.19.12.
 
 ## 11. The split
 
@@ -979,9 +998,9 @@ gates an entry or an exit, or the storage it writes). Reviewed two at a time; ea
 | 3d | M | (s.17) split into 3d-1 (config), 3d-2 (holders), 3d-3 (mint), s.17.7. safety/mint.ts, policy.ts, holders.ts (with the creator's share); the `safety` tunables and bounds (the permission prompt for config/caps.ts) | every TLV type, an unknown type, bad lengths and padding, AccountType, the jsonParsed trap (P); COption tags other than 0 and 1 (P); each ALLOW-IF edge (P); SPL one query, Token-2022 two, a sum off by one (P), `too-large` as 'TOKEN' (P); vault exclusion; the creator's accounts summed; s.7's mint fixtures | 3c-2 (venues/spl.ts) (s.16) |
 | R2 | | review of 3c-1, 3c-2, 3c-3 and 3d in one round, part by part in that order, each its own commit range (s.16) | | |
 | 3e | M | (s.18) split into 3e-1 to 3e-4, s.18.13. safety/cost.ts (`poolMinTrade`, the cost estimate), the deploy-slot check, vet.ts (no probe: reject), cache.ts; `entryVerdictOf` in app/data-plane.ts | a changed deploy slot rejects, opens VENUE_CHANGED and voids the venue (P); a creator unreadable or zero rejects (C31, P); cost at the minimum and the cap; `poolMinTrade` the smallest passing size (P); an `error` check rejects (P); TTLs, `ruleVersion`, `busy` never cached; `entryVerdictOf` null unless a fresh pass (P), `tokenAccountBytes` 165 and 170 (C39, P); a `creatorKey` through the real entry step and T1 | 3d |
-| 3f | M | safety/probe-tx.ts (`sell_v3`, `sell_v2`, PumpSwap `sell`, unsigned v0), probe.ts | each pass condition removed in turn rejects or is inconclusive (P); the attribution table, code by code with its program, a hook failing inside Token-2022, truncated logs (P); 6094 then one `sell_v2` (P); 6021 `venue-disabled`; held stuck only under a green self-test (P); three inconclusive then reject; `lines` (P); the slot window; five builder errors open VENUE_CHANGED; a program-owned payer refused (P); no holder address or signature in any output, event or error (property, P) | 3e; U23, U29 |
+| 3f | M | (s.19) split into 3f-1 to 3f-4 and C102's live gate, s.19.17. safety/probe-tx.ts (`sell_v3`, `sell_v2`, PumpSwap `sell`, unsigned v0), probe.ts | each pass condition removed in turn rejects or is inconclusive (P); the attribution table, code by code with its program, a hook failing inside Token-2022, truncated logs (P); (s.19) the instruction by the cashback flag, a 6094 never retried (P); 6021 `venue-disabled`; held stuck only under a green self-test (P); three inconclusive then reject; `lines` (P); the slot window; five builder errors open VENUE_CHANGED; a program-owned payer refused (P); no holder address or signature in any output, event or error (property, P) | 3e; U23 (settled, VERIFIED_FACTS s.18), U38, U29 (C102) |
 | R3 | | review of 3e and 3f | | |
-| 3g | - | venues/events.ts; fomo/addresses.ts, trades.ts, flow.ts, anchors.ts, audit.ts (pure rules, baselines); ingest/notes.ts, gaps.ts; app/tags.ts | events by (program id, discriminator), a CPMM and a DFlow `40c6...` event never decoded (P); 35- and 37-field TradeEvents, `newer` (P); every completeness flag, `pending` legs (P); tags differ across boot keys and expire at 15 min; dedupe across subs and generations (P); slot judgement (P); every gap code from its stats delta (P); a cloned line is `note-unreadable`, the next note decoded (P); windows, sybil shares, acceleration null when incomplete; baselines learned, none before 2 hours (P); each FOMO_SIGNAL reason opens and clears from its evidence (P); replay 1x and 10x, duplicates and shuffles identical | 3b, 3c; U22 |
+| 3g | - | venues/events.ts ((s.19) created in 3f-1 with the two sell events; 3g adds the rest); fomo/addresses.ts, trades.ts, flow.ts, anchors.ts, audit.ts (pure rules, baselines); ingest/notes.ts, gaps.ts; app/tags.ts | events by (program id, discriminator), a CPMM and a DFlow `40c6...` event never decoded (P); 35- and 37-field TradeEvents, `newer` (P); every completeness flag, `pending` legs (P); tags differ across boot keys and expire at 15 min; dedupe across subs and generations (P); slot judgement (P); every gap code from its stats delta (P); a cloned line is `note-unreadable`, the next note decoded (P); windows, sybil shares, acceleration null when incomplete; baselines learned, none before 2 hours (P); each FOMO_SIGNAL reason opens and clears from its evidence (P); replay 1x and 10x, duplicates and shuffles identical | 3b, 3c; U22 |
 | 3h | M | app/chain-health.ts, health.ts, data-plane.ts: counting by priority, breakers, the clock cadence, the health-loop alerts, the marker subscription | RPC_ERRORS at 20% of P0 to P2 results and on a P0 denial, 'TOKEN' and 'UNCOUNTED' ignored (P); a P3 failure, shed or timeout moves no breaker or counter (P); PROVIDER_BLOCKED and CLUSTER from the client's state (P); `logs-missing` alert and recycle (P); chainTime every 5 min into `time.note`, the retry; a buy refused right after `wall-mono-drift` (hard, P); every P0 rate within its cap; each health-loop alert (C52); the alert limiter; the data plane never calls `transaction` (P) | 3e, 3f, 3g |
 | R4 | | review of 3g and 3h; then the 30-minute shadow (s.2.3) | | |
 | 3i | M | storage migration 4 (`schema-v4.ts`), repo-safety.ts, repo-flow.ts | STRICT tables with CHECKs (codes from fixed lists, amounts as canonical text); writers only in their repos, rule A9 (P); `assertNoAddress` at each write (P); retention (flow 30 days); the pinned migration hash; the pre-migration copy check (C16 of 8a); no ALTER | 3e, 3g, 3h |
@@ -1010,15 +1029,17 @@ Still UNVERIFIED, each with the check that settles it (researcher, scratchpad, r
 - U22 (narrowed): the Borsh layouts of TradeEvent (37 fields), BuyEvent (40) and SellEvent from the IDLs, and that
   each trade leg emits exactly one `Program data:` line in its venue's frame: the IDLs plus recorded notes. Before 3g
   is final.
-- U23 (narrowed): the account order of `sell_v3`, `sell_v2` and PumpSwap `sell` from the IDL at `e244b35`
-  (discriminators and counts are recorded); proven by U29. Before 3f is final.
+- U23 (s.19: settled by VERIFIED_FACTS s.18 for `sell_v3`, `sell_v2` and the 24-account PumpSwap `sell`, each
+  accepted live; the cashback-pool order is U40) (narrowed): the account order of `sell_v3`, `sell_v2` and PumpSwap
+  `sell` from the IDL at `e244b35` (discriminators and counts are recorded); proven by U29. Before 3f is final.
 - U26: settled (above; the replays and sweeps in [p3c], counts and largest differences only, point P7).
 - U27 settled (2026-12-06): VERIFIED_FACTS s.11 rows "U27: the `Program data:` and `Program return:` forms" and
   "Other log lines the runtime writes" (agave v4.4.2 = v4.4.0). s.5.2 now holds what they add (step 3b).
 - U28 (designed around): a public pump.fun creator-dump example (optional; the fixture is synthetic from the
   mechanism); the BONKKILLER and RED mints (s.11: UNVERIFIED; fixtures synthetic). PYUSD (s.11, live) covers the
   transfer-hook fixture.
-- U29 (new): a full sell probe live with the 3f builder: `sell_v3` on a pump.fun curve, `sell_v2` on a cashback
+- U29 (s.19: a first look done by hand in VERIFIED_FACTS s.18; the gate with our own code is C102, s.19.16) (new):
+  a full sell probe live with the 3f builder: `sell_v3` on a pump.fun curve, `sell_v2` on a cashback
   coin if one is found, PumpSwap `sell` on a pool, each with a real System-owned holder (never printed); and, where
   a public example exists, a frozen-account (17), a paused-mint (67) and a hook failure, else synthetic from s.11's
   shapes. Before 3f is final.
@@ -1051,7 +1072,8 @@ Design points for the reviewers (no owner decision: each follows or tightens wha
 - (s.17) P26 to P38: the 3d design's points, s.17.8. U30 to U34 (the TLV rules, the 18 and 19 layouts, create_v2's
   extension set, the Metaplex layout, the COption body): settled by VERIFIED_FACTS s.15 (U32 in part); what stays
   UNVERIFIED is in s.17.6.
-- (s.18) P39 to P59, U35 to U37 and C91 to C100: the 3e design, s.18.12. P60 in s.18.14 (the research); P61 in
+- (s.18) P39 to P59, U35 to U37 and C91 to C100: the 3e design, s.18.12. (s.19) P62 to P81, U38 to U41 and C101
+  to C108: the 3f design, s.19.16. P60 in s.18.14 (the research); P61 in
   s.18.17 (3e-3: newPositionP95ExitCost by a local copy, as C2 refuses positionExitBudget in app/).
 - P7, exact amounts (s.11's residual risk): the rounding replay of real trades runs in the scratchpad only, with
   counts and the largest difference recorded; committed fixtures carry scaled or synthetic amounts. Stricter than
@@ -2930,7 +2952,8 @@ interface RuleSource { snapshot(): RuleSnapshot }
 interface FirstSeen { firstSeenMono(mint: Address): number | null }    // 3g; 3e wires NEVER_SEEN (always null)
 interface RentSource { rentFor(bytes: number): Lamports | null }       // app/entry-step.ts's AccountRent fits
 interface VenueNotes { layoutNewer(venue: Venue): void }              // app/pool-reader.ts's VenueNotes fits
-interface ProbeContext { request: VetRequest; read: PoolRead; holders: readonly HolderAccount[]; creator: Address }
+interface ProbeContext { request: VetRequest; read: PoolRead; holders: readonly HolderAccount[]; creator: Address;
+  tokenProgram: TokenProgram; maxLossBps: number }   // (s.19) the two fields 3f adds (s.19.1, P72)
 interface ProbeStep { run(c: ProbeContext): Promise<{ check: CheckResult; summary: ProbeSummary }> }  // 3f refines
 const NOT_BUILT: ProbeStep;     // 3e's only probe in production (s.18.4 stage G)
 interface VetDeps { client: Pick<ReadClient, 'accounts' | 'programAccounts'>; deploy: DeployWatch;
@@ -3036,7 +3059,7 @@ One call at a time, each awaited before the next (C59's first form): no `Promise
    coinCreator, mayhem, supply. A decode that fails after poolReadOf accepted the same bytes is a 'venue' error
    `internal` {why: 'decode'}.
 5. The holder queries, `holderQueries(mint, program)` in order, one at a time, stopping at the first failure (C79).
-6. The probe (3e: NOT_BUILT, no read; 3f: simulate 1 to 3).
+6. The probe (3e: NOT_BUILT, no read; (s.19) 3f: 1 to 3 pre-reads and 0 to 2 simulations, s.19.10).
 
 How every answer of steps 2 to 4 is judged, in this order (P41); the result goes on the check that read feeds
 ('deploy', 'venue'); holder answers go to `holdersOf` unchanged, which maps them (s.17.4):
@@ -3412,7 +3435,7 @@ Budgets ((s.18) for s.9's vet row), each call P1 `safety`, one at a time:
 | gMA [pool] | 0 | 1 (300 B) |
 | gMA batch | 1, 5 keys | 1, 7 keys |
 | gPA holders | 1 (SPL) or 2 (Token-2022) | same |
-| simulate | 0 in 3e (3f: 1 to 3) | same |
+| simulate | 0 in 3e ((s.19) 3f: 0 to 2, plus 1 to 3 pre-reads, s.19.10) | same |
 | CPU | at most 29 costAt evaluations, each at most 2 x 128 candidates; holders up to 20,000 accounts | same |
 
 At most 3 gMA and 2 gPA per vet against P1's reserves of 6 gMA and 4 gPA per 10 s: still "about one vet per 10 s at
@@ -3912,3 +3935,820 @@ Built as s.18.7's "The gap, and the least change (3e-4)" says, in reviewed step 
 7. **Checks** (2026-12-16), all exit 0: typecheck; lockfile; 3,981 of 3,981 with the coverage gate (99.68% lines;
    recheck.ts, caps.ts, entry-step.ts and data-plane.ts 100%; approve.ts 99.74%, lines 714-715 the existing hard-limit
    backstop throw); the root pytest, ruff, mypy and the 47 guard-hook tests.
+
+## 19. The 3f design detail (UNREVIEWED, to review R3)
+
+Architect, 2026-12-16. Design only, no code. Facts used: VERIFIED_FACTS s.3 and s.14 (protocol PDAs), s.11 (the
+simulation shape, attribution by the first `failed` line, token error codes), s.13 (venue layouts, rounding), s.17
+(rent 2,575 per byte: 0 B 329,600, 137 B 682,375, 165 B 754,475; the user volume accumulators; deploy slots), and
+**s.18 (2026-12-15/16)**: the account lists of `sell_v3`, `sell_v2` and PumpSwap `sell` with its remaining accounts, the
+payout currency, ATA `CreateIdempotent` and SPL Token `CloseAccount`, the error codes, the first live probes, the
+14-key simulation result under chain/rpc.ts's config, and its "what s.5.7 must change" list (docs/research/
+phase3f-probe.md, [p3f]). Code read: safety/vet.ts (ProbeStep, ProbeContext, ProbeSummary, NOT_BUILT, stage G,
+probeStage), safety/holders.ts (HolderAccount, the list's order), safety/cost.ts (Pricer, the zero overlay),
+safety/policy.ts (RejectCode, checkResult), app/data-plane.ts (createSafety), chain/rpc.ts (calls.simulate,
+checkedUnsigned), chain/client.ts (simulate, the client's own minContextSlot, classifyFailure), chain/decode.ts
+(SimResult, TxError, TokenBalance, MAX_LOG_LINES), chain/limits.ts (simulateTransaction 4 / 2 / 2), venues/pda.ts,
+pump-curve.ts, pumpswap.ts, spl.ts, programs.ts, ingest/logs.ts (Frame, LogFailure, parseLogs), core/redact.ts
+(assertNoAddress), core/tags.ts, config/caps.ts (`safety.maxProbeLossBps` [0, 500], HARD positionLamports),
+tests/architecture/import-graph.test.ts (A2, A3, A4's `safety/probe-tx.ts` entry with its `buildSellTx` and `ProbeTx`
+canaries, A12, A13). Where this section and s.5.7, s.3's ProbeRequest, s.8's probe rows, s.9's vet row, s.11's 3f row
+or s.18.1's ProbeContext differ, this section wins; the exact edits are at the end ("Amendments to existing sections").
+
+Nothing here loosens an approved rule. Three points are flagged for the reviewers instead of decided quietly: the
+quote basis (P62: the venue's own event, a new dependency), one more runtime edge from safety/ to ingest/ (P73), and the
+cashback-pool sell form enabled on an account order seen only in the SDK (P81). Every other choice is equal to s.5.7 or
+stricter, and is marked so.
+
+What 3f builds, in one paragraph: the sell probe that replaces NOT_BUILT. `safety/probe.ts` takes the vet's pool read
+and holder list (stage G), picks up to three random ordinary holders, and for each reads its wallet and token account
+(one `getMultipleAccounts` at P1 `safety`), builds an unsigned v0 sell of `plannedTokens` with `safety/probe-tx.ts`,
+simulates it (`sigVerify false`, `replaceRecentBlockhash true`, at most two simulations per probe), and judges the
+answer: a pass, a token reject (honeypot, mismatch, loss too high, curve complete, sells disabled, log flood), a next
+holder, or an error. Only a `CheckResult` and a `ProbeSummary` leave it. `venues/events.ts` (new) decodes the two sell
+events the probe needs, and three venue decoders and venues/pda.ts gain the fields and addresses the sells need.
+`app/data-plane.ts` wires the real probe into createSafety. **Honest status after 3f: production vets still reject every
+coin**, but now earlier than the probe: 3g's first-seen source is not wired (`too-young`) and C93's kept rent is null
+(`cost-rule`), so in production the probe never runs until both land. It runs in tests, in C95's end-to-end test and in
+U29's live gate (s.19.14).
+
+### 19.1 Interfaces
+
+Every returned object is frozen; every field `readonly` (left out for width). No export throws on any input the types
+allow: a hostile input gives the result named. Amounts are bigint base units; bps, counts and indexes are numbers.
+
+```ts
+// ---- venues/pumpswap.ts (3f-1, reviewed 3c-2 code; runtime imports unchanged)
+// SwapPool gains     cashback: boolean                  // byte 244 (already in POOL_BOOLS), VERIFIED_FACTS s.18
+// SwapGlobalConfig gains buybackRecipients: readonly Address[]   // 643..899, 8 x 32, zero keys dropped, in order
+
+// ---- venues/pump-curve.ts (3f-1, reviewed 3c-2 code)
+// PumpGlobal gains   buybackRecipients: readonly Address[]       // 741..997, 8 x 32, zero keys dropped, in order
+
+// ---- venues/pda.ts (3f-1, reviewed 3c-2 code): new exports, each findPda over the seeds named (VERIFIED_FACTS s.18)
+function ataPda(wallet: Address, tokenProgram: Address, mint: Address): Address;  // [wallet, program, mint] under ATA
+function pumpGlobalPda(): Address;                         // ["global"] under pump.fun     (= 4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf)
+function swapGlobalConfigPda(): Address;                   // ["global_config"] under PumpSwap (= ADyA8hdefvWN2dbGGWFotbzWxrAvLW83WG6QCVXvJKqw)
+function eventAuthorityPda(p: 'pump' | 'pumpswap'): Address; // ["__event_authority"] (= Ce6TQq... / GS4CU5..., s.18)
+function userVolumeAccumulatorPda(p: 'pump' | 'pumpswap', user: Address): Address; // ["user_volume_accumulator", user]
+function creatorVaultPda(creator: Address): Address;       // ["creator-vault", creator] under pump.fun (hyphen)
+function coinCreatorVaultAuthorityPda(coinCreator: Address): Address; // ["creator_vault", c] under PumpSwap (underscore)
+function sharingConfigPda(mint: Address): Address;         // ["sharing-config", mint] under pump fees
+function poolV2Pda(mint: Address): Address;                // ["pool-v2", mint] under PumpSwap
+// feeConfigPda (exists) gives 8Wf5Ti... (pump.fun) and 5PHirr... (PumpSwap); pinned with the rest by vector tests.
+
+// ---- venues/events.ts (3f-1, new; 3g adds the other events). Runtime imports: venues/bytes.ts, core/solana.ts. Pure.
+const EVENT_RULES = Object.freeze({ tradeEvent: 'bddb7fd34ee661ee', sellEvent: '3e2f370aa503dc2a',
+  maxStringBytes: 64, maxVecItems: 16 });                  // offsets: U38's row (C101), never guessed
+interface CurveSellEvent { mint: Address; user: Address; isBuy: boolean; tokenAmount: TokenUnits;
+  solAmount: Lamports; virtualSolAfter: Lamports; virtualTokenAfter: TokenUnits; netOut: Lamports; bytes: number }
+interface SwapSellEvent { pool: Address; user: Address; baseAmountIn: TokenUnits; userQuoteOut: Lamports;
+  poolBaseBefore: TokenUnits; poolQuoteBefore: Lamports; bytes: number }
+type EventParse<T> = { ok: true; event: T } | { ok: false; why: 'discriminator' | 'short' | 'malformed' };
+function decodeCurveTradeEvent(payload: Uint8Array): EventParse<CurveSellEvent>;  // pump.fun TradeEvent (37 fields)
+function decodeSwapSellEvent(payload: Uint8Array): EventParse<SwapSellEvent>;     // PumpSwap SellEvent
+// Both decode in IDL order up to the last field read; a string or vec before it by its u32 length (bounded above);
+// bytes past the last field read are not judged (the prefix rule: appended fields are 'newer', counted by 3g only).
+// netOut is U38's recorded definition of the seller's payout (the field, or sol_amount - fee - creator_fee).
+
+// ---- safety/probe-tx.ts (3f-2, new). RESTRICTED (A4): safety/probe.ts only. Runtime imports: A12 (s.19.12). Pure.
+type SellKind = 'sell-v3' | 'sell-v2' | 'swap-sell';
+interface CurveSell { kind: 'sell-v3' | 'sell-v2'; mint: Address; tokenProgram: TokenProgram; seller: Address;
+  sellerTokenAccount: Address; buybackRecipient: Address;
+  feeRecipient: Address | null;        // sell-v2 only (null for v3)
+  creator: Address | null;             // sell-v2 only: the curve's creator (creator vault seed)
+  amount: TokenUnits }
+interface SwapSell { kind: 'swap-sell'; pool: Address; mint: Address; tokenProgram: TokenProgram; seller: Address;
+  sellerTokenAccount: Address; baseVault: Address; quoteVault: Address; coinCreator: Address;
+  protocolFeeRecipient: Address; buybackRecipient: Address; cashback: boolean; amount: TokenUnits }
+interface ProbeTx {
+  bytes: Uint8Array;                   // the whole unsigned transaction (a fresh copy per read)
+  keys: readonly Address[];            // the message's account keys, in order (payer at 0)
+  sellIndex: 0 | 1;                    // the sell's top-level instruction index (1 on PumpSwap: after the ATA create)
+  sellerTokenIndex: number;            // the seller's token account's key index
+  helperIndex: number | null;          // PumpSwap: the seller's WSOL ATA key index; null on a curve
+  watched: readonly number[];          // key indexes that must already exist (accumulator; cashback pair)
+  venueProgram: 'pump' | 'pumpswap'; kind: SellKind }
+type BuildRefusal = 'input' | 'mayhem' | 'creator' | 'signer' | 'program-writable' | 'size';
+function buildSellTx(s: CurveSell | SwapSell): ProbeTx | { refused: BuildRefusal };
+function probeKeys(venue: 'pump-curve' | 'pumpswap', seller: Address, mint: Address, tokenProgram: TokenProgram)
+  : { tokenAccount: Address; sellerWsol: Address; accumulator: Address; accumulatorWsol: Address };
+  // the addresses the pre-read needs, derived here so the builder and the pre-read agree by construction
+
+// ---- safety/probe.ts (3f-3, new). Runtime imports: A12 (s.19.12). Pure apart from its injected reads.
+const PROBE_RULES = Object.freeze({
+  maxExamined: 64, maxPreReads: 3, maxSimulations: 2, slotWindow: 25, top: 10,
+  signatureFee: 5_000n, minOut: 1n, minPoolBytes: 300, maxLossBpsHard: 500,
+  selfTest: Object.freeze({ windowMs: 1_800_000, errors: 5 }),
+  judge: JUDGE_TABLE });               // s.19.6 as data: part of ruleVersionOf (P79)
+interface UnitInterval { unitInterval(): number }          // app/ hands in core/rng.ts's (A4: only app/ and cli/ may)
+interface ProbeNotes {                                     // 3h maps them (C103); each called in its own try/catch
+  builderSuspect(venue: 'pump-curve' | 'pumpswap'): void;  // five probe-wrong results in 30 min, no pass since
+  sellDisabled(venue: 'pumpswap'): void }                  // a 6021 or set disable flags: the venue-disabled alert
+interface ProbeDeps {
+  client: Pick<ReadClient, 'accounts' | 'simulate'>;      // the only value outside chain/ whose type holds simulate (C60)
+  rent: RentSource;                                        // rentFor(0), rentFor(165): the node's rent (C8's cache)
+  pricer: Pricer;                                          // createSafety fixes paper-model's exactQuote (P50)
+  random: UnitInterval; mono: MonoClock; notes: ProbeNotes }
+interface ProbeService extends ProbeStep {
+  selfTest(venue: 'pump-curve' | 'pumpswap'): 'green' | 'not-green' }  // for part 2's held probe (C104); unused in 3f
+function createProbe(d: ProbeDeps): ProbeService;
+
+// ---- safety/vet.ts (3f-3, reviewed 3e-3 code): ProbeContext gains two fields, filled in stage G
+interface ProbeContext { request: VetRequest; read: PoolRead; holders: readonly HolderAccount[]; creator: Address;
+  tokenProgram: TokenProgram;          // facts.program, the vet's own mint parse (P72)
+  maxLossBps: number }                 // tunables.safety.maxProbeLossBps from the vet's one rule snapshot (P72)
+// ProbeStep, ProbeSummary, ProbeOutcome, NOT_BUILT and probeStage unchanged.
+
+// ---- app/data-plane.ts (3f-4, reviewed 3e-3 code)
+interface SafetyWiring { client: Pick<ReadClient, 'accounts' | 'programAccounts'>;   // unchanged: no simulate in it
+  probeClient: Pick<ReadClient, 'accounts' | 'simulate'>;                          // new: handed only to createProbe
+  random: UnitInterval;                                                            // new
+  mono: MonoClock; wall: WallClock; rent: AccountRent; tagger: Tagger; tunables(): Tunables;
+  notes: VenueNotes & DeployNotes & ProbeNotes }                                   // ProbeNotes added
+// createSafety: probe = createProbe({ client: w.probeClient, rent, pricer: PAPER_PRICER, random, mono, notes }),
+// passed to createSafetyService instead of NOT_BUILT. ruleVersionOf's input gains PROBE_RULES and EVENT_RULES.
+```
+
+```mermaid
+sequenceDiagram
+  participant V as safety/vet.ts (stage G)
+  participant P as safety/probe.ts
+  participant Q as Pricer (paper-model exactQuote)
+  participant C as probe client (P1, safety)
+  participant X as safety/probe-tx.ts (pure)
+  participant L as ingest/logs.ts, venues/events.ts (pure)
+  participant N as ProbeNotes (3h)
+  V->>P: run({request, read, holders, creator, tokenProgram, maxLossBps})
+  P->>Q: exactQuote('buy', HARD positionLamports, read, zero overlay) -> plannedTokens
+  P->>P: cheap filter (amount, rank > 10, not the creator), lazy shuffle, then on-curve and ATA checks (<= 64 examined)
+  loop at most 3 pre-reads and 2 simulations
+    P->>C: accounts(venue account, Global or GlobalConfig, wallet, token account, ... ) one call
+    C-->>P: pre-read at slot s0 (judged as s.18.2)
+    P->>P: qualify (s.19.4); unfit -> next candidate
+    P->>X: buildSellTx(sell input from the pre-read)
+    X-->>P: ProbeTx (unsigned v0) or refused
+    P->>C: simulate(tx.bytes)
+    C-->>P: SimResult at slot s1
+    P->>L: parseLogs(logs); the venue's depth-1 frame; decode its one event
+    P->>Q: exactQuote('sell', plannedTokens, read at the event's pre-trade reserves)
+    P->>P: judge (s.19.6, s.19.7, s.19.8): pass | token reject | next holder | error
+  end
+  P->>N: builderSuspect / sellDisabled (venue names only), when due
+  P-->>V: {check: 'sell-probe' CheckResult, summary: ProbeSummary} (assertNoAddress passed)
+```
+
+### 19.2 The probe's steps, in order
+
+`run(c)` never throws and never rejects its promise; any throw inside it is the 'sell-probe' error `internal` {why:
+'probe-throw'} (the message is never kept; the vet turns any `internal` from the probe into {why: 'probe'}, s.18.17
+R7). In this order:
+1. The context, each field read once: `request.venue` 'pump-curve' or 'pumpswap'; `tokenProgram` 'spl' or
+   'token-2022'; `maxLossBps` a safe integer in [0, 500] (bound = min(maxLossBps, PROBE_RULES.maxLossBpsHard)); `holders`
+   an array; `creator` an address. Else `internal` {why: 'context'}.
+2. `plannedTokens` = `pricer.exactQuote('buy', HARD_CAPS.positionLamports, read, ZERO_OVERLAY).out` (s.5.7: the
+   tokens of the hard per-trade cap at the vet's reserves). Not a quote, or out of `[1, 2^64 - 1]`, or a throw:
+   `probe-inconclusive` {why: 'planned'}. ZERO_OVERLAY is probe.ts's own frozen zero (as cost.ts's).
+3. Candidates (s.19.4). None: `probe-no-holder` {why: 'none', examined}.
+4. For each candidate in order, while pre-reads < 3 and simulations < 2: the pre-read (s.19.4); a read failure ends the
+   probe as an error; an unfit candidate goes to the next; a stop at the venue account (s.19.4 table) ends the probe;
+   else build (s.19.3), simulate, judge (s.19.6 to s.19.9). A judged `next` goes on; any other judged outcome ends it.
+5. No pass and no stop: `probe-no-holder` {why: 'unfit', tried} when no simulation was made, else `probe-inconclusive`
+   {why: the last attempt's why, attempts, tried}.
+6. The self-test bookkeeping (s.19.11) and the notes, each note in its own try/catch.
+7. The result: `checkResult('sell-probe', ...)` and the summary {method 'holder-sim', instruction: the last built kind
+   (or the venue's planned kind when none was built), outcome, attempts: simulations made (0 to 2), lossBps (pass and
+   loss-high only, else null), simSlot (the last simulation's context slot, else null)}; both through
+   `assertNoAddress(x, [], 'probe-check' | 'probe-summary')` (P80); a refusal there is `internal` {why: 'address'}.
+
+### 19.3 safety/probe-tx.ts: the three sells and the wSOL helper, byte by byte
+
+**The transaction** (unsigned legacy-free v0, no lookup tables; it passes chain/rpc.ts's `checkedUnsigned` by
+construction, and calls.simulate checks it again):
+
+```
+tx       = [0x01] ++ 64 x 0x00 ++ message                        // one signature, all zero bytes
+message  = [0x80] ++ [1, 0, R] ++ cu16(N) ++ key[0] .. key[N-1]   // 32 B each; R = readonly unsigned keys
+           ++ 32 x 0x00                                          // zero blockhash: replaceRecentBlockhash
+           ++ cu16(I) ++ ix[0] .. ix[I-1] ++ cu16(0)             // no address table lookups
+ix       = [programIndex u8] ++ cu16(M) ++ accountIndex[0..M-1] (u8 each) ++ cu16(D) ++ data[0..D-1]
+cu16(n)  = n < 128 ? [n] : [(n & 0x7f) | 0x80, n >> 7]           // n < 16,384; every count here is under 128,
+                                                                 // both forms built and tested at 127 and 128
+```
+
+Keys: the payer (the seller, writable signer) first; then every account of every instruction in instruction order,
+each instruction's program id after its accounts, deduplicated with flags merged by OR (writable if any use is,
+signer if any use is). Order: writable signers (the payer only), readonly signers (none), writable non-signers in
+first-appearance order, readonly non-signers in first-appearance order; header [1, 0, readonly non-signers]. Refused:
+a signer other than the payer (`signer`), a program id that ends up writable (`program-writable`), more than 64 keys
+or more than 1,232 bytes (`size`; the largest form, the 26-account cashback sell, is about 1,006 B, [p3f] s.6). The
+blockhash and signature bytes are zero; nothing is ever signed. Every amount is written u64 little-endian from a
+bigint in [1, 2^64 - 1] (`input` otherwise).
+
+Instruction data (discriminators VERIFIED_FACTS s.11 and s.18):
+
+| Instruction | Program | Data |
+|---|---|---|
+| `sell_v3` | pump.fun | `1c92de7726c469d5` ++ u64le(plannedTokens) ++ u64le(1) (24 B) |
+| `sell_v2` | pump.fun | `5df6823ce7e940b2` ++ u64le(plannedTokens) ++ u64le(1) (24 B) |
+| PumpSwap `sell` | PumpSwap | `33e685a4017f83ad` ++ u64le(plannedTokens) ++ u64le(1) (24 B) |
+| ATA `CreateIdempotent` | ATA | `01` (1 B) |
+| SPL Token `CloseAccount` | SPL Token | `09` (1 B) |
+
+Minimum out is 1, never 0: the program must not fail on our slippage, and a zero payout fails with 6003 or 6004,
+judged as `loss-high` (s.19.6). Constants: WSOL `So11111111111111111111111111111111111111112` (venues/ gains one
+exported constant beside PROGRAMS, the same value ingest/pools.ts and app/data-plane.ts hold today); SPL Token, ATA,
+System, pump fees, pump.fun and PumpSwap from venues/programs.ts.
+
+**`sell_v3`** (non-cashback SOL curves; 17 accounts; one instruction; `sellIndex` 0). Sources: "pre" = the probe's
+pre-read of this attempt, "ctx" = ProbeContext, "der" = venues/pda.ts.
+
+| # | Account | w | s | Source |
+|---|---|---|---|---|
+| 0 | global | | | der `pumpGlobalPda()` |
+| 1 | base_mint | | | ctx `request.mint` |
+| 2 | quote_mint | | | WSOL (a SOL curve stores the zero key) |
+| 3 | base_token_program | | | ctx `tokenProgram` -> PROGRAMS id |
+| 4 | quote_token_program | | | SPL Token |
+| 5 | bonding_curve | w | | ctx `request.pool`, which must equal der `curvePda(mint)` (else `input`) |
+| 6 | associated_base_bonding_curve | w | | der `ataPda(curve, base program, mint)` |
+| 7 | associated_quote_bonding_curve | w | | der `ataPda(curve, SPL Token, WSOL)` (need not exist) |
+| 8 | user | w | s | pre: the qualified holder's owner (= payer, key 0) |
+| 9 | associated_base_user | w | | pre: the holder's token account, which must equal der `ataPda(owner, base program, mint)` |
+| 10 | associated_quote_user | w | | der `ataPda(owner, SPL Token, WSOL)` (need not exist; not created) |
+| 11 | user_volume_accumulator | w | | der `userVolumeAccumulatorPda('pump', owner)`; must exist (P65); in `watched` |
+| 12 | fee_config | | | der `feeConfigPda(pump)` |
+| 13 | buyback_fee_recipient | w | | pre: Global `buybackRecipients[0]` (C76; never a constant) |
+| 14 | system_program | | | System |
+| 15 | event_authority | | | der `eventAuthorityPda('pump')` |
+| 16 | program | | | pump.fun (also the instruction's program id) |
+
+**`sell_v2`** (cashback SOL curves only, chosen by the curve's cashback flag, P63; 26 accounts; `sellIndex` 0).
+
+| # | Account | w | Source |
+|---|---|---|---|
+| 0-4 | global, base_mint, quote_mint, base_token_program, quote_token_program | | as `sell_v3` 0-4 |
+| 5 | associated_token_program | | ATA program |
+| 6 | fee_recipient | w | pre: Global `feeRecipients[0]` (fee_recipient, else the first of fee_recipients[7]; C76) |
+| 7 | associated_quote_fee_recipient | w | der `ataPda(6, SPL Token, WSOL)` |
+| 8 | buyback_fee_recipient | w | pre: Global `buybackRecipients[0]` |
+| 9 | associated_quote_buyback_fee_recipient | w | der `ataPda(8, SPL Token, WSOL)` |
+| 10 | bonding_curve | w | as `sell_v3` 5 |
+| 11 | associated_base_bonding_curve | w | as `sell_v3` 6 |
+| 12 | associated_quote_bonding_curve | w | as `sell_v3` 7 |
+| 13 | user | w, s | the payer |
+| 14 | associated_base_user | w | as `sell_v3` 9 |
+| 15 | associated_quote_user | w | as `sell_v3` 10 |
+| 16 | creator_vault | w | der `creatorVaultPda(pre curve.creator)`; pre curve.creator must equal ctx `creator` |
+| 17 | associated_creator_vault | w | der `ataPda(16, SPL Token, WSOL)` |
+| 18 | sharing_config | | der `sharingConfigPda(mint)` (may be uninitialized) |
+| 19 | user_volume_accumulator | w | as `sell_v3` 11 (in `watched`) |
+| 20 | associated_user_volume_accumulator | w | der `ataPda(19, SPL Token, WSOL)` |
+| 21 | fee_config | | der `feeConfigPda(pump)` |
+| 22 | fee_program | | pump fees |
+| 23-25 | system_program, event_authority, program | | as `sell_v3` 14-16 |
+
+**PumpSwap `sell`** (canonical WSOL pools of 300 B and more with a coin creator: 24 accounts, 26 on a cashback pool;
+the transaction is [ATA `CreateIdempotent`, `sell`, SPL Token `CloseAccount`]; `sellIndex` 1).
+
+| # | Account | w | s | Source |
+|---|---|---|---|---|
+| 0 | pool | w | | ctx `request.pool` (the vet's canonical pool) |
+| 1 | user | w | s | the payer |
+| 2 | global_config | | | der `swapGlobalConfigPda()` |
+| 3 | base_mint | | | pre Pool.baseMint, which must equal ctx mint (else the probe stops, s.19.4) |
+| 4 | quote_mint | | | pre Pool.quoteMint, which must equal WSOL |
+| 5 | user_base_token_account | w | | pre: the holder's token account (= its ATA, P65) |
+| 6 | user_quote_token_account | w | | der `ataPda(owner, SPL Token, WSOL)`: created by ix 0, the payout, closed by ix 2; `helperIndex` |
+| 7 | pool_base_token_account | w | | pre Pool.baseVault |
+| 8 | pool_quote_token_account | w | | pre Pool.quoteVault |
+| 9 | protocol_fee_recipient | | | pre GlobalConfig `protocolFeeRecipients[0]` (C76) |
+| 10 | protocol_fee_recipient_token_account | w | | der `ataPda(9, SPL Token, WSOL)` |
+| 11 | base_token_program | | | ctx `tokenProgram` |
+| 12 | quote_token_program | | | SPL Token |
+| 13 | system_program | | | System |
+| 14 | associated_token_program | | | ATA program |
+| 15 | event_authority | | | der `eventAuthorityPda('pumpswap')` |
+| 16 | program | | | PumpSwap |
+| 17 | coin_creator_vault_ata | w | | der `ataPda(18, SPL Token, WSOL)` |
+| 18 | coin_creator_vault_authority | | | der `coinCreatorVaultAuthorityPda(pre Pool.coinCreator)`; Pool.coinCreator must equal ctx `creator` |
+| 19 | fee_config | | | der `feeConfigPda(pumpswap)` |
+| 20 | fee_program | | | pump fees |
+| r0 | (cashback only) the accumulator's WSOL ATA | w | | der `ataPda(r1, SPL Token, WSOL)`; must exist (P65); in `watched` |
+| r1 | (cashback only) user_volume_accumulator | w | | der `userVolumeAccumulatorPda('pumpswap', owner)`; must exist; in `watched` |
+| next | pool_v2 | | | der `poolV2Pda(mint)` (always: a zero coin creator never reaches the probe, C31) |
+| last-1 | buyback recipient | | | pre GlobalConfig `buybackRecipients[0]` |
+| last | its WSOL ATA | w | | der `ataPda(last-1, SPL Token, WSOL)` |
+
+So 21 + pool_v2 + 2 = 24, or 26 with the cashback pair in front of pool_v2 (the SDK's order, MEDIUM: P81). The 23-account
+form (a zero coin creator) is never built: the vet's stage E rejects a zero creator before the probe (C31), and the
+builder refuses one (`creator`). `extend_account` is never built: a pool under 300 B stops the probe (P67).
+
+**The wSOL helper** (PumpSwap only: pump.fun pays native SOL, VERIFIED_FACTS s.18):
+
+| Instruction | Accounts, in order | Data |
+|---|---|---|
+| ix 0: ATA `CreateIdempotent` | funding = payer (w, s); the ATA = key `helperIndex` (w); wallet = payer; mint = WSOL; System; SPL Token | `01` |
+| ix 2: SPL Token `CloseAccount` | account = key `helperIndex` (w); destination = payer (w); owner = payer (s) | `09` |
+
+The helper runs only for a holder with no WSOL ATA (P65), so ix 0 always creates it and ix 2 always closes it: its rent
+is paid and refunded inside the transaction, and the payout (wSOL) unwraps into the payer.
+
+**Refusals** (`{refused}`, never a throw; probe.ts turns each into `probe-inconclusive` {why: 'build', refused},
+counted for the self-test, P77): `input` (an address that is not one, an amount outside u64 or 0, a curve that is not
+the mint's curve PDA, a holder account that is not its ATA, a missing recipient or creator for the form), `mayhem`
+(the pre-read's mayhem flag: the reserved recipient lists are never used, P68), `creator` (a zero or differing
+creator), `signer`, `program-writable`, `size`.
+
+`probeKeys(venue, seller, mint, tokenProgram)` gives the pre-read's derived keys (the seller's expected token account,
+its WSOL ATA, the venue's accumulator and the accumulator's WSOL ATA) from the same derivations, so the pre-read and the
+builder cannot disagree.
+
+### 19.4 Candidates and the pre-read
+
+**Candidates** (no read; ctx.holders is holdersOf's list: the excluded owner (the curve or pool) already left out,
+amounts above 0, largest first). In this order:
+1. The cheap filter over the whole list: `amount >= plannedTokens`, `rank > 10` (the top 10 owners out, s.5.7),
+   `owner !== creator`. Launch-slot buyers: none are known in Phase 3 (P1).
+2. A lazy Fisher-Yates over the filtered list with `random.unitInterval()`: draw i = floor(u x remaining) for the next
+   position only when the next candidate is needed. A `u` that is not a finite number in [0, 1): `internal` {why:
+   'random'}. (Shuffled as s.5.7 says, so a griefer cannot plant the holder we will pick.)
+3. Each drawn candidate is examined: its owner on the ed25519 curve (`isOnCurve`: a key pair's wallet, never a PDA;
+   P65), and its account equal to `ataPda(owner, tokenProgram, mint)` (P65). A failing candidate is skipped without a
+   read. At most 64 candidates examined per probe (CPU bound: each examination is a few sha256 and one modular
+   exponentiation); after 64, or when the list ends, the probe goes on with the qualified ones it has.
+
+**The pre-read**, one `client.accounts(keys, {priority: 'P1', feature: 'safety'})` per candidate, no slice, base64:
+
+| Venue | Keys, in this order |
+|---|---|
+| curve | [0 curve (`request.pool`), 1 Global, 2 wallet (owner), 3 token account, 4 pump.fun accumulator] |
+| PumpSwap | [0 pool, 1 GlobalConfig, 2 wallet, 3 token account, 4 the wallet's WSOL ATA, 5 PumpSwap accumulator, 6 its WSOL ATA] |
+
+(5 keys, at most about 1,800 B of data on a curve; 7 keys, about 1,500 B on a pool. Keys 5 and 6 are read on every
+PumpSwap pre-read so the read does not depend on the pool's cashback flag.) The answer is judged as s.18.2 judges the
+vet's reads, in order, each an error that **ends the probe** (a provider problem, not the holder's): a throw: error
+`read-failed` {read: 'pre', why: 'throw'}; a failure of kind 'stale': `stale-read` {read: 'pre', why: 'stale'}; any
+other: `read-failed` {read: 'pre', why: kind}; `judged` not true: `stale-read` {why: 'unjudged'}; no context slot:
+`read-failed` {why: 'no-context'}; a value not an array of exactly as many entries: `read-failed` {why: 'length'}.
+The context slot is `s0` for this attempt (the client keeps its own minimum context slot, so s0 is never below the
+vet's batch slot).
+
+Then the venue's accounts, each failure a **stop** (the same accounts for every holder):
+
+| Check, in order | Stop as |
+|---|---|
+| curve: `decodeCurve` null or 'newer' / PumpSwap: `decodeSwapPool` null or 'newer' | `probe-inconclusive` {why: 'venue-read'}, self-test |
+| curve `complete` | reject `curve-complete` {} (the pool path is vetted on its own) |
+| curve or pool `mayhem` | `probe-inconclusive` {why: 'build', refused: 'mayhem'} |
+| curve `creator` / Pool `coinCreator` null or not ctx `creator` | `probe-inconclusive` {why: 'creator-moved'} |
+| PumpSwap: Pool.baseMint not the mint, quoteMint not WSOL | `probe-inconclusive` {why: 'venue-read'}, self-test |
+| PumpSwap: the pool's `bytes` under 300 | `probe-inconclusive` {why: 'pool-short'} (P67) |
+| Global (`decodePumpGlobal`) / GlobalConfig (`decodeSwapGlobalConfig`) null or 'newer' | `probe-inconclusive` {why: 'config'}, self-test |
+| PumpSwap: GlobalConfig `disableFlags` not 0 | reject `probe-venue-disabled` {why: 'flags'}; `notes.sellDisabled` (C76) |
+| the recipient lists the form needs empty (C4) | `probe-inconclusive` {why: 'recipients'}, self-test |
+
+Then the holder, each failure an **unfit** candidate (the next one, no simulation; counted as `unfit` by why):
+
+| Check, in order | Why |
+|---|---|
+| wallet null | `wallet-missing` |
+| wallet owner not System, `space` not 0, or `executable` | `wallet-kind` |
+| wallet lamports below the floor: rent(0) + 5,000, plus rent(165) on PumpSwap (the WSOL ATA funded mid-transaction); rent unknown is no candidate but an error `read-failed` {why: 'rent'} that ends the probe | `wallet-floor` |
+| token account null, or `decodeTokenAccountBase` null (malformed or frozen, state 2) | `account-unfit` |
+| its program not ctx `tokenProgram`, its mint not the mint, its owner not the candidate's owner | `account-unfit` |
+| its amount below `plannedTokens` (the holder sold since the list) | `balance` |
+| curve: the pump.fun accumulator null or not owned by pump.fun | `accumulator` |
+| PumpSwap: the wallet's WSOL ATA not null | `wsol-exists` |
+| PumpSwap cashback pool: the PumpSwap accumulator (owner PumpSwap) or its WSOL ATA (owner SPL Token) null | `cashback-accounts` |
+
+The floor at today's rent: 334,600 lamports on a curve, 1,089,075 on PumpSwap (s.5.7 named 650,240 for the 0-byte rent,
+stale since VERIFIED_FACTS s.17; the node's value is used, P75). Protocol accounts are never payers: they are
+program-owned and fail `wallet-kind`, and PDAs fail the curve test before any read.
+
+The instruction: a curve whose pre-read cashback flag is 1 takes `sell_v2`, else `sell_v3` (P63); a pool takes the
+PumpSwap `sell` (26 accounts when the pool's cashback flag is 1, else 24).
+
+### 19.5 The simulation and its first judgement
+
+`client.simulate(tx.bytes, {priority: 'P1', feature: 'safety'})` (A3: the one call in src/ outside chain/). The client
+sends `minContextSlot` = its own mark (never below s0) and chain/rpc.ts's fixed config (`sigVerify false,
+replaceRecentBlockhash true, innerInstructions false`, never `accounts`). The answer, in this order:
+
+| # | Answer | Outcome | The probe |
+|---|---|---|---|
+| J1 | the call throws or its promise rejects | error `read-failed` {read: 'sim', why: 'throw'} | ends |
+| J2 | failure `bad-response` code `lines` (more than 2,048 log lines; 'TOKEN' class, C29) | reject `probe-log-flood` {} | ends |
+| J3 | any other failure (`denied` included: P1's simulate room is 2 per 10 s) | error `stale-read` {why: 'stale'} for 'stale', else `read-failed` {read: 'sim', why: kind} | ends |
+| J4 | `judged` not true; no context slot | error `stale-read` {why: 'unjudged'}; `read-failed` {why: 'no-context'} | ends |
+| J5 | `executed` false (no fee: the payer refused, or no units and no logs) | inconclusive {why: 'not-executed'} | next |
+| J6 | `parseLogs(logs)` throws | `internal` {why: 'logs'} | ends |
+| J7 | the parse `broken` (C62) or `truncated` | inconclusive {why: 'logs-broken' or 'logs-truncated'} | next |
+| J8 | `err` not null | s.19.6 | per row |
+| J9 | `err` null | s.19.7 to s.19.9 | per row |
+
+The context slot of the answer is `s1`. Logs are read only by ingest/logs.ts (A2); the probe sees frames, payload
+copies and the first failure, never text.
+
+### 19.6 Judging a failed simulation, in order, every code with its program
+
+| # | Condition | Outcome | Next or stop | Self-test |
+|---|---|---|---|---|
+| F1 | `err.kind` not 'instruction' (a transaction-level error: fee, rent, account in use, ...) | inconclusive {why: 'tx-error'} | next | no |
+| F2 | no first failure in the logs (C62) | inconclusive {why: 'no-failed-line'} | next | no |
+| F3 | the first failure's `topIndex` is not `err.index`, or its Custom code is not `err.custom` (both null counts as equal) | inconclusive {why: 'attribution'} (P70) | next | no |
+| F4 | `err.index` is not `sellIndex` (the wSOL create or close failed) | inconclusive {why: 'helper', index} | next | no |
+| F5 | the first failure is `insideToken2022` (a Token-2022 frame among its callers: a transfer hook), whatever program it names | reject `probe-honeypot` {why: 'hook'} (P66) | stop | never (C57) |
+| F6 | Custom code null (a builtin error: compute budget, account data, ...) | inconclusive {why: 'non-custom'} | next | no |
+| F7 | by the first failure's program and Custom code, the table below | | | |
+
+| Program (the first `failed` line) | Code | Name | Outcome | Next or stop | Self-test |
+|---|---|---|---|---|---|
+| token-2022 | 17, 37, 67 | AccountFrozen, NonTransferable, MintPaused | reject `probe-honeypot` {why: 'token', code} | stop | no |
+| spl-token | 17 | AccountFrozen | reject `probe-honeypot` {why: 'token', code} | stop | no |
+| spl-token, token-2022 | 1 | InsufficientFunds (the holder's balance moved) | inconclusive {why: 'balance'} | next | no |
+| token-2022 | 42 | CpiGuardTransferBlocked (the holder's own setting) | inconclusive {why: 'holder-guard'} | next | no |
+| spl-token, token-2022 | 3, 4, 11, 18 | MintMismatch, OwnerMismatch, NonNativeHasBalance, MintDecimalsMismatch | inconclusive {why: 'probe-wrong', program, code} | next | yes |
+| spl-token | 37, 42, 67 (impossible: SPL Token has 0 to 19) | | inconclusive {why: 'probe-wrong', program, code} | next | yes |
+| spl-token, token-2022 | any other | | inconclusive {why: 'code', program, code} | next | no |
+| pump | 6005 | BondingCurveComplete | reject `curve-complete` {} | stop | no |
+| pump | 6023 | NotEnoughTokensToSell (the holder sold: pump checks before any token CPI) | inconclusive {why: 'balance'} | next | no |
+| pump | 6003 | TooLittleSolReceived (with minimum out 1: a zero payout) | reject `probe-loss-high` {why: 'zero-out'} | stop | no |
+| pump | 6094 | CashbackCoinNotSupported (on `sell_v3`: our cashback reading was wrong; on `sell_v2`: impossible) | inconclusive {why: 'probe-wrong', program, code}; never a `sell_v2` retry (P63) | next | yes |
+| pump | 6022, 6057, 6062, 6072, 6073, 6074 | SellZeroAmount, BuybackFeeRecipientNotAuthorized, BuybackFeeRecipientMissing, MissingCashbackAccounts, InvalidCashbackAccumulator, InvalidBondingCurveV2 | inconclusive {why: 'probe-wrong', program, code} | next | yes |
+| pump | 100 to 5999 | Anchor framework (a constraint our accounts broke) | inconclusive {why: 'probe-wrong', program, code} | next | yes |
+| pump | any other | | inconclusive {why: 'code', program, code} | next | no |
+| pumpswap | 6021 | DisabledSell (protocol-wide) | reject `probe-venue-disabled` {why: 'sell'}; `notes.sellDisabled('pumpswap')` | stop | no |
+| pumpswap | 6004 | ExceededSlippage (with minimum out 1: a zero payout) | reject `probe-loss-high` {why: 'zero-out'} | stop | no |
+| pumpswap | 6063 | InsufficientRealQuoteReserves (a liquidity outcome on boost pools, not a honeypot) | inconclusive {why: 'liquidity'} | next | no |
+| pumpswap | 6001, 6013, 6053, 6058, 6059, 6060, 6061, 6062, 6079, 6080 | ZeroBaseAmount, InvalidProtocolFeeRecipient, BuybackFeeRecipientNotAuthorized, BuybackFeeRecipientMissing, MissingCashbackAccounts, InvalidCashbackAccumulator, InvalidCashbackAccumulatorAta, InvalidPoolV2, CashbackCoinNotSupported (v2 only), MayhemPoolNotSupported (v2 only) | inconclusive {why: 'probe-wrong', program, code} | next | yes |
+| pumpswap | 100 to 5999 | Anchor framework | inconclusive {why: 'probe-wrong', program, code} | next | yes |
+| pumpswap | any other | | inconclusive {why: 'code', program, code} | next | no |
+| pump-fees | any (it runs inside `sell_v2` and PumpSwap `sell`: a fee config or account of ours) | | inconclusive {why: 'probe-wrong', program, code} | next | yes |
+| system, ata | any (outside F4: a payer short of lamports inside the sell) | | inconclusive {why: 'code', program, code} | next | no |
+| other (not inside Token-2022) | any | | inconclusive {why: 'code', program: 'other', code} | next | no |
+
+The table is data (`PROBE_RULES.judge`), so ruleVersionOf versions it (P79). Codes are those of VERIFIED_FACTS s.11 and
+s.18 (pump.fun 6000 to 6113, PumpSwap 6000 to 6087, SPL Token 0 to 19, Token-2022 0 to 68, Anchor 100 to 5000 within
+the 100 to 5999 superset). The held-position rule of s.5.7 ("honeypot changes a held position only while the venue's
+self-test is green") is part 2's (C104); 3f's probe judges entries only.
+
+### 19.7 The quote basis: the state the simulation saw (P62, flagged)
+
+**The problem** (VERIFIED_FACTS s.18): s.5.7 quoted from the pre-read and called proceeds above the quote by more than
+the bound `inconclusive`. Live, the two successes on actively traded coins read -915 bps (the curve's virtual SOL rose
+4.10 SOL in 11 slots) and -235 bps (the pool moved in 7 slots) against a bound of 100: both would have been
+inconclusive, on exactly the coins the bot wants. The state moves between any read and any simulation; no slot window
+can make that gap zero.
+
+**Chosen**: the quote is our venue math, through the injected Pricer (the fill's one pricing, P50), on the pre-trade
+reserves **the venue's own event in this simulation reports**, with the vet's fee candidates. In all three live runs
+s.13's rounding on those reserves reproduced the event's amounts exactly, and proceeds equalled the event's net. So the
+loss check no longer depends on timing, and both sides of the bound stay meaningful: a loss above the bound is a real
+shortfall against the program's own state, and an excess above the bound means our model is wrong (counted for the
+self-test), not that the price moved.
+
+The event, in order (each failure inconclusive {why: 'event'}, next holder, counted for the self-test):
+1. The frames of the parse with `depth` 1 and `topIndex` = `sellIndex`: exactly one, its program the venue ('pump' or
+   'pumpswap'), else {why: 'event', at: 'frame'}.
+2. That frame's `data` (the `Program data:` payloads of exactly one part, copies made by the parser) holds exactly one
+   payload and its `oddData` is 0 (stricter: a second event in the frame is not guessed at; U38 confirms one on each of
+   the three forms).
+3. The payload decodes with the expected decoder (curve: `decodeCurveTradeEvent`; pool: `decodeSwapSellEvent`).
+4. Its fields bind it to this sell: curve `mint` = the mint, `user` = the seller, `isBuy` false, `tokenAmount` =
+   `plannedTokens`; pool `pool` = the pool, `user` = the seller, `baseAmountIn` = `plannedTokens`.
+5. Pre-trade reserves: curve vq = `virtualSolAfter + solAmount`, vt = `virtualTokenAfter - tokenAmount` (vt at least 1,
+   else {why: 'event', at: 'reserves'}); pool B = `poolBaseBefore`, Q = `poolQuoteBefore` + the pre-read Pool's
+   `virtualQuoteReserves` (U38 says whether the event carries its own; a change between the pre-read and the
+   simulation then shows as a loss or an excess, both fail closed).
+6. The event's payout (`netOut` on the curve, `userQuoteOut` on the pool) must equal `proceeds` (s.19.8), else reject
+   `probe-mismatch` {why: 'event-net'} (P69: what the program says it paid and what reached the payer differ: never
+   a pass).
+
+The quote: `pricer.exactQuote('sell', plannedTokens, R, ZERO_OVERLAY).out`, where R is the vet's PoolRead with only its
+reserve fields replaced: on a curve `curve.virtualQuote` = vq and `curve.virtualToken` = vt; on a pool `tokenReserve` =
+B, `effectiveQuote` = Q and `quoteReserve` = min(the vet's `quoteReserve`, Q). A non-quote ('curve-complete',
+'bad-reserves'), a throw, or an out of 0: inconclusive {why: 'quote'}, next, counted. (The fee candidates stay the vet's:
+the worst candidate is taken as everywhere, so a cheaper real tier shows as a small excess, a dearer one as a small loss;
+adjacent PumpSwap tiers differ by a few bps, well inside the default bound of 100.)
+
+Also computed, never judged: `moveBps` = ceil((Qpre - Qsim) x 10,000 / Qsim), Qpre the same quote on the pre-read's
+reserves (the curve or pool account of this attempt), Qsim the quote above; a number in the CheckResult for 3h's counts
+(C103), so the soak shows how far state moves in a probe's few slots.
+
+**Rejected alternatives** (for the reviewers):
+- Keep the pre-read quote and pass any excess ("pass if the decrease is exact and the loss is not above the bound"):
+  simpler and uses no event, but it drops s.5.7's upper side (a looser rule) and turns every price fall between the
+  reads into `loss-high` (a false reject); on the live numbers about half of active-coin probes would reject. Not chosen.
+- Widen the bound: loosens a tunable's meaning; the owner's limit. Not chosen.
+- Read the reserves from the simulation's own balances: exact for PumpSwap's vaults (their pre token balances are in
+  the answer), but a curve's virtual reserves are not in any balance. Used only as U38's cross-check, not as the basis.
+
+What it costs: an event decoder per venue (venues/events.ts, built from the IDL at `e244b35` and U38's record), and the
+event's layout becomes part of the probe's contract: a layout change makes every probe inconclusive (fail closed) and,
+five in 30 minutes, a builder-suspect note (VENUE_CHANGED in 3h).
+
+### 19.8 A successful simulation: proceeds and the checks before the quote
+
+In this order (S1 to S9; S6 to S8 are s.19.7's event and quote):
+
+| # | Check | Failure |
+|---|---|---|
+| S1 | the slot window: s1 - s0 from 0 to 25 (s.5.7; live 7 and 11) | inconclusive {why: 'slot', slots} (next) |
+| S2 | `balances` not null with pre and post as long as `tx.keys`; `fee` not null; both token lists not null | inconclusive {why: 'shape'} (next) |
+| S3 | exactly one entry with `accountIndex` = `sellerTokenIndex` in each token list; each with `mint` = the mint and `owner` = the seller; pre amount - post amount = `plannedTokens` exactly | reject `probe-mismatch` {why: 'decrease'} (stop; s.5.7) |
+| S4 | every `watched` index has a pre balance above 0 (the accumulator, and on a cashback pool its WSOL ATA: they existed, nothing was created); PumpSwap: the WSOL ATA's pre and post balances both 0 and no post token entry at `helperIndex` | inconclusive {why: 'accumulator'} or {why: 'helper'} (next) |
+| S5 | proceeds (below) above 0 | reject `probe-loss-high` {why: 'zero-out'} (stop) |
+| S6, S7 | the event (s.19.7 steps 1 to 6) | as s.19.7 |
+| S8 | the quote (s.19.7) | as s.19.7 |
+| S9 | the loss (below) | below |
+
+**Proceeds**, bigint lamports, signed until S5: proceeds = post[0] - pre[0] + fee, plus on PumpSwap (post - pre) of
+`helperIndex` (0 by S4, kept in the formula so it stays right if S4 is ever loosened, C107). The post balances already
+have the fee taken (VERIFIED_FACTS s.11 and s.18: the fee is charged in simulation, errors too). No accumulator rent is
+ever added: S4 and P65 mean the sell creates none, and a cashback coin's creator share goes to the seller's accumulator,
+which the quote already deducts (live: exact).
+
+**The loss** (S9): lossBps = ceil((quote - proceeds) x 10,000 / quote), quote above 0, computed in bigint (ceil for a
+negative numerator is the truncated quotient), then a Number (|lossBps| is at most 10,000 times a ratio of two u64,
+always a safe integer here since proceeds is bounded by the u64 payout). bound = min(ctx.maxLossBps, 500):
+- lossBps above bound: reject `probe-loss-high` {lossBps, bound} (stop);
+- lossBps below -bound: inconclusive {why: 'above-quote', lossBps, bound} (next, counted: our model is wrong);
+- else **pass** (stop).
+
+### 19.9 What a probe returns
+
+| Outcome (ProbeSummary) | CheckResult | TTL (s.18.9) |
+|---|---|---|
+| `pass` | pass, numbers {instruction, attempts, tried, lossBps, moveBps, slots, quote, proceeds} | 60 s |
+| `honeypot` | reject `probe-honeypot` {why, program?, code?, attempts, tried} | 5 min |
+| `mismatch` | reject `probe-mismatch` {why, attempts, tried} | 5 min |
+| `loss-high` | reject `probe-loss-high` {why or lossBps and bound, attempts, tried} | 5 min |
+| `curve-complete` | reject `curve-complete` {attempts, tried} | 5 min |
+| `venue-disabled` | reject `probe-venue-disabled` {why} | 5 min |
+| `log-flood` | reject `probe-log-flood` {attempts, tried} | 5 min |
+| `no-holder` | reject `probe-no-holder` {why: 'none' or 'unfit', examined, tried, plus one count per unfit why} | 5 min |
+| `inconclusive` | reject `probe-inconclusive` {why, program?, code?, attempts, tried} | 5 min |
+| `build-failed` | reject `probe-inconclusive` {why: 'build', refused} (P77) | 5 min |
+| `read-failed` | error `read-failed` or `stale-read` {read, why} | 30 s |
+| (a throw, a bad context or random value) | error `internal` {why} (the vet makes it {why: 'probe'}, s.18.17 R7; the summary is NOT_BUILT's shape) | 30 s |
+
+Numbers obey s.18.16's CheckResult bound (at most 16 entries, each key and string at most 31 characters, finite
+numbers): every key above, the program names of venues/programs.ts, codes as numbers, amounts (`quote`, `proceeds`) as
+decimal digits of our own planned sale (never a holder's balance). No address, no log text, no bytes.
+
+### 19.10 Budgets and priorities
+
+Every probe call is P1, feature `safety`, one at a time (C59's form, as the vet's), never awaited by anything on the
+exit path (A5: exits never call safety/).
+
+| Call | Per probe | Size |
+|---|---|---|
+| getMultipleAccounts (pre-read) | 1 to 3 (5 keys curve, 7 PumpSwap; no slice) | under 2 KB of account data each |
+| simulateTransaction | 0 to 2 | request at most 1,232 B (live 692 to 989 B); answer capped at 256 KiB by METHOD_TABLE (live logs 7 to 49 lines, at most 3,801 B) |
+| CPU | 1 buy quote (plannedTokens); per simulation 2 sell quotes (Qsim, Qpre); at most 64 candidate examinations (isOnCurve plus ataPda each); one parse of at most 2,048 lines | bounded |
+
+Why 2 simulations, not s.5.7's 3 (P64, stricter): simulateTransaction's rule is 4 per 10 s with 2 kept for P0, so P1 has
+2 per 10 s; a third simulation inside the window would be `denied` and end the vet as `read-failed`. A vet now uses at
+most deploy 1 (every 10 min) + pool 1 (PumpSwap) + batch 1 + pre-reads 3 = 6 getMultipleAccounts (P1 has 12 of the 20
+not kept for P0) and 2 simulations: still "about one vet per 10 s at most" (s.9). A second probing vet inside the same
+10 s meets `denied` and is an error with a 30 s TTL (fails closed; the queue of one vet at a time makes it rare). The
+rent the probe asks (0 B and 165 B) is in C8's daily cache (sizes 0, 165, 170, s.5.4): no new rent read.
+
+### 19.11 The builder self-test (s.5.4 VENUE_CHANGED (d))
+
+probe.ts keeps, per venue, in memory: the monotonic times of results marked "self-test: yes" in s.19.6, s.19.4 and
+s.19.7, and the time of the last pass. On each counted result: times older than 30 minutes (by `mono.nowMs()`) or before
+the last pass are dropped; with 5 or more left and no note since the last pass, `notes.builderSuspect(venue)` is called
+once (its own try/catch; a throwing note changes nothing). A pass records its time and clears the list and the noted
+flag. `selfTest(venue)` is 'green' only when a pass is under 30 minutes old by a clock reading that is a finite number
+at or after it; anything else (no pass, a clock going back, NaN, a throw) is 'not-green' (fail closed). C57: a hook
+failure (F5) never counts, never notes. 3h maps the note to VENUE_CHANGED (d) with its alert and the D4 (8) clearing
+(C103); 3f latches nothing and keeps probing (a pass is what clears it).
+
+### 19.12 What stays inside the call (D13, C19, C22, C87), and the import rules
+
+Inside `run`, in locals only, never in a log, event, alert, error, the AI review, the database, a CheckResult, a summary
+or a note: the holder list, every candidate's owner and token account, the pre-read accounts (wallet lamports
+included), the recipients, the creator, the transaction bytes and keys, the SimResult, the parse (frames, payload
+copies) and the decoded event (its `user`, `mint`, `pool`). The deps receive only: the client, the keys and transaction
+it must send (the data server sees which holder we simulate, as s.12 already tells the owner); `rent` byte counts;
+`random` nothing; `pricer` the vet's PoolRead or its reserve-replaced copy (the request's own mint and pool, no person's
+address); `notes` venue names. No throw's message is kept. The probe scans its own check and summary (P80), and the
+vet scans them and the verdict again (s.18.4 stage G, P59). C87's test for 3f: over every fixture and fault of
+s.19.13's 3f-3 row, `assertNoAddress(x, [], ...)` passes on the check, the summary and every argument the notes, rent
+and random deps receive, and no holder account, owner, recipient or creator address appears in any of them as base58,
+and none of the event payload's bytes appears in them in any form of s.5.9's list (base64, hex, a number list).
+
+**Import rules** (tests/architecture/import-graph.test.ts):
+- **A4** (exists): `safety/probe-tx.ts` only from `safety/probe.ts`, static, no re-export (its canaries already name
+  `buildSellTx` and `ProbeTx`). No other change.
+- **A12** (RUNTIME_IMPORTS_ONLY), new entries (types are free):
+  - `safety/probe-tx.ts`: venues/pda.ts, venues/programs.ts, core/encode.ts, core/solana.ts;
+  - `safety/probe.ts`: safety/probe-tx.ts, safety/policy.ts, ingest/logs.ts (A13), venues/events.ts,
+    venues/pump-curve.ts, venues/pumpswap.ts, venues/spl.ts, venues/pda.ts, venues/programs.ts, core/encode.ts,
+    core/solana.ts, core/units.ts, core/redact.ts, config/caps.ts;
+  - `venues/events.ts`: venues/bytes.ts, core/solana.ts.
+  Not allowed at run time: chain/ (types only), execution/ (the Pricer is injected; the zero overlay is probe.ts's
+  own), safety/vet.ts (the ProbeStep types only: vet.ts never imports probe.ts at run time, so the seam stays injected),
+  safety/cost.ts, ingest/pools.ts. Canaries for each new entry: probe-tx.ts importing chain/rpc.ts (to "check itself"),
+  probe.ts importing execution/paper-model.ts's exactQuote, probe.ts importing safety/vet.ts at run time, events.ts
+  importing venues/pda.ts; each as a named, namespace, default and dynamic import and a re-export, as A11's.
+- **A13** (widened, P73, flagged): SAFETY_INGEST becomes a list of exactly two edges: safety/vet.ts -> ingest/pools.ts
+  and **safety/probe.ts -> ingest/logs.ts** (a static named import of `parseLogs` only). Canaries: safety/probe.ts
+  importing ingest/pools.ts; safety/x.ts importing ingest/logs.ts; safety/vet.ts importing ingest/logs.ts (exists); a
+  namespace or dynamic import of ingest/logs.ts from probe.ts; a re-export of parseLogs from safety/. ingest/ is pure,
+  so the meta-test holds.
+- **A2** (exists): probe.ts never imports chain/decode.ts's `untrustedText` (its canary names safety/probe.ts).
+- **A3** (exists) and **C60** (3f is its step): SIMULATE_CALLERS stays {safety/probe.ts}; the one call is
+  `client.simulate(...)` there. C60's rule, added: outside chain/, a value whose type holds ReadClient's `simulate` may
+  flow only to a position whose contextual type also holds it (ReadClient, or a Pick or intersection with it); any
+  other destination is flagged: an argument of `Object.values`, `Object.entries`, `Object.assign`, `Object.keys`,
+  `Reflect.*` or a spread; a spread into an object literal; `as` and `satisfies` to a type without it (the double cast
+  `as unknown as X` included); a parameter or variable typed `unknown`, `object`, `{}`, `any`, a Record, or a Pick of
+  ReadClient without `simulate`. Canaries, one per shape. On today's src/ no file outside chain/ holds such a value
+  (Grep: only Picks without simulate), so the rule passes; after 3f exactly two places do: data-plane's `probeClient`
+  field and probe.ts's deps. **That is why SafetyWiring keeps two client fields**: the vet and the deploy watch get the
+  narrow `client`, the probe gets `probeClient`, and 3h's engine must hand the ReadClient only to `probeClient` and
+  views without simulate to everything else (C106).
+- **A1**: probe.ts, probe-tx.ts and events.ts are pure (no timers, no clock of their own, no node: module).
+- **A5**: unchanged (safety/ reaches no storage/; execution/, exits/, risk/ import nothing from safety/).
+- **A6**: the fixture scan's allowlist gains the two event authorities (Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1,
+  GS4CU59F31iL7aR2Q8zVS8DRrcRnXX1yjQ66TqNVQnaR) and WSOL if absent, each with its reason (VERIFIED_FACTS s.18); every
+  holder, recipient and creator in 3f's fixtures is `synth(...)` (s.7).
+
+### 19.13 createSafety, NOT_BUILT and what changes for 3e's tests
+
+- createSafety builds `createProbe({client: w.probeClient, rent: w.rent, pricer: PAPER_PRICER, random: w.random, mono:
+  w.mono, notes: w.notes})` and hands it to createSafetyService as `probe`. NEVER_SEEN and COST_KEPT_RENT stay wired, so
+  **every production vet still rejects before stage G** (`too-young`, and `cost-rule` with kept rent unknown): the probe
+  is wired but makes no call in production until 3g and C93 (P74). A test pins it: over the fixtures through
+  createSafety with a recording probeClient, every vet rejects and `simulate` is never called.
+- **NOT_BUILT stays** exported from safety/vet.ts, unchanged: vet.ts's export list (R2) and its own tests keep it, and
+  NONE_SUMMARY (its summary) is still the shape of every verdict that ends before stage G (R8). app/data-plane.ts stops
+  importing it.
+- 3e tests that change (each diff reviewed, no assertion loosened): data-plane.test.ts's source pins (R22) now require
+  `createProbe` wired with `w.probeClient` and forbid NOT_BUILT in data-plane.ts; its createSafety tests add a fake
+  `probeClient`, `random` and ProbeNotes; ruleVersionOf's listed inputs gain PROBE_RULES and EVENT_RULES (a test that
+  each changes the version); vet-stages.test.ts's probe-step tests check the two new ProbeContext fields
+  (`tokenProgram` from the parse, `maxLossBps` from the snapshot, P72); safety-entry.test.ts gains C95 (below).
+- **C95**: tests/unit/app/safety-entry.test.ts runs C72 end to end with the real createProbe (a fake probeClient that
+  answers the pre-read and `simulate` from 3f's synthetic fixtures, a fixed first-seen and kept rent 0 as s.18.8's
+  test does): a pump create_v2 fixture passes the vet with a probe pass, entryVerdictOf gives a SafetyVerdict and the
+  entry step reaches T1 with a plan; the same with TransferFeeConfig rejects at 'extensions' and the probe client is
+  never called.
+- Held positions (s.5.7's last bullet): 3f builds nothing for them. The probe's internal path takes `priority: 'P1'`
+  only (a type); part 2 widens it to P0, sells the position's own token amount and reads `selfTest` (C104). Nothing in
+  3f writes `stuck` (C37 stays with its writer, A5).
+
+### 19.14 Failure modes
+
+No row blocks or delays an exit: exits never call safety/ (A5).
+
+| What fails | Detected by | What the bot does |
+|---|---|---|
+| no holder holds `plannedTokens` outside the top 10 and the creator | the cheap filter | `probe-no-holder` {why: 'none'}: reject, 5 min |
+| holders are PDAs, use non-ATA accounts, lack the accumulator, or hold a WSOL ATA | examination and the pre-read (P65) | skipped; with none left `probe-no-holder` {why: 'unfit'} (fail closed; counted by why, C103) |
+| a holder sold between the list and the pre-read, or the pre-read and the simulation | `balance` unfit; pump 6023, token 1 | next holder |
+| the pre-read or the simulation fails, is stale, unjudged, short, or denied by the budget | s.18.2's rules; J1, J3, J4 | `read-failed` or `stale-read` error: the vet ends, 30 s TTL; counted by FAILURE_RULES at P1 |
+| more than 2,048 log lines (a flooding hook or program) | `lines` (C29; 'TOKEN', never a breaker) | `probe-log-flood` reject |
+| logs broken or truncated, no `failed` line, index or code disagree | J7, F2, F3 (C62, P70) | inconclusive, next holder |
+| a transfer hook fails inside Token-2022 | F5 | `probe-honeypot` reject; never counted for the self-test (C57) |
+| a frozen account, a non-transferable or paused mint mid-sell | F7 token rows | `probe-honeypot` reject |
+| our builder is wrong (account order, a rotated recipient, the SDK-only cashback order, a changed event layout) | probe-wrong codes, `event`, `quote`, `above-quote`, `config`, `build` | inconclusive; 5 in 30 min with no pass: `builderSuspect` note (3h: VENUE_CHANGED (d), alert) |
+| fee or buyback recipients rotate | read live from Global / GlobalConfig on every attempt (C76) | the new list is used; an empty list `recipients` inconclusive (C4) |
+| PumpSwap sells disabled | `disableFlags` in the pre-read (C76) or 6021 | `probe-venue-disabled` reject; `sellDisabled` note (3h: alert) |
+| the curve completes during the vet | pre-read `complete` or 6005 | `curve-complete` reject |
+| a pool under 300 B | the pre-read's `bytes` (P67) | `probe-inconclusive` {why: 'pool-short'} reject (counted, C103; U39 before any loosening) |
+| the state moves between the pre-read and the simulation | the event's reserves (P62) | no effect on the judgement; `moveBps` recorded; over 25 slots: inconclusive |
+| the event is missing, doubled, of another kind, or does not bind to this sell | s.19.7 steps 1 to 5 | inconclusive, counted |
+| the payer got other than the event's payout | s.19.7 step 6 (P69) | `probe-mismatch` reject |
+| the seller's decrease is not exactly `plannedTokens` | S3 | `probe-mismatch` reject |
+| the sale pays less than our quote at the program's own state, beyond the bound | S9 | `probe-loss-high` reject |
+| a zero payout | 6003, 6004 or proceeds at most 0 | `probe-loss-high` {why: 'zero-out'} reject |
+| it pays more than our quote beyond the bound | S9 | inconclusive {why: 'above-quote'}, counted (our model) |
+| rent unknown (C8's cache empty) | `rentFor` null | `read-failed` {why: 'rent'} error |
+| the pricer throws or refuses | step 2, s.19.7 | `planned` or `quote` inconclusive |
+| the random source answers outside [0, 1) or throws | step 3 | `internal` error (vet: {why: 'probe'}) |
+| a client call never settles (a chain/ bug) | none in safety (no timers) | the vet never ends, the queue fills, every vet `busy` (fail closed); 3h's 60-s vet alert (C100) |
+| a third-party address reaches the check or the summary | the probe's and the vet's assertNoAddress (P80, P59) | `internal` reject, nothing kept |
+| a popular coin's holder answer over 2 MiB (VERIFIED_FACTS s.18: 4,995,100 B, 15,467 accounts) | getProgramAccounts `too-large` at stage F | `holders-too-many` before the probe (s.19.15) |
+
+### 19.15 The 5.0 MB holder answer (s.5.6's 2 MiB cap)
+
+What it means for the vet: getProgramAccounts' `maxResponseBytes` is 2 MiB (chain/limits.ts), and the transport stops
+reading there, so a 5 MB answer is never downloaded: it is `too-large`, 'TOKEN' class (never RPC_ERRORS), and holdersOf
+makes it `holders-too-many` at stage F (s.5.6, s.17.4). At about 323 B per account in the answer, the cap binds near
+6,500 token accounts per query, well before HOLDER_RULES.maxAccounts (20,000). So a pool coin popular enough to have
+more than about 6,500 holder accounts is rejected before the probe, every time, even if it is safe. That fails closed
+and is how s.5.6 was approved; the probe never sees such a coin.
+
+What changes in 3f: **nothing**. The probe needs the full list (its candidates come from it), and the shares need it
+too; the probe cannot work around the cap and must not. What follows from it: 3h counts `holders-too-many` per vet
+(C55, C103) and the shadow run shows how many otherwise-passing coins it costs; Phase 4's strategy notes state it
+(C105). Raising the cap (for example to 8 MiB) is a budget change, not a risk limit, but it would let one vet take
+most of P1's 8 MiB data reserve for 30 s; it is a reviewed change with the owner told, never a quiet one.
+
+### 19.16 UNVERIFIED, design points, conditions
+
+Still UNVERIFIED, each designed around (researcher, scratchpad, read-only, counts only, P7):
+- **U38 (new, before 3f-1 is final, C101)**: from pump-public-docs `e244b35`'s IDLs and the live events of [p3f] (#11,
+  #18, #36): the exact byte offsets of the TradeEvent fields the probe reads (mint, sol_amount, token_amount, is_buy,
+  user, virtual_sol_reserves, virtual_token_reserves, and the payout: a field, or sol_amount - fee - creator_fee) and of
+  the SellEvent fields (pool, user, base_amount_in, user_quote_amount_out, pool_base_token_reserves,
+  pool_quote_token_reserves, and whether it carries virtual_quote_reserves), with any string or vec before them; that
+  the SellEvent's reserves are pre-trade and equal the vaults' pre token balances in the same simulation; that each of
+  the three sells writes exactly one `Program data:` payload, in the venue's depth-1 frame; that `netOut` equals
+  proceeds on `sell_v2` too. Around it: no offset is guessed; a decoder that disagrees makes every probe inconclusive.
+- **U39 (new)**: a PumpSwap `sell` on a pool under 300 B without `extend_account`. Around it: P67 stops the probe there.
+- **U40 (new)**: a PumpSwap `sell` on a cashback pool with the two remaining accounts in the SDK's order (MEDIUM, SDK
+  and docs only), live. Around it: a wrong order can only fail (6059 to 6061, probe-wrong), never pass (P81); U29
+  includes it when such a holder is found.
+- **U41 (new)**: holders outside P65's filters (a pre-existing WSOL ATA, a token account that is not the ATA, no
+  accumulator, a PDA owner), and PumpSwap's error for a balance below the amount. Around it: such holders are skipped;
+  needed only before any loosening (C107).
+- U29 (narrowed): the gate below (C102). U23: settled by VERIFIED_FACTS s.18 for `sell_v3`, `sell_v2` and the 24-account
+  PumpSwap `sell`; the cashback-pool order is U40.
+- Carried: a frozen account (17), a paused mint (67) and a hook failure live (fixtures stay synthetic from s.11); 6005,
+  6021 and 6063 live; mayhem sells (never built).
+
+Design points for the reviewers (P62 to P81; each equal or stricter unless flagged):
+- **P62 (flagged, a new dependency)**: the quote from the event's pre-trade reserves (s.19.7). Keeps both sides of
+  s.5.7's bound against the program's own state; the pre-read quote would have made the live probes on active coins
+  inconclusive. The rejected one-sided alternative is looser.
+- P63: the curve's instruction by its cashback flag: `sell_v2` directly on a cashback curve, else `sell_v3`; a 6094 is
+  our probe wrong, never retried with `sell_v2`. Equal on cashback curves (one simulation, not two), stricter on a
+  6094 from a curve whose flag is 0.
+- P64: at most 3 pre-reads and 2 simulations per probe (s.5.7: 3 and 3). Stricter; forced by P1's simulate room.
+- P65: candidates must be on-curve wallets with their ATA; a curve holder must already have pump.fun's accumulator; a
+  PumpSwap holder must have no WSOL ATA; a cashback-pool holder must have PumpSwap's accumulator and its WSOL ATA; at
+  most 64 examined. Stricter: no unverified path (a created accumulator, a swept WSOL ATA, a PDA payer) ever runs.
+- P66: any failure inside a Token-2022 frame is `honeypot` (s.5.7: only a program that is neither a venue nor a token
+  program). Stricter; C57 holds (never counted).
+- P67: a pool under 300 B stops the probe (`pool-short`), no `extend_account`. Stricter.
+- P68: mayhem coins and zero creators are never built (the vet rejects both earlier). Stricter.
+- P69: the event's payout must equal proceeds, else `mismatch`. Stricter.
+- P70: the logs' first failure must agree with `err` on index and Custom code. Stricter (C62).
+- P71: each recipient is the first entry of its live list, read on every attempt. Equal (C76).
+- P72: ProbeContext gains `tokenProgram` and `maxLossBps` from the vet's parse and its one rule snapshot. Equal.
+- **P73 (flagged, a graph widening)**: A13 adds safety/probe.ts -> ingest/logs.ts. The alternative, the parser injected
+  from app/, is more wiring for the same pure code.
+- P74: NOT_BUILT kept for tests; production wires createProbe; production vets still reject before the probe. Equal.
+- P75: the wallet floor from the node's rent: rent(0) + 5,000, plus rent(165) on PumpSwap. Stricter than s.5.7's
+  stale constant (650,240 was a higher number at the old rate, but the node's value is the true floor).
+- P76: 6003 and 6004 are a zero payout (`loss-high`), 6063 inconclusive, pump 6023 and Token-2022 42 the next holder.
+  Equal or stricter (VERIFIED_FACTS s.18).
+- P77: a builder refusal is a `probe-inconclusive` reject {why: 'build'} (5 min) counted for the self-test, not an
+  `internal` error (30 s). Stricter (longer reject, and visible in the counts).
+- P78: the holder cap: no change in 3f (s.19.15). Equal.
+- P79: the judging table is data inside PROBE_RULES, versioned by ruleVersionOf (a change voids cached verdicts).
+  Stricter.
+- P80: the probe scans its own check and summary before returning. Stricter (the vet scans again).
+- **P81 (flagged)**: the 26-account cashback-pool sell is enabled on the SDK's account order (MEDIUM). A wrong order
+  fails with a cashback-account code (probe-wrong), never a pass; P65 keeps any account creation out. Disabling it
+  would be stricter and cost the shrinking set of cashback pools; the reviewers may ask for it until U40.
+
+Conditions met here: C18 (s.19.6; a held position changes only on an instruction error: part 2, C104), C19 and C22
+(s.19.12, the property test), C29 (J2), C34 (U29's gate, C102), C57 (F5, s.19.11), C60 (s.19.12), C62 (J7, F2, F3), C76
+(s.19.3, s.19.4), C87 (s.19.12), C95 (s.19.13).
+
+New conditions:
+
+| # | Source | Condition | Step | How it is met |
+|---|---|---|---|---|
+| C101 | s.19.7, U38 | U38 recorded in VERIFIED_FACTS before 3f-1 is final; venues/events.ts's tests cite it; no offset from memory | 3f-1 | the researcher, then tests first |
+| C102 | U29, C34 | the live gate with our own code before 3f is final: the researcher runs the built buildSellTx and probe.ts's judgement (a scratch harness importing the src files read-only, a paced read-only client) on a non-cashback curve (`sell_v3`), a cashback curve (`sell_v2`), a normal canonical pool (24) and, if a qualifying holder is found, a cashback pool (26): each a pass with \|lossBps\| within the bound and every s.19.7 binding holding; counts only; any difference is a design review before R3 closes 3f | before 3f is final | docs/research, VERIFIED_FACTS |
+| C103 | s.19.9 to s.19.11 | 3h counts probe outcomes by why (unfit whys, `pool-short`, `build`, the probe-wrong codes by program, `moveBps`), maps `builderSuspect` to VENUE_CHANGED (d) with its alert and D4 (8)'s clearing, maps `sellDisabled` to its alert, and counts `holders-too-many` per vet | 3h | app/health.ts, app/data-plane.ts |
+| C104 | s.5.7, s.19.13 | part 2's held probe: P0, the position's own tokens, never awaited by an exit, `honeypot` changes a position only while `selfTest` is 'green', C37 with the writer | part 2 | its design |
+| C105 | s.19.15 | Phase 4's strategy notes state what the 2 MiB holder cap costs (from 3h's counts); raising it is a reviewed budget change, told to the owner | Phase 4 | the strategy design notes |
+| C106 | C60, s.19.12 | 3h's engine hands the ReadClient only to SafetyWiring's `probeClient`; every other consumer gets a view without simulate; the C60 rule passes on all of src/ | 3h | app/engine.ts, A3 |
+| C107 | P65, P67 | any loosening of P65's candidate filters, P67's pool-short stop or S4 only after a live simulation of that path (U39 to U41) and a reviewed change, with tests at the new edge | after U39 to U41 | safety/probe.ts |
+| C108 | P79 | ruleVersionOf's input includes PROBE_RULES (the judging table included) and EVENT_RULES; a test that each changes the version | 3f-4 | app/data-plane.ts |
+
+Owner questions: none for 3f. Nothing here loosens a limit. To ask before Phase 4 (not now, C105): "Coins with very
+many holders (over about 6,500 wallets) are always refused, because their holder list is too big for the data limit
+we set. Should we raise that limit, using more of the free data budget, once we know how many good coins it costs?
+Recommended: not yet; measure first in the paper run."
+
+For the owner to know (STATUS, plain English, no decision): "The test sale is built: before any paper buy, the bot
+pretends to be a random ordinary holder and asks the network what would happen if that holder sold, without sending
+anything. It refuses coins that cannot be sold, that pay less than our maths says, or that behave oddly. It still
+refuses every coin for now, on purpose, because two other parts (the coin-age clock and the kept-rent figure) come
+later."
+
+### 19.17 The split of 3f, and the tests to write first
+
+Four parts, each with tests first (written by the test-engineer from this section without reading the new code, D14),
+its own commit, its own planted-bug run (ops/mutate.py, each `old` checked unique), "as built" notes here and TEST_PLAN
+s.3, and D14's full review. All are **M**. R3 reviews them after 3e-1 to 3e-4, in this order, each its own commit
+range; C102's live gate runs after 3f-4 and before R3 closes 3f.
+
+| Step | M | Contents | Tests to write first (P: planted bugs aimed here) | Needs |
+|---|---|---|---|---|
+| 3f-1 | M | venues/pumpswap.ts (`cashback`, `buybackRecipients`), venues/pump-curve.ts (`buybackRecipients`), venues/pda.ts (ataPda and the eight PDA helpers), the exported WSOL constant, venues/events.ts (EVENT_RULES, the two decoders); A12 for events.ts; A6 allowlist entries; synthetic event fixtures from U38's record | cashback at byte 244 for 0, 1 and 2 (P: read at 243, the mayhem byte); each buyback list's range and order, zero keys dropped, an all-zero list empty (P: off by 32, zero keys kept, the protocol list read instead); PDA vectors from VERIFIED_FACTS s.18 and s.14: Global, GlobalConfig, both event authorities, both fee configs (P: seed text, program swapped); "creator-vault" under pump.fun and "creator_vault" under PumpSwap (P: swapped); the accumulator under each program (P: one program for both); ataPda's seed order (P: mint before program) against U38's or s.14's recorded ATA vector; each event field at its U38 offset (P: off by one, big-endian, is_buy at the wrong byte, a string length not skipped); the discriminator by decoder (P: a BuyEvent or the TradeEvent accepted by the swap decoder); a payload one byte short of the last field (P: accepted); extra bytes accepted and not judged; hostile input never throws (property); the reviewed decoders' existing tests unchanged | U38 (C101) |
+| 3f-2 | M | safety/probe-tx.ts (buildSellTx, probeKeys); A12 for it | golden bytes for `sell_v3`, `sell_v2`, the 24- and 26-account PumpSwap sells with the helper, from synthetic keys, written from s.19.3's tables (P: any two adjacent accounts swapped, for every pair; the cashback pair swapped; pool_v2 after the buyback pair); each writable and signer flag (P: each writable dropped, the payer not a signer, a second signer); header counts (P: readonly count off by one); key order groups and first-appearance order, dedupe with OR'd flags (P: last appearance, AND); data bytes (P: min out 0, amount big-endian, a discriminator from another sell, ATA `00`, close `0a`); close destination and owner the payer (P: destination the ATA); zero blockhash and signature (P: non-zero byte); cu16 at 127 and 128 (P: one-byte form at 128); the lookup count present (P: omitted); every built transaction accepted by chain/rpc.ts's calls.simulate (P: v0 prefix missing); each refusal (`input` for amount 0 and 2^64, a non-ATA holder account, a curve that is not the mint's PDA; `mayhem`; `creator` zero or differing; `size`) never a throw (P: a refusal built anyway); probeKeys equal to the builder's own keys (property) | 3f-1 |
+| 3f-3 | M | safety/probe.ts (PROBE_RULES, createProbe, the self-test); vet.ts's two ProbeContext fields; A12 for probe.ts; A13's second edge; C60's rule in A3, with canaries | the context checks; plannedTokens at HARD positionLamports through the pricer (P: the tunable cap, a pricer copy); the cheap filter (P each: rank >= 10, `>` for the amount, the creator kept); the lazy shuffle draws from `random` and a bad `u` is internal (P: no shuffle, the first 3 taken); on-curve and ATA examinations, at most 64 (P: a PDA owner accepted, a non-ATA accepted, no bound); pre-read keys and order per venue, P1 `safety`, no slice (P: P0, keys 5 and 6 only on cashback pools); each pre-read answer rule ends the probe (P: next holder instead); each venue stop and each unfit row (P each), the floors at rent - 1 and rent (P: the old constant, the ATA rent missing on PumpSwap, rent null read as 0); the instruction by the cashback flag (P: v3 first then v2 on 6094); at most 3 pre-reads and 2 simulations (P: 3 simulations); J1 to J7 in order (P: `lines` read as read-failed, broken logs attributed, C62); F1 to F6 (P: a hook failure attributed to its program or counted, C57; the helper index judged by code; index or code disagreement ignored); every row of F7 code by code with its program (P: each code moved to its neighbour class; 37 from spl-token a honeypot; 6094 retried; 6079 inconclusive uncounted; 6063 a honeypot; 6021 without the note); S1 at 25 and 26 slots and a negative gap (P: `<`, the gap unchecked on success); S3 at plannedTokens +/- 1, two entries, an owner differing (P each); S4 (P: a created accumulator passed); proceeds with the fee and the helper term (P: fee dropped, helper term dropped); the event rules 1 to 6 (P each: depth 2 accepted, two payloads accepted, user or amount unchecked, net mismatch inconclusive instead of mismatch); the quote on the event's reserves (P: on the pre-read's, on post-trade reserves); lossBps at bound and bound + 1, -bound and -bound - 1, ceil on negatives (P: `>=`, floor, the bound above 500 used); the self-test: the fifth counted result in 30 minutes notes once, a pass clears, 29:59 and 30:00, a clock going back, NaN never green, a throwing note (P each); the summary's fields and every CheckResult within s.18.16's bound; C87's property over every fixture and fault (P: the holder or a recipient in the numbers, a throw's message kept); never a throw on hostile deps (property); A12, A13 and C60's canaries | 3f-2; U38 |
+| 3f-4 | M | app/data-plane.ts (createSafety wires createProbe; SafetyWiring's `probeClient`, `random`, ProbeNotes; ruleVersionOf's inputs); the 3e test changes of s.19.13; C95 | the source pins: createProbe with `w.probeClient`, no NOT_BUILT import, PAPER_PRICER, NEVER_SEEN and COST_KEPT_RENT still wired (P: NOT_BUILT kept, the narrow client handed to the probe, `probeClient` handed to the vet); every production vet over the fixtures rejects and `simulate` is never called (P: the probe moved before stage A); ruleVersionOf changes with PROBE_RULES, the judging table and EVENT_RULES (P: one left out, C108); C95 end to end with the real probe (P: a stub probe left in) and the TransferFeeConfig case with no probe call; C60 passes on all of src/ | 3f-3 |
+| gate | | C102: U29 live with our own code | the researcher's runs of s.19.16's C102 row, counts only | 3f-4 |
+
+This design is UNREVIEWED: review R3 reads it with 3e-1 to 3e-4 and 3f-1 to 3f-4.

@@ -32,9 +32,13 @@ Done on 2026-12-16:
    sells' account lists, PumpSwap's remaining accounts: 24 on a normal pool), the error codes, first live simulations
    of all three sells; s.5.7 needs changes (listed there).
 3. **The 3f design detail** (architect, s.19: P62 to P81, C101 to C108, U38 to U41, the split 3f-1 to 3f-4 and the
-   C102 live gate): drafted, being added to PHASE3_DESIGN as its own commit with its 20 amendments.
-Next, in order: s.19 committed; U38 (the TradeEvent and SellEvent offsets, a researcher's read-only pass) before 3f-1
-is final; then 3f-1 to 3f-4, each tests first (D14) with its planted-bug run, as built notes, TEST_PLAN s.3, STATUS
+   C102 live gate): in PHASE3_DESIGN as s.19, with its 20 amendments to s.3, s.5.7, s.8 to s.12, s.18.1, s.18.2 and
+   s.18.11 (each marked "(s.19)"), plus a note on s.11's 3g row (venues/events.ts starts in 3f-1). UNREVIEWED until
+   R3. Flagged for the reviewers, not decided quietly: P62 (the quote from the venue event's pre-trade reserves),
+   P73 (one more edge from safety/ to ingest/logs.ts), P81 (the cashback-pool sell on an order seen only in the SDK).
+   No owner question: C105 (coins with more than about 6,500 holders are refused under the 2 MiB answer cap) waits
+   for 3h's measurements.
+Next, in order: U38 (the TradeEvent and SellEvent offsets, a researcher's read-only pass) before 3f-1 is final; then 3f-1 to 3f-4, each tests first (D14) with its planted-bug run, as built notes, TEST_PLAN s.3, STATUS
 and HISTORY; then C102 (U29 live with our own builder); then review R3 (fresh risk-guardian and security-auditor over
 3e-0 to 3f-4; R3 also reads the R2 part 4 fix round, s.17.13). Overall progress: about 84%.
 
