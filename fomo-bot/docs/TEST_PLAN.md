@@ -1846,6 +1846,27 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Step 8's tests changed only by the new fields (reviewed: no assertion loosened).
    - Planted bugs: 29 against the real code, 28 caught; the one left changes no answer (a typeof that
      Number.isSafeInteger already implies). The test-engineer's stand-in run: 34 of 34.
+   Done in step 3f-1 (PHASE3_DESIGN.md s.19.18; UNREVIEWED, to review R3): the venue fields, PDA helpers, WSOL and the
+   two sell-event decoders the sell probe needs. The tests were written by the test-engineer from s.19 after U38,
+   without the new code (readings R1 to R10); all passed on the first run:
+   - tests/unit/venues/sell-fields.test.ts (39) and its property file (4): SwapPool.cashback at byte 244 (0, 1, and a
+     malformed byte nulls the pool; not 243 or 245); both buyback lists' ranges and order, zero keys dropped, an
+     all-zero list empty, not the protocol or fee recipient list; pumpswap.ts's runtime imports.
+   - tests/unit/venues/pda-sell.test.ts (39) and its property file (4): the protocol PDAs against their recorded
+     values (Global, GlobalConfig, both event authorities, both fee configs); the per-user and per-mint helpers against
+     the independent reference with the wrong seed text or program each refused; ataPda's seed order; a TypeError for
+     a bad key or an unknown venue.
+   - tests/unit/venues/wsol.test.ts (3): WSOL's value, beside PROGRAMS, the literal once in venues/.
+   - tests/unit/venues/events.test.ts (85) with event-layouts.ts, and its property file (9): every field at its U38
+     offset; is_buy 0, 1, 2; ix_name lengths 0, 4, 64, 65 and past the payload; cashback at 263 + n; netOut with and
+     without cashback, negative refused; the signed virtual quote; the exact minimum length and one byte short;
+     trailing bytes not judged; the discriminator by decoder; frozen answers; bytes that cannot be copied
+     'malformed' (added by the main session after the planted-bug run); U38's live numbers on synthetic events.
+   - A6 (both event authorities with their reasons) and A12 (venues/events.ts, with a canary).
+   - The reviewed decoders' tests changed only by the new fields (reviewed: no assertion loosened).
+   - Planted bugs: 70 against the real code, 68 caught at first; the decoder reading the caller's bytes in place
+     survived until the main session's added test, then caught; the one left changes no answer (a length check the
+     next one implies, kept for bytes.ts's contract). Final 69 of 70. The test-engineer's stand-in run: 56 of 56.
 
 ## 4. Property-based tests (fast-check)
 

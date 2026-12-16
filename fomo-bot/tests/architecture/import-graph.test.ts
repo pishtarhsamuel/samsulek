@@ -297,6 +297,12 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: ['venues/bytes.ts', 'venues/pda.ts', 'core/solana.ts', 'core/encode.ts'],
     why: 'the Metaplex decoder reads bytes only and derives its PDA through pda.ts: no node: module of its own (s.18.1, s.18.10, A12)',
   },
+  // Phase 3 step 3f-1 (PHASE3_DESIGN s.19.12, A12): the two sell-event decoders read bytes only; no PDA, no other venue
+  // file, no node: module (pure, A1). Types are free (the unit types of core/units.ts included).
+  'venues/events.ts': {
+    files: ['venues/bytes.ts', 'core/solana.ts'],
+    why: 'the sell-event decoders read bytes only: no PDA, no other venue file, no node: module (s.19.12, A12)',
+  },
 };
 
 /**
@@ -3891,6 +3897,34 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       'export const f = [base58Exact, address, accountBytes, key, u32, u8, findPda];',
     ].join('\n');
     assert.deepEqual(checkSource('venues/metaplex.ts', metaplex), []);
+  });
+
+  it('CANARY: A12, venues/events.ts imports at runtime only venues/bytes.ts and core/solana.ts; venues/pda.ts never (PHASE3_DESIGN s.19.12)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      // s.19.12's canary: venues/pda.ts at run time, by name, as a namespace, a default, a dynamic import and a re-export
+      ['venues/events.ts', "import { findPda } from './pda.ts';\nexport const f = findPda;", runs],
+      ['venues/events.ts', "import * as pda from './pda.ts';\nexport const f = pda;", runs], // a namespace
+      ['venues/events.ts', "import pda from './pda.ts';\nexport const f = pda;", runs], // a default
+      ['venues/events.ts', "export const load = async (): Promise<unknown> => import('./pda.ts');", runs], // dynamic
+      ['venues/events.ts', "export { findPda } from './pda.ts';", runs], // a re-export
+      ['venues/events.ts', "export * from './pda.ts';", runs], // a re-export of all
+      ['venues/events.ts', "import { x } from './PDA.ts';\nexport const f = x;", runs], // case
+      ['venues/Events.ts', "import { findPda } from './pda.ts';\nexport const f = findPda;", runs], // a look-alike name
+      // and nothing else beside its two files: no other venue file, no other core file, no node: module
+      ['venues/events.ts', "import { PROGRAMS } from './programs.ts';\nexport const f = PROGRAMS;", runs],
+      ['venues/events.ts', "import { decodeSwapPool } from './pumpswap.ts';\nexport const f = decodeSwapPool;", runs],
+      ['venues/events.ts', "import { base58Of } from '../core/encode.ts';\nexport const f = base58Of;", runs],
+      ['venues/events.ts', "import { U64_MAX } from '../core/units.ts';\nexport const f = U64_MAX;", runs],
+      ['venues/events.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+    ]);
+    const events = [
+      "import type { Lamports, TokenUnits } from '../core/units.ts';",
+      "import { key, u32, u64, u8 } from './bytes.ts';",
+      "import { address, type Address } from '../core/solana.ts';",
+      'export const f = [key, u32, u64, u8, address];',
+    ].join('\n');
+    assert.deepEqual(checkSource('venues/events.ts', events), []);
   });
 
   it('CANARY: the audit writers reach only their callers: the chain only its three files, the owner\'s only app/owner.ts and cli/, the server\'s only cli/, app/owner.ts only its wiring file; none is re-exported or imported dynamically (reviews P, Q)', () => {

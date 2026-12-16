@@ -44,9 +44,15 @@ Done on 2026-12-16:
    subtracts `cashback` (else every cashback-curve probe would have been a false mismatch), and the pool's virtual
    quote comes from the SellEvent itself, not the older pre-read. Confirmed: post-trade curve reserves, pre-trade pool
    reserves, one event per sell, the event's payout equals what reached the seller.
-Next, in order: 3f-1 to 3f-4 (3f-1's tests are being written), each tests first (D14) with its planted-bug run, as built notes, TEST_PLAN s.3, STATUS
-and HISTORY; then C102 (U29 live with our own builder); then review R3 (fresh risk-guardian and security-auditor over
-3e-0 to 3f-4; R3 also reads the R2 part 4 fix round, s.17.13). Overall progress: about 84%.
+5. **Step 3f-1** (venues/pumpswap.ts `cashback` and `buybackRecipients`, venues/pump-curve.ts `buybackRecipients`,
+   venues/pda.ts ataPda and the eight PDA helpers, venues/programs.ts WSOL, venues/events.ts with the two sell-event
+   decoders; A6 and A12 entries): tests first by the test-engineer (181, all passed on the first run; readings R1 to
+   R10, all accepted), planted bugs 69 of 70 (one real gap found and closed by a main-session test: the payload
+   copy; the one left changes no answer), s.19.18 as built. Nothing calls the new pieces yet.
+Next, in order: 3f-2 (safety/probe-tx.ts: the three sells and the wSOL helper, byte by byte, golden bytes), 3f-3
+(safety/probe.ts), 3f-4 (the data-plane wiring), each tests first (D14) with its planted-bug run, as built notes,
+TEST_PLAN s.3, STATUS and HISTORY; then C102 (U29 live with our own builder); then review R3 (fresh risk-guardian
+and security-auditor over 3e-0 to 3f-4; R3 also reads the R2 part 4 fix round, s.17.13). Overall progress: about 86%.
 
 ## Earlier FIRST section (written 2026-12-15): step 3e-4
 

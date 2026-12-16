@@ -4772,3 +4772,51 @@ negative and positive (P: read unsigned, read as u64); the discriminator by deco
 | gate | | C102: U29 live with our own code | the researcher's runs of s.19.16's C102 row, counts only | 3f-4 |
 
 This design is UNREVIEWED: review R3 reads it with 3e-1 to 3e-4 and 3f-1 to 3f-4.
+
+### 19.18 As built in step 3f-1 (2026-12-16; UNREVIEWED, to review R3)
+
+Built as s.19.1 says, after U38 (C101 met, s.19.1 and s.19.7 amended from it first):
+1. **Changes**: venues/pumpswap.ts: SwapPool `cashback` (byte 244, already one of the pool's strict bools, so a byte
+   above 1 still makes the pool null); SwapGlobalConfig `buybackRecipients` (643..899) through a local
+   `nonZeroKeys(d, from, count)` that the protocol fee list now uses too (same bytes, same order). venues/pump-curve.ts:
+   PumpGlobal `buybackRecipients` (741..997). Both lists: zero keys dropped, the rest in order, duplicates kept,
+   frozen. venues/pda.ts: ataPda ([wallet, token program, mint] under ATA; a PDA wallet is derived, not refused),
+   pumpGlobalPda, swapGlobalConfigPda, eventAuthorityPda, userVolumeAccumulatorPda (each venue its own program),
+   creatorVaultPda ("creator-vault" under pump.fun), coinCreatorVaultAuthorityPda ("creator_vault" under PumpSwap),
+   sharingConfigPda ("sharing-config" under pump fees), poolV2Pda ("pool-v2" under PumpSwap); a venue other than 'pump'
+   or 'pumpswap', or a bad key, is a TypeError, as curvePda's bad key is (no input the types allow throws).
+   venues/programs.ts: `WSOL` beside PROGRAMS (a mint, not a program). venues/events.ts (new): EVENT_RULES
+   {tradeEvent, sellEvent, maxStringBytes: 64}, decodeCurveTradeEvent and decodeSwapSellEvent at U38's offsets; the
+   payload copied once by bytes.ts's accountBytes; the order of refusals: not bytes or not copyable 'malformed', under
+   8 bytes 'short', another discriminator 'discriminator', then the lengths ('short'), an `ix_name` longer than 64 or
+   an is_buy byte above 1 or a negative netOut 'malformed'. Runtime imports: venues/bytes.ts only (core/solana.ts and
+   core/units.ts for types). ingest/pools.ts and app/data-plane.ts keep their own WSOL constant (s.19 does not move
+   them; a later tidy-up, not a 3f need).
+2. **Main-session answers to the test-engineer's readings** (R1 to R10, in the headers of the new test files), all
+   accepted as written: R1 the discriminator before the length from 8 bytes on; R2 an `ix_name` of 65 'malformed'
+   when the payload holds it, a huge length 'malformed' or 'short'; R3 non-bytes not ok, the why not pinned (but see
+   4: bytes that cannot be copied are pinned 'malformed'); R4 netOut 0 accepted (a zero payout already fails in the
+   program with min out 1, s.19.3), skipped bytes and zero keys not judged; R5 the answers' exact shapes, frozen; R6
+   unknown venue and bad key a TypeError; R7 buyback duplicates kept; R8 WSOL in venues/programs.ts, the literal once in
+   venues/; R9 pumpswap.ts's runtime imports pinned by a source test (no A12 entry in s.19.12); R10 ataPda derives for a
+   PDA wallet (the curve's, the vaults', the accumulator's ATAs need it).
+3. **Tests first**: written by the test-engineer from s.19 without the new code (D14), checked on a throwaway stand-in
+   of its own in the scratchpad (56 planted bugs, all caught; it found and fixed three weak tests of its own), then
+   deleted. Against the real code all passed on the first run. New: tests/unit/venues/sell-fields.test.ts (39),
+   pda-sell.test.ts (39), wsol.test.ts (3), events.test.ts (83, plus 2 by the main session, item 4),
+   event-layouts.ts (the payload encoder from the IDL order and U38's offsets, its tables proved to tile the layout);
+   tests/property/venues/sell-fields.property.test.ts (4), pda-sell.property.test.ts (4), events.property.test.ts (9).
+   Changed: architecture/fixture-scan.test.ts (A6: both event authorities with their reasons, and a test pinning
+   them and WSOL), architecture/import-graph.test.ts (A12's venues/events.ts entry and its canary); the reviewed
+   decoders' tests only by the new fields (layouts.ts's expected shapes, the exact-shape literals of pumpswap.test.ts
+   and pump-curve.test.ts, decoders.property.test.ts's GlobalConfig arbitrary): no assertion loosened, the old "byte
+   244 at 1 changes nothing" now expects `cashback: true` and still pins 269 and 270.
+4. **Planted bugs** (ops/mutate.py, every `old` checked unique; scratchpad mut-3f1.py): 70 against the real code, 68
+   caught at first. One survivor was real: a decoder reading the caller's bytes in place instead of copying them;
+   the main session added a test per decoder (a Proxy of a good payload, a detached view, an out-of-bounds view of a
+   shrunk resizable buffer, a Proxy whose getPrototypeOf throws: each `{ok: false, why: 'malformed'}`, never a throw),
+   as the other venue decoders already have; rerun, caught. The other changes no answer: the first length check
+   (`FIELDS + IX_NAME + 4`, kept so that no read leaves the data, bytes.ts's contract) is implied by the second, which
+   refuses every payload under 8 + 271 bytes. Final: 69 of 70.
+5. **What it means today**: nothing calls these yet; 3f-2's builder and 3f-3's probe use them. No production path
+   changes, and the reviewed decoders answer exactly as before apart from the new fields.

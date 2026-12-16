@@ -79,6 +79,8 @@ export interface PumpGlobal {
   readonly block0TaxBps: Bps;
   /** fee_recipient, then fee_recipients[7], zero keys dropped: protocol accounts (C76: the probe reads them). */
   readonly feeRecipients: readonly Address[];
+  /** buyback_fee_recipients[8] at 741..997, zero keys dropped, in order (VERIFIED_FACTS s.18): every sell names one. */
+  readonly buybackRecipients: readonly Address[];
 }
 
 const GLOBAL_BYTES = 1_104;
@@ -109,5 +111,15 @@ export function decodePumpGlobal(owner: Address, data: Uint8Array): Decoded<Pump
       recipients.push(key(d, i));
     }
   }
-  return Object.freeze({ block0TaxBps: block0TaxBps as Bps, feeRecipients: Object.freeze(recipients) });
+  const buyback: Address[] = [];
+  for (let i = 741; i < 997; i += 32) {
+    if (!zeroFrom(d, i, i + 32)) {
+      buyback.push(key(d, i));
+    }
+  }
+  return Object.freeze({
+    block0TaxBps: block0TaxBps as Bps,
+    feeRecipients: Object.freeze(recipients),
+    buybackRecipients: Object.freeze(buyback),
+  });
 }

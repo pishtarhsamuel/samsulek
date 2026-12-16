@@ -341,9 +341,14 @@ describe('decodeCurve: the result is frozen', () => {
 // ---------------------------------------------------------------- Global
 
 describe('decodePumpGlobal: fields (VERIFIED_FACTS s.13 "U20: Global layout")', () => {
-  it('1,104 B decodes to exactly { block0TaxBps, feeRecipients }: 100 bps and the 8 recipients in order', () => {
+  // step 3f-1 (PHASE3_DESIGN s.19.1): buybackRecipients (741..997) added to the exact shape; the rest as reviewed
+  it('1,104 B decodes to exactly { block0TaxBps, feeRecipients, buybackRecipients }: 100 bps and the 8 recipients of each list in order', () => {
     assert.deepEqual(global(buildPumpGlobal()), expectPumpGlobal());
-    assert.deepEqual(global(buildPumpGlobal()), { block0TaxBps: 100, feeRecipients: [keyOf(11), ...keysFrom(13, 7).map((k) => base58Of(k))] });
+    assert.deepEqual(global(buildPumpGlobal()), {
+      block0TaxBps: 100,
+      feeRecipients: [keyOf(11), ...keysFrom(13, 7).map((k) => base58Of(k))],
+      buybackRecipients: keysFrom(31, 8).map((k) => base58Of(k)),
+    });
   });
 
   it('feeRecipients: fee_recipient (41..73) first, then fee_recipients[0..6] (162..386) in their order', () => {

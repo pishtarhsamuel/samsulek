@@ -128,6 +128,67 @@ export function feeConfigPda(program: Address): Address {
   return findPda([text('fee_config'), keyBytes('the program', program)], PROGRAMS['pump-fees']).address;
 }
 
+// ---- The sell probe's accounts (PHASE3_DESIGN s.19.1 and s.19.3; seeds and values VERIFIED_FACTS s.18, s.14).
+
+/** The two venues whose own PDAs the sells name. */
+type SellVenue = 'pump' | 'pumpswap';
+
+function venueProgram(p: unknown): Address {
+  if (p === 'pump') {
+    return PROGRAMS.pump;
+  }
+  if (p === 'pumpswap') {
+    return PROGRAMS.pumpswap;
+  }
+  throw new TypeError("the venue must be 'pump' or 'pumpswap'");
+}
+
+/** An associated token account: [wallet, token program, mint] under the ATA program (a PDA wallet too). */
+export function ataPda(wallet: Address, tokenProgram: Address, mint: Address): Address {
+  return findPda([keyBytes('the wallet', wallet), keyBytes('the token program', tokenProgram), keyBytes('the mint', mint)], PROGRAMS.ata).address;
+}
+
+/** pump.fun's Global: ["global"] under pump.fun. */
+export function pumpGlobalPda(): Address {
+  return findPda([text('global')], PROGRAMS.pump).address;
+}
+
+/** PumpSwap's GlobalConfig: ["global_config"] under PumpSwap. */
+export function swapGlobalConfigPda(): Address {
+  return findPda([text('global_config')], PROGRAMS.pumpswap).address;
+}
+
+/** A venue's Anchor event authority: ["__event_authority"] under that venue. */
+export function eventAuthorityPda(p: SellVenue): Address {
+  return findPda([text('__event_authority')], venueProgram(p)).address;
+}
+
+/** A user's volume accumulator: ["user_volume_accumulator", user] under that venue (each venue has its own). */
+export function userVolumeAccumulatorPda(p: SellVenue, user: Address): Address {
+  const program = venueProgram(p);
+  return findPda([text('user_volume_accumulator'), keyBytes('the user', user)], program).address;
+}
+
+/** A pump.fun creator's vault: ["creator-vault", creator] under pump.fun (a hyphen). */
+export function creatorVaultPda(creator: Address): Address {
+  return findPda([text('creator-vault'), keyBytes('the creator', creator)], PROGRAMS.pump).address;
+}
+
+/** A PumpSwap coin creator's vault authority: ["creator_vault", coin creator] under PumpSwap (an underscore). */
+export function coinCreatorVaultAuthorityPda(coinCreator: Address): Address {
+  return findPda([text('creator_vault'), keyBytes('the coin creator', coinCreator)], PROGRAMS.pumpswap).address;
+}
+
+/** A mint's fee sharing config: ["sharing-config", mint] under the pump fees program. */
+export function sharingConfigPda(mint: Address): Address {
+  return findPda([text('sharing-config'), keyBytes('the mint', mint)], PROGRAMS['pump-fees']).address;
+}
+
+/** A mint's pool_v2 account: ["pool-v2", mint] under PumpSwap. */
+export function poolV2Pda(mint: Address): Address {
+  return findPda([text('pool-v2'), keyBytes('the mint', mint)], PROGRAMS.pumpswap).address;
+}
+
 /** A program's ProgramData: [program] under the upgradeable BPF loader. */
 export function programDataPda(program: Address): Address {
   return findPda([keyBytes('the program', program)], UPGRADEABLE_LOADER).address;

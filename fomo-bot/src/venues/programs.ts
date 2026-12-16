@@ -18,3 +18,9 @@ export const PROGRAMS = Object.freeze({
 
 /** A program the parser names. */
 export type KnownProgram = keyof typeof PROGRAMS;
+
+/**
+ * The wrapped SOL mint (PHASE3_DESIGN s.19.3): a mint, not a program, so beside PROGRAMS and not in it. The PumpSwap
+ * sell pays out in it, and the sells' quote accounts are its ATAs.
+ */
+export const WSOL = address('So11111111111111111111111111111111111111112');

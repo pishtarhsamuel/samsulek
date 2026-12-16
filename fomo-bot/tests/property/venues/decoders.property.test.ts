@@ -172,6 +172,7 @@ const globalConfigFields: fc.Arbitrary<Partial<GlobalConfigFields>> = fc.record(
   disableFlags: fc.integer({ min: 0, max: 255 }),
   protocolFeeRecipients: keys(8),
   reservedFeeRecipients: keys(7),
+  buybackFeeRecipients: keys(8), // step 3f-1 (PHASE3_DESIGN s.19.1): the round trip covers the new buybackRecipients
   mayhemModeEnabled: bool,
   isCashbackEnabled: bool,
   boostEnabled: bool,

@@ -23,6 +23,8 @@ export interface SwapPool {
   /** A person's key (D13: never stored); null for the zero key (creator fee 0, s.13 rule 6). */
   readonly coinCreator: Address | null;
   readonly mayhem: boolean;
+  /** is_cashback_coin, byte 244 (VERIFIED_FACTS s.18): the sell takes two more remaining accounts (PHASE3 s.19.3). */
+  readonly cashback: boolean;
   /** Signed i128 (s.13): Q = the quote vault's amount + this. */
   readonly virtualQuoteReserves: bigint;
   readonly creatorFeeBps: Bps;
@@ -64,6 +66,7 @@ export function decodeSwapPool(owner: Address, data: Uint8Array): Decoded<SwapPo
     quoteVault: key(d, 171),
     coinCreator: keyOrNull(d, 211),
     mayhem: bool(d, 243) === true,
+    cashback: bool(d, 244) === true,
     virtualQuoteReserves: i128(d, 245),
     creatorFeeBps: creatorFeeBps as Bps,
     protocolFees: u64(d, 271),
@@ -77,6 +80,19 @@ export interface SwapGlobalConfig {
   readonly disableFlags: number;
   /** protocol_fee_recipients[8], zero keys dropped: protocol accounts (C76). */
   readonly protocolFeeRecipients: readonly Address[];
+  /** buyback_fee_recipients[8] at 643..899, zero keys dropped, in order (VERIFIED_FACTS s.18): every sell names one. */
+  readonly buybackRecipients: readonly Address[];
+}
+
+/** The non-zero 32-byte keys of `count` slots from `from`, in their order. */
+function nonZeroKeys(d: Uint8Array, from: number, count: number): readonly Address[] {
+  const keys: Address[] = [];
+  for (let i = from; i < from + count * 32; i += 32) {
+    if (!zeroFrom(d, i, i + 32)) {
+      keys.push(key(d, i));
+    }
+  }
+  return Object.freeze(keys);
 }
 
 const GLOBAL_CONFIG_BYTES = 949;
@@ -94,11 +110,9 @@ export function decodeSwapGlobalConfig(owner: Address, data: Uint8Array): Decode
   if (d.length < GLOBAL_CONFIG_BYTES || !boolsOk(d, GLOBAL_CONFIG_BOOLS)) {
     return null;
   }
-  const recipients: Address[] = [];
-  for (let i = 57; i < 313; i += 32) {
-    if (!zeroFrom(d, i, i + 32)) {
-      recipients.push(key(d, i));
-    }
-  }
-  return Object.freeze({ disableFlags: u8(d, 56), protocolFeeRecipients: Object.freeze(recipients) });
+  return Object.freeze({
+    disableFlags: u8(d, 56),
+    protocolFeeRecipients: nonZeroKeys(d, 57, 8),
+    buybackRecipients: nonZeroKeys(d, 643, 8),
+  });
 }

@@ -71,6 +71,10 @@ const ALLOWED: Readonly<Record<string, string>> = Object.freeze({
   '3cLSxG6eXcCD9NSMawkhUcrvVCUC8KHKHMCxx6bhpump': "a coin mint published in the pump docs' FAQ.md (its curve bump 251; VERIFIED_FACTS s.14, s.17)",
   '5W1MPfnYVQmmdHRXVpjGKHtA7tn1ops2N1d4t6TYcEb2': "the Metaplex metadata PDA of the pump FAQ coin with curve bump 255, bump 255 (VERIFIED_FACTS s.17)",
   J9MhYF8k5jmtKKweZtSte45GcYc6ZqPywxreUpWFLEjC: "the Metaplex metadata PDA of the pump FAQ coin with curve bump 251, bump 255 (VERIFIED_FACTS s.17)",
+  // step 3f-1 (PHASE3_DESIGN s.19.12, A6): the two event authorities, protocol PDAs every pump.fun and PumpSwap sell
+  // names (the pda.ts vectors of eventAuthorityPda). WSOL is on the list already (above). No holder, recipient or creator
+  Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1: 'the pump.fun event authority PDA ["__event_authority"] under pump.fun (VERIFIED_FACTS s.18)',
+  GS4CU59F31iL7aR2Q8zVS8DRrcRnXX1yjQ66TqNVQnaR: 'the PumpSwap event authority PDA ["__event_authority"] under PumpSwap (VERIFIED_FACTS s.18)',
   // FOMO's infrastructure, not its users (VERIFIED_FACTS s.1 rows 1 to 10; A8: only in src/fomo/addresses.ts)
   AgmLJBMDCqWynYnQiPCuj9ewsNNsBJXyzoUhD9LJzN51: "FOMO's signer and fee payer (FOMO's own key, not a user's)",
   jitodontfront1111111111111111111TradeonFomo: "FOMO's trade marker (a Jito anti-sandwich tag, no real account)",
@@ -225,6 +229,18 @@ describe('the fixture scan: only allowlisted addresses, hashes, signatures and b
     assert.deepEqual(base64Runs('0123456789abcdef'.repeat(4)), [], 'a sha256 in hex');
     assert.deepEqual(base64Runs('0123456789ABCDEF'.repeat(4)), []);
     assert.deepEqual(base64Runs(`x-${data}_y`), [data], 'a hyphen or an underscore ends a run, it does not hide one');
+  });
+
+  it("step 3f-1 (PHASE3_DESIGN s.19.12, A6): both event authorities and WSOL are on the allowlist, each with its reason", () => {
+    const want: readonly (readonly [string, RegExp])[] = [
+      ['Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1', /pump\.fun event authority.*VERIFIED_FACTS s\.18/],
+      ['GS4CU59F31iL7aR2Q8zVS8DRrcRnXX1yjQ66TqNVQnaR', /PumpSwap event authority.*VERIFIED_FACTS s\.18/],
+      ['So11111111111111111111111111111111111111112', /wrapped SOL/],
+    ];
+    for (const [entry, reason] of want) {
+      assert.ok(Object.hasOwn(ALLOWED, entry), `${entry} is on the allowlist`);
+      assert.match(ALLOWED[entry] ?? '', reason, `${entry} has its reason`);
+    }
   });
 
   it('every allowlist entry is itself 32 bytes of canonical base58', () => {

@@ -79,6 +79,7 @@ describe('decodeSwapPool: every field at its offset (VERIFIED_FACTS s.13 "U21: P
       quoteVault: keyOf(65),
       coinCreator: keyOf(66),
       mayhem: false,
+      cashback: false, // step 3f-1 (PHASE3_DESIGN s.19.1): the new field, byte 244
       virtualQuoteReserves: -1_234_567_890_123n,
       creatorFeeBps: 30,
       protocolFees: 111_222_333n,
@@ -107,10 +108,12 @@ describe('decodeSwapPool: every field at its offset (VERIFIED_FACTS s.13 "U21: P
     }
   });
 
-  it('mayhem (243) alone set reads true; is_cashback_coin (244), can_edit (269), is_holder_reward (270) at 1 change nothing', () => {
+  // step 3f-1 (PHASE3_DESIGN s.19.1): is_cashback_coin (244) is now returned as `cashback`; the rest of this test is as reviewed
+  it('mayhem (243) alone set reads true; is_cashback_coin (244) alone reads cashback true; can_edit (269), is_holder_reward (270) at 1 change nothing', () => {
     const base = expectSwapPool(287);
     assert.deepEqual(pool(buildSwapPool(287, { mayhem: 1 })), { ...base, mayhem: true });
-    assert.deepEqual(pool(buildSwapPool(287, { cashback: 1, canEditCreatorFee: 1, isHolderReward: 1 })), base);
+    assert.deepEqual(pool(buildSwapPool(287, { cashback: 1 })), { ...base, cashback: true });
+    assert.deepEqual(pool(buildSwapPool(287, { canEditCreatorFee: 1, isHolderReward: 1 })), base);
   });
 
   it('creatorFeeBps 0, 30, 300 and 10,000 decode as numbers; 10,001, 2^32 + 30 and 2^64 - 1 make the account null', () => {
@@ -289,9 +292,14 @@ describe('decodeSwapPool: owner, discriminator, inputs, frozen', () => {
 // ---------------------------------------------------------------- GlobalConfig
 
 describe('decodeSwapGlobalConfig (VERIFIED_FACTS s.13 "PumpSwap GlobalConfig layout")', () => {
-  it('949 B decodes to exactly { disableFlags, protocolFeeRecipients }: 0 and the 8 recipients in order', () => {
+  // step 3f-1 (PHASE3_DESIGN s.19.1): buybackRecipients (643..899) added to the exact shape; the rest as reviewed
+  it('949 B decodes to exactly { disableFlags, protocolFeeRecipients, buybackRecipients }: 0 and the 8 recipients of each list in order', () => {
     assert.deepEqual(gc(buildSwapGlobalConfig()), expectSwapGlobalConfig());
-    assert.deepEqual(gc(buildSwapGlobalConfig()), { disableFlags: 0, protocolFeeRecipients: [71, 72, 73, 74, 75, 76, 77, 78].map(keyOf) });
+    assert.deepEqual(gc(buildSwapGlobalConfig()), {
+      disableFlags: 0,
+      protocolFeeRecipients: [71, 72, 73, 74, 75, 76, 77, 78].map(keyOf),
+      buybackRecipients: [89, 90, 91, 92, 93, 94, 95, 96].map(keyOf),
+    });
   });
 
   it('disableFlags is the u8 at 56: 0, 1, 0x1f and 255 read back as numbers', () => {

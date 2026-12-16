@@ -449,6 +449,8 @@ export function expectPumpGlobal(fields: Partial<GlobalFields> = {}): object {
   return {
     block0TaxBps: Number(f.block0TaxBps),
     feeRecipients: [f.feeRecipient, ...f.feeRecipients].map(addrOrNull).filter((a) => a !== null),
+    // step 3f-1 (PHASE3_DESIGN s.19.1; VERIFIED_FACTS s.18): buyback_fee_recipients[8] at 741..997, zero keys dropped
+    buybackRecipients: f.buybackFeeRecipients.map(addrOrNull).filter((a) => a !== null),
   };
 }
 
@@ -637,6 +639,7 @@ export function expectSwapPool(len: number, fields: Partial<PoolFields> = {}): o
     quoteVault: req(f.quoteVault),
     coinCreator: addrOrNull(f.coinCreator),
     mayhem: f.mayhem === 1,
+    cashback: f.cashback === 1, // step 3f-1 (PHASE3_DESIGN s.19.1; VERIFIED_FACTS s.18): is_cashback_coin, byte 244
     virtualQuoteReserves: f.virtualQuoteReserves,
     creatorFeeBps: Number(f.creatorFeeBps),
     protocolFees: f.protocolFees,
@@ -722,7 +725,12 @@ export function buildSwapGlobalConfig(fields: Partial<GlobalConfigFields> = {}, 
 
 export function expectSwapGlobalConfig(fields: Partial<GlobalConfigFields> = {}): object {
   const f = { ...GLOBAL_CONFIG_DEFAULTS, ...fields };
-  return { disableFlags: f.disableFlags, protocolFeeRecipients: f.protocolFeeRecipients.map(addrOrNull).filter((a) => a !== null) };
+  return {
+    disableFlags: f.disableFlags,
+    protocolFeeRecipients: f.protocolFeeRecipients.map(addrOrNull).filter((a) => a !== null),
+    // step 3f-1 (PHASE3_DESIGN s.19.1; VERIFIED_FACTS s.18): buyback_fee_recipients[8] at 643..899, zero keys dropped
+    buybackRecipients: f.buybackFeeRecipients.map(addrOrNull).filter((a) => a !== null),
+  };
 }
 
 // ---------------------------------------------------------------- SPL Mint (82 B base) and Account (165 B base)

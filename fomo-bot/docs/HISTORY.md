@@ -743,3 +743,13 @@ blocks; nothing can trade, and no key or account exists anywhere.
   because one cost (the rent pump keeps per wallet) is still undecided. The tests, written without looking at the
   code, passed on the first run; the planted-mistake run caught 28 of 29 (the one left changes nothing: a check
   that another check already implies).
+- Dec 16, the test-sale design (3f) and its first part (3f-1). The architect designed the "test sale": before the
+  bot would buy a coin, it asks the network to pretend a real holder sells, without sending anything, to catch
+  coins that cannot be sold. A read-only research pass then pinned down exactly where each number sits in the
+  receipts pump.fun and PumpSwap write for a sale, and found two things the design had wrong (on some coins part of
+  the seller's money goes to a rewards account, not the wallet; and one pool number must come from the receipt
+  itself, not an older reading); both were fixed before any code. Part 3f-1 built the small pieces: two new fields
+  read from the venues' settings, the addresses the sale needs, and the reader of the two receipts. Nothing uses
+  them yet. The tests, written without looking at the code, passed on the first run; the planted-mistake run caught
+  68 of 70 at first; one gap was real (a copy of the input that no test checked) and got a test; the one left
+  changes nothing.
