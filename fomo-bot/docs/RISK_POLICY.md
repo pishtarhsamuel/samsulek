@@ -85,9 +85,15 @@ the other way round; counting per mode needs the owner's OK).
 - Retry budget per position: 9 blockhash windows (~32 s each, ~5 min) x 3 attempts = 27 x
   125,000 = 3,375,000, plus one landed tip of 5,000 = **3,380,000 lamports**.
 - Reserve, N = positions including the new one: `max(10,000,000; 2 x sum of p95 exit costs;
-  N x 3,380,000 + 1,488,440 wSOL helper rent if any exit needs it)`, rounded up. N = 4:
-  13,520,000 + 1,488,440 = **15,008,440 lamports (~0.0150 SOL)**, ~2.7% of 0.55 SOL; N = 3:
-  11,628,440; N = 1 or 2: the 0.01 SOL floor.
+  N x 3,380,000 + the wSOL helper rent if any exit needs it)`, rounded up. The helper rent is the
+  node's rent for 165 bytes, read at the buy: 754,475 lamports at 2,575 per byte (PHASE3_DESIGN
+  s.18.15). A new position's p95 exit cost is booked at the full retry budget, 3,380,000
+  (s.18.8), so with every position at that figure the 2 x p95 term decides (corrected in the R3
+  fix round, 2026-12-20; it was worked out with the budget term and the older rent):
+  N = 4: 2 x 4 x 3,380,000 = **27,040,000 lamports (~0.027 SOL)**, ~4.9% of 0.55 SOL (the budget
+  term, 13,520,000 + 754,475 = 14,274,475, is lower); N = 3: 20,280,000; N = 2: 13,520,000;
+  N = 1: the 0.01 SOL floor. Held positions with a lower p95 estimate lower the 2 x p95 term,
+  never below the budget term or the floor.
 - Failed-fee budget: at most 3,375,000 lamports of failed exit attempts per position per Athens
   day. A stuck position is re-simulated every 5 min (free) and gets a real attempt only after a
   passing sell simulation while budget remains; then it waits a day, the owner gets steps.

@@ -777,3 +777,11 @@ blocks; nothing can trade, and no key or account exists anywhere.
   the test sale into the safety check. It still never runs in practice: every coin is refused earlier on purpose, until
   the bot learns each coin's age (3g) and the cost of the rent it keeps. The tests, written first, passed on the first
   run, and the planted-mistake run caught 19 of 19. Next: an independent review of everything since the last one.
+- Dec 20, review R3 and its fixes. Two fresh reviewers, one for money safety and one for security, read everything
+  built since the last review (the cost check, the safety check, the test sale and its wiring). Both approved, with a
+  few small findings and nothing that could lose money or leak anything. Fixed the same day, tests first: the test
+  sale's report no longer guesses the kind of sale before it has read the coin; a forged byte array can no longer
+  pass the account-bytes check; the architecture test now also catches the transaction-simulating client hidden inside
+  a container; and two worked numbers in the risk policy were corrected (the fee reserve is about 0.027 SOL with four
+  positions, not 0.015; the real rule was already the stricter one). The other notes are written down for the steps
+  where they belong.

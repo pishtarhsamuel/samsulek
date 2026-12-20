@@ -11,11 +11,13 @@ export type Decoded<T> = T | 'newer' | null;
 /**
  * A frozen-shape copy of the account bytes, or null when they are not a Uint8Array or cannot be copied (a detached or
  * out-of-bounds view, a Proxy of a Uint8Array: review R2 part 2, security 1). Never throws: the `instanceof` check is
- * inside the `try` too, as a Proxy's getPrototypeOf trap can throw (review R2 part 4, security 1).
+ * inside the `try` too, as a Proxy's getPrototypeOf trap can throw (review R2 part 4, security 1). `ArrayBuffer.isView`
+ * first: a Proxy, or an object made from Uint8Array.prototype, has no view slot, so one whose traps supply their own
+ * iterator or length is refused, not copied from what it chose to show (review R3, security 2).
  */
 export function accountBytes(data: unknown): Uint8Array | null {
   try {
-    return data instanceof Uint8Array ? new Uint8Array(data) : null;
+    return ArrayBuffer.isView(data) && data instanceof Uint8Array ? new Uint8Array(data) : null;
   } catch {
     return null;
   }

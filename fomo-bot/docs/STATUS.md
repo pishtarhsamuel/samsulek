@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-20, latest): review R3
+## FIRST in the next session (written 2026-12-16, updated 2026-12-20, latest): R3's confirmation, then 3g
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -73,9 +73,17 @@ Done on 2026-12-20:
    the test-engineer (+9 in data-plane.test.ts, +5 in safety-entry.test.ts with C95, the real probe end to end; readings
    R26 to R36, all accepted), all passed on the first run, planted bugs 19 of 19, s.19.21 as built. Production still
    refuses every coin before the probe, on purpose ('too-young' until 3g, 'cost-rule' until C93).
-Next: **review R3** (fresh risk-guardian and security-auditor over 3e-0 to 3f-4, commits c287145 to the 3f-4 commit,
-plus the designs s.18 and s.19 and C102's four differences in s.19.22; R3 also reads the R2 part 4 fix round, s.17.13).
-Then the R3 fix round, then 3g. Overall progress: about 91%.
+10. **Review R3** (fresh risk-guardian and security-auditor over c287145^..bab42f5 with ed114ae's fix round): both
+   APPROVED WITH FINDINGS, nothing blocking (REVIEWS.md, the two R3 rows). **The R3 fix round** (s.19.23; tests first,
+   81 new tests failing on HEAD, then all passing with the fixes; planted bugs 8 of 8): the summary's instruction null on
+   a curve until its pre-read is decoded; accountBytes refuses proxied Uint8Arrays (ArrayBuffer.isView); P61's property
+   over random caps; PROBE_RULES' 500 linked to the tunable's bound; C60 now follows a client into untyped containers
+   and generics; RISK_POLICY s.3a's worked reserve corrected (27,040,000 at N = 4; stricter numbers, no limit changed);
+   moveBps documented as curve-only. The carried notes, each with its step, are listed in s.19.23. R3 closes when both
+   reviewers confirm the fix round (their rows in REVIEWS.md).
+Next: the reviewers' confirmation of the R3 fix round, then **3g** (PHASE3_DESIGN s.11's 3g row: the remaining venue
+events, the fomo/ rules, ingest/notes.ts and gaps.ts, app/tags.ts; research and design detail first, then its parts
+tests first). Overall progress: about 92%.
 R3 started 2026-12-20 in this session: a fresh risk-guardian and a fresh security-auditor over c287145^..bab42f5 (the
 designs 7debb41, 90cc63e, 95e2d06; 3e-0 c287145, 3e-1 3fd7978, 3e-2 6688c40, 3e-3 bae688e, research f053168, 3e-4
 34a8da8, s.19 7a2fefc and d9571d5, 3f-1 1df4e8c, 3f-2 21695a5, 3f-3 33961ae, C102 b01d383, 3f-4 bab42f5) plus ed114ae's

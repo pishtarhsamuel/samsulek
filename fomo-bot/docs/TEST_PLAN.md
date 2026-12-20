@@ -1937,6 +1937,21 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      was closed.
    C102 (s.19.22, the live gate, not a test): 7 simulated probes with the built code, all pass at lossBps 0.
 
+   Done in review R3's fix round (PHASE3_DESIGN.md s.19.23): tests first by the test-engineer, then the fixes; on HEAD
+   exactly the 81 tests aimed at the two code fixes failed, then all passed on the first run:
+   - tests/unit/safety/probe.test.ts (118 to 307) and probe.property.test.ts (4 to 5): on a curve the summary's
+     instruction is null until a pre-read's curve was decoded (16 early endings in each of 4 curve worlds, a bad
+     random, 'swap-sell' on 3 PumpSwap worlds, the flag's kind after a decode, the built kind on a pass, the vet's
+     cashback flag never used); PROBE_RULES.maxLossBpsHard equal to the tunable's upper bound.
+   - tests/unit/venues/bytes.test.ts (35 to 56): accountBytes refuses six proxied or forged Uint8Array shapes (each
+     first shown to fool `instanceof`), never throws, still copies real arrays, subclasses and Buffer views; nine
+     decoders refuse proxied bytes.
+   - tests/unit/app/data-plane.test.ts (34 to 35): newPositionP95ExitCost = positionExitBudget over random accepted
+     caps (600 runs, R37).
+   - tests/architecture/import-graph.test.ts (82 to 83): C60 flags a simulate-holding client put into an untyped
+     container or passed through a generic (17 canaries), allowed controls for the real wiring.
+   - Planted bugs: 8 of 8 on the real fixes; the stand-in runs 8 of 8 each (one gap of the test-engineer's own closed).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

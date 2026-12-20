@@ -2642,9 +2642,16 @@ const SIMULATE_RULE = "the read client's simulate is called only in safety/probe
  * no longer see its simulate.
  */
 const C60_RULE =
-  "outside chain/, a value holding ReadClient's simulate goes only where its type keeps it (ReadClient, or a Pick or intersection with simulate): no spread, no Object.values/entries/assign/keys, no Reflect, no cast or wider slot (PHASE3_DESIGN s.19.12, C60)";
+  "outside chain/, a value holding ReadClient's simulate goes only where its type keeps it (ReadClient, or a Pick or intersection with simulate): no spread, no Object.values/entries/assign/keys, no Reflect, no cast or wider slot, no container that no type keeps and no generic that hides it (PHASE3_DESIGN s.19.12, C60)";
 /** The Object functions that take a value apart or copy it whole (C60); Reflect's are all of them. */
 const C60_OBJECT_FUNCTIONS: ReadonlySet<string> = new Set(['values', 'entries', 'assign', 'keys']);
+/** The comparisons whose operands hand nothing on (C60, review R3 security 1): a boolean comes out. */
+const C60_TESTS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
 
 /** What the simulate rule saw (A3). */
 export interface SimulateResult {
@@ -2699,12 +2706,85 @@ export function simulateProblems(program: ts.Program, srcRoot: string): Simulate
     return ts.isParameter(owner) || ts.isBindingElement(owner) ? checker.getTypeAtLocation(owner) : undefined;
   };
   /**
+   * Review R3, security 1 (C60): a position with no contextual type that hands nothing on. An unannotated variable's
+   * initializer (the variable takes the client's own type, so it is judged in turn wherever it goes), and a test of
+   * the value (an operand of ===, !==, ==, !=, the left of instanceof, the operand of typeof or !: only a boolean or a
+   * type name comes out). A member's receiver (`client.accounts(...)`) is no destination at all (erasure, below).
+   */
+  const handsNothingOn = (node: ts.Expression): boolean => {
+    const parent = node.parent;
+    if (ts.isVariableDeclaration(parent)) {
+      return parent.initializer === node && parent.type === undefined && ts.isIdentifier(parent.name);
+    }
+    if (ts.isBinaryExpression(parent)) {
+      const op = parent.operatorToken.kind;
+      return C60_TESTS.has(op) || (op === ts.SyntaxKind.InstanceOfKeyword && parent.left === node);
+    }
+    return ts.isTypeOfExpression(parent) || (ts.isPrefixUnaryExpression(parent) && parent.operator === ts.SyntaxKind.ExclamationToken);
+  };
+  /** The written type mentions a type parameter (a generic slot: `T`, `Iterable<T>`, `readonly (readonly [K, V])[]`). */
+  const mentionsTypeParameter = (typeNode: ts.TypeNode): boolean => {
+    let found = false;
+    const walk = (n: ts.Node): void => {
+      if (found) {
+        return;
+      }
+      if (ts.isTypeReferenceNode(n) && (checker.getTypeAtLocation(n).flags & ts.TypeFlags.TypeParameter) !== 0) {
+        found = true;
+        return;
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(typeNode);
+    return found;
+  };
+  /** The call or `new` a value is an argument of, through array and object literals, spreads and parentheses; null for none. */
+  const argumentSlot = (node: ts.Expression): { readonly call: ts.CallExpression | ts.NewExpression; readonly index: number } | null => {
+    let n: ts.Node = node;
+    for (let p: ts.Node = node.parent; ; n = p, p = p.parent) {
+      if (ts.isArrayLiteralExpression(p) || ts.isObjectLiteralExpression(p) || ts.isParenthesizedExpression(p) || ts.isSpreadElement(p) || ts.isShorthandPropertyAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === n)) {
+        continue;
+      }
+      if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.arguments !== undefined) {
+        const index = p.arguments.findIndex((a) => a === n);
+        return index < 0 ? null : { call: p, index };
+      }
+      return null;
+    }
+  };
+  /**
+   * Review R3, security 1 (C60): a client handed to a generic slot (its contextual type holds simulate only as the
+   * call's type argument: a Map, a Set, a Promise, a generic class or function, an array's push) whose result no longer
+   * shows simulate; null when the slot is not generic or the result still holds it (a generic that hands it back).
+   */
+  const intoGeneric = (node: ts.Expression): string | null => {
+    const slot = argumentSlot(node);
+    if (slot === null) {
+      return null;
+    }
+    const decl = checker.getResolvedSignature(slot.call)?.getDeclaration() as ts.SignatureDeclaration | ts.JSDocSignature | undefined;
+    if (decl === undefined || ts.isJSDocSignature(decl)) {
+      return null;
+    }
+    const params = decl.parameters;
+    const last = params[params.length - 1];
+    const param = slot.index < params.length ? params[slot.index] : last?.dotDotDotToken !== undefined ? last : undefined;
+    if (param?.type === undefined || !mentionsTypeParameter(param.type)) {
+      return null;
+    }
+    const result = checker.getTypeAtLocation(slot.call);
+    return holds(result) ? null : `a read client put into a generic whose result no longer shows its simulate (${checker.typeToString(result)})`;
+  };
+  /**
    * C60 (PHASE3_DESIGN s.19.12): where a value holding ReadClient's simulate goes, outside chain/, if its destination
    * erases it; null when the destination keeps it or is no destination at all. Not a destination: a member taken off it
    * (`c.read`, `c[k]`: the rules above), a declaration's own name, the target of an assignment, and the value a
    * destructuring takes apart (`const { read } = c`: the destructuring rule above judges what it takes). The rest:
    * a spread, an argument of Object.values/entries/assign/keys or of any Reflect function, and every position whose
    * contextual type (a cast, `satisfies`, a typed variable, parameter, property, return or argument) does not hold it.
+   * Review R3, security 1: also every position with no contextual type (an untyped object or array literal, a tuple, a
+   * closure's body, an unannotated function's return, a class field) but those that hand nothing on, and a generic
+   * slot whose result hides it: the container is no value holding simulate, so its later widening is not seen.
    */
   const erasure = (node: ts.Expression, contextual: ts.Type | undefined): string | null => {
     const parent = node.parent;
@@ -2738,10 +2818,13 @@ export function simulateProblems(program: ts.Program, srcRoot: string): Simulate
         }
       }
     }
-    if (contextual !== undefined && !holds(contextual)) {
+    if (contextual === undefined) {
+      return handsNothingOn(node) ? null : 'a read client put where no type keeps it (an untyped object, array, tuple, closure, function return or class field)';
+    }
+    if (!holds(contextual)) {
       return `a read client erased to a type without its simulate (${checker.typeToString(contextual)})`;
     }
-    return null;
+    return intoGeneric(node);
   };
   for (const sf of program.getSourceFiles()) {
     const rel = relOf(sf);
@@ -5871,6 +5954,114 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
     for (const rel of Object.keys(shapes)) {
       assert.ok(problems.some((p) => p.startsWith(`${rel}: `) && p.includes('C60')), `${rel} has a C60 problem`);
     }
+  });
+
+  it('CANARY: C60, a read client put into a container that no type keeps, then widened (review R3, security 1), one case per shape', () => {
+    // Readings (review R3's fix round; numbered after probe.test.ts's R31 to R33):
+    // R34 a read client first put into a container whose type no longer shows simulate (an untyped object, array,
+    //     tuple, closure, function, class field, or a generic Map, Set, Promise, class or function, an array's push) is
+    //     flagged where it goes in: the container's later widening (`const u: unknown = b`) is no value holding
+    //     simulate, so it is not seen. A container whose own type is written out (`const a: ReadClient[] = [client]`,
+    //     `const b: { c: ReadClient } = ...`, an annotated class field) takes the client where its type keeps it and is
+    //     still not followed when widened later: not covered (C60 stays a tripwire; review is the guard there).
+    // R35 a position with no contextual type is flagged unless it is an unannotated variable's initializer (the
+    //     variable takes the client's type and is judged where it goes), a member's receiver (`client.accounts(...)`), or
+    //     a test that hands nothing on (an operand of ===, !==, ==, !=, the left of instanceof, typeof, !). Kept few on
+    //     purpose: with no type around them, a branch of ?:, the left of ?? or ||, a comma's operand and an expression
+    //     statement are flagged too (conservative; checked once with throwaway cases, not kept as canaries).
+    // R36 a client whose contextual type holds simulate only through a type parameter of the call it is an argument of
+    //     (at any depth of array and object literals and spreads there) is flagged unless the call's own result still
+    //     holds it (a generic that hands it back, `id(c)`, stays allowed, as the C60 canary above has it).
+    const CLIENT = [
+      'export interface CallOpts { readonly n: number }',
+      'export interface ReadClient {',
+      '  read(o: CallOpts): Promise<number>;',
+      '  accounts(o: CallOpts): Promise<number>;',
+      '  simulate(tx: Uint8Array, o: CallOpts): Promise<number>;',
+      '}',
+    ].join('\n');
+    const HEAD = "import type { CallOpts, ReadClient } from '../chain/client.ts';\n";
+    const untyped = 'a read client put where no type keeps it';
+    const generic = 'a read client put into a generic';
+    const erased = 'a read client erased to a type without its simulate';
+    const wrap = (body: string): string => `${HEAD}export const f = (client: ReadClient): unknown => {\n  ${body}\n  const u: unknown = b;\n  return u;\n};`;
+    const bad: Record<string, readonly [string, ...string[]]> = {
+      // an untyped object literal, by a named property, by shorthand, nested
+      'app/box-object.ts': [wrap('const b = { c: client };'), untyped],
+      'app/box-shorthand.ts': [wrap('const b = { client };'), untyped],
+      'app/box-nested.ts': [wrap('const b = { a: { c: client } };'), untyped],
+      // an array, a tuple, a spread into an array
+      'app/box-array.ts': [wrap('const b = [client];'), untyped],
+      'app/box-tuple.ts': [wrap('const b = [1, client] as const;'), untyped],
+      'app/box-spread.ts': [wrap('const b = [...[client]];'), untyped],
+      // a closure, a function returning it, a class field
+      'app/box-closure.ts': [wrap('const b = () => client;'), untyped],
+      'app/box-function.ts': [wrap('function b() { return client; }'), untyped],
+      'app/box-field.ts': [wrap('class H { readonly c = client; }\n  const b = new H();'), untyped],
+      // a Map, a Set, a Promise, a generic class, a generic function
+      'app/box-map.ts': [wrap('const b = new Map([[1, client]]);'), generic],
+      'app/box-set.ts': [wrap('const b = new Set([client]);'), generic],
+      'app/box-promise.ts': [wrap('const b = Promise.resolve(client);'), generic],
+      'app/box-generic-class.ts': [wrap('class Box<T> { constructor(readonly v: T) {} }\n  const b = new Box(client);'), generic],
+      'app/box-generic-fn.ts': [wrap('const box = <T>(x: T): { readonly v: T } => ({ v: x });\n  const b = box(client);'), generic],
+      'app/box-push.ts': [wrap('const b: ReadClient[] = [];\n  b.push(client);'), generic],
+      // a class whose constructor parameter is untyped or typed unknown (flagged before this round too)
+      'app/box-class.ts': [wrap('class H { readonly v: unknown; constructor(v) { this.v = v; } }\n  const b = new H(client);'), erased],
+      'app/box-class2.ts': [wrap('class H { constructor(readonly v: unknown) {} }\n  const b = new H(client);'), erased],
+    };
+    const ok: Record<string, string> = {
+      // data-plane.ts's shape: the wiring destructured once, a method bound to it, probeClient handed to the probe's
+      // client inside an object literal typed by the probe's deps
+      'app/wire.ts': [
+        HEAD,
+        "import { createProbe, type ProbeService } from '../safety/probe.ts';",
+        "export interface Wiring { readonly client: Pick<ReadClient, 'accounts' | 'read'>; readonly probeClient: Pick<ReadClient, 'accounts' | 'simulate'>; readonly n: number; tunables(): number }",
+        'export const createSafety = (w: Wiring): { readonly probe: ProbeService; readonly read: (o: CallOpts) => Promise<number>; readonly t: () => number } => {',
+        '  const { client, probeClient, n } = w; // each read once',
+        '  const t = w.tunables.bind(w);',
+        '  const probe = createProbe({ client: probeClient, n });',
+        '  return { probe, read: (o: CallOpts): Promise<number> => client.read(o), t };',
+        '};',
+      ].join('\n'),
+      // safety/probe.ts's shape: the deps kept in a typed state, the client's two calls by receiver, the one simulate
+      'safety/probe.ts': [
+        HEAD,
+        "export interface ProbeDeps { readonly client: Pick<ReadClient, 'accounts' | 'simulate'>; readonly n: number }",
+        'export interface ProbeService { run(o: CallOpts): Promise<number> }',
+        'interface RunState { readonly d: ProbeDeps; tries: number }',
+        'const tryHolder = async (st: RunState, o: CallOpts): Promise<number> => {',
+        '  const { d } = st;',
+        '  st.tries += 1;',
+        '  const answer = await d.client.accounts(o);',
+        '  return answer + (await d.client.simulate(new Uint8Array(1), o));',
+        '};',
+        'export function createProbe(d: ProbeDeps): ProbeService {',
+        '  const run = async (o: CallOpts): Promise<number> => {',
+        '    const st: RunState = { d, tries: 0 };',
+        '    return tryHolder(st, o);',
+        '  };',
+        '  return Object.freeze({ run });',
+        '}',
+      ].join('\n'),
+      // an unannotated variable, a receiver, the tests (===, !==, ==, !=, instanceof, typeof, !), a generic handing it back
+      'app/ok.ts': [
+        HEAD,
+        'export const a = (client: ReadClient, o: CallOpts): Promise<number> => { const x = client; return x.read(o); };',
+        'export const b = (client: ReadClient, o: CallOpts): Promise<number> => client.accounts(o);',
+        "export const c = (client: ReadClient): boolean => client === null || client !== undefined || client == null || client != null || typeof client === 'object' || !client;",
+        'export const d = (client: ReadClient): boolean => client instanceof Object;',
+        'export const e = (client: ReadClient): ReadClient => { const id = <T>(x: T): T => x; const y = id(client); return y; };',
+      ].join('\n'),
+      'chain/client.ts': CLIENT,
+    };
+    const { program, srcRoot } = virtualProgram({ ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(bad));
+    const { problems, calls } = simulateProblems(program, srcRoot);
+    typedFlaggedFor(problems, bad);
+    for (const rel of Object.keys(bad)) {
+      assert.ok(problems.some((p) => p.startsWith(`${rel}: `) && p.includes('C60')), `${rel} has a C60 problem`);
+    }
+    assert.deepEqual(problems.filter((p) => Object.keys(ok).some((rel) => p.startsWith(`${rel}:`))), []);
+    assert.equal(calls, 1, "the one client.simulate(...) in the probe's shape");
   });
 
   it("nothing in src/ calls the read client's simulate but safety/probe.ts (A3)", () => {

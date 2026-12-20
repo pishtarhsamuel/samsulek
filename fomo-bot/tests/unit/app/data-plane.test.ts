@@ -60,11 +60,19 @@
 // - R33 (3f-4) import-graph.test.ts already runs the C60 rule over every file of src/ ("nothing in src/ calls the read
 //   client's simulate but safety/probe.ts (A3)": problems none): data-plane.ts's probeClient flowing into createProbe's
 //   client passes it as built, so no architecture test is added.
+// - R37 (review R3's fix round, risk 2; P61) "pinned over random caps" is a fast-check property: over random ReserveCaps
+//   that reserveCapsInEffect accepts, entryVerdictOf's newPositionP95ExitCost equals positionExitBudget(caps) computed
+//   here, and when positionExitBudget throws (its sums leave the u64 range) entryVerdictOf is null (it never throws).
+//   Accepted caps only, by construction: every amount a bigint in [0, 2^64 - 1] passed through lamports() or
+//   microLamportsPerCu() (their u64 check), every count a safe integer from 1 up (reserveCapsInEffect's count check);
+//   each case also asserts reserveCapsInEffect does not throw on it. Half the cases are near and below the hard values
+//   (so the raise to them is exercised and the budget fits), half span the whole ranges (most of those overflow).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
+import fc from 'fast-check';
 import ts from 'typescript';
 import { buyCapsOf } from '../../../src/app/caps.ts';
 import * as planeFile from '../../../src/app/data-plane.ts';
@@ -75,8 +83,8 @@ import type { Account, KeyedAccount, SimResult } from '../../../src/chain/decode
 import type { ChainResult, ProgramQuery } from '../../../src/chain/rpc.ts';
 import { DEFAULT_TUNABLES, type Tunables } from '../../../src/config/tunables.ts';
 import type { Address } from '../../../src/core/solana.ts';
-import { lamports, type Lamports } from '../../../src/core/units.ts';
-import { positionExitBudget, type ReserveCaps } from '../../../src/risk/reserve.ts';
+import { lamports, microLamportsPerCu, type Lamports } from '../../../src/core/units.ts';
+import { positionExitBudget, reserveCapsInEffect, type ReserveCaps } from '../../../src/risk/reserve.ts';
 import { DEPLOY_SLOTS } from '../../../src/safety/deploy.ts';
 import type { VetVerdict } from '../../../src/safety/vet.ts';
 import { checkResult } from '../../../src/safety/policy.ts';
@@ -609,6 +617,81 @@ describe('entryVerdictOf (s.18.8, P53)', () => {
     const raised: ReserveCaps = { ...RESERVE, exitSignatures: 2, retryWindows: 10, landedTipMax: lamports(9_000n) };
     assert.equal(ok(verdictOf(), NOW, VERSION, raised)?.newPositionP95ExitCost, positionExitBudget(raised));
     assert.notEqual(positionExitBudget(raised), 3_380_000n);
+  });
+
+  it('newPositionP95ExitCost is positionExitBudget(caps) over random accepted caps, or null when that budget leaves the u64 range (R37; P61, review R3 risk 2)', () => {
+    const U64 = (1n << 64n) - 1n;
+    const amount = (max: bigint): fc.Arbitrary<bigint> => fc.bigInt({ min: 0n, max });
+    const count = (max: number): fc.Arbitrary<number> => fc.integer({ min: 1, max });
+    const capsOf = (a: { base: bigint; sigs: number; cuPrice: bigint; cuLimit: number; windows: number; attempts: number; tip: bigint; floor: bigint; mult: number; rent: bigint }): ReserveCaps => ({
+      baseFeePerSignature: lamports(a.base),
+      exitSignatures: a.sigs,
+      exitCuPriceMax: microLamportsPerCu(a.cuPrice),
+      cuLimitMax: a.cuLimit,
+      retryWindows: a.windows,
+      attemptsPerWindow: a.attempts,
+      landedTipMax: lamports(a.tip),
+      reserveFloor: lamports(a.floor),
+      p95Multiplier: a.mult,
+      wsolHelperRent: lamports(a.rent),
+    });
+    // near and below the hard values (5,000 / 400,000 uL/CU / 300,000 CU / 9 x 3 / tip 5,000): the budget always fits
+    const near = fc.record({
+      base: amount(20_000n),
+      sigs: count(4),
+      cuPrice: amount(2_000_000n),
+      cuLimit: count(1_400_000),
+      windows: count(30),
+      attempts: count(10),
+      tip: amount(100_000n),
+      floor: amount(100_000_000_000n),
+      mult: count(10),
+      rent: amount(10_000_000n),
+    });
+    // the whole accepted ranges
+    const wide = fc.record({
+      base: amount(U64),
+      sigs: count(Number.MAX_SAFE_INTEGER),
+      cuPrice: amount(U64),
+      cuLimit: count(Number.MAX_SAFE_INTEGER),
+      windows: count(Number.MAX_SAFE_INTEGER),
+      attempts: count(Number.MAX_SAFE_INTEGER),
+      tip: amount(U64),
+      floor: amount(U64),
+      mult: count(Number.MAX_SAFE_INTEGER),
+      rent: amount(U64),
+    });
+    const seen = { fits: 0, overflows: 0, raised: 0, above: 0 };
+    fc.assert(
+      fc.property(fc.oneof(near, wide), (a) => {
+        const caps = capsOf(a);
+        assert.doesNotThrow(() => reserveCapsInEffect(caps), 'only caps reserveCapsInEffect accepts');
+        let want: bigint | null = null;
+        try {
+          want = positionExitBudget(caps);
+        } catch {
+          want = null;
+        }
+        const got = entryVerdictOf(verdictOf(), NOW, VERSION, caps);
+        if (want === null) {
+          seen.overflows += 1;
+          assert.equal(got, null, 'a budget outside the u64 range: no verdict');
+          return;
+        }
+        seen.fits += 1;
+        assert.ok(got !== null, 'a fresh pass with a budget that fits: a verdict');
+        assert.equal(got.newPositionP95ExitCost, want);
+        assert.ok(want >= 3_380_000n, 'a config can only raise the budget');
+        if (a.windows < 9 || a.attempts < 3 || a.cuLimit < 300_000 || a.cuPrice < 400_000n || a.base < 5_000n || a.tip < 5_000n) {
+          seen.raised += 1;
+        }
+        if (want > 3_380_000n) {
+          seen.above += 1;
+        }
+      }),
+      { numRuns: 600 },
+    );
+    assert.ok(seen.fits > 50 && seen.overflows > 50 && seen.raised > 50 && seen.above > 50, JSON.stringify(seen));
   });
 
   it('condition 1: verdict, reason, busy and passed(checks) each break it (P each)', () => {

@@ -4131,7 +4131,9 @@ R7). In this order:
    {why: the last attempt's why, attempts, tried}.
 6. The self-test bookkeeping (s.19.11) and the notes, each note in its own try/catch.
 7. The result: `checkResult('sell-probe', ...)` and the summary {method 'holder-sim', instruction: the last built kind
-   (or the venue's planned kind when none was built), outcome, attempts: simulations made (0 to 2), lossBps (pass and
+   (or the venue's planned kind when none was built: 'swap-sell' on PumpSwap; on a curve the kind its decoded pre-read
+   curve names, and null before any curve was decoded (R3 risk finding 1: the cashback flag is known only from the
+   pre-read)), outcome, attempts: simulations made (0 to 2), lossBps (pass and
    loss-high only, else null), simSlot (the last simulation's context slot, else null)}; both through
    `assertNoAddress(x, [], 'probe-check' | 'probe-summary')` (P80); a refusal there is `internal` {why: 'address'}.
 
@@ -4449,7 +4451,10 @@ adjacent PumpSwap tiers differ by a few bps, well inside the default bound of 10
 
 Also computed, never judged: `moveBps` = ceil((Qpre - Qsim) x 10,000 / Qsim), Qpre the same quote on the pre-read's
 reserves (the curve or pool account of this attempt), Qsim the quote above; a number in the CheckResult for 3h's counts
-(C103), so the soak shows how far state moves in a probe's few slots.
+(C103), so the soak shows how far state moves in a probe's few slots. (R3, C102 difference 2: meaningful on curves
+only. The pool pre-read holds no vaults, so on a pool Qpre differs from Qsim only by the virtual quote's drift and
+moveBps reads near 0 whatever traded; 3h decides whether the pool pre-read gains the two vaults or C103 counts
+moveBps on curves only.)
 
 **Rejected alternatives** (for the reviewers):
 - Keep the pre-read quote and pass any excess ("pass if the decrease is exact and the loss is not above the bound"):
@@ -4485,8 +4490,10 @@ ever added: S4 and P65 mean the sell creates none, and a cashback coin's creator
 which the quote already deducts (live: exact).
 
 **The loss** (S9): lossBps = ceil((quote - proceeds) x 10,000 / quote), quote above 0, computed in bigint (ceil for a
-negative numerator is the truncated quotient), then a Number (|lossBps| is at most 10,000 times a ratio of two u64,
-always a safe integer here since proceeds is bounded by the u64 payout). bound = min(ctx.maxLossBps, 500):
+negative numerator is the truncated quotient), then a Number. (R3 note 4: on the positive side lossBps is at most
+10,000; on the far negative side, proceeds far above the quote, it and moveBps can pass 2^53 and the reported Number is
+then imprecise. No answer changes: both are judged only by sign or against the bound. 3h clamps the reported numbers,
+C103.) bound = min(ctx.maxLossBps, 500):
 - lossBps above bound: reject `probe-loss-high` {lossBps, bound} (stop);
 - lossBps below -bound: inconclusive {why: 'above-quote', lossBps, bound} (next, counted: our model is wrong);
 - else **pass** (stop).
@@ -5005,3 +5012,46 @@ Side findings (UNVERIFIED causes): active non-mayhem cashback curves grew to at 
 cashback pools exist, none of 100 sampled held 50 SOL. Still UNVERIFIED: every s.19.6 failure row live through our
 code (no simulation failed), a pass while the state moved, each unfit reason live, an existing WSOL ATA, a sell that
 creates the accumulator, a negative virtual quote, mayhem coins, U40.
+
+### 19.23 Review R3 and its fix round (2026-12-20)
+
+R3 (fresh risk-guardian and security-auditor over c287145^..bab42f5 with the 3e and 3f designs, C102 and ed114ae's
+fix round, s.17.13): both **APPROVED WITH FINDINGS**, nothing blocking, nothing HIGH or MEDIUM (REVIEWS.md, the two R3
+rows). Fixed in this round (tests first by the test-engineer, D14; the code after):
+1. **Risk 1 (LOW, C102 difference 1)**: safety/probe.ts's summary named `sell-v3` on a cashback curve that ended
+   before any pre-read. Now RunState has `kindKnown` (true from the start on PumpSwap, set when a pre-read's curve is
+   decoded); `instruction` = the built kind, else the known kind, else null. s.19.2 step 7 amended.
+2. **Security 2 (NOTE)**: venues/bytes.ts accountBytes now asks `ArrayBuffer.isView(data)` before `instanceof`, inside
+   the try: a Proxy (or an object made from Uint8Array.prototype) whose traps supply their own iterator or length is
+   refused instead of copied from what it showed; a real Uint8Array, a subclass and a Buffer view are still copied.
+3. **Risk 2 (LOW)**: P61's "pinned over random caps" is now true: a fast-check property (600 runs) over random caps
+   that reserveCapsInEffect accepts checks newPositionP95ExitCost = positionExitBudget(caps), and null where the budget
+   leaves the u64 range.
+4. **Risk note 6**: a test links PROBE_RULES.maxLossBpsHard to TUNABLE_BOUNDS.safety.maxProbeLossBps[1].
+5. **Security 1 (LOW)**: the C60 rule (tests/architecture/import-graph.test.ts) now also flags a simulate-holding value
+   at a position with no expected type (an unannotated object, array, tuple, spread, closure, function or class
+   field), except an unannotated variable's initializer, a member's receiver and the operand of a test, and a value
+   passed through a generic parameter unless the call's result still holds simulate (Map, Set, Promise.resolve, a
+   generic class or function, push): 17 new flagged canaries (2 of them already flagged before), allowed controls
+   mirroring data-plane.ts's wiring and probe.ts's use; the 32 flagged and 12 allowed canaries and the run over src/
+   still pass. Left open (R34): a container with a written-out type (`const a: ReadClient[] = [client]`) widened later.
+6. **Docs**: RISK_POLICY s.3a's worked reserve corrected (risk note 3: 27,040,000 at N = 4, the 2 x p95 term with a new
+   position at the full budget, the helper rent 754,475; stricter than the old text, no limit changed); s.19.7's
+   moveBps marked meaningful on curves only (C102 difference 2); s.19.8's lossBps text corrected (risk note 4).
+Tests: probe.test.ts 118 to 307 (the early endings in 7 worlds, R31 to R33; one build-refusal test strengthened; R8
+narrowed), probe.property.test.ts 4 to 5, bytes.test.ts 35 to 56 (six refused shapes, never a throw, the real copies,
+nine decoders refusing proxied bytes), data-plane.test.ts 34 to 35 (R37), import-graph.test.ts 82 to 83 (R34 to R36). On
+HEAD exactly the 81 tests of items 1 and 2 failed; all passed on the first run with the fixes. Planted bugs on the real
+fixes (scratchpad mut-r3fix.py): 8 of 8; the test-engineer's stand-in runs 8 of 8 and 8 of 8 (one gap of its own
+closed: the check outside the try), the rule change's C1 to C7 caught (C8 changes no answer).
+**Carried, not fixed now** (each with its step): risk note 4 (clamp the reported lossBps and moveBps, 3h, C103); risk
+note 5 (the pool quote's payout cap on the event's poolQuoteBefore instead of the vet's reserve: optional, a false
+reject only); risk note 7 (C93, Phase 4: count kept rent for both accumulators on a curve entry until a sell creating
+PumpSwap's accumulator is verified); risk note 8 (C99, Phase 4: T1 checks verdict mint = signal mint); risk note 9 (C91,
+3h: VENUE_CHANGED checked inside T1's blocks); risk note 10 and C102 difference 4 (3h: unfit counts outside the
+CheckResult); C102 difference 3 (3h's soak measures the no-holder rate; the owner hears it before Phase 4); security
+note 3 (C106, 3h: SafetyWiring.random is core/rng.ts's crypto unitInterval, the vet's client a runtime view without
+simulate, both pinned when app/engine.ts calls createSafety); security note 5 (shorten protocol keys in future notes).
+Checks (2026-12-20), all exit 0: typecheck; lockfile; 4,836 of 4,836 with the coverage gate (99.66% lines; probe.ts
+99.40%, bytes.ts 98.31%, only backstops uncovered); the root pytest, ruff, mypy and the guard-hook tests. The two
+reviewers' confirmation of this round is recorded in REVIEWS.md; R3 closes with it.

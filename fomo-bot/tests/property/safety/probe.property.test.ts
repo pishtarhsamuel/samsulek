@@ -10,6 +10,9 @@
 //   notes, holder list or context answer (values of the wrong type, throwing getters, proxies, rejections);
 // - S9's loss rule and S1's slot window over their whole ranges.
 // Readings R1 to R27 are in the headers of the three unit files (probe.test.ts, probe-sim.test.ts, probe-selftest.test.ts).
+// Review R3's fix round (tests first, D14), risk 1 over every fixture and fault: the summary's instruction is
+// 'swap-sell' on PumpSwap; on a curve the last built kind, else the decoded curve's cashback kind, and null while no
+// pre-read's curve was decoded (probe.test.ts's R31 and R32); an `internal` keeps it null.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import fc from 'fast-check';
@@ -252,6 +255,41 @@ describe('C87 over every fixture and fault (s.19.12)', () => {
           assert.deepEqual(h.errors, []);
           wellFormed(o);
           noLeak(h, o);
+        },
+      ),
+      { numRuns: 300 },
+    );
+  });
+});
+
+/** The faults of FAULTS that break every pre-read's answer, so no pre-read's venue account is ever decoded. */
+const PRE_BROKEN: ReadonlySet<string> = new Set(['pre throw', 'pre reject', 'pre failure', 'pre unjudged', 'pre short']);
+
+describe('the summary instruction over every fixture and fault (review R3 risk 1; R31, R32)', () => {
+  it("PumpSwap: 'swap-sell'; a curve: the last built kind, else the decoded cashback kind, null while nothing decoded", async () => {
+    assert.deepEqual(
+      [...PRE_BROKEN].filter((name) => !FAULTS.some(([n]) => n === name)),
+      [],
+      'every name is a fault of FAULTS',
+    );
+    await fc.assert(
+      fc.asyncProperty(
+        fc.record({ world: fc.nat({ max: SPECS.length - 1 }), candidates: fc.integer({ min: 1, max: 3 }), fault: fc.nat({ max: FAULTS.length - 1 }), k: fc.nat({ max: 100_000 }) }),
+        async (x) => {
+          const spec = SPECS[x.world] ?? assert.fail('a world');
+          const h = harness(pworld({ ...spec, candidates: x.candidates }));
+          const [name, apply] = FAULTS[x.fault] ?? assert.fail('a fault');
+          apply(h, x.k);
+          const o = await h.run();
+          assert.deepEqual(h.errors, []);
+          if (o.check.code === 'internal') {
+            assert.equal(o.summary.instruction, null, `${name}: ${show(o)}`);
+            return;
+          }
+          const last = h.sims[h.sims.length - 1];
+          const decodedKind = spec.cashback === true ? 'sell-v2' : 'sell-v3';
+          const want = spec.venue === 'pumpswap' ? 'swap-sell' : last !== undefined ? last.tx?.kind : h.pre.length === 0 || PRE_BROKEN.has(name) ? null : decodedKind;
+          assert.equal(o.summary.instruction, want, `${name}: ${show(o)}`);
         },
       ),
       { numRuns: 300 },

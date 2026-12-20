@@ -314,6 +314,8 @@ interface RunState {
   sims: number;
   simSlot: Slot | null;
   kind: SellKind;
+  /** On a curve false until a pre-read's curve was decoded (the cashback flag is known only then; R3 risk 1). */
+  kindKnown: boolean;
   built: SellKind | null;
   counted: number;
   sellDisabled: boolean;
@@ -404,7 +406,7 @@ export function createProbe(d: ProbeDeps): ProbeService {
       const check = checkResult('sell-probe', f.result, f.code, f.numbers);
       const summary: ProbeSummary = Object.freeze({
         method: 'holder-sim',
-        instruction: st.built ?? st.kind,
+        instruction: st.built ?? (st.kindKnown ? st.kind : null),
         outcome: f.outcome,
         attempts: st.sims as 0 | 1 | 2,
         lossBps: f.outcome === 'pass' || f.outcome === 'loss-high' ? f.lossBps : null,
@@ -434,6 +436,7 @@ export function createProbe(d: ProbeDeps): ProbeService {
       sims: 0,
       simSlot: null,
       kind: c.venue === 'pumpswap' ? 'swap-sell' : 'sell-v3',
+      kindKnown: c.venue === 'pumpswap',
       built: null,
       counted: 0,
       sellDisabled: false,
@@ -554,6 +557,7 @@ async function tryHolder(st: RunState, cand: Candidate): Promise<Attempt> {
     }
     curve = v;
     st.kind = v.cashback ? 'sell-v2' : 'sell-v3';
+    st.kindKnown = true;
     if (v.complete) {
       return final('reject', 'curve-complete', {}, 'curve-complete');
     }

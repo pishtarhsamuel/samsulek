@@ -22,7 +22,8 @@
 //     (attempts and tried not, for either).
 // R8  The summary's instruction when nothing was built ("the venue's planned kind"): 'swap-sell' on PumpSwap; on a
 //     curve 'sell-v3' or 'sell-v2' (the cashback flag is the pre-read's). An `internal` from the context, the random
-//     source or a throw has NOT_BUILT's summary shape (s.19.9's last row).
+//     source or a throw has NOT_BUILT's summary shape (s.19.9's last row). (Narrowed by R31 in review R3's fix round:
+//     on a curve, null until a pre-read's curve account was decoded.)
 // R9  A request.pool that is not curvePda(mint) (the curve account placed at it) reaches the builder, whose 'input'
 //     refusal is `probe-inconclusive` {why: 'build', refused: 'input'}, outcome build-failed (P77).
 // R10 The mayhem stop's outcome is build-failed ({why: 'build', refused: 'mayhem'}, s.19.9); whether it counts for the
@@ -30,10 +31,27 @@
 // R11 A null venue or config account stops as its decoder's null would ('venue-read' / 'config').
 // R12 The context's six fields are each read at most once (s.19.2 step 1: "each field read once").
 // R13 maxLossBps accepted at 0 and 500; 501, -1, fractions, NaN, strings and unsafe integers are `internal` context.
+//
+// Review R3's fix round, tests first (D14; risk 1 and risk note 6 of the R3 risk-guardian row in docs/REVIEWS.md, C102
+// difference 1 in PHASE3_DESIGN s.19.22). Readings, numbered after the 3f-3 series' R30 (import-graph.test.ts):
+// R31 On a pump curve the summary's instruction is null until the curve account of a pre-read has been decoded
+//     (decodeCurve gave a curve: neither null nor 'newer'); from then on it is that curve's cashback kind ('sell-v2'
+//     with the flag, 'sell-v3' without), and the built kind once a transaction was built. "Before any decode": a bad
+//     plannedTokens, an empty cheap filter, examination failures only, every pre-read answer error (a throw, a
+//     rejection, a failure, unjudged, no context slot, a wrong length) and a curve account that is missing, not an
+//     account, not owned by pump.fun or 'newer' (venue-read), on a cashback curve too. After the decode: the venue
+//     stops (curve-complete, mayhem, creator-moved, config, recipients), every holder row, the rent error, a build
+//     refusal and a pass. On PumpSwap it is 'swap-sell' from the start (one sell instruction, a cashback pool's too).
+//     An `internal` (the bad random source among them) keeps NOT_BUILT's summary, instruction null, on both venues.
+// R32 A curve decoded by an earlier pre-read keeps its kind when a later pre-read's answer fails (the kind is known
+//     once any pre-read decoded). Whether a later pre-read whose own curve does not decode keeps it is not pinned.
+// R33 PROBE_RULES.maxLossBpsHard is the upper end of TUNABLE_BOUNDS.safety.maxProbeLossBps (config/caps.ts), and the
+//     probe's context takes exactly that range: its two ends accepted, one beyond either end `internal` context.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Account } from '../../../src/chain/decode.ts';
 import type { ChainFailure } from '../../../src/chain/rpc.ts';
+import { TUNABLE_BOUNDS } from '../../../src/config/caps.ts';
 import { slot, type Address } from '../../../src/core/solana.ts';
 import { PROGRAMS, WSOL } from '../../../src/venues/programs.ts';
 import { acct, synthBytes, synthKey } from '../ingest/pool-fixtures.ts';
@@ -114,6 +132,20 @@ describe('PROBE_RULES (s.19.1)', () => {
     assert.deepEqual({ ...selfTest }, { windowMs: 1_800_000, errors: 5 });
     assert.ok(Object.isFrozen(PROBE_RULES) && Object.isFrozen(selfTest));
     assert.ok(typeof judge === 'object' && judge !== null, 'the judging table is data (P79)');
+  });
+  it("maxLossBpsHard is the tunable maxProbeLossBps's upper end; the context takes exactly the tunable's range (R33; review R3 risk note 6)", async () => {
+    const [lo, hi] = TUNABLE_BOUNDS.safety.maxProbeLossBps;
+    assert.equal(PROBE_RULES.maxLossBpsHard, hi, 'a change of one without the other fails here');
+    for (const m of [lo, hi]) {
+      const { h, o } = await go(CURVE, () => undefined, { maxLossBps: m });
+      assert.notEqual(o.check.code, 'internal', `${String(m)} accepted: ${show(o)}`);
+      assert.equal(h.sims.length, 1);
+    }
+    for (const m of [lo - 1, hi + 1]) {
+      const { h, o } = await go(CURVE, () => undefined, { maxLossBps: m });
+      expectInternal(o, 'context');
+      assert.equal(h.pre.length, 0, `${String(m)} refused before any read`);
+    }
   });
 });
 
@@ -861,6 +893,7 @@ describe('the instruction (s.19.4, P63) and the recipients (P71)', () => {
     expectCheck(o, 'reject', 'probe-inconclusive', { why: 'build', refused: 'input' });
     assert.equal(o.summary.outcome, 'build-failed');
     assert.ok(curveInstructionOk(o), show(o));
+    assert.equal(o.summary.instruction, 'sell-v3', 'the decoded curve has no cashback flag (R31)');
     assert.equal(h.sims.length, 0);
   });
 });
@@ -926,5 +959,222 @@ describe('main session: edges a second candidate hid (s.19.4)', () => {
       expectCheck(o, 'reject', 'probe-inconclusive', { why: 'build', refused: 'mayhem' });
       assert.equal(o.summary.outcome, 'build-failed');
     }
+  });
+});
+
+// Review R3's fix round, tests first (D14): risk 1 (C102 difference 1), the summary's instruction (R31, R32).
+describe('R3 risk 1: on a curve the summary instruction is null until a pre-read decoded the curve (R31, R32)', () => {
+  const CURVES: readonly PWorldSpec[] = [CURVE, { venue: 'pump-curve', program: 'spl' }, { ...CURVE, cashback: true }, { venue: 'pump-curve', program: 'spl', cashback: true }];
+  const POOLS: readonly PWorldSpec[] = [SWAP, { venue: 'pumpswap', program: 'spl' }, { ...SWAP, cashback: true }];
+  const label = (s: PWorldSpec): string => `${String(s.venue)}/${String(s.program)}${s.cashback === true ? '/cashback' : ''}`;
+  const flagKind = (s: PWorldSpec): 'sell-v2' | 'sell-v3' => (s.cashback === true ? 'sell-v2' : 'sell-v3');
+  const fails = (f: ChainFailure) => (): Promise<unknown> => Promise.resolve(failure(f));
+  const fromChain = (h: Harness, keys: readonly Address[]): (Account | null)[] => keys.map((k) => h.chain.get(k) ?? null);
+  const noRead = (o: Outcome, h: Harness): void => assert.equal(h.pre.length, 0, `no pre-read: ${show(o)}`);
+  type Run = (s: PWorldSpec) => Promise<{ h: Harness; o: Outcome }>;
+  type Case = readonly [string, Run, (o: Outcome, h: Harness) => void];
+  const planned = (answer: unknown): Run => (s) =>
+    go(s, (h) => {
+      h.script.planned = () => answer;
+    });
+  const preRead = (answer: (h: Harness) => (keys: readonly Address[], n: number) => unknown): Run => (s) =>
+    go(s, (h) => {
+      h.script.accounts = answer(h);
+    });
+  const holdersOf = (make: (pw: PW) => readonly ((rank: number) => Holder)[]): Run => (x) => {
+    const pw = pworld(x);
+    return go(x, () => undefined, {}, { holders: withTop(pw, make(pw)) });
+  };
+  const noReadAnd = (result: 'reject', code: Outcome['check']['code'], numbers: Readonly<Record<string, number | string>>) => (o: Outcome, h: Harness): void => {
+    expectCheck(o, result, code, numbers);
+    noRead(o, h);
+  };
+
+  /** Every ending before any pre-read's venue account was decoded, the same on both venues. */
+  const early: readonly Case[] = [
+    ['plannedTokens not a quote', planned(null), noReadAnd('reject', 'probe-inconclusive', { why: 'planned' })],
+    ['plannedTokens 0', planned(Object.freeze({ out: 0n, venueFee: 0n })), noReadAnd('reject', 'probe-inconclusive', { why: 'planned' })],
+    ['an empty cheap filter', (x) => go(x, () => undefined, {}, { holders: pworld(x).top }), noReadAnd('reject', 'probe-no-holder', { why: 'none', examined: 0 })],
+    [
+      'examination failures only: owners off the curve',
+      holdersOf((pw) => keysOnCurve(3, PSALT.off, false).map((b) => (r: number) => holderOf(base(pw), b, HOLD, r))),
+      noReadAnd('reject', 'probe-no-holder', { examined: 3 }),
+    ],
+    [
+      'examination failures only: accounts that are not the ATA',
+      holdersOf((pw) => keysOnCurve(2, PSALT.extra).map((b, i) => (r: number) => holderOf(base(pw), b, HOLD, r, synthKey(30 + i, PSALT.stranger)))),
+      noReadAnd('reject', 'probe-no-holder', { examined: 2 }),
+    ],
+    ['a pre-read throw', preRead(() => () => assert.fail('svc-gone')), (o) => expectCheck(o, 'error', 'read-failed', { read: 'pre', why: 'throw' })],
+    ['a pre-read rejection', preRead(() => () => Promise.reject(new Error('svc-gone'))), (o) => expectCheck(o, 'error', 'read-failed', { read: 'pre', why: 'throw' })],
+    ['a pre-read timeout', preRead(() => fails({ kind: 'timeout' })), (o) => expectCheck(o, 'error', 'read-failed', { read: 'pre', why: 'timeout' })],
+    ['a stale pre-read', preRead(() => fails({ kind: 'stale', contextSlot: slot(1n) })), (o) => expectCheck(o, 'error', 'stale-read', { read: 'pre', why: 'stale' })],
+    ['an unjudged pre-read', preRead((h) => (keys) => Promise.resolve(okAccounts(fromChain(h, keys), 2_000n, false))), (o) => expectCheck(o, 'error', 'stale-read', { why: 'unjudged' })],
+    ['a pre-read with no context slot', preRead((h) => (keys) => Promise.resolve(okAccounts(fromChain(h, keys), null))), (o) => expectCheck(o, 'error', 'read-failed', { why: 'no-context' })],
+    ['a pre-read one entry short', preRead((h) => (keys) => Promise.resolve(okAccounts(fromChain(h, keys.slice(1))))), (o) => expectCheck(o, 'error', 'read-failed', { why: 'length' })],
+  ];
+  /** The venue account read but not decoded: missing, not an account, another owner, a 'newer' layout (venue-read). */
+  const undecoded = (s: PWorldSpec): readonly Case[] => {
+    const newer = s.venue === 'pump-curve' ? 207 : 302;
+    const venueRead = (o: Outcome, h: Harness): void => {
+      inconclusive(o, 'venue-read');
+      assert.equal(h.pre.length, 1);
+      assert.equal(h.sims.length, 0);
+    };
+    return [
+      ['the venue account missing', (x) => go(x, (h) => h.chain.set(h.pw.pool, null)), venueRead],
+      ['the venue entry not an account', preRead((h) => (keys) => Promise.resolve(okAccounts([{ owner: 5 } as unknown as Account, ...fromChain(h, keys.slice(1))]))), venueRead],
+      ['the venue account of another owner', (x) => go(x, (h) => setVenue(h, curveData(h), PROGRAMS.system)), venueRead],
+      [
+        `a newer layout (${String(newer)} B)`,
+        (x) =>
+          go(x, (h) => {
+            const d = new Uint8Array(newer);
+            d.set(curveData(h));
+            d[newer - 1] = 1;
+            setVenue(h, d);
+          }),
+        venueRead,
+      ],
+    ];
+  };
+  const summaryOf = (o: Outcome): Record<string, unknown> => ({ ...o.summary });
+
+  for (const s of CURVES) {
+    for (const [name, run, check] of [...early, ...undecoded(s)]) {
+      it(`${label(s)}: ${name}: instruction null, the cashback flag unknown (R31; P: 'sell-v3' before any decode)`, async () => {
+        const { h, o } = await run(s);
+        check(o, h);
+        assert.equal(o.summary.method, 'holder-sim', show(o));
+        assert.equal(o.summary.instruction, null, show(o));
+        assert.equal(o.summary.attempts, 0);
+        assert.equal(h.sims.length, 0);
+      });
+    }
+  }
+  for (const s of POOLS) {
+    for (const [name, run, check] of [...early, ...undecoded(s)]) {
+      it(`${label(s)}: ${name}: instruction 'swap-sell' from the start (R31; P: null on PumpSwap)`, async () => {
+        const { h, o } = await run(s);
+        check(o, h);
+        assert.equal(o.summary.method, 'holder-sim', show(o));
+        assert.equal(o.summary.instruction, 'swap-sell', show(o));
+        assert.equal(h.sims.length, 0);
+      });
+    }
+  }
+  it("a bad random source is internal on both venues: NOT_BUILT's summary, instruction null (R31, R8)", async () => {
+    for (const s of [...CURVES, ...POOLS]) {
+      for (const u of [Number.NaN, 1, -0.5]) {
+        const { h, o } = await go({ ...s, candidates: 3 }, (x) => {
+          x.script.random = () => u;
+        });
+        expectInternal(o, 'random');
+        expectNoneSummary(o);
+        noRead(o, h);
+      }
+    }
+  });
+
+  /** Every ending after a pre-read decoded the curve (or the pool). */
+  const decoded = (s: PWorldSpec): readonly Case[] => {
+    const isCurve = s.venue === 'pump-curve';
+    const stops: Case[] = [
+      ['mayhem', (x) => go(x, (h) => setVenue(h, withByte(curveData(h), isCurve ? CURVE_OFF.mayhem : POOL_OFF.mayhem, 1))), (o) => expectCheck(o, 'reject', 'probe-inconclusive', { why: 'build', refused: 'mayhem' })],
+      ['creator-moved', (x) => go(x, (h) => setVenue(h, withBytes(curveData(h), isCurve ? CURVE_OFF.creator : POOL_OFF.coinCreator, other32(1)))), (o) => inconclusive(o, 'creator-moved')],
+      ['config: the Global or GlobalConfig missing', (x) => go(x, (h) => setConfig(h, null)), (o) => inconclusive(o, 'config')],
+      [
+        'recipients: no buyback recipient',
+        (x) => go(x, (h) => setConfig(h, isCurve ? acct(PROGRAMS.pump, buildPumpGlobal({ buybackFeeRecipients: ZERO8 })) : acct(PROGRAMS.pumpswap, buildSwapGlobalConfig({ buybackFeeRecipients: ZERO8 })))),
+        (o) => inconclusive(o, 'recipients'),
+      ],
+      [
+        'a holder unfit row (wallet-missing), the only candidate',
+        (x) => go({ ...x, candidates: 1 }, (h) => h.seat(h.pw.cands[0] ?? assert.fail(), { wallet: null })),
+        (o) => expectCheck(o, 'reject', 'probe-no-holder', { why: 'unfit', tried: 1, 'wallet-missing': 1 }),
+      ],
+      [
+        'a holder unfit row (balance), the only candidate',
+        (x) => go({ ...x, candidates: 1 }, (h) => h.seat(h.pw.cands[0] ?? assert.fail(), {}, PLANNED - 1n)),
+        (o) => expectCheck(o, 'reject', 'probe-no-holder', { why: 'unfit', tried: 1, balance: 1 }),
+      ],
+      [
+        'the rent unknown',
+        (x) =>
+          go(x, (h) => {
+            h.script.rent = () => null;
+          }),
+        (o) => expectCheck(o, 'error', 'read-failed', { why: 'rent' }),
+      ],
+      [
+        'an earlier pre-read decoded, a later one fails (R32)',
+        (x) =>
+          go({ ...x, candidates: 2 }, (h) => {
+            h.seat(h.pw.cands[0] ?? assert.fail(), { wallet: null });
+            h.script.accounts = (keys, n) => (n === 0 ? Promise.resolve(okAccounts(fromChain(h, keys))) : Promise.resolve(failure({ kind: 'timeout' })));
+          }),
+        (o, h) => {
+          expectCheck(o, 'error', 'read-failed', { read: 'pre', why: 'timeout' });
+          assert.equal(h.pre.length, 2);
+        },
+      ],
+    ];
+    if (isCurve) {
+      stops.unshift(['curve-complete', (x) => go(x, (h) => setVenue(h, withByte(curveData(h), CURVE_OFF.complete, 1))), (o) => expectCheck(o, 'reject', 'curve-complete', { attempts: 0, tried: 1 })]);
+      const stranger = synthKey(3, PSALT.stranger);
+      stops.push([
+        'a build refusal (input)',
+        (x) =>
+          go(
+            x,
+            (h) => {
+              h.chain.set(stranger, h.pw.venueAccount);
+            },
+            { request: { ...pworld(x).w.request, pool: stranger } },
+          ),
+        (o) => {
+          expectCheck(o, 'reject', 'probe-inconclusive', { why: 'build', refused: 'input' });
+          assert.equal(o.summary.outcome, 'build-failed');
+        },
+      ]);
+    } else {
+      stops.push(['venue-disabled flags', (x) => go(x, (h) => setConfig(h, acct(PROGRAMS.pumpswap, buildSwapGlobalConfig({ disableFlags: 1 })))), (o) => expectCheck(o, 'reject', 'probe-venue-disabled', { why: 'flags' })]);
+    }
+    return stops;
+  };
+
+  for (const s of [...CURVES, ...POOLS]) {
+    const want = s.venue === 'pump-curve' ? flagKind(s) : 'swap-sell';
+    for (const [name, run, check] of decoded(s)) {
+      it(`${label(s)}: ${name}: after the decode, instruction '${want}' (R31, R32; P: null kept after the decode)`, async () => {
+        const { h, o } = await run(s);
+        check(o, h);
+        assert.equal(o.summary.instruction, want, show(o));
+        assert.equal(h.sims.length, 0, 'nothing built');
+        assert.ok(h.pre.length >= 1);
+      });
+    }
+    it(`${label(s)}: a pass names the built kind '${want}' (R31)`, async () => {
+      const { h, o } = await go(s);
+      expectPass(o);
+      assert.equal(h.sims[0]?.tx?.kind, want);
+      assert.deepEqual(summaryOf(o), { method: 'holder-sim', instruction: want, outcome: 'pass', attempts: 1, lossBps: 12, simSlot: slot(S1) });
+      assert.equal(o.check.numbers['instruction'], want);
+    });
+  }
+
+  it('a cashback flag only in the vet read or in bytes that do not decode never names sell_v2 (R31; P: the kind from the vet read)', async () => {
+    // the vet's read is of a cashback curve, the pre-read's curve is not owned by pump.fun: null, not sell_v2
+    const a = await go({ ...CURVE, cashback: true }, (h) => setVenue(h, withByte(curveData(h), CURVE_OFF.cashback, 1), PROGRAMS.system));
+    inconclusive(a.o, 'venue-read');
+    assert.equal(a.o.summary.instruction, null, show(a.o));
+    // the vet's read has no flag, the pre-read decodes a cashback curve that is complete: sell_v2 (the pre-read's flag)
+    const b = await go(CURVE, (h) => setVenue(h, withByte(withByte(curveData(h), CURVE_OFF.cashback, 1), CURVE_OFF.complete, 1)));
+    expectCheck(b.o, 'reject', 'curve-complete');
+    assert.equal(b.o.summary.instruction, 'sell-v2', show(b.o));
+    // and the other way round: the vet's read has the flag, the pre-read's curve has none: sell_v3
+    const c = await go({ ...CURVE, cashback: true }, (h) => setVenue(h, withByte(withByte(curveData(h), CURVE_OFF.cashback, 0), CURVE_OFF.complete, 1)));
+    expectCheck(c.o, 'reject', 'curve-complete');
+    assert.equal(c.o.summary.instruction, 'sell-v3', show(c.o));
   });
 });
