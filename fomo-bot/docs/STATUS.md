@@ -76,6 +76,20 @@ Done on 2026-12-20:
 Next: **review R3** (fresh risk-guardian and security-auditor over 3e-0 to 3f-4, commits c287145 to the 3f-4 commit,
 plus the designs s.18 and s.19 and C102's four differences in s.19.22; R3 also reads the R2 part 4 fix round, s.17.13).
 Then the R3 fix round, then 3g. Overall progress: about 91%.
+R3 started 2026-12-20 in this session: a fresh risk-guardian and a fresh security-auditor over c287145^..bab42f5 (the
+designs 7debb41, 90cc63e, 95e2d06; 3e-0 c287145, 3e-1 3fd7978, 3e-2 6688c40, 3e-3 bae688e, research f053168, 3e-4
+34a8da8, s.19 7a2fefc and d9571d5, 3f-1 1df4e8c, 3f-2 21695a5, 3f-3 33961ae, C102 b01d383, 3f-4 bab42f5) plus ed114ae's
+fix round (s.17.13). If REVIEWS.md has no "(R3)" rows when you start, start the two again, each with: the commit list;
+the design (s.18 with s.18.15 to s.18.18, s.19 with s.19.18 to s.19.22, VERIFIED_FACTS s.17 and s.18, both research
+notes); its own `git worktree add --detach` copy in the scratchpad with node_modules linked, removed at the end; only
+the risk-guardian runs the whole suite; report = verdict, what it ran, numbered findings (severity, commit, file:line,
+the failing input, the fix, when due), what it could not check; no repository edits. Risk focus: bigint math and
+rounding against us, rent 2,575, the cost rule (min of tunable and HARD 500, kept rent null fails closed, T1), the
+vet's order and cache, entryVerdictOf, the probe's judgement (no honeypot ever a pass, loss bound with ceil, S1 to S9,
+self-test), P74, the planted-bug equivalents, flagged P61, P62, P73, P81 and C102's four differences. Security focus:
+D13 and C87 (no address or payload leaves the probe; docs and fixtures address-free), never a throw on hostile input,
+probe-tx never signable, C60 and the import rules (A12, A13 with P73, A4, A2, A1), R31's registerHooks test, no new
+dependency or network call outside chain/, the s.17.13 security items.
 
 ## Earlier FIRST section (written 2026-12-15): step 3e-4
 
