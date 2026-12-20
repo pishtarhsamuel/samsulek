@@ -5051,7 +5051,11 @@ PumpSwap's accumulator is verified); risk note 8 (C99, Phase 4: T1 checks verdic
 3h: VENUE_CHANGED checked inside T1's blocks); risk note 10 and C102 difference 4 (3h: unfit counts outside the
 CheckResult); C102 difference 3 (3h's soak measures the no-holder rate; the owner hears it before Phase 4); security
 note 3 (C106, 3h: SafetyWiring.random is core/rng.ts's crypto unitInterval, the vet's client a runtime view without
-simulate, both pinned when app/engine.ts calls createSafety); security note 5 (shorten protocol keys in future notes).
+simulate, both pinned when app/engine.ts calls createSafety; and, from the confirmation, the stricter C60 rule refuses
+`Object.freeze({ ..., probeClient })` even under an annotated variable, since Readonly<...> hides simulate: 3h passes
+the typed literal directly or freezes a variable of the wiring type, and annotates any function returning the client;
+the rule stays strict); security note 5 (shorten protocol keys in future notes).
 Checks (2026-12-20), all exit 0: typecheck; lockfile; 4,836 of 4,836 with the coverage gate (99.66% lines; probe.ts
-99.40%, bytes.ts 98.31%, only backstops uncovered); the root pytest, ruff, mypy and the guard-hook tests. The two
-reviewers' confirmation of this round is recorded in REVIEWS.md; R3 closes with it.
+99.40%, bytes.ts 98.31%, only backstops uncovered); the root pytest, ruff, mypy and the guard-hook tests. Both
+reviewers CONFIRMED the round (REVIEWS.md; the risk-guardian's own planted bugs 4 of 4, its suite 4,836 tests; the
+security-auditor's 642 of 642 on seven files). **Review R3 closed (2026-12-20).**

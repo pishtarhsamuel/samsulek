@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-20, latest): R3's confirmation, then 3g
+## FIRST in the next session (written 2026-12-16, updated 2026-12-20, latest): R3 closed; next 3g
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -79,11 +79,14 @@ Done on 2026-12-20:
    a curve until its pre-read is decoded; accountBytes refuses proxied Uint8Arrays (ArrayBuffer.isView); P61's property
    over random caps; PROBE_RULES' 500 linked to the tunable's bound; C60 now follows a client into untyped containers
    and generics; RISK_POLICY s.3a's worked reserve corrected (27,040,000 at N = 4; stricter numbers, no limit changed);
-   moveBps documented as curve-only. The carried notes, each with its step, are listed in s.19.23. R3 closes when both
-   reviewers confirm the fix round (their rows in REVIEWS.md).
-Next: the reviewers' confirmation of the R3 fix round, then **3g** (PHASE3_DESIGN s.11's 3g row: the remaining venue
-events, the fomo/ rules, ingest/notes.ts and gaps.ts, app/tags.ts; research and design detail first, then its parts
-tests first). Overall progress: about 92%.
+   moveBps documented as curve-only. The carried notes, each with its step, are listed in s.19.23. Both reviewers
+   CONFIRMED the fix round (REVIEWS.md): **review R3 closed 2026-12-20.**
+Next: **3g** (PHASE3_DESIGN s.11's 3g row: the remaining venue events, the fomo/ rules, ingest/notes.ts and gaps.ts,
+app/tags.ts; research and design detail first, then its parts tests first), then 3h and 3i, which close Phase 3.
+Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
+brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports
+(5), the security audit (6), the server paper soak (7, weeks of waiting by design) and live readiness (8) still ahead.
+Report both to the owner (they asked on 2026-12-20).
 R3 started 2026-12-20 in this session: a fresh risk-guardian and a fresh security-auditor over c287145^..bab42f5 (the
 designs 7debb41, 90cc63e, 95e2d06; 3e-0 c287145, 3e-1 3fd7978, 3e-2 6688c40, 3e-3 bae688e, research f053168, 3e-4
 34a8da8, s.19 7a2fefc and d9571d5, 3f-1 1df4e8c, 3f-2 21695a5, 3f-3 33961ae, C102 b01d383, 3f-4 bab42f5) plus ed114ae's
