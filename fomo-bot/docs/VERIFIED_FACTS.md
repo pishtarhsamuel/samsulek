@@ -670,6 +670,47 @@ Confirmed as s.19.7 assumes: post-trade curve reserves; pre-trade pool reserves 
 
 Still UNVERIFIED after U38: a second live `sell_v3` event (one, #11); the payout on holder-rewards coins, block-0-taxed trades and token-quoted curves; a cashback pool's SellEvent (U40); a negative `virtual_quote_reserves` live (all values seen were positive); the self-invoke's instruction data (needs `innerInstructions`; the probe does not use it).
 
+### C102 addendum: the live gate with our own code (research 2026-12-20)
+
+For PHASE3_DESIGN s.19.16's C102 row (U29 narrowed, C34). Evidence and method: [p3f] s.10. **[live]** 142 read-only
+requests **#42-#183** to `api.mainnet-beta.solana.com`, 2026-12-20 12:59:48-13:04:44Z and 15:31:14-15:33:00Z. The
+code was the repo's own and unchanged (HEAD `33961ae`): `createProbe(...).run(context)` of src/safety/probe.ts with
+probe-tx.ts, venues/events.ts and ingest/logs.ts. The client was chain/client.ts's `createReadClient` with the real
+budget governor, so every simulation used chain/rpc.ts's `calls.simulate` config exactly. A scratch fetch transport
+paced it: every request at least 1.6 s after the previous one, a 30 s timeout, 10 s doubling on HTTP 429. The pricer
+was paper-model's `exactQuote`, rent came from the node, random from core/rng.ts. The ProbeContext was built with the
+vet's own functions (poolKeys, learnPoolKeys, poolReadOf, parseMint, holderQueries, holdersOf; liquidity at least
+5 SOL; maxLossBps 100). By method: getGenesisHash 9, getSlot 9, getMinimumBalanceForRentExemption 2,
+getSignaturesForAddress 2, getTransaction 22, getMultipleAccounts 41, getProgramAccounts 36, simulateTransaction 7,
+getTokenAccountsByOwner 14. Status 200 on 138, HTTP 429 on 3 (discovery methods only), 1 transport failure (the
+harness's own); 6 JSON-RPC -32015 (the harness asked version 0 of v1 transactions). Nothing signed or sent, no key. No
+coin, pool, holder, creator, recipient or signature left process memory (D13, C87): every log and result line passed
+core/redact.ts `assertNoAddress`.
+
+| Fact | Value | Source | Checked | Confidence |
+|---|---|---|---|---|
+| **C102: the built probe passes live on the three forms it serves** | **7 simulated probes on 6 distinct coins, all `pass`, lossBps 0 against the bound 100**, one simulation each, slot gap 7 or 8 (window 25). `sell_v3` on 3 non-cashback curves (17 keys / 692 B on Token-2022 coins; **16 keys / 660 B on an SPL Token coin**, its two token programs deduplicated; 44,372-48,868 CU). `sell_v2` on 1 cashback curve, run twice 2.5 h apart (26 / 989 B, 79,392 and 80,892 CU). PumpSwap [create, `sell` 24, close] on 2 canonical pools of 301 B (24 / 940 B, 92,665 and 95,664 CU). CheckResult and ProbeSummary as s.19.9; `builderSuspect` and `sellDisabled` never called; selfTest 'green' after each pass | [live] #64-66, #77-78, #93-94, #110-111, #141-142, #148-149, #182-183; [p3f] s.10.3 | 2026-12-20 | HIGH for these forms (quiet coins: moveBps 0) |
+| **C102: every s.19.7 / s.19.8 binding held** (checked independently on all 7 answers) | One depth-1 venue frame at the sell's index with one payload, `oddData` 0, no payload elsewhere; TradeEvent 399 B (`ix_name` length 4, also on the 3 new `sell_v3` events, so U38's "second live `sell_v3` event" is settled), SellEvent 449 B; mint or pool, user = payer, `is_buy` 0, amount = plannedTokens; s.13 rounding on the event's pre-trade reserves = `sol_amount` / `quote_amount_out` exactly; SellEvent reserves = the vaults' pre token balances; virtual quote positive (2 of 2); payout = proceeds = payer change + 5,000; one seller entry per list with the exact decrease; accumulator present (curves), WSOL helper 0 before and after (pools); `sell_v2` accumulator rise = event `cashback` (177,353 twice) | [live] the 7 simulations above; [repo] ingest/logs.ts, venues/events.ts | 2026-12-20 | HIGH |
+| **C102: our quote equals the program's payout exactly** | paper-model `exactQuote('sell', plannedTokens)` on the event's reserves = proceeds on all 7 (lossBps 0): the vet's single fee candidate was the program's real tier. Event fees, each the rounded-up bps of the gross: curves protocol 95 + creator 30 (non-cashback) or protocol 95 + cashback 30, creator 0 (`sell_v2`); the two large pools (3,858 and 5,274 SOL) lp 20, protocol 5, creator 5 | [live] as above | 2026-12-20 | HIGH (6 coins) |
+| **C102: `no-holder {why: 'none'}` is common on small coins** | 8 of the 14 coins probed: 1 of 4 non-cashback curves, 4 of 5 cashback curves, 3 of 3 cashback pools. No holder outside the top 10 and the creator held plannedTokens (the tokens of 0.06 SOL at the vet's reserves). Every coin with a candidate passed | [live] #84-88, #103-105, #112-117, #158-169, #173-177 | 2026-12-20 | MEDIUM (small sample) |
+| C102: holder fitness (P65's cost, U41 partly) | Curves: 63 of 79 candidates (80%) had pump.fun's accumulator; 75 of 79 met the wallet rules and floor. Non-cashback pools: 50 of 50 had **no** WSOL ATA and met the 1,089,075 floor | [live] the pre-screens #63, #76, #92, #109, #140, #147 | 2026-12-20 | MEDIUM |
+| Rent from the node, 2026-12-20 | getMinimumBalanceForRentExemption: 0 B **329,600**, 165 B **754,475**, both equal to chain/decode.ts's `rentFormula` (as s.17) | [live] #44, #45 | 2026-12-20 | HIGH |
+| Cashback curves and pools, counts | Active, non-mayhem cashback curves of 206 B: **7,612** (213 token-quoted) at 13:02Z; on 12-16, 6,828 were counted *without* the mayhem filter, so at least +784 in four days, and [p3f] s.4.8's "shrinking set" is not borne out (cause UNVERIFIED). 223 had at least 1 SOL, 43 at least 5.1 SOL, 9 at least 10 SOL. PumpSwap cashback pools of 301 B, non-mayhem: **17,288**; of 100 sampled (all canonical WSOL), 63 had at least 5.1 SOL in the quote vault, none 50 | [live] #97, #172, #152, #156, #157 | 2026-12-20 | HIGH (counts); cause of the growth UNVERIFIED |
+| Public node versions, 2026-12-20 | getMultipleAccounts and simulateTransaction **4.5.1** (4.5.0 on 12-16); getProgramAccounts and getTokenAccountsByOwner `4.5.0+cloudbreak0.3.0-dev.gitb16e70f.grpc18.0.2` | [live] | 2026-12-20 | HIGH |
+
+Differences from PHASE3_DESIGN s.19 for the main session (reasoning in [p3f] s.10.4; no code changed):
+- **(a)** On a cashback curve, a probe that ends before any pre-read reports `instruction: 'sell-v3'`. The flag comes
+  only from the pre-read, and s.19.2 step 7 says "the venue's planned kind". This hit 4 of 4 such runs. It affects
+  reporting only.
+- **(b)** On a pool, moveBps (as built, R14) shows only virtual-quote drift, never a trade, because the pool pre-read
+  has no vaults. It is never judged.
+- **(c)** `no-holder 'none'` (above) is the design working (fail closed). It is a cost for C103 and the Phase 4 notes.
+- **(d)** A pass carries no unfit counts (s.19.9).
+
+Nothing in the builder, the judgement order, the event decoders, the quote basis or the proceeds formula differed.
+
+Still UNVERIFIED after C102: U40 (a cashback pool's 26-account `sell`; none of the 3 pools sampled had a candidate); every s.19.6 failure row live through our code (no simulation failed); a pass while the coin's state moved between the pre-read and the simulation; each unfit reason live through the probe; a pre-existing WSOL ATA; a created accumulator; a negative virtual quote; mayhem coins; why the cashback-curve count grew.
+
 ## Superseded assumptions
 
 | Earlier assumption | Where | Now |
