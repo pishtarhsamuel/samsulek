@@ -99,6 +99,10 @@ export interface ProbeContext {
   readonly read: PoolRead;
   readonly holders: readonly HolderAccount[];
   readonly creator: Address;
+  /** The vet's own mint parse (facts.program; P72). */
+  readonly tokenProgram: 'spl' | 'token-2022';
+  /** tunables.safety.maxProbeLossBps from the vet's one rule snapshot (P72). */
+  readonly maxLossBps: number;
 }
 export interface ProbeStep {
   run(c: ProbeContext): Promise<{ readonly check: CheckResult; readonly summary: ProbeSummary }>;
@@ -802,7 +806,9 @@ async function stages(d: VetDeps, run: Run, tunables: Tunables): Promise<void> {
   }
   // G: the probe
   run.current = 'sell-probe';
-  run.checks.push(await probeStage(d, Object.freeze({ request: run.request, read, holders: outcome.holders, creator }), run));
+  run.checks.push(
+    await probeStage(d, Object.freeze({ request: run.request, read, holders: outcome.holders, creator, tokenProgram: facts.program, maxLossBps: tunables.safety.maxProbeLossBps }), run),
+  );
 }
 
 /** The creator's tag from its 32 bytes (s.18.6); null when the tagger throws or answers no text. */

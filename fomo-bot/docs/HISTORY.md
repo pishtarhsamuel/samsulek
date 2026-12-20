@@ -760,3 +760,12 @@ blocks; nothing can trade, and no key or account exists anywhere.
   written without looking at the code, rebuild each transaction from the design's tables and match the sizes seen
   live; all passed on the first run; the planted-mistake run caught 60 of 65, and the five left change nothing
   because a second check refuses the same input.
+- Dec 20, part 3f-3: the test sale itself. Before a paper buy the bot picks up to two ordinary holders of the coin
+  at random (never the creator, never one of the ten biggest), checks their wallets can afford the sale, builds the
+  sale with part 3f-2's builder and asks the network to simulate it, nothing more. It then reads the result: a sale
+  the token blocks is a honeypot; a sale that pays less than the bot's own maths expected, by more than the
+  allowed margin (5% at most), is refused; anything it cannot explain is refused too. If its own sale keeps failing for reasons that look like its
+  own mistake, it raises a flag for the owner. The tests, written without looking at the code, found one small
+  naming problem; the planted-mistake run then caught 131 of 144, which showed ten real gaps in the tests (most
+  hidden because a second holder or a later run covered them). 18 new tests closed them, and a second run caught all
+  11 it tried. Nothing uses the test sale yet; the next part plugs it in.

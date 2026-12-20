@@ -599,6 +599,37 @@ describe('stage G: the probe step (s.18.4, P57)', () => {
   });
 });
 
+// Step 3f-3 (tests first, D14): PHASE3_DESIGN s.19.1 and P72, s.18.1 as amended. Reading R28: maxLossBps is passed
+// through as the snapshot holds it; a snapshot value outside [0, 500] is not pinned here (rules() snapshots are
+// validated tunables; the probe itself refuses one, probe.test.ts R13).
+describe('stage G, 3f-3: the context gains tokenProgram and maxLossBps (s.19.1, P72)', () => {
+  it("tokenProgram is the vet's own mint parse, on every venue and token program (P: a constant)", async () => {
+    for (const [venue, program] of COMBOS) {
+      const probe = stubProbe();
+      await vetWorld(world({ venue, program }), { probe });
+      assert.equal(probe.contexts.length, 1);
+      assert.equal(probe.contexts[0]?.tokenProgram, program, `${venue} ${program}`);
+    }
+  });
+  it("maxLossBps is tunables.safety.maxProbeLossBps of the vet's one rule snapshot (P: the default, not the snapshot)", async () => {
+    const plain = stubProbe();
+    await vetWorld(world(), { probe: plain });
+    assert.equal(plain.contexts[0]?.maxLossBps, 100, 'the default tunable');
+    for (const m of [0, 1, 50, 499, 500]) {
+      const probe = stubProbe();
+      await vetWorld(world({ venue: 'pumpswap', program: 'spl' }), { probe }, rules(tunablesWith({ safety: { maxProbeLossBps: m } })));
+      assert.equal(probe.contexts[0]?.maxLossBps, m);
+    }
+  });
+  it('the context holds exactly its six fields, frozen', async () => {
+    const probe = stubProbe();
+    await vetWorld(world(), { probe });
+    const c = probe.contexts[0];
+    assert.deepEqual(Object.keys(c ?? {}).sort(), ['creator', 'holders', 'maxLossBps', 'read', 'request', 'tokenProgram']);
+    assert.ok(Object.isFrozen(c));
+  });
+});
+
 describe('the verdict: fields, reason, checkedAt, the final scan (s.18.1, s.18.8, P54, P59)', () => {
   it('a pass: every field as s.18.8 says, frozen all the way down, the request\'s mint, venue and pool', async () => {
     for (const [venue, program] of COMBOS) {

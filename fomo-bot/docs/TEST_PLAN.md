@@ -1885,6 +1885,38 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      layer: the payer's flags set twice; a derivation's throw turned into 'input'; a non-object without `kind`). The
      test-engineer's stand-in run: 66 of 68, the two left equivalent there.
 
+   Done in step 3f-3 (PHASE3_DESIGN.md s.19.20; UNREVIEWED, to review R3): safety/probe.ts, the sell probe, and the
+   two ProbeContext fields of safety/vet.ts. The tests were written by the test-engineer from s.19 without the new
+   code (readings R1 to R30); against the real code one architecture finding in the code (a local named `global`,
+   renamed), then all passed:
+   - tests/unit/safety/probe.test.ts (116) with probe-fixtures.ts: PROBE_RULES; the context (each field once, the
+     bounds of maxLossBps); plannedTokens at HARD positionLamports with a zero overlay; the cheap filter (rank 10 and
+     11, the amount at plannedTokens, the creator); the lazy shuffle and bad `u`; on-curve and ATA examinations and
+     the bound of 64; the pre-read's keys, order and options per venue; each answer rule ending the probe; each venue
+     stop and each unfit row; the floors at rent - 1 and rent, rent unknown; the instruction by the cashback flag;
+     the build input; at most 3 pre-reads and 2 simulations.
+   - tests/unit/safety/probe-sim.test.ts (142): J1 to J7 in order; F1 to F6; every F7 code with its neighbours by
+     program; S1 at 25 and 26 slots and a negative gap; S2 to S5; the event's rules 1 to 6; the quote on the event's
+     pre-trade reserves (U38: the event's own virtual quote, Q at most 0 refused); the loss at the bound and one past
+     it on both sides, ceil on negatives; the summary.
+   - tests/unit/safety/probe-selftest.test.ts (41): the fifth counted result in 30 minutes notes once, a pass clears,
+     29:59 and 30:00, a clock going back, NaN never green, a throwing note; which results count (C57: never a hook).
+   - tests/property/safety/probe.property.test.ts (4): C87 (no holder, recipient, creator or payload byte in any
+     output, in base58, base64, hex or a number list) over specs, candidates, about 48 faults, `u` and maxLossBps;
+     hostile deps never throw; the S9 loss law; the slot gap.
+   - vet-stages.test.ts (+3, P72): tokenProgram from the vet's parse, maxLossBps from its snapshot, the context's six
+     frozen fields.
+   - A12 (safety/probe.ts, with a canary), A13 widened to two edges with the named parseLogs rule, C60's rule in the
+     simulate check (32 flagged shapes, 12 allowed, chain/ exempt); two A3 canary entries now flagged (stricter).
+   - Main-session tests (18, after the planted-bug run, each closing a gap it found): the event's decode, bind,
+     reserves and no-payload failures count for the self-test (curve and pool); a pass clears its own probe's earlier
+     counted attempt; results read before the last pass and at an infinite clock are not counted; a throwing note
+     leaves the run's own check; the summary names the last built instruction; a payer balance that is not a bigint,
+     a token entry that is not an object and a simulation value that is not an object fail closed; Jupiter is judged
+     as 'other'; a wallet at exactly the floor is fit; the mayhem stop comes before the holder rows on both venues.
+   - Planted bugs: 144 on the real code, 131 caught at first; 11 of the 13 left were real gaps, closed by the
+     main-session tests above (a follow-up run of those 11 caught all 11); the 2 left change no answer (s.19.20 item 4).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

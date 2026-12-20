@@ -4867,3 +4867,72 @@ Built as s.19.3 says, with s.19.1's inputs completed by the readings below:
    probe-tx.ts 98.57%, its uncovered lines exactly the three backstops R10 calls unreachable: a second signer, more
    than 64 keys, more than 1,232 bytes); the root pytest, ruff, mypy and the guard-hook tests. Step 3f-1's (s.19.18)
    were 4,166 of 4,166 (99.68%; the new and changed venue files at 100% lines).
+
+
+### 19.20 As built in step 3f-3 (2026-12-20; UNREVIEWED, to review R3)
+
+Built as s.19.2 and s.19.4 to s.19.12 say, with the open points settled as below:
+1. **Changes**: safety/probe.ts (new): `PROBE_RULES` (s.19.1's numbers, with s.19.6's F7 table as data under
+   `judge`: per program, rows of code lists or code ranges, each with its class; plain frozen arrays and objects, so
+   3f-4's ruleVersionOf can hash it), `UnitInterval`, `ProbeNotes`, `ProbeDeps`, `ProbeService` and `createProbe`.
+   `run` reads the context once (venue, token program, maxLossBps in [0, 500], holders an array, the creator, and
+   also the request's mint and pool as addresses: all 'context'), takes plannedTokens at HARD positionLamports with a
+   zero overlay of its own, filters, draws lazily (Fisher-Yates with `random.unitInterval()`, one draw per candidate
+   needed) and examines each draw (on-curve owner, its ATA), then for each candidate: the pre-read, the venue's stops,
+   the holder's fitness, the build, the simulation and the judgement (judgeFailure for F1 to F7, judgeSuccess for S1
+   to S9 with the event and the quote of s.19.7). The result goes through checkResult and both it and the summary
+   through assertNoAddress; any throw is `internal` {why: 'probe-throw'}. The self-test state is per venue in the
+   service's closure. safety/vet.ts: ProbeContext gains `tokenProgram` (facts.program) and `maxLossBps`
+   (tunables.safety.maxProbeLossBps of the vet's one snapshot), filled at stage G (P72). Runtime imports: 13 of A12's
+   14 (core/solana.ts for types only). Nothing calls createProbe in production yet: 3f-4 wires it.
+2. **Main-session choices where s.19 and the tests leave it open** (the test-engineer's readings R1 to R30, in the
+   headers of the new test files, all accepted):
+   - Examination failures are counted as unfit whys `off-curve` and `not-ata`; a probe that ends with no pre-read
+     after examination failures is `probe-no-holder` {why: 'unfit'} (s.19.2 step 5 and s.19.14), 'none' only for an
+     empty cheap filter (R2).
+   - The rent error is {why: 'rent'}, no `read` (R6); a rent that is not a u64 bigint is unknown.
+   - A build refusal ({why: 'build', refused}) and a venue-disabled reject ({why}) carry no attempts or tried
+     (s.19.9's rows, R7); every other reject carries both. A token honeypot is {why: 'token', code} (F7's row), a hook
+     {why: 'hook'}.
+   - The event's `at`: 'frame', 'payload', 'decode', 'bind', 'reserves' (R16 pins the first and the last).
+   - moveBps on a pool (R14): Qpre on the event's pool base and pre-trade quote vault plus the pre-read Pool's own
+     virtual quote (the one value of the pre-read that is not also in the event); left out of the numbers when that
+     quote fails or its Q is not above 0. On a curve: the pre-read curve's virtual reserves.
+   - The mayhem stop at the pre-read is not counted for the self-test (R10); a builder refusal is (P77).
+   - The self-test: a counted result read at a clock that is not a finite number (or throws) is not counted; a pass
+     at such a reading records no pass (never green, R26). The noted flag is set before the note is called (a
+     throwing note counts as made, R25). The counts, then the pass, then the venue-disabled note are applied after the
+     result is final, each note in its own try/catch.
+   - A pre-read entry that is not an Account reads as missing (fail closed); the WSOL-exists test looks at the raw
+     entry (any non-null entry is unfit). A holder entry of the wrong shape is skipped by the cheap filter. A known
+     program outside the table's list (Jupiter) is judged as 'other'.
+3. **Tests first**: written by the test-engineer from s.19 without the new code (D14), checked on a throwaway
+   stand-in (10 planted bugs, all caught), then deleted. Against the real code the first run had one finding, in the
+   code: a local named `global` tripped the pure-code rule's bare-global check (renamed `pumpGlobal`); then all
+   passed. New: tests/unit/safety/probe.test.ts (116), probe-sim.test.ts (142), probe-selftest.test.ts (41),
+   probe-fixtures.ts (synthetic worlds over vet-fixtures.ts, the pre-read map, a scripted pricer that answers the
+   event-basis quote only on exactly s.19.7's replaced reserves, simulations made from the transaction the probe
+   sent, decoded by probe-tx-fixtures.ts, log lines through chain/decode.ts), tests/property/safety/probe.property
+   .test.ts (4: C87's no-leak over specs, candidates, about 48 faults, `u` and maxLossBps; hostile deps never throw;
+   the S9 loss law; the slot gap). Changed: vet-stages.test.ts (+3, P72); import-graph.test.ts (A12's entry and
+   canary; A13 as a list of two edges with the named-import rule and its canaries; C60's rule in the simulate check,
+   with a canary of 32 flagged shapes and 12 allowed; two A3 canary entries that were allowed, a spread of a
+   ReadClient and a return typed without simulate, are flagged now: stricter). After the planted-bug run the main
+   session appended 18 tests (item 4): 317 in the three unit files now.
+4. **Planted bugs** (scratchpad mut-3f3.py, 144 on the real code over the three unit files): 131 caught at first.
+   Of the 13 left, 2 change no answer: `lossBps` in the summary is null on every final but a pass and loss-high
+   whatever the guard says, and a run with no simulation has no last result either. One was a weak mutant of mine
+   (a third accepted token program 'x' no test sends): replaced by one that drops the token-program check, which
+   the tests catch. The other 10 were real gaps (a second candidate or a later run hid each), closed by 18
+   main-session tests appended to the three files (marked as such): the PumpSwap mayhem stop at the first pre-read,
+   the wallet floor at exactly its value (and the old 650,240 constant), Jupiter named, a decode failure not
+   counted, results before the last pass kept, a pass that does not clear, an infinite clock counted, a throwing note
+   breaking the run, the planned kind named over the built one; plus three hostile shapes (a payer balance that is
+   not a bigint, a token entry or a simulation value that is not an object), already caught by other rows, pinned
+   directly. The follow-up run of those 11 (scratchpad mut-3f3b.py) caught 11 of 11.
+5. **What it means today**: the probe exists and is tested; no production path calls it until 3f-4, and even then
+   every production vet still rejects before stage G (`too-young`, `cost-rule`; s.19.13).
+6. **Checks** (2026-12-20), all exit 0: typecheck; lockfile; 4,609 of 4,609 with the coverage gate (99.64% lines;
+   probe.ts 98.99%, its uncovered lines five backstops: a read answer that is not an object, a pre-read entry that
+   is an object of the wrong fields, the self-test's catch, and the two address-scan catches; vet.ts 98.31%); the
+   root pytest, ruff, mypy and the guard-hook tests.

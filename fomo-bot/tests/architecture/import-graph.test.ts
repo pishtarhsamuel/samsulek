@@ -207,12 +207,17 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
  * sees only its own SQL: AK re-check, security 4). Compared in lower case (a look-alike name on Windows or macOS is the
  * same file); a node: module or a package is not listed, so none.
  */
-/** A13 (PHASE3_DESIGN s.18.10): the one runtime edge from safety/ to ingest/ (compared exactly: a look-alike is refused). */
-const SAFETY_INGEST = Object.freeze({
-  from: 'safety/vet.ts',
-  to: 'ingest/pools.ts',
-  rule: 'A13: safety/ imports ingest/ at runtime only as safety/vet.ts importing ingest/pools.ts statically (types are fine)',
-});
+/**
+ * A13 (PHASE3_DESIGN s.18.10, widened by s.19.12, P73): the only runtime edges from safety/ to ingest/, exactly two
+ * (compared exactly: a look-alike is refused). The second is a static named import of `parseLogs` alone (`names`):
+ * never a namespace, a default, a bare import or another value of ingest/logs.ts.
+ */
+const SAFETY_INGEST: readonly { readonly from: string; readonly to: string; readonly names: readonly string[] | null }[] = Object.freeze([
+  Object.freeze({ from: 'safety/vet.ts', to: 'ingest/pools.ts', names: null }),
+  Object.freeze({ from: 'safety/probe.ts', to: 'ingest/logs.ts', names: Object.freeze(['parseLogs']) }),
+]);
+const SAFETY_INGEST_RULE =
+  'A13: safety/ imports ingest/ at runtime only as safety/vet.ts importing ingest/pools.ts and safety/probe.ts importing parseLogs by name from ingest/logs.ts, statically (types are fine)';
 /** A11 (PHASE3_DESIGN s.17.6): what the safety checks may import at run time besides each other. */
 const SAFETY_JUDGE_IMPORTS: readonly string[] = ['core/encode.ts', 'core/solana.ts', 'venues/bytes.ts', 'venues/spl.ts', 'venues/programs.ts'];
 const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly string[]; readonly why: string }>> = {
@@ -309,6 +314,30 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
   'safety/probe-tx.ts': {
     files: ['venues/pda.ts', 'venues/programs.ts', 'core/encode.ts', 'core/solana.ts'],
     why: "the probe's builder derives with venues/pda.ts and writes bytes only: no chain/ check of its own, no venue decoder, no node: module (s.19.12, A12)",
+  },
+  // Phase 3 step 3f-3 (PHASE3_DESIGN s.19.12, A12): the probe reads through its injected client and prices through its
+  // injected Pricer; at run time it reaches only its builder, the check maker, the log parser (A13's named edge), the
+  // decoders, the PDAs, the encoders, the units, the address scan and the hard caps. Never chain/ (types only),
+  // execution/ (the zero overlay is its own), safety/vet.ts (the ProbeStep types only: the seam stays injected),
+  // safety/cost.ts or ingest/pools.ts.
+  'safety/probe.ts': {
+    files: [
+      'safety/probe-tx.ts',
+      'safety/policy.ts',
+      'ingest/logs.ts',
+      'venues/events.ts',
+      'venues/pump-curve.ts',
+      'venues/pumpswap.ts',
+      'venues/spl.ts',
+      'venues/pda.ts',
+      'venues/programs.ts',
+      'core/encode.ts',
+      'core/solana.ts',
+      'core/units.ts',
+      'core/redact.ts',
+      'config/caps.ts',
+    ],
+    why: 'the probe reads only through its injected client and prices only through its injected Pricer: no chain/, execution/, safety/vet.ts, safety/cost.ts or ingest/pools.ts at run time (s.19.12, A12)',
   },
 };
 
@@ -774,10 +803,11 @@ export function checkSource(rel: string, text: string): string[] {
         problems.push(`${rel}: only app/authority.ts may import risk/approval.ts at runtime (types are fine)`);
       }
       const targetFolder = target.split('/')[0] ?? '';
-      // A13 (PHASE3_DESIGN s.18.10, P58): safety/ reaches ingest/ at run time only from safety/vet.ts, only
-      // ingest/pools.ts, and only by a static import (never re-exported or loaded whole: stricter than the text)
-      if (!typeOnly && folder === 'safety' && targetFolder.toLowerCase() === 'ingest' && (rel !== SAFETY_INGEST.from || target !== SAFETY_INGEST.to || reexport || dynamic)) {
-        problems.push(`${rel}: ${SAFETY_INGEST.rule} ("${spec}")`);
+      // A13 (PHASE3_DESIGN s.18.10, P58; s.19.12, P73): safety/ reaches ingest/ at run time only by SAFETY_INGEST's two
+      // edges, and only by a static import (never re-exported or loaded whole: stricter than the text); the named-only
+      // rule of the second edge is checked at the import declaration below
+      if (!typeOnly && folder === 'safety' && targetFolder.toLowerCase() === 'ingest' && (!SAFETY_INGEST.some((e) => e.from === rel && e.to === target) || reexport || dynamic)) {
+        problems.push(`${rel}: ${SAFETY_INGEST_RULE} ("${spec}")`);
       }
       const onlyFrom = RUNTIME_ONLY_FROM[targetFolder.toLowerCase()];
       if (onlyFrom !== undefined && !typeOnly && !onlyFrom.includes(folder.toLowerCase())) {
@@ -821,6 +851,18 @@ export function checkSource(rel: string, text: string): string[] {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       checkSpecifier(node.moduleSpecifier.text, clause?.isTypeOnly === true);
+      // A13's named edge (s.19.12, P73): safety/probe.ts takes parseLogs by name from ingest/logs.ts and nothing else
+      // at run time: no default, no namespace, no bare import, no other value (types are fine)
+      const edgeFile = fileOf(node.moduleSpecifier.text);
+      const namedEdge = SAFETY_INGEST.find((e) => e.names !== null && e.from === rel && edgeFile === e.to);
+      const edgeNames = namedEdge?.names ?? null;
+      if (edgeNames !== null && clause?.isTypeOnly !== true) {
+        const bindings = clause?.namedBindings;
+        const values = bindings !== undefined && ts.isNamedImports(bindings) ? bindings.elements.filter((e) => !e.isTypeOnly).map((e) => (e.propertyName ?? e.name).text) : [];
+        if (clause === undefined || clause.name !== undefined || bindings === undefined || ts.isNamespaceImport(bindings) || values.length === 0 || values.some((v) => !edgeNames.includes(v))) {
+          problems.push(`${rel}: ${SAFETY_INGEST_RULE} (by a named import of ${edgeNames.join(', ')} only)`);
+        }
+      }
       // A2 (C28): untrustedText by name into ingest/logs.ts only; the module never as a whole value (R1 security 3)
       if (clause !== undefined && !clause.isTypeOnly && fileOf(node.moduleSpecifier.text) === DECODE_FILE) {
         const named = clause.namedBindings;
@@ -2595,6 +2637,14 @@ export function timeGuardProblems(program: ts.Program, srcRoot: string): TimeGua
 /** The files that may call the read client's simulate (A3): the sell probe; execution/ adds its file in Phase 8. */
 const SIMULATE_CALLERS: ReadonlySet<string> = new Set(['safety/probe.ts']);
 const SIMULATE_RULE = "the read client's simulate is called only in safety/probe.ts, as client.simulate(...) (PHASE3_DESIGN s.10, A3)";
+/**
+ * C60 (R1 security 4; PHASE3_DESIGN s.19.12): a read client is not erased to a wider type outside chain/, where A3 could
+ * no longer see its simulate.
+ */
+const C60_RULE =
+  "outside chain/, a value holding ReadClient's simulate goes only where its type keeps it (ReadClient, or a Pick or intersection with simulate): no spread, no Object.values/entries/assign/keys, no Reflect, no cast or wider slot (PHASE3_DESIGN s.19.12, C60)";
+/** The Object functions that take a value apart or copy it whole (C60); Reflect's are all of them. */
+const C60_OBJECT_FUNCTIONS: ReadonlySet<string> = new Set(['values', 'entries', 'assign', 'keys']);
 
 /** What the simulate rule saw (A3). */
 export interface SimulateResult {
@@ -2648,6 +2698,51 @@ export function simulateProblems(program: ts.Program, srcRoot: string): Simulate
     }
     return ts.isParameter(owner) || ts.isBindingElement(owner) ? checker.getTypeAtLocation(owner) : undefined;
   };
+  /**
+   * C60 (PHASE3_DESIGN s.19.12): where a value holding ReadClient's simulate goes, outside chain/, if its destination
+   * erases it; null when the destination keeps it or is no destination at all. Not a destination: a member taken off it
+   * (`c.read`, `c[k]`: the rules above), a declaration's own name, the target of an assignment, and the value a
+   * destructuring takes apart (`const { read } = c`: the destructuring rule above judges what it takes). The rest:
+   * a spread, an argument of Object.values/entries/assign/keys or of any Reflect function, and every position whose
+   * contextual type (a cast, `satisfies`, a typed variable, parameter, property, return or argument) does not hold it.
+   */
+  const erasure = (node: ts.Expression, contextual: ts.Type | undefined): string | null => {
+    const parent = node.parent;
+    if (ts.isParenthesizedExpression(parent)) {
+      return null; // the parentheses are judged as the value
+    }
+    if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === node) {
+      return null;
+    }
+    if (!ts.isShorthandPropertyAssignment(parent) && (parent as { readonly name?: ts.Node }).name === node) {
+      return null;
+    }
+    if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      if (parent.left === node || ts.isObjectLiteralExpression(parent.left) || ts.isArrayLiteralExpression(parent.left)) {
+        return null;
+      }
+    }
+    if ((ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) && parent.initializer === node && ts.isObjectBindingPattern(parent.name)) {
+      return null;
+    }
+    if (ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent)) {
+      return 'a read client spread (into an object, an array or the arguments of a call)';
+    }
+    if (ts.isCallExpression(parent) && parent.arguments.some((a) => a === node)) {
+      const callee = parent.expression;
+      if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
+        const owner = callee.expression.text;
+        const name = callee.name.text;
+        if ((owner === 'Object' && C60_OBJECT_FUNCTIONS.has(name)) || owner === 'Reflect') {
+          return `a read client handed to ${owner}.${name}`;
+        }
+      }
+    }
+    if (contextual !== undefined && !holds(contextual)) {
+      return `a read client erased to a type without its simulate (${checker.typeToString(contextual)})`;
+    }
+    return null;
+  };
   for (const sf of program.getSourceFiles()) {
     const rel = relOf(sf);
     if (!inSrc(rel) || sf.isDeclarationFile) {
@@ -2691,6 +2786,10 @@ export function simulateProblems(program: ts.Program, srcRoot: string): Simulate
         const contextual = checker.getContextualType(node);
         if (contextual !== undefined && lookAlike(contextual)) {
           problems.push(`${rel}: a read client handed to a type whose simulate is another: ${SIMULATE_RULE}`);
+        }
+        const erased = inChain ? null : erasure(node, contextual);
+        if (erased !== null) {
+          problems.push(`${rel}: ${erased}: ${C60_RULE}`);
         }
       }
       ts.forEachChild(node, visit);
@@ -3817,7 +3916,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.deepEqual(checkSource('safety/cache.ts', cache), []);
   });
 
-  it('CANARY: A13, safety/ reaches ingest/ at runtime only from safety/vet.ts, only ingest/pools.ts, only statically (PHASE3_DESIGN s.18.10, P58)', () => {
+  it('CANARY: A13, safety/ reaches ingest/ at runtime only by two edges, statically: safety/vet.ts to ingest/pools.ts, and safety/probe.ts to ingest/logs.ts by a named import of parseLogs only (PHASE3_DESIGN s.18.10, P58; s.19.12, P73)', () => {
     const a13 = 'A13:';
     flaggedFor([
       // s.18.10's three canaries
@@ -3837,7 +3936,45 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['safety/vet.ts', "import { x } from '../ingest/stream.ts';\nexport const f = x;", a13],
       ['safety/cache.ts', "import { poolKeys } from '../ingest/pools.ts';\nexport const f = poolKeys;", a13],
       ['safety/deploy.ts', "import { poolKeys } from '../ingest/pools.ts';\nexport const f = poolKeys;", a13],
+      // 3f-3 (s.19.12, P73): s.19.12's canaries for the second edge. Reading R29: "named import of parseLogs only" is
+      // read per import declaration: every runtime binding of an import of ingest/logs.ts in safety/probe.ts is
+      // parseLogs (an alias of it is fine), and a declaration with no runtime binding at all (bare, or only inline
+      // `type` names) is flagged, as it survives type stripping (the probe-tx canary's reading of `{ type X }`)
+      ['safety/probe.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", a13], // the other edge's file
+      ['safety/x.ts', "import { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;", a13], // another safety/ file
+      ['safety/policy.ts', "import { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;", a13],
+      ['safety/probe-tx.ts', "import { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;", a13],
+      ['safety/probe.ts', "import * as logs from '../ingest/logs.ts';\nexport const f = logs;", a13], // a namespace
+      ['safety/probe.ts', "export const load = async (): Promise<unknown> => import('../ingest/logs.ts');", a13], // dynamic
+      ['safety/probe.ts', "import logs from '../ingest/logs.ts';\nexport const f = logs;", a13], // a default
+      ['safety/probe.ts', "import logs, { parseLogs } from '../ingest/logs.ts';\nexport const f = [logs, parseLogs];", a13], // a default beside it
+      ['safety/probe.ts', "import '../ingest/logs.ts';", a13], // bare
+      ['safety/probe.ts', "import { type ParsedLogs } from '../ingest/logs.ts';\nexport type P = ParsedLogs;", a13], // survives type stripping
+      ['safety/probe.ts', "import { LOG_RULES } from '../ingest/logs.ts';\nexport const f = LOG_RULES;", a13], // another value
+      ['safety/probe.ts', "import { parseLogs, LOG_RULES } from '../ingest/logs.ts';\nexport const f = [parseLogs, LOG_RULES];", a13], // another value beside it
+      ['safety/probe.ts', "import { LOG_RULES as parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;", a13], // another value under its name
+      ['safety/probe.ts', "export { parseLogs } from '../ingest/logs.ts';", a13], // a re-export of parseLogs from safety/
+      ['safety/x.ts', "export { parseLogs } from '../ingest/logs.ts';", a13],
+      ['safety/probe.ts', "export * from '../ingest/logs.ts';", a13], // a re-export of all
+      ['safety/probe.ts', "import { parseLogs } from '../ingest/Logs.ts';\nexport const f = parseLogs;", a13], // a look-alike file
+      ['safety/probe.ts', "import { parseLogs } from '../Ingest/logs.ts';\nexport const f = parseLogs;", a13], // case of the folder
+      ['safety/Probe.ts', "import { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;", a13], // a look-alike importer
+      ['safety/probe.ts', "import { decodeLogsResult } from '../ingest/stream.ts';\nexport const f = decodeLogsResult;", a13], // another ingest/ file
     ]);
+    // 3f-3: the second edge as s.19.12 writes it, an alias of parseLogs, types beside it, and types alone
+    assert.deepEqual(checkSource('safety/probe.ts', "import { parseLogs, type ParsedLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;\nexport type P = ParsedLogs;"), []);
+    assert.deepEqual(checkSource('safety/probe.ts', "import { parseLogs as parse } from '../ingest/logs.ts';\nexport const f = parse;"), []);
+    assert.deepEqual(checkSource('safety/probe.ts', "import type { LogFailure, ParsedLogs } from '../ingest/logs.ts';\nimport { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;\nexport type P = [LogFailure, ParsedLogs];"), []);
+    assert.deepEqual(checkSource('safety/x.ts', "import type { ParsedLogs } from '../ingest/logs.ts';\nexport type P = ParsedLogs;"), []);
+    assert.deepEqual(checkSource('safety/vet.ts', "import type { ParsedLogs } from '../ingest/logs.ts';\nexport type P = ParsedLogs;"), []);
+    // exactly two edges, the second named
+    assert.deepEqual(
+      SAFETY_INGEST.map((e) => [e.from, e.to, e.names]),
+      [
+        ['safety/vet.ts', 'ingest/pools.ts', null],
+        ['safety/probe.ts', 'ingest/logs.ts', ['parseLogs']],
+      ],
+    );
     // the one edge, and types from any ingest/ file anywhere in safety/
     assert.deepEqual(checkSource('safety/vet.ts', "import { learnPoolKeys, poolKeys, poolReadOf, type PoolRefusal } from '../ingest/pools.ts';\nexport const f = [learnPoolKeys, poolKeys, poolReadOf];\nexport type R = PoolRefusal;"), []);
     assert.deepEqual(checkSource('safety/x.ts', "import type { PoolRefusal } from '../ingest/pools.ts';\nexport type R = PoolRefusal;"), []);
@@ -3971,6 +4108,60 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       'export const f = [ataPda, coinCreatorVaultAuthorityPda, creatorVaultPda, curvePda, eventAuthorityPda, feeConfigPda, poolV2Pda, pumpGlobalPda, sharingConfigPda, swapGlobalConfigPda, userVolumeAccumulatorPda, PROGRAMS, WSOL, base58Exact, address];',
     ].join('\n');
     assert.deepEqual(checkSource('safety/probe-tx.ts', probeTx), []);
+  });
+
+  it('CANARY: A12, safety/probe.ts imports at runtime only its fourteen files; execution/paper-model.ts and safety/vet.ts never (PHASE3_DESIGN s.19.12, 3f-3)', () => {
+    const runs = 'may import at runtime only';
+    flaggedFor([
+      // s.19.12's canaries: execution/paper-model.ts's exactQuote (the Pricer is injected) and safety/vet.ts at run time
+      // (the ProbeStep types only), each by name, as a namespace, a default, a dynamic import and a re-export
+      ['safety/probe.ts', "import { exactQuote } from '../execution/paper-model.ts';\nexport const f = exactQuote;", runs],
+      ['safety/probe.ts', "import * as model from '../execution/paper-model.ts';\nexport const f = model;", runs], // a namespace
+      ['safety/probe.ts', "import model from '../execution/paper-model.ts';\nexport const f = model;", runs], // a default
+      ['safety/probe.ts', "export const load = async (): Promise<unknown> => import('../execution/paper-model.ts');", runs], // dynamic
+      ['safety/probe.ts', "export { exactQuote } from '../execution/paper-model.ts';", runs], // a re-export
+      ['safety/probe.ts', "export * from '../execution/paper-model.ts';", runs], // a re-export of all
+      ['safety/probe.ts', "import { x } from '../Execution/Paper-Model.ts';\nexport const f = x;", runs], // case
+      ['safety/probe.ts', "import { vetOnce } from './vet.ts';\nexport const f = vetOnce;", runs],
+      ['safety/probe.ts', "import * as vet from './vet.ts';\nexport const f = vet;", runs], // a namespace
+      ['safety/probe.ts', "import vet from './vet.ts';\nexport const f = vet;", runs], // a default
+      ['safety/probe.ts', "export const load = async (): Promise<unknown> => import('./vet.ts');", runs], // dynamic
+      ['safety/probe.ts', "export { vetOnce } from './vet.ts';", runs], // a re-export
+      ['safety/probe.ts', "export * from './vet.ts';", runs], // a re-export of all
+      ['safety/probe.ts', "import { NOT_BUILT, type ProbeStep } from './vet.ts';\nexport const f: ProbeStep = NOT_BUILT;", runs], // a value beside a type
+      ['safety/Probe.ts', "import { exactQuote } from '../execution/paper-model.ts';\nexport const f = exactQuote;", runs], // a look-alike name
+      // and the rest of s.19.12's "never": chain/ (types only), safety/cost.ts, ingest/pools.ts, a node: module
+      ['safety/probe.ts', "import { calls } from '../chain/rpc.ts';\nexport const f = calls;", runs],
+      ['safety/probe.ts', "import { decodeSimulation } from '../chain/decode.ts';\nexport const f = decodeSimulation;", runs],
+      ['safety/probe.ts', "import { poolCost } from './cost.ts';\nexport const f = poolCost;", runs],
+      ['safety/probe.ts', "import { poolKeys } from '../ingest/pools.ts';\nexport const f = poolKeys;", runs],
+      ['safety/probe.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+      ['safety/probe.ts', "import { accountBytes } from '../venues/bytes.ts';\nexport const f = accountBytes;", runs],
+    ]);
+    // its fourteen files at run time, and chain/, execution/ and safety/vet.ts as types: no A12 problem
+    const probe = [
+      "import type { ReadClient } from '../chain/client.ts';",
+      "import type { PoolRead } from '../execution/paper-model.ts';",
+      "import type { Pricer } from './cost.ts';",
+      "import type { ProbeContext, ProbeStep } from './vet.ts';",
+      "import { buildSellTx } from './probe-tx.ts';",
+      "import { checkResult } from './policy.ts';",
+      "import { parseLogs } from '../ingest/logs.ts';",
+      "import { decodeCurveTradeEvent, decodeSwapSellEvent } from '../venues/events.ts';",
+      "import { decodeCurve } from '../venues/pump-curve.ts';",
+      "import { decodeSwapPool } from '../venues/pumpswap.ts';",
+      "import { decodeMintBase } from '../venues/spl.ts';",
+      "import { ataPda } from '../venues/pda.ts';",
+      "import { PROGRAMS } from '../venues/programs.ts';",
+      "import { base58Of } from '../core/encode.ts';",
+      "import { address } from '../core/solana.ts';",
+      "import { U64_MAX } from '../core/units.ts';",
+      "import { assertNoAddress } from '../core/redact.ts';",
+      "import { HARD_CAPS } from '../config/caps.ts';",
+      'export type T = [ReadClient, PoolRead, Pricer, ProbeContext, ProbeStep];',
+      'export const f = [buildSellTx, checkResult, parseLogs, decodeCurveTradeEvent, decodeSwapSellEvent, decodeCurve, decodeSwapPool, decodeMintBase, ataPda, PROGRAMS, base58Of, address, U64_MAX, assertNoAddress, HARD_CAPS];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/probe.ts', probe), []);
   });
 
   it('CANARY: the audit writers reach only their callers: the chain only its three files, the owner\'s only app/owner.ts and cli/, the server\'s only cli/, app/owner.ts only its wiring file; none is re-exported or imported dynamically (reviews P, Q)', () => {
@@ -5557,14 +5748,16 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
         'a read client handed to a type whose simulate is another',
         'a member named simulate that is not',
       ],
+      // 3f-3 (C60, s.19.12): these two were allowed until C60; a spread copies the client whole and a Pick without
+      // simulate erases it, so both are flagged now (the C60 canary below has one case per shape)
+      'app/g.ts': [`${HEAD}export const g = (c: ReadClient): ReadClient => ({ ...c });`, 'a read client spread'],
+      'app/h.ts': [`${HEAD}export const h = (c: ReadClient): Pick<ReadClient, 'read'> => c;`, 'a read client erased to a type without its simulate'],
     };
     const ok: Record<string, string> = {
       'safety/probe.ts': `${HEAD}export const f = async (c: WideClient, o: CallOpts): Promise<number> => (await c.simulate(${tx}, o)) + (await c.read(o));`,
       'app/ok.ts': [
         HEAD,
         'export const f = (c: ReadClient, o: CallOpts): Promise<number> => c.read(o);',
-        'export const g = (c: ReadClient): ReadClient => ({ ...c });',
-        "export const h = (c: ReadClient): Pick<ReadClient, 'read'> => c;",
         'export const k = (c: ReadClient): { readonly read: ReadClient["read"] } => { const { read } = c; return { read }; };',
       ].join('\n'),
       'chain/client.ts': CLIENT,
@@ -5583,6 +5776,101 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
     assert.ok(asValueProblems.length > 0 && asValueProblems.every((p) => p.startsWith(`safety/probe.ts: ${called}`)), asValueProblems.join('\n'));
     const none = virtualProgram({ 'app/ok.ts': 'export const x = 1;' });
     assert.deepEqual(simulateProblems(none.program, none.srcRoot).problems, ['chain/client.ts: declares ReadClient with its simulate member (the rule has nothing to check against)']);
+  });
+
+  it('CANARY: C60, a read client is never erased to a wider type outside chain/, one case per shape (PHASE3_DESIGN s.19.12, 3f-3)', () => {
+    // Reading R30: s.19.12's list read shape by shape; "a Pick or intersection with it" also covers a union that has a
+    // member holding it (`ReadClient | undefined`: the value still keeps its simulate where it lands), and an upcast to a
+    // type that holds it (`as ReadClient`) is kept. chain/ is exempt (the client is chain/'s own), as for A3's look-alikes.
+    const CLIENT = [
+      'export interface CallOpts { readonly n: number }',
+      'export interface ReadClient {',
+      '  read(o: CallOpts): Promise<number>;',
+      '  accounts(o: CallOpts): Promise<number>;',
+      '  simulate(tx: Uint8Array, o: CallOpts): Promise<number>;',
+      '}',
+      'export interface WideClient extends ReadClient { more(): void }',
+    ].join('\n');
+    const HEAD = "import type { CallOpts, ReadClient, WideClient } from '../chain/client.ts';\n";
+    const erased = 'a read client erased to a type without its simulate';
+    const spread = 'a read client spread';
+    const c60 = '(PHASE3_DESIGN s.19.12, C60)';
+    const shapes: Record<string, string> = {
+      // Object.values, Object.entries, Object.assign, Object.keys, Reflect.*
+      'app/values.ts': `${HEAD}export const f = (c: ReadClient): unknown[] => Object.values(c);`,
+      'app/entries.ts': `${HEAD}export const f = (c: ReadClient): unknown[] => Object.entries(c);`,
+      'app/assign.ts': `${HEAD}export const f = (c: ReadClient): ReadClient => Object.assign({}, c);`,
+      'app/assign2.ts': `${HEAD}export const f = (c: ReadClient, t: ReadClient): ReadClient => Object.assign(t, c);`,
+      'app/keys.ts': `${HEAD}export const f = (c: ReadClient): string[] => Object.keys(c);`,
+      'app/reflect.ts': `${HEAD}export const f = (c: ReadClient, k: string): unknown => Reflect.get(c, k);`,
+      'app/reflect2.ts': `${HEAD}export const f = (c: ReadClient): unknown => Reflect.ownKeys(c);`,
+      // a spread: into an object, into a Record, into an array, into a call
+      'app/spread.ts': `${HEAD}export const f = (c: ReadClient): object => ({ ...c });`,
+      'app/spread2.ts': `${HEAD}export const f = (c: ReadClient): Record<string, unknown> => { const r: Record<string, unknown> = { ...c }; return r; };`,
+      'app/spread3.ts': `${HEAD}export const f = (c: ReadClient): unknown[] => [...c];`,
+      'app/spread4.ts': `${HEAD}const g = (...xs: unknown[]): number => xs.length;\nexport const f = (c: ReadClient): number => g(...c);`,
+      // as and satisfies to a type without it, the double cast included, and the old-style assertion
+      'app/as.ts': `${HEAD}export const f = (c: ReadClient): unknown => c as unknown;`,
+      'app/as2.ts': `${HEAD}export const f = (c: ReadClient): object => c as object;`,
+      'app/as3.ts': `${HEAD}export const f = (c: ReadClient): Pick<ReadClient, 'read'> => c as unknown as Pick<ReadClient, 'read'>;`,
+      'app/as4.ts': `${HEAD}export const f = (c: ReadClient): Pick<ReadClient, 'read'> => c as Pick<ReadClient, 'read'>;`,
+      'app/as5.ts': `${HEAD}export const f = (c: ReadClient): unknown => <unknown>c;`,
+      'app/sat.ts': `${HEAD}export const f = (c: ReadClient): object => c satisfies object;`,
+      // a variable typed unknown, object, {}, any, a Record, a Pick without simulate
+      'app/var1.ts': `${HEAD}export const f = (c: ReadClient): unknown => { const x: unknown = c; return x; };`,
+      'app/var2.ts': `${HEAD}export const f = (c: ReadClient): object => { const x: object = c; return x; };`,
+      'app/var3.ts': `${HEAD}export const f = (c: ReadClient): {} => { const x: {} = c; return x; };`,
+      'app/var4.ts': `${HEAD}export const f = (c: ReadClient): number => { const x: any = c; return 1 + (x === null ? 0 : 1); };`,
+      'app/var5.ts': `${HEAD}export const f = (c: ReadClient): number => { const x: Record<string, unknown> = c; return x === null ? 0 : 1; };`,
+      'app/var6.ts': `${HEAD}export const f = (c: ReadClient): number => { const x: Pick<ReadClient, 'read' | 'accounts'> = c; return x === null ? 0 : 1; };`,
+      'app/var7.ts': `${HEAD}export const f = (c: ReadClient): number => { let x: unknown = null; x = c; return x === null ? 0 : 1; };`,
+      // a parameter typed so, a return, a property (named and shorthand), an array element
+      'app/param.ts': `${HEAD}const use = (x: unknown): number => (x === null ? 0 : 1);\nexport const f = (c: ReadClient): number => use(c);`,
+      'app/param2.ts': `${HEAD}const use = (x: Pick<ReadClient, 'read'>): number => (x === null ? 0 : 1);\nexport const f = (c: ReadClient): number => use(c);`,
+      'app/param3.ts': `${HEAD}export const f = (c: ReadClient): string => JSON.stringify(c);`,
+      'app/ret.ts': `${HEAD}export const f = (c: ReadClient): object => c;`,
+      'app/ret2.ts': `${HEAD}export function f(c: WideClient): Pick<ReadClient, 'read'> { return c; }`,
+      'app/prop.ts': `${HEAD}export const f = (c: ReadClient): { readonly client: Pick<ReadClient, 'read'> } => ({ client: c });`,
+      'app/prop2.ts': `${HEAD}export const f = (client: ReadClient): { readonly client: unknown } => ({ client });`,
+      'app/array.ts': `${HEAD}export const f = (c: ReadClient): readonly unknown[] => [c];`,
+    };
+    const bad: Record<string, readonly [string, ...string[]]> = Object.fromEntries(
+      Object.entries(shapes).map(([rel, text]) => {
+        const why = /spread[0-9]?\.ts$/.test(rel) ? spread : /(values|entries|assign2?|keys|reflect2?)\.ts$/.test(rel) ? 'a read client handed to' : erased;
+        return [rel, [text, why, c60]];
+      }),
+    );
+    const ok: Record<string, string> = {
+      'app/ok.ts': [
+        HEAD,
+        // a Pick with simulate, an intersection, a union with it, the upcast, an untyped copy, a generic that keeps it
+        "export const a = (c: ReadClient): Pick<ReadClient, 'read' | 'simulate'> => c;",
+        "export const b = (c: ReadClient): number => { const x: ReadClient & { readonly tag?: number } = c; return x === null ? 0 : 1; };",
+        'export const d = (c: ReadClient & { readonly tag: 1 }): ReadClient => c;',
+        'export const e = (c: ReadClient, on: boolean): ReadClient | undefined => (on ? c : undefined);',
+        'export const g = (c: WideClient): ReadClient => c as ReadClient;',
+        'export const h = (c: ReadClient): ReadClient => { const x = c; return x; };',
+        'export const i = (c: ReadClient): ReadClient => { const id = <T>(x: T): T => x; return id(c); };',
+        // destructuring { read } (the destructuring rule judges what it takes), a member call
+        "export const k = (c: ReadClient): ReadClient['read'] => { const { read } = c; return read; };",
+        'export const m = (c: ReadClient, o: CallOpts): Promise<number> => c.read(o);',
+        // a property typed as a Pick with simulate, named and shorthand (the probe's deps and data-plane's probeClient)
+        "export const n = (c: ReadClient): { readonly client: Pick<ReadClient, 'accounts' | 'simulate'> } => ({ client: c });",
+        "export const p = (client: ReadClient): { readonly client: Pick<ReadClient, 'accounts' | 'simulate'> } => ({ client });",
+        "export const q = (deps: { readonly client: Pick<ReadClient, 'accounts' | 'simulate'> }): Pick<ReadClient, 'accounts' | 'simulate'> => deps.client;",
+      ].join('\n'),
+      // chain/ is the client's own: none of these is C60's
+      'chain/own.ts': "import type { ReadClient } from './client.ts';\nexport const f = (c: ReadClient): unknown[] => Object.values(c);\nexport const g = (c: ReadClient): object => ({ ...c });\nexport const h = (c: ReadClient): unknown => c as unknown;",
+      'chain/client.ts': CLIENT,
+    };
+    const { program, srcRoot } = virtualProgram({ ...shapes, ...ok }, Object.keys(shapes));
+    const { problems } = simulateProblems(program, srcRoot);
+    typedFlaggedFor(problems, bad);
+    assert.deepEqual(problems.filter((p) => Object.keys(ok).some((rel) => p.startsWith(`${rel}:`))), []);
+    // each shape's problem is C60's and not A3's older messages only
+    for (const rel of Object.keys(shapes)) {
+      assert.ok(problems.some((p) => p.startsWith(`${rel}: `) && p.includes('C60')), `${rel} has a C60 problem`);
+    }
   });
 
   it("nothing in src/ calls the read client's simulate but safety/probe.ts (A3)", () => {
