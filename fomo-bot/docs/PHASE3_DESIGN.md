@@ -4936,3 +4936,72 @@ Built as s.19.2 and s.19.4 to s.19.12 say, with the open points settled as below
    probe.ts 98.99%, its uncovered lines five backstops: a read answer that is not an object, a pre-read entry that
    is an object of the wrong fields, the self-test's catch, and the two address-scan catches; vet.ts 98.31%); the
    root pytest, ruff, mypy and the guard-hook tests.
+
+### 19.21 As built in step 3f-4 (2026-12-20; UNREVIEWED, to review R3)
+
+Built as s.19.13 says, in app/data-plane.ts only:
+1. **Changes**: SafetyWiring gains `probeClient: Pick<ReadClient, 'accounts' | 'simulate'>` (the only field whose type
+   holds simulate; the narrow `client` stays the vet's and the deploy watch's, C60, C106), `random: UnitInterval` (from
+   safety/probe.ts; core/rng.ts's unitInterval in production) and `notes: VenueNotes & DeployNotes & ProbeNotes`.
+   createSafety reads each member once (one destructuring) and builds `createProbe({ client: probeClient, rent,
+   pricer: PAPER_PRICER, random, mono, notes })`, handed to createSafetyService as `probe`. data-plane.ts no longer
+   imports NOT_BUILT (it stays exported from safety/vet.ts, unchanged). ruleVersionOf's input gains PROBE_RULES (the
+   judging table inside it) and EVENT_RULES: 14 constants (P79, C108). NEVER_SEEN, PAPER_PRICER and COST_KEPT_RENT stay
+   wired, so every production vet still rejects before stage G (P74). Nothing calls createSafety in production yet
+   (3h's engine does, C106).
+2. **Main-session choices**: none beyond s.19.13; the test-engineer's readings R26 to R36 (headers of the two test
+   files) are all accepted, among them: each wiring member but `tunables` read exactly once (R29, the file's "each read
+   once" made a test); the service's deps an inline literal of exactly VetDeps' members (stricter than 3e-3's pin);
+   C108 shown by behaviour (R31: a second copy of data-plane.ts loaded through `registerHooks` over a changed rules
+   file, in memory only; a PROBE_RULES number, a judging code, a judging class and EVENT_RULES' maxStringBytes each
+   move the version, a probe.ts constant outside PROBE_RULES does not; the test names the text it edits and fails if
+   that text is reformatted); P74 over 8 worlds through createSafety with a recording probeClient that receives no
+   call, `random` never drawn, no probe note (R32).
+3. **Tests first**: written by the test-engineer from s.19.13 and s.19.17 without the new code (D14), checked on a
+   throwaway stand-in (32 planted bugs and 9 follow-ups; one gap found and closed in its own tests: stage D's stop
+   is now asserted, since a TransferFeeConfig coin is also stopped later by the cost rule), then the stand-in was
+   removed. On HEAD exactly the 10 tests that need the change failed; against the real change all passed on the first
+   run. tests/unit/app/data-plane.test.ts 25 to 34 (source pins for createProbe's deps, the two clients and
+   SafetyWiring's member types; four C108 behaviour tests; P74; reads once; three existing pins rewritten to the new
+   truth, one strengthened, none loosened). tests/unit/app/safety-entry.test.ts 3 to 8 (C95: the real createProbe with
+   the production pricer and a fake probeClient answering from 3f's synthetic fixtures, a pass with lossBps 12 checked
+   against the paper model's quote on the vet's read, on a curve and a pool with each token program, entryVerdictOf a
+   SafetyVerdict and the entry step at T1 with a plan; a TransferFeeConfig coin rejects at 'extensions' with no probe
+   call). The C60 rule already runs over all of src/ and passes (R33); no architecture change.
+4. **Planted bugs** (scratchpad mut-3f4.py, on the real code): 19 of 19 caught (NOT_BUILT kept, the narrow client to
+   the probe, probeClient to the vet or the deploy watch, PROBE_RULES, EVENT_RULES or the judging table left out of the
+   version, a stub pricer, random, rent or notes for the probe, a member read twice, each of the three wiring types
+   wrong, canonical not walking arrays, a first-seen source or kept rent 0 wired, two probes built).
+5. **What it means today**: the probe is wired; production still refuses every coin before it, on purpose ('too-young'
+   until 3g's first-seen source, 'cost-rule' until C93's kept rent).
+6. **Checks** (2026-12-20), all exit 0: typecheck; lockfile; 4,623 of 4,623 with the coverage gate (99.65% lines;
+   data-plane.ts 100% lines); the root pytest, ruff, mypy and the guard-hook tests.
+
+### 19.22 C102 as run (2026-12-20; the live gate with our own code)
+
+The researcher ran the built `createProbe(...).run` (HEAD 33961ae) live, read-only, through the production read client
+and `calls.simulate`'s config (docs/research/phase3f-probe.md s.10, VERIFIED_FACTS s.18's C102 addendum; 142 paced
+requests, nothing signed or sent, no address written). **7 simulated probes on 6 coins, all `pass`, lossBps 0 against
+the bound 100, every s.19.7 and s.19.8 binding holding**: `sell_v3` on 3 curves (Token-2022, and an SPL Token coin, the
+first live `sell_v3` on one), `sell_v2` on a cashback curve (twice, 2.5 h apart; the 30 bps cashback reached the
+seller's accumulator exactly), the 24-account PumpSwap sell on 2 pools. The cashback pool (26 accounts) was not
+reached: no candidate in 3 pools, so U40 stays open (P81 holds: a wrong order can only fail). Nothing differed in the
+builder, the judging order, the event decoders, the quote basis or the proceeds formula.
+
+Differences, for review R3 (the C102 row: any difference is a design review before R3 closes 3f); none changes a
+verdict:
+1. **Code, reporting only**: on a cashback curve, a probe that ends before any pre-read reports `instruction:
+   'sell-v3'` (the cashback flag is known only from the pre-read; s.19.2 step 7 says the venue's planned kind). 4 of 4
+   such runs. 3h's counts by instruction would be wrong. Recommendation: `instruction: null` when no pre-read was read
+   (the type allows it), with a test; or pass the vet's curve flag in the context.
+2. **As built (3f-3 R14), never judged**: on a pool, moveBps shows only the virtual quote's drift, never a trade (the
+   pool pre-read holds no vaults), so C103's "how far state moves" reads near 0 on pools. Recommendation: document
+   moveBps as meaningful on curves only until 3h decides whether the pool pre-read gains the two vaults.
+3. **Fail closed, but costly**: 8 of 14 coins ended `probe-no-holder {why: 'none'}` (1 of 4 normal curves, 4 of 5
+   cashback curves, 3 of 3 cashback pools): nobody outside the top 10 held the planned sale (HARD positionLamports'
+   tokens). Every coin with a candidate passed. Not loosened (C107); 3h's soak measures the rate.
+4. **By design (s.19.9)**: a pass carries no unfit counts, so why an earlier candidate was unfit is not kept.
+Side findings (UNVERIFIED causes): active non-mayhem cashback curves grew to at least 7,612 (6,828 on 12-16); 17,288
+cashback pools exist, none of 100 sampled held 50 SOL. Still UNVERIFIED: every s.19.6 failure row live through our
+code (no simulation failed), a pass while the state moved, each unfit reason live, an existing WSOL ATA, a sell that
+creates the accumulator, a negative virtual quote, mayhem coins, U40.

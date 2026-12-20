@@ -1,6 +1,8 @@
-// The data plane's safety wiring (PHASE3_DESIGN s.18.1, s.18.8, s.18.9; 3e-3 creates this file, 3h adds the rest).
-// RESTRICTED (A4): app/engine.ts and cli/ only. createSafety fixes NEVER_SEEN, NOT_BUILT and the paper pricer here:
-// none is handed in, so no caller can wire a pass probe or a first-seen source into production (P57, C98).
+// The data plane's safety wiring (PHASE3_DESIGN s.18.1, s.18.8, s.18.9, s.19.13; 3e-3 creates this file, 3f-4 wires
+// the probe, 3h adds the rest). RESTRICTED (A4): app/engine.ts and cli/ only. createSafety fixes NEVER_SEEN, the paper
+// pricer and COST_RULES' kept rent here and builds the probe itself on the wiring's probeClient: no probe or first-seen
+// source is handed in, so no caller can wire a pass probe or a first-seen source into production (P57, C98). Every
+// production vet still rejects before the probe (P74: 'too-young' until 3g, 'cost-rule' until C93).
 import { createHash } from 'node:crypto';
 import type { ReadClient } from '../chain/client.ts';
 import { HARD_CAPS } from '../config/caps.ts';
@@ -17,20 +19,27 @@ import { DEPLOY_RULES, DEPLOY_SLOTS, createDeployWatch, type DeployNotes } from 
 import { HOLDER_RULES } from '../safety/holders.ts';
 import { MINT_RULES } from '../safety/mint.ts';
 import { EXTENSION_POLICY, PUMP_SUPPLY } from '../safety/policy.ts';
-import { NOT_BUILT, VET_CHECKS, passed, type FirstSeen, type KeptRentSource, type RuleSource, type VenueNotes, type VetVerdict } from '../safety/vet.ts';
+import { PROBE_RULES, createProbe, type ProbeNotes, type UnitInterval } from '../safety/probe.ts';
+import { VET_CHECKS, passed, type FirstSeen, type KeptRentSource, type RuleSource, type VenueNotes, type VetVerdict } from '../safety/vet.ts';
+import { EVENT_RULES } from '../venues/events.ts';
 import { FEE_RULES } from '../venues/fees.ts';
 import { METAPLEX_RULES } from '../venues/metaplex.ts';
 import { PROGRAM_DATA_RULES } from '../venues/program-data.ts';
 import type { AccountRent, EntryCost, SafetyVerdict } from './entry-step.ts';
 
 export interface SafetyWiring {
+  /** The vet's and the deploy watch's view of the read client: no simulate (C60, C106). */
   readonly client: Pick<ReadClient, 'accounts' | 'programAccounts'>;
+  /** The probe's view, the only field here whose type holds simulate (C60; 3h hands the ReadClient here only, C106). */
+  readonly probeClient: Pick<ReadClient, 'accounts' | 'simulate'>;
   readonly mono: MonoClock;
   readonly wall: WallClock;
   readonly rent: AccountRent;
   readonly tagger: Tagger;
+  /** core/rng.ts's unitInterval in production: the probe's holder draw. */
+  readonly random: UnitInterval;
   tunables(): Tunables;
-  readonly notes: VenueNotes & DeployNotes;
+  readonly notes: VenueNotes & DeployNotes & ProbeNotes;
 }
 
 /** 3e has no first-seen source (3g wires the stream's): every coin is unseen, so every vet rejects 'too-young'. */
@@ -57,7 +66,10 @@ function canonical(v: unknown): string {
   return JSON.stringify(v);
 }
 
-/** The rules' version (s.18.9): "r1-" and the first 16 hex characters of sha256 over the listed rules and tunables. */
+/**
+ * The rules' version (s.18.9): "r1-" and the first 16 hex characters of sha256 over the listed rules and tunables.
+ * PROBE_RULES (its judging table included) and EVENT_RULES since 3f-4 (P79, C108).
+ */
 export function ruleVersionOf(t: Tunables): string {
   const input = {
     HOLDER_RULES,
@@ -72,6 +84,8 @@ export function ruleVersionOf(t: Tunables): string {
     CACHE_RULES,
     VET_CHECKS,
     FEE_RULES,
+    PROBE_RULES,
+    EVENT_RULES,
     tunables: {
       safety: t.safety,
       risk: { tokenAgeMs: t.risk.tokenAgeMs, curveProgressBps: t.risk.curveProgressBps, costRuleBps: t.risk.costRuleBps },
@@ -81,9 +95,12 @@ export function ruleVersionOf(t: Tunables): string {
   return `r1-${createHash('sha256').update(canonical(input)).digest('hex').slice(0, 16)}`;
 }
 
-/** The safety service as production runs it (s.18.9): NEVER_SEEN, NOT_BUILT and the paper pricer fixed here. */
+/**
+ * The safety service as production runs it (s.18.9, s.19.13): NEVER_SEEN, the paper pricer and the kept rent fixed
+ * here, the probe built here on probeClient (the narrow client goes to the vet and the deploy watch only).
+ */
 export function createSafety(w: SafetyWiring): SafetyService {
-  const { client, mono, wall, rent, tagger, notes } = w; // each read once
+  const { client, probeClient, mono, wall, rent, tagger, random, notes } = w; // each read once
   const tunables = w.tunables.bind(w);
   const cache = createVerdictCache();
   const deploy = createDeployWatch({
@@ -102,7 +119,8 @@ export function createSafety(w: SafetyWiring): SafetyService {
       return Object.freeze({ version: ruleVersionOf(t), tunables: t });
     },
   });
-  return createSafetyService({ client, deploy, firstSeen: NEVER_SEEN, mono, wall, rent, tagger, notes, probe: NOT_BUILT, pricer: PAPER_PRICER, keptRent: COST_KEPT_RENT }, rules, cache);
+  const probe = createProbe({ client: probeClient, rent, pricer: PAPER_PRICER, random, mono, notes });
+  return createSafetyService({ client, deploy, firstSeen: NEVER_SEEN, mono, wall, rent, tagger, notes, probe, pricer: PAPER_PRICER, keptRent: COST_KEPT_RENT }, rules, cache);
 }
 
 const WSOL = 'So11111111111111111111111111111111111111112';

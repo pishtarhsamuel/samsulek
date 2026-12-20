@@ -5,6 +5,13 @@
 // rejects; a deploy change of pump-fees voids both venues; the version in force). Tests import app/data-plane.ts
 // directly (A4 scans src/ only). Written from the design text before the file exists (D14). Every key is synthetic.
 //
+// Step 3f-4 (PHASE3_DESIGN s.19.13, s.19.1's data-plane block, s.19.12's C60 note; C95, C106, C108, P74, P79): createSafety
+// builds the real probe, createProbe({client: the wiring's probeClient, rent, pricer: PAPER_PRICER, random, mono,
+// notes}), and hands it to the service in place of NOT_BUILT, which the file no longer imports; the vet and the deploy
+// watch keep the narrow client; NEVER_SEEN and COST_KEPT_RENT stay, so every production vet still rejects before stage G
+// and the probe client gets no call (P74); ruleVersionOf's input gains PROBE_RULES (its judging table inside) and
+// EVENT_RULES (C108). Written from the design text before the change (D14).
+//
 // Readings (vet-reads.test.ts's R1 to R9 apply); this file adds:
 // - R21 app/data-plane.ts exports at run time createSafety, entryCostOf, entryVerdictOf and ruleVersionOf, and at most
 //   NEVER_SEEN beside them (s.18.13 names it among the file's contents).
@@ -12,24 +19,68 @@
 //   'age' first; the constants are frozen), so the file's source is parsed (the TypeScript parser, identifiers only,
 //   comments ignored): NOT_BUILT, exactQuote, COST_RULES and keptRentLamports appear, and each of the 12 constants of
 //   s.18.9 appears at least twice (imported and used). The exact JSON layout of the hash input is not pinned.
+//   (3f-4: createProbe in place of NOT_BUILT, which must be absent, and 14 constants: R26, R30.)
 // - R23 newPositionP95ExitCost is pinned by value (positionExitBudget(reserve), computed here): the import-graph rule
 //   C2 (review L) refuses positionExitBudget by name outside risk/, so the file cannot call it (a conflict reported).
 // - R24 entryVerdictOf reads each field of the verdict at most once (s.18.8 "each read once") and never throws.
+// (R25 is safety-entry.test.ts's, from the same 3e-3 series; 3f-4's readings go on from R26 here and R34 there.)
+// - R26 (3f-4) createSafety's wiring is pinned from the parsed source, not by text: createProbe is imported by name from
+//   ../safety/probe.ts and called exactly once, inside createSafety; its deps are exactly {client, rent, pricer,
+//   random, mono, notes}: client the wiring's probeClient, pricer PAPER_PRICER, the other four the wiring's members of
+//   the same name; createSafetyService's `probe` is that call's result (inline, or a local const, shorthand or not);
+//   createSafetyService's and createDeployWatch's `client` are the wiring's narrow client; and inside createSafety
+//   probeClient is used once, as createProbe's client. A wiring member is recognised as `w.x` (w the parameter), as a
+//   name destructured from w (or from the parameter itself), or as a local const copied from either: both styles pass.
+// - R27 (3f-4) SafetyWiring's member types are pinned as parsed text (union and intersection members in any order):
+//   client Pick<ReadClient, 'accounts' | 'programAccounts'> (unchanged, no simulate), probeClient Pick<ReadClient,
+//   'accounts' | 'simulate'>, random UnitInterval and notes VenueNotes & DeployNotes & ProbeNotes, the two new types
+//   imported from ../safety/probe.ts. The planted-bug runner does not typecheck, and import-graph.test.ts's C60 rule
+//   judges where a simulate-holding value flows, not this declaration.
+// - R28 (3f-4) the tests build the wiring as an object with no type annotation and hand it to createSafety: today's
+//   SafetyWiring takes it (members beyond the interface are allowed for a value that is not a fresh literal) and the
+//   new one requires them, so this file typechecks before and after the change with no cast.
+// - R29 (3f-4) createSafety reads each wiring member but `tunables` exactly once, when it runs (the file's "each read
+//   once"; probeClient and random included), no vet reads one again, and it reads no member SafetyWiring does not
+//   declare (no test seam such as `probe` or `firstSeen` can be picked up). `tunables` is a method: not pinned.
+// - R30 (3f-4) ruleVersionOf's 14 constants each appear at least twice and at least once whole (not only as `X.y`), and
+//   PROBE_RULES and EVENT_RULES are value imports of ../safety/probe.ts and ../venues/events.ts.
+// - R31 (3f-4, C108) that the judging table is hashed, and not only the name PROBE_RULES, is shown by behaviour: a
+//   second copy of data-plane.ts is loaded in this process under a URL outside src/ (a module hook, removed after each
+//   load; the copies are outside the coverage include) with one source change in safety/probe.ts, venues/events.ts or
+//   safety/cache.ts. An unchanged copy keeps the version; a changed CACHE_RULES value, PROBE_RULES number, judging
+//   code, judging class or EVENT_RULES value each moves it; a probe.ts constant outside PROBE_RULES does not. Each
+//   changed file must be one the copy loads, so PROBE_RULES and EVENT_RULES come from their own files at run time.
+//   The texts changed are today's lines of those files: if one is reformatted the test names the text it misses.
+// - R32 (3f-4, P74) by behaviour, over the fixtures (both venues and token programs, cashback flag 0 and 1), every
+//   vet through createSafety rejects 'too-young' before stage G (no 'sell-probe' check, NOT_BUILT's summary shape) and
+//   the probe client gets no call of any kind while the narrow client gets the vet's reads; random draws nothing and
+//   no probe note is made. The probe client is a recording fake separate from the narrow one, so a swap of the two is
+//   seen at run time; the narrow client handed to the probe is seen by R26 and R29 only (no production vet reaches
+//   the probe).
+// - R33 (3f-4) import-graph.test.ts already runs the C60 rule over every file of src/ ("nothing in src/ calls the read
+//   client's simulate but safety/probe.ts (A3)": problems none): data-plane.ts's probeClient flowing into createProbe's
+//   client passes it as built, so no architecture test is added.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
 import ts from 'typescript';
 import { buyCapsOf } from '../../../src/app/caps.ts';
 import * as planeFile from '../../../src/app/data-plane.ts';
-import { createSafety, entryCostOf, entryVerdictOf, ruleVersionOf, type SafetyWiring } from '../../../src/app/data-plane.ts';
+import { createSafety, entryCostOf, entryVerdictOf, ruleVersionOf } from '../../../src/app/data-plane.ts';
 import type { SafetyVerdict } from '../../../src/app/entry-step.ts';
+import type { CallOpts, ReadClient } from '../../../src/chain/client.ts';
+import type { Account, KeyedAccount, SimResult } from '../../../src/chain/decode.ts';
+import type { ChainResult, ProgramQuery } from '../../../src/chain/rpc.ts';
 import { DEFAULT_TUNABLES, type Tunables } from '../../../src/config/tunables.ts';
+import type { Address } from '../../../src/core/solana.ts';
 import { lamports, type Lamports } from '../../../src/core/units.ts';
 import { positionExitBudget, type ReserveCaps } from '../../../src/risk/reserve.ts';
 import { DEPLOY_SLOTS } from '../../../src/safety/deploy.ts';
 import type { VetVerdict } from '../../../src/safety/vet.ts';
 import { checkResult } from '../../../src/safety/policy.ts';
+import { NONE_SUMMARY, failure } from '../safety/probe-fixtures.ts';
 import {
   PROGRAM_DATA_KEYS,
   RENT_165,
@@ -68,6 +119,200 @@ function identifiers(): Map<string, number> {
   return out;
 }
 
+// ---------------------------------------------------------------- the parsed source (R26, R27, R30)
+
+/** The file, parsed (comments are trivia: no comment's words are nodes). */
+function parsedSource(): ts.SourceFile {
+  return ts.createSourceFile('data-plane.ts', readFileSync(SOURCE, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+}
+
+/** Every node under `root`, depth first, `root` included. */
+function nodesOf(root: ts.Node): ts.Node[] {
+  const out: ts.Node[] = [];
+  const walk = (n: ts.Node): void => {
+    out.push(n);
+    ts.forEachChild(n, walk);
+  };
+  walk(root);
+  return out;
+}
+
+/** The calls `name(...)` under `root` (a plain identifier callee). */
+const callsOf = (root: ts.Node, name: string): ts.CallExpression[] =>
+  nodesOf(root).filter((n): n is ts.CallExpression => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name);
+
+/** The names a module gives this file as values (not `import type`, not `type X` specifiers). */
+function valueImports(sf: ts.SourceFile, from: string): Set<string> {
+  const out = new Set<string>();
+  for (const s of sf.statements) {
+    if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || s.moduleSpecifier.text !== from) {
+      continue;
+    }
+    const clause = s.importClause;
+    const named = clause?.namedBindings;
+    if (clause === undefined || clause.isTypeOnly || named === undefined || !ts.isNamedImports(named)) {
+      continue;
+    }
+    for (const e of named.elements) {
+      if (!e.isTypeOnly && e.propertyName === undefined) {
+        out.add(e.name.text);
+      }
+    }
+  }
+  return out;
+}
+
+/** Every name a module gives this file, types included. */
+function allImports(sf: ts.SourceFile, from: string): Set<string> {
+  const out = new Set<string>();
+  for (const s of sf.statements) {
+    const named = ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === from ? s.importClause?.namedBindings : undefined;
+    if (named !== undefined && ts.isNamedImports(named)) {
+      for (const e of named.elements) {
+        out.add(e.name.text);
+      }
+    }
+  }
+  return out;
+}
+
+/** createSafety: its body, its parameter's name and the local names bound to a wiring member (R26). */
+interface SafetyFn {
+  readonly body: ts.Node;
+  readonly param: string | null;
+  readonly bound: ReadonlyMap<string, string>;
+}
+
+function createSafetyOf(sf: ts.SourceFile): SafetyFn {
+  let fn: ts.FunctionLikeDeclaration | undefined;
+  for (const n of nodesOf(sf)) {
+    if (ts.isFunctionDeclaration(n) && n.name?.text === 'createSafety') {
+      fn = n;
+    } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'createSafety' && n.initializer !== undefined && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))) {
+      fn = n.initializer;
+    }
+  }
+  const body = fn?.body;
+  const first = fn?.parameters[0];
+  assert.ok(fn !== undefined && body !== undefined && first !== undefined, 'createSafety is a function of the wiring, with a body');
+  const param = ts.isIdentifier(first.name) ? first.name.text : null;
+  const bound = new Map<string, string>();
+  const bind = (pattern: ts.ObjectBindingPattern): void => {
+    for (const e of pattern.elements) {
+      const key = e.propertyName ?? e.name;
+      if (e.dotDotDotToken === undefined && ts.isIdentifier(e.name) && ts.isIdentifier(key)) {
+        bound.set(e.name.text, key.text);
+      }
+    }
+  };
+  if (ts.isObjectBindingPattern(first.name)) {
+    bind(first.name);
+  }
+  const s: SafetyFn = { body, param, bound };
+  for (const n of nodesOf(body)) {
+    if (ts.isVariableDeclaration(n) && n.initializer !== undefined) {
+      if (ts.isObjectBindingPattern(n.name) && param !== null && ts.isIdentifier(n.initializer) && n.initializer.text === param) {
+        bind(n.name);
+      } else if (ts.isIdentifier(n.name)) {
+        const f = fieldOf(s, n.initializer);
+        if (f !== null) {
+          bound.set(n.name.text, f);
+        }
+      }
+    }
+  }
+  return s;
+}
+
+/** The wiring member an expression is (`w.x`, a name bound to it), else null. */
+function fieldOf(s: SafetyFn, e: ts.Node | undefined): string | null {
+  if (e === undefined) {
+    return null;
+  }
+  if (ts.isParenthesizedExpression(e)) {
+    return fieldOf(s, e.expression);
+  }
+  if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && s.param !== null && e.expression.text === s.param) {
+    return e.name.text;
+  }
+  return ts.isIdentifier(e) ? (s.bound.get(e.text) ?? null) : null;
+}
+
+/** An object literal's properties: name to value (a shorthand's value is its name). Anything else fails. */
+function propsOf(e: ts.Node | undefined): Map<string, ts.Node> {
+  let x = e;
+  if (x !== undefined && ts.isCallExpression(x) && x.expression.getText() === 'Object.freeze') {
+    x = x.arguments[0];
+  }
+  assert.ok(x !== undefined && ts.isObjectLiteralExpression(x), `the deps are an object literal: ${x?.getText() ?? 'none'}`);
+  const out = new Map<string, ts.Node>();
+  for (const p of x.properties) {
+    if (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) {
+      out.set(p.name.text, p.initializer);
+    } else if (ts.isShorthandPropertyAssignment(p)) {
+      out.set(p.name.text, p.name);
+    } else {
+      assert.fail(`a property that is no plain name (a spread, a method, a computed key): ${p.getText()}`);
+    }
+  }
+  return out;
+}
+
+/** The value a local name holds in createSafety (its const's initializer), else the node itself. */
+function valueOf(s: SafetyFn, e: ts.Node | undefined): ts.Node | undefined {
+  if (e === undefined || !ts.isIdentifier(e)) {
+    return e;
+  }
+  const d = nodesOf(s.body).find((n): n is ts.VariableDeclaration => ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === e.text);
+  return d?.initializer ?? e;
+}
+
+/** The first argument of the one call `name(...)` inside createSafety, as properties. */
+function depsOfCall(s: SafetyFn, name: string): Map<string, ts.Node> {
+  const calls = callsOf(s.body, name);
+  assert.equal(calls.length, 1, `createSafety calls ${name} once`);
+  return propsOf(valueOf(s, (calls[0] as ts.CallExpression).arguments[0]));
+}
+
+/** An identifier used as a value (not a declared name, a property name or a member name). */
+function isValueUse(id: ts.Identifier): boolean {
+  const p = id.parent;
+  if ((ts.isPropertyAccessExpression(p) && p.name === id) || (ts.isPropertyAssignment(p) && p.name === id) || (ts.isVariableDeclaration(p) && p.name === id) || ts.isParameter(p)) {
+    return false;
+  }
+  return !(ts.isBindingElement(p) && (p.name === id || p.propertyName === id));
+}
+
+/** A type as text with whitespace dropped and union and intersection members sorted (R27). */
+function typeText(t: ts.TypeNode): string {
+  if (ts.isUnionTypeNode(t) || ts.isIntersectionTypeNode(t)) {
+    return t.types
+      .map(typeText)
+      .sort()
+      .join(ts.isUnionTypeNode(t) ? '|' : '&');
+  }
+  if (ts.isTypeReferenceNode(t)) {
+    const args = t.typeArguments === undefined ? '' : `<${t.typeArguments.map(typeText).join(',')}>`;
+    return `${t.typeName.getText()}${args}`;
+  }
+  if (ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal)) {
+    return `'${t.literal.text}'`;
+  }
+  return t.getText().replace(/\s+/g, '');
+}
+
+/** SafetyWiring's members: name to type text (a method's to "method"). */
+function wiringMembers(sf: ts.SourceFile): Map<string, string> {
+  const decl = sf.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === 'SafetyWiring');
+  assert.ok(decl !== undefined, 'SafetyWiring is an interface of this file');
+  const out = new Map<string, string>();
+  for (const m of decl.members) {
+    const name = m.name !== undefined && ts.isIdentifier(m.name) ? m.name.text : '?';
+    out.set(name, ts.isPropertySignature(m) && m.type !== undefined ? typeText(m.type) : ts.isMethodSignature(m) ? 'method' : '?');
+  }
+  return out;
+}
+
 describe('app/data-plane.ts: the file (R21, R22)', () => {
   it('exports createSafety, entryCostOf, entryVerdictOf, ruleVersionOf, and at most NEVER_SEEN beside them (P: a stub probe exported)', () => {
     const names = Object.keys(planeFile).sort();
@@ -79,13 +324,15 @@ describe('app/data-plane.ts: the file (R21, R22)', () => {
     );
   });
 
-  it('createSafety fixes NOT_BUILT, the pricer (paper-model\'s exactQuote) and COST_RULES\' kept rent inside (P50, C93, C98; P: a stub wired)', () => {
+  // (3f-4, s.19.13: NOT_BUILT's two uses become createProbe's; NOT_BUILT itself must now be absent)
+  it('createSafety fixes createProbe (no longer NOT_BUILT), the pricer (paper-model\'s exactQuote) and COST_RULES\' kept rent inside (P50, C93, C98, P74; P: a stub wired, NOT_BUILT kept)', () => {
     const ids = identifiers();
     // imported and used: a name only imported (the use replaced by a stub) is not enough
-    for (const n of ['NOT_BUILT', 'exactQuote', 'COST_RULES']) {
+    for (const n of ['createProbe', 'exactQuote', 'COST_RULES']) {
       assert.ok((ids.get(n) ?? 0) >= 2, `${n}: ${ids.get(n) ?? 0}`);
     }
     assert.ok((ids.get('keptRentLamports') ?? 0) >= 1);
+    assert.equal(ids.get('NOT_BUILT'), undefined, 'NOT_BUILT is neither imported nor used (s.19.13)');
     // and no probe or first-seen of a test's making: nothing named like the stubs
     for (const n of ids.keys()) {
       assert.ok(!/stub|fake|pass(?:ing)?Probe/i.test(n), n);
@@ -94,43 +341,114 @@ describe('app/data-plane.ts: the file (R21, R22)', () => {
 
   // (main session, after the planted-bug run: every vet through createSafety stops at 'age' today, so a kept rent of
   // 0 wired in place of COST_RULES' could not be seen by behaviour; the wiring itself is pinned here)
-  it('createSafety\'s service gets firstSeen NEVER_SEEN, probe NOT_BUILT, the paper pricer and COST_RULES\' kept rent, each a constant of this file (P: a stub kept rent)', () => {
-    const text = readFileSync(SOURCE, 'utf8');
-    const source = ts.createSourceFile('data-plane.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  // (3f-4: `probe` is now createProbe's result, R26; shorthand properties are read too)
+  it('createSafety\'s service gets firstSeen NEVER_SEEN, probe the createProbe result, the paper pricer and COST_RULES\' kept rent, each a constant of this file (P: a stub kept rent, NOT_BUILT kept, a stub probe)', () => {
+    const sf = parsedSource();
     const consts = new Map<string, string>();
-    const wired: Record<string, string>[] = [];
-    const walk = (n: ts.Node): void => {
+    for (const n of nodesOf(sf)) {
       if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer !== undefined) {
-        consts.set(n.name.text, n.initializer.getText(source).replace(/\s+/g, ''));
+        consts.set(n.name.text, n.initializer.getText(sf).replace(/\s+/g, ''));
       }
-      if (ts.isCallExpression(n) && n.expression.getText(source) === 'createSafetyService') {
-        const first = n.arguments[0];
-        assert.ok(first !== undefined && ts.isObjectLiteralExpression(first), 'the deps are an object literal');
-        const props: Record<string, string> = {};
-        for (const p of first.properties) {
-          if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
-            props[p.name.text] = p.initializer.getText(source);
-          }
-        }
-        wired.push(props);
-      }
-      ts.forEachChild(n, walk);
-    };
-    walk(source);
-    assert.equal(wired.length, 1, 'one service is built');
-    const w = wired[0] as Record<string, string>;
-    assert.deepEqual([w['firstSeen'], w['probe'], w['pricer'], w['keptRent']], ['NEVER_SEEN', 'NOT_BUILT', 'PAPER_PRICER', 'COST_KEPT_RENT'], show(w));
+    }
+    const services = callsOf(sf, 'createSafetyService');
+    assert.equal(services.length, 1, 'one service is built');
+    const first = (services[0] as ts.CallExpression).arguments[0];
+    assert.ok(first !== undefined && ts.isObjectLiteralExpression(first), 'the deps are an object literal');
+    const s = createSafetyOf(sf);
+    const w = depsOfCall(s, 'createSafetyService');
+    // (3f-4) exactly VetDeps less voidVenues (the service adds it): no wiring member beyond them reaches the vet
+    assert.deepEqual([...w.keys()].sort(), ['client', 'deploy', 'firstSeen', 'keptRent', 'mono', 'notes', 'pricer', 'probe', 'rent', 'tagger', 'wall']);
+    assert.deepEqual(
+      [w.get('firstSeen')?.getText(sf), w.get('pricer')?.getText(sf), w.get('keptRent')?.getText(sf)],
+      ['NEVER_SEEN', 'PAPER_PRICER', 'COST_KEPT_RENT'],
+      show([...w.keys()]),
+    );
+    const probes = callsOf(sf, 'createProbe');
+    assert.equal(probes.length, 1, 'one probe is built in the file');
+    assert.equal(valueOf(s, w.get('probe')), probes[0], `probe: ${w.get('probe')?.getText(sf) ?? 'absent'}`);
     assert.match(consts.get('COST_KEPT_RENT') ?? '', /keptRentFor:\(venue[^)]*\)=>COST_RULES\.keptRentLamports\[venue\]/);
     assert.match(consts.get('PAPER_PRICER') ?? '', /^Object\.freeze\(\{exactQuote\}\)|^\{exactQuote\}/);
     assert.match(consts.get('NEVER_SEEN') ?? '', /firstSeenMono:\(\)(?::null)?=>null/);
   });
 
-  it('ruleVersionOf\'s 12 constants each appear (imported and used) (P: one left out)', () => {
+  // (3f-4: 12 constants become 14, C108; each also used whole, R30)
+  it('ruleVersionOf\'s 14 constants each appear (imported and used, at least once whole); PROBE_RULES from safety/probe.ts, EVENT_RULES from venues/events.ts (C108, P79; P: one left out, a part of one hashed)', () => {
     const ids = identifiers();
-    const constants = ['HOLDER_RULES', 'MINT_RULES', 'EXTENSION_POLICY', 'PUMP_SUPPLY', 'METAPLEX_RULES', 'PROGRAM_DATA_RULES', 'DEPLOY_SLOTS', 'DEPLOY_RULES', 'COST_RULES', 'CACHE_RULES', 'VET_CHECKS', 'FEE_RULES'];
+    const constants = [
+      'HOLDER_RULES',
+      'MINT_RULES',
+      'EXTENSION_POLICY',
+      'PUMP_SUPPLY',
+      'METAPLEX_RULES',
+      'PROGRAM_DATA_RULES',
+      'DEPLOY_SLOTS',
+      'DEPLOY_RULES',
+      'COST_RULES',
+      'CACHE_RULES',
+      'VET_CHECKS',
+      'FEE_RULES',
+      'PROBE_RULES',
+      'EVENT_RULES',
+    ];
     for (const n of constants) {
       assert.ok((ids.get(n) ?? 0) >= 2, `${n}: ${ids.get(n) ?? 0}`);
     }
+    const sf = parsedSource();
+    for (const n of constants) {
+      // a value use that is the whole constant: not the import, not `n.x`, not a property's name (`{ n: n.x }`)
+      const whole = nodesOf(sf).filter((x) => ts.isIdentifier(x) && x.text === n && !ts.isImportSpecifier(x.parent) && isValueUse(x) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.expression === x));
+      assert.ok(whole.length >= 1, `${n} is used whole somewhere, not only as ${n}.x`);
+    }
+    assert.ok(valueImports(sf, '../safety/probe.ts').has('PROBE_RULES'), 'PROBE_RULES is imported from ../safety/probe.ts');
+    assert.ok(valueImports(sf, '../venues/events.ts').has('EVENT_RULES'), 'EVENT_RULES is imported from ../venues/events.ts');
+  });
+
+  it('createProbe is imported by name from safety/probe.ts and called once, inside createSafety, with exactly {client: the wiring\'s probeClient, rent, pricer: PAPER_PRICER, random, mono, notes} (R26, s.19.1; P: the narrow client handed to the probe, a stub pricer or random)', () => {
+    const sf = parsedSource();
+    assert.ok(valueImports(sf, '../safety/probe.ts').has('createProbe'), 'a value import of createProbe from ../safety/probe.ts');
+    const s = createSafetyOf(sf);
+    const all = callsOf(sf, 'createProbe');
+    assert.equal(all.length, 1, 'one probe is built in the file');
+    assert.ok(nodesOf(s.body).includes(all[0] as ts.Node), 'inside createSafety');
+    const d = depsOfCall(s, 'createProbe');
+    assert.deepEqual([...d.keys()].sort(), ['client', 'mono', 'notes', 'pricer', 'random', 'rent']);
+    assert.equal(fieldOf(s, d.get('client')), 'probeClient', `client: ${d.get('client')?.getText(sf) ?? ''}`);
+    assert.equal(d.get('pricer')?.getText(sf), 'PAPER_PRICER');
+    for (const f of ['rent', 'random', 'mono', 'notes']) {
+      assert.equal(fieldOf(s, d.get(f)), f, `${f}: ${d.get(f)?.getText(sf) ?? ''}`);
+    }
+  });
+
+  it('the vet and the deploy watch get the narrow client, and probeClient goes nowhere but createProbe\'s client (C106, R26; P: probeClient handed to createSafetyService or createDeployWatch)', () => {
+    const sf = parsedSource();
+    const s = createSafetyOf(sf);
+    for (const name of ['createSafetyService', 'createDeployWatch']) {
+      const d = depsOfCall(s, name);
+      assert.equal(fieldOf(s, d.get('client')), 'client', `${name}'s client: ${d.get('client')?.getText(sf) ?? 'absent'}`);
+    }
+    // every use of probeClient in createSafety (a copy into a local const is followed to its own uses)
+    const copies = (n: ts.Node): boolean => ts.isVariableDeclaration(n.parent) && n.parent.initializer === n && ts.isIdentifier(n.parent.name);
+    const uses = nodesOf(s.body).filter((n) => {
+      if (ts.isPropertyAccessExpression(n)) {
+        return fieldOf(s, n) === 'probeClient' && !copies(n);
+      }
+      return ts.isIdentifier(n) && isValueUse(n) && fieldOf(s, n) === 'probeClient' && !copies(n);
+    });
+    assert.equal(uses.length, 1, `probeClient used ${uses.length} times: ${uses.map((u) => u.parent.getText(sf)).join(' | ')}`);
+    assert.equal(uses[0], depsOfCall(s, 'createProbe').get('client'));
+  });
+
+  it('SafetyWiring: the narrow client unchanged, probeClient with simulate, random, and ProbeNotes added to the notes (R27, s.19.1; P: simulate in the narrow client, probeClient without it)', () => {
+    const sf = parsedSource();
+    const m = wiringMembers(sf);
+    assert.equal(m.get('client'), "Pick<ReadClient,'accounts'|'programAccounts'>");
+    assert.equal(m.get('probeClient'), "Pick<ReadClient,'accounts'|'simulate'>");
+    assert.equal(m.get('random'), 'UnitInterval');
+    assert.equal(m.get('notes'), 'DeployNotes&ProbeNotes&VenueNotes');
+    assert.equal(m.get('tunables'), 'method');
+    assert.deepEqual([...m.keys()].sort(), ['client', 'mono', 'notes', 'probeClient', 'random', 'rent', 'tagger', 'tunables', 'wall']);
+    const fromProbe = allImports(sf, '../safety/probe.ts');
+    assert.ok(fromProbe.has('UnitInterval') && fromProbe.has('ProbeNotes'), show([...fromProbe]));
   });
 });
 
@@ -174,6 +492,92 @@ describe('ruleVersionOf (s.18.9)', () => {
     for (const p of paths().filter((x) => !LISTED.has(x.path))) {
       assert.equal(ruleVersionOf(p.changed), base, p.path);
     }
+  });
+
+  // ---- C108 by behaviour (R31): a second copy of data-plane.ts over one changed rules file
+  const SRC_URL = new URL('../../../src/', import.meta.url).href;
+  /** No such folder exists: the copies live only in this process's module map, outside src/ (and the coverage include). */
+  const COPY_ROOT = new URL('./c108-copies-not-on-disk/', import.meta.url).href;
+
+  /**
+   * ruleVersionOf(DEFAULT_TUNABLES) of a copy of app/data-plane.ts whose import of src/`file` is a copy with `from`
+   * replaced by `to` (the text must appear once), and whether the copy loaded that file at all. Every other import is
+   * the real module. The hook is removed after the load.
+   */
+  async function versionWith(tag: string, file: string, from: string, to: string): Promise<{ readonly version: string; readonly loaded: boolean }> {
+    const root = `${COPY_ROOT}${tag}/`;
+    let loaded = false;
+    const hook = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier.startsWith(root)) {
+          return { url: specifier, shortCircuit: true };
+        }
+        const parent = context.parentURL;
+        if (parent === undefined || !parent.startsWith(root)) {
+          return nextResolve(specifier, context);
+        }
+        const real = nextResolve(specifier, { ...context, parentURL: `${SRC_URL}${parent.slice(root.length)}` });
+        return real.url === `${SRC_URL}${file}` ? { url: `${root}${file}`, shortCircuit: true } : real;
+      },
+      load(url, context, nextLoad) {
+        if (!url.startsWith(root)) {
+          return nextLoad(url, context);
+        }
+        const rel = url.slice(root.length);
+        const real = nextLoad(`${SRC_URL}${rel}`, context);
+        let source = String(real.source);
+        if (rel === file) {
+          const parts = source.split(from);
+          assert.equal(parts.length, 2, `"${from}" appears exactly once in src/${file}`);
+          source = parts.join(to);
+          loaded = true;
+        }
+        return { format: real.format, source, shortCircuit: true };
+      },
+    });
+    try {
+      const copy = (await import(`${root}app/data-plane.ts`)) as { readonly ruleVersionOf: typeof ruleVersionOf };
+      return { version: copy.ruleVersionOf(DEFAULT_TUNABLES), loaded };
+    } finally {
+      hook.deregister();
+    }
+  }
+
+  it('C108\'s method: a copy with nothing changed keeps the version, and a CACHE_RULES value (listed since 3e-3) moves it (R31)', async () => {
+    const base = ruleVersionOf(DEFAULT_TUNABLES);
+    const same = await versionWith('same', 'safety/cache.ts', 'passMs: 60_000', 'passMs: 60_000');
+    assert.deepEqual(same, { version: base, loaded: true });
+    const cache = await versionWith('cache', 'safety/cache.ts', 'passMs: 60_000', 'passMs: 60_001');
+    assert.ok(cache.loaded);
+    assert.notEqual(cache.version, base);
+  });
+
+  it('C108: a PROBE_RULES number, a code of its judging table and a class of it each change the version, each its own (P79; P: PROBE_RULES left out, its table not hashed)', async () => {
+    const base = ruleVersionOf(DEFAULT_TUNABLES);
+    const changes = [
+      { tag: 'probe-number', from: 'maxPreReads: 3,', to: 'maxPreReads: 4,' },
+      { tag: 'judge-code', from: "row([6005], 'curve-complete')", to: "row([6006], 'curve-complete')" },
+      { tag: 'judge-class', from: "row([6063], 'liquidity')", to: "row([6063], 'probe-wrong')" },
+    ];
+    const seen = new Set<string>([base]);
+    for (const c of changes) {
+      const r = await versionWith(c.tag, 'safety/probe.ts', c.from, c.to);
+      assert.ok(r.loaded, `${c.tag}: data-plane.ts loads safety/probe.ts`);
+      assert.notEqual(r.version, base, c.tag);
+      seen.add(r.version);
+    }
+    assert.equal(seen.size, changes.length + 1);
+  });
+
+  it('C108: an EVENT_RULES value changes the version (P: EVENT_RULES left out)', async () => {
+    const r = await versionWith('event-number', 'venues/events.ts', 'maxStringBytes: 64,', 'maxStringBytes: 65,');
+    assert.ok(r.loaded, 'data-plane.ts loads venues/events.ts');
+    assert.notEqual(r.version, ruleVersionOf(DEFAULT_TUNABLES));
+  });
+
+  it('C108: a probe.ts constant outside PROBE_RULES does not change it (the rules are hashed, not the file)', async () => {
+    const r = await versionWith('probe-other', 'safety/probe.ts', 'const U64_MAX = (1n << 64n) - 1n;', 'const U64_MAX = (1n << 63n) - 1n;');
+    assert.deepEqual(r, { version: ruleVersionOf(DEFAULT_TUNABLES), loaded: true });
   });
 });
 
@@ -329,6 +733,27 @@ describe('entryCostOf (s.18.7, 3e-4; C93)', () => {
 
 // ---------------------------------------------------------------- createSafety
 
+/** The wiring's probe client (3f-4, R32): a recording fake, separate from the vet's; every call answers a transport failure. */
+interface ProbeClientRec {
+  readonly client: Pick<ReadClient, 'accounts' | 'simulate'>;
+  /** Every method called, in order (programAccounts too, should the fake be handed to the vet). */
+  readonly calls: string[];
+}
+
+function probeClientRec(): ProbeClientRec {
+  const calls: string[] = [];
+  const fail = <T>(method: string): Promise<ChainResult<T>> => {
+    calls.push(method);
+    return Promise.resolve(failure({ kind: 'transport' }));
+  };
+  const client = {
+    accounts: (_keys: readonly Address[], _o: CallOpts): Promise<ChainResult<readonly (Account | null)[]>> => fail('accounts'),
+    simulate: (_tx: Uint8Array, _o: CallOpts): Promise<ChainResult<SimResult>> => fail('simulate'),
+    programAccounts: (_q: ProgramQuery, _o: CallOpts): Promise<ChainResult<readonly KeyedAccount[]>> => fail('programAccounts'),
+  };
+  return { client, calls };
+}
+
 interface Plane {
   readonly service: ReturnType<typeof createSafety>;
   readonly rec: ReturnType<typeof recorder>;
@@ -336,28 +761,56 @@ interface Plane {
   readonly notes: unknown[][];
   readonly tunables: { value: Tunables };
   readonly worlds: World[];
+  /** 3f-4: the probe client, the random source's draws and every read of a wiring member (R29, R32). */
+  readonly probe: ProbeClientRec;
+  readonly draws: { n: number };
+  readonly reads: Map<string | symbol, number>;
+  readonly readsAtBuild: ReadonlyMap<string | symbol, number>;
 }
 
-/** createSafety over worlds (one recording client), today's rents, a test tagger; clocks the test moves. */
+/**
+ * createSafety over worlds (one recording client), today's rents, a test tagger; clocks the test moves. 3f-4: a
+ * separate recording probe client, a random source and ProbeNotes; the wiring is an unannotated object (R28) seen
+ * through a Proxy that counts each member read (R29).
+ */
 function plane(worlds: World[]): Plane {
   const merged = new Map(worlds.flatMap((w) => [...w.chain]));
   const rec = recorder({ ...(worlds[0] as World), chain: merged });
   const clocks = { mono: 50_000_000, wall: WALL_NOW };
   const notes: unknown[][] = [];
   const tunables = { value: DEFAULT_TUNABLES };
-  const wiring: SafetyWiring = {
+  const probe = probeClientRec();
+  const draws = { n: 0 };
+  const wiring = {
     client: rec.client,
-    mono: { nowMs: () => clocks.mono },
-    wall: { now: () => clocks.wall },
-    rent: { rentFor: (bytes) => (bytes === 165 ? RENT_165 : bytes === 170 ? RENT_170 : null) },
+    probeClient: probe.client,
+    random: {
+      unitInterval: (): number => {
+        draws.n += 1;
+        return 0;
+      },
+    },
+    mono: { nowMs: (): number => clocks.mono },
+    wall: { now: (): number => clocks.wall },
+    rent: { rentFor: (bytes: number): Lamports | null => (bytes === 0 ? lamports(329_600n) : bytes === 165 ? RENT_165 : bytes === 170 ? RENT_170 : null) },
     tagger: testTagger(),
-    tunables: () => tunables.value,
+    tunables: (): Tunables => tunables.value,
     notes: {
-      layoutNewer: (venue) => void notes.push(['layoutNewer', venue]),
-      deployChanged: (venue, program) => void notes.push(['deployChanged', venue, program]),
+      layoutNewer: (venue: unknown): void => void notes.push(['layoutNewer', venue]),
+      deployChanged: (venue: unknown, program: unknown): void => void notes.push(['deployChanged', venue, program]),
+      builderSuspect: (venue: unknown): void => void notes.push(['builderSuspect', venue]),
+      sellDisabled: (venue: unknown): void => void notes.push(['sellDisabled', venue]),
     },
   };
-  return { service: createSafety(wiring), rec, clocks, notes, tunables, worlds };
+  const reads = new Map<string | symbol, number>();
+  const counted = new Proxy(wiring, {
+    get: (t, k, r) => {
+      reads.set(k, (reads.get(k) ?? 0) + 1);
+      return Reflect.get(t, k, r) as unknown;
+    },
+  });
+  const service = createSafety(counted);
+  return { service, rec, clocks, notes, tunables, worlds, probe, draws, reads, readsAtBuild: new Map(reads) };
 }
 
 describe('createSafety (s.18.1, s.18.9; P44, P57)', () => {
@@ -385,6 +838,8 @@ describe('createSafety (s.18.1, s.18.9; P44, P57)', () => {
       ['deploy', 'pool', 'batch'],
     );
     assert.deepEqual(p.rec.calls[0]?.keys, PROGRAM_DATA_KEYS);
+    // (3f-4) and none through the probe client (C106; P: probeClient handed to createDeployWatch)
+    assert.deepEqual(p.probe.calls, []);
   });
 
   it('a settings change: the next vet runs under the new version and misses the cached verdict', async () => {
@@ -440,6 +895,68 @@ describe('createSafety (s.18.1, s.18.9; P44, P57)', () => {
     assert.deepEqual(
       p.notes.filter((n) => n[0] === 'layoutNewer'),
       [['layoutNewer', 'pump-curve']],
+    );
+  });
+});
+
+describe('createSafety with the probe wired (3f-4: s.19.13, P74, C106)', () => {
+  /** Both venues and token programs, the cashback flag 0 and 1: each passes every stage before G with a stub probe. */
+  const fixtures = (): World[] => {
+    const out: World[] = [];
+    let index = 0;
+    for (const venue of ['pump-curve', 'pumpswap'] as const) {
+      for (const program of ['spl', 'token-2022'] as const) {
+        for (const cashback of [0, 1]) {
+          out.push(world({ venue, program, index, curve: { cashback }, pool: { cashback } }));
+          index += 1;
+        }
+      }
+    }
+    return out;
+  };
+
+  it('P74: over the fixtures every vet rejects too-young before stage G, the probe client gets no call of any kind and random no draw, while the narrow client gets the vet\'s reads (R32; P: the probe moved before stage A, the clients swapped)', async () => {
+    const worlds = fixtures();
+    const p = plane(worlds);
+    for (const w of worlds) {
+      const v = await p.service.vet(w.request);
+      assert.ok(typeof v === 'object', show(v));
+      assert.deepEqual([v.verdict, v.reason], ['reject', 'too-young'], `${w.venue} ${w.program}: ${show(v.checks)}`);
+      assert.ok(!v.checks.some((c) => c.name === 'sell-probe'), show(v.checks));
+      assert.deepEqual({ ...v.probe }, { ...NONE_SUMMARY }, 'NOT_BUILT\'s summary shape: the probe never ran');
+    }
+    assert.deepEqual(p.probe.calls, [], 'no accounts, no simulate, nothing through the probe client');
+    assert.equal(p.draws.n, 0);
+    assert.deepEqual(
+      p.notes.filter((n) => n[0] === 'builderSuspect' || n[0] === 'sellDisabled'),
+      [],
+    );
+    // the narrow client: the deploy read once, then each world's venue reads (a PumpSwap pool first, then the batch)
+    assert.equal(p.rec.calls[0]?.kind, 'deploy');
+    assert.equal(p.rec.calls.filter((c) => c.kind === 'deploy').length, 1);
+    assert.equal(p.rec.calls.filter((c) => c.kind === 'batch').length, worlds.length);
+    assert.equal(p.rec.calls.filter((c) => c.kind === 'pool').length, worlds.filter((w) => w.venue === 'pumpswap').length);
+  });
+
+  it('createSafety reads each wiring member but tunables exactly once, when it runs (probeClient and random included), no vet reads one again, and no member SafetyWiring does not declare (R29; P: probeClient never read, a member read twice, a test seam picked up)', async () => {
+    const worlds = fixtures().slice(0, 4);
+    const p = plane(worlds);
+    const once = ['client', 'probeClient', 'random', 'mono', 'wall', 'rent', 'tagger', 'notes'];
+    for (const k of once) {
+      assert.equal(p.readsAtBuild.get(k), 1, `${k} read ${p.readsAtBuild.get(k) ?? 0} times by createSafety`);
+    }
+    for (const w of worlds) {
+      await p.service.vet(w.request);
+    }
+    p.clocks.mono += 600_000; // the deploy check is due again
+    await p.service.vet((worlds[0] as World).request);
+    for (const k of once) {
+      assert.equal(p.reads.get(k), 1, `${k} read ${p.reads.get(k) ?? 0} times in all`);
+    }
+    const declared = new Set([...once, 'tunables']);
+    assert.deepEqual(
+      [...p.reads.keys()].filter((k) => typeof k !== 'string' || !declared.has(k)).map(String),
+      [],
     );
   });
 });

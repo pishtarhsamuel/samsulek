@@ -769,3 +769,11 @@ blocks; nothing can trade, and no key or account exists anywhere.
   naming problem; the planted-mistake run then caught 131 of 144, which showed ten real gaps in the tests (most
   hidden because a second holder or a later run covered them). 18 new tests closed them, and a second run caught all
   11 it tried. Nothing uses the test sale yet; the next part plugs it in.
+- Dec 20, the live check and part 3f-4. The researcher ran the finished test sale, unchanged, against the real
+  network, only asking it to simulate: 7 test sales on 6 real coins, on both pump.fun curve kinds and on PumpSwap,
+  all passed, each paying exactly what the bot's own maths expected. On 8 of 14 coins it found nobody outside the ten
+  biggest holders with enough tokens to test with, so those coins would be refused; that is the safe side, and the
+  paper soak will measure how often it happens. Four small differences go to the next review. Then part 3f-4 plugged
+  the test sale into the safety check. It still never runs in practice: every coin is refused earlier on purpose, until
+  the bot learns each coin's age (3g) and the cost of the rent it keeps. The tests, written first, passed on the first
+  run, and the planted-mistake run caught 19 of 19. Next: an independent review of everything since the last one.

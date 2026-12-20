@@ -1914,8 +1914,28 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      leaves the run's own check; the summary names the last built instruction; a payer balance that is not a bigint,
      a token entry that is not an object and a simulation value that is not an object fail closed; Jupiter is judged
      as 'other'; a wallet at exactly the floor is fit; the mayhem stop comes before the holder rows on both venues.
-   - Planted bugs: 144 on the real code, 131 caught at first; 11 of the 13 left were real gaps, closed by the
-     main-session tests above (a follow-up run of those 11 caught all 11); the 2 left change no answer (s.19.20 item 4).
+   - Planted bugs: 144 on the real code, 131 caught at first; 10 of the 13 left were real gaps, closed by the
+     main-session tests above, and 1 a weak mutant, replaced by a stronger one (a follow-up run of those 11 caught all
+     11); the 2 left change no answer (s.19.20 item 4).
+
+   Done in step 3f-4 (PHASE3_DESIGN.md s.19.21; UNREVIEWED, to review R3): app/data-plane.ts wires the real probe
+   (createSafety builds createProbe on the wiring's probeClient; SafetyWiring gains probeClient, random and the probe
+   notes; ruleVersionOf hashes PROBE_RULES and EVENT_RULES). Tests by the test-engineer from s.19.13 without the new code
+   (readings R26 to R36); on HEAD exactly the 10 tests that need the change failed, then all passed on the first run:
+   - tests/unit/app/data-plane.test.ts (25 to 34): source pins for createProbe's deps (client the probeClient, pricer
+     PAPER_PRICER, the rest the wiring's own), the two clients (the narrow one to the vet and the deploy watch only),
+     SafetyWiring's member types, NOT_BUILT gone, the service's deps exactly VetDeps' members; 14 constants in the
+     version; C108 by behaviour (a second in-memory copy of data-plane.ts over a changed PROBE_RULES number, judging
+     code, judging class or EVENT_RULES value moves the version; a constant outside PROBE_RULES does not); P74 over 8
+     worlds (every vet rejects 'too-young', the probeClient gets no call, `random` is never drawn); each wiring member
+     read once.
+   - tests/unit/app/safety-entry.test.ts (3 to 8): C95, C72 end to end with the real createProbe and the production
+     pricer on a curve and a pool with each token program (a pass at lossBps 12 against the paper model's quote, a
+     SafetyVerdict, the entry step at T1 with a plan); a TransferFeeConfig coin rejects at 'extensions' with no probe
+     call and stage D's stop asserted.
+   - Planted bugs: 19 on the real code, 19 caught; the test-engineer's stand-in runs 41 of 41 after one gap of its own
+     was closed.
+   C102 (s.19.22, the live gate, not a test): 7 simulated probes with the built code, all pass at lossBps 0.
 
 ## 4. Property-based tests (fast-check)
 

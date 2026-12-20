@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-20, latest): step 3f-4
+## FIRST in the next session (written 2026-12-16, updated 2026-12-20, latest): review R3
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -62,11 +62,20 @@ Done on 2026-12-20:
    bugs 131 of 144 at first; 10 real gaps (each hidden by a second candidate or a later run) closed by 18
    main-session tests, a follow-up run caught 11 of 11; the 2 left change no answer. s.19.20 as built, with the
    main-session choices for the reviewers. Nothing calls createProbe yet: 3f-4 wires it.
-Next, in order: 3f-4 (the data-plane wiring: createSafety builds the probe, SafetyWiring gains probeClient, random
-and the notes, ruleVersionOf adds PROBE_RULES and EVENT_RULES (C108), s.19.13's changes to 3e's tests, C95), tests
-first (D14) with its planted-bug run, as built notes, TEST_PLAN s.3, STATUS and HISTORY; then C102 (U29 live with our
-own builder); then review R3 (fresh risk-guardian and security-auditor over 3e-0 to 3f-4; R3 also reads the R2 part 4
-fix round, s.17.13). Overall progress: about 89%.
+8. **C102, the live gate** (researcher, read-only, commit b01d383; docs/research/phase3f-probe.md s.10, VERIFIED_FACTS
+   s.18's C102 addendum, PHASE3_DESIGN s.19.22): the built probe ran live through the production read client: 7
+   simulated probes on 6 coins (`sell_v3` on 3 curves, `sell_v2` on a cashback curve twice, the 24-account PumpSwap
+   sell on 2 pools), all pass at lossBps 0 with every binding holding. The cashback pool (U40) was not reached. Four
+   differences for R3, none changing a verdict (s.19.22: the instruction named before any pre-read on a cashback
+   curve; moveBps near 0 on pools; 8 of 14 coins with no holder outside the top 10; no unfit counts on a pass).
+9. **Step 3f-4** (app/data-plane.ts: createSafety builds createProbe on the wiring's probeClient; SafetyWiring gains
+   probeClient, random and the probe notes; ruleVersionOf hashes PROBE_RULES and EVENT_RULES, C108): tests first by
+   the test-engineer (+9 in data-plane.test.ts, +5 in safety-entry.test.ts with C95, the real probe end to end; readings
+   R26 to R36, all accepted), all passed on the first run, planted bugs 19 of 19, s.19.21 as built. Production still
+   refuses every coin before the probe, on purpose ('too-young' until 3g, 'cost-rule' until C93).
+Next: **review R3** (fresh risk-guardian and security-auditor over 3e-0 to 3f-4, commits c287145 to the 3f-4 commit,
+plus the designs s.18 and s.19 and C102's four differences in s.19.22; R3 also reads the R2 part 4 fix round, s.17.13).
+Then the R3 fix round, then 3g. Overall progress: about 91%.
 
 ## Earlier FIRST section (written 2026-12-15): step 3e-4
 
