@@ -75,6 +75,9 @@ const ALLOWED: Readonly<Record<string, string>> = Object.freeze({
   // names (the pda.ts vectors of eventAuthorityPda). WSOL is on the list already (above). No holder, recipient or creator
   Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1: 'the pump.fun event authority PDA ["__event_authority"] under pump.fun (VERIFIED_FACTS s.18)',
   GS4CU59F31iL7aR2Q8zVS8DRrcRnXX1yjQ66TqNVQnaR: 'the PumpSwap event authority PDA ["__event_authority"] under PumpSwap (VERIFIED_FACTS s.18)',
+  // step 3g-1 (PHASE3_DESIGN s.20.1, decision 1, A6): the two router labels of venues/labels.ts (A8: only there)
+  DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH: "DFlow's program id: a router label, MEDIUM, VERIFIED_FACTS s.19; never money",
+  proVF4pMXVaYqmy4NjniPh4pqKNfMmsihgd4wdkCX3u: 'the OKX-labelled router program id: a router label, MEDIUM, VERIFIED_FACTS s.19; never money',
   // FOMO's infrastructure, not its users (VERIFIED_FACTS s.1 rows 1 to 10; A8: only in src/fomo/addresses.ts)
   AgmLJBMDCqWynYnQiPCuj9ewsNNsBJXyzoUhD9LJzN51: "FOMO's signer and fee payer (FOMO's own key, not a user's)",
   jitodontfront1111111111111111111TradeonFomo: "FOMO's trade marker (a Jito anti-sandwich tag, no real account)",
@@ -89,6 +92,10 @@ const ONLY_IN: Readonly<Record<string, string>> = Object.freeze({
   AgmLJBMDCqWynYnQiPCuj9ewsNNsBJXyzoUhD9LJzN51: 'src/fomo/addresses.ts',
   jitodontfront1111111111111111111TradeonFomo: 'src/fomo/addresses.ts',
   HrTf9CzXR1dRH4Sof5QrpmGWwpwAf3qZzwCsEjQpXcSq: 'src/fomo/addresses.ts',
+  // step 3g-1 (PHASE3_DESIGN s.20.1, A8 extended): the router labels are written only in venues/labels.ts, which only the
+  // log parser imports (A4), so no builder, quote or check can pick one up as an address
+  DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH: 'src/venues/labels.ts',
+  proVF4pMXVaYqmy4NjniPh4pqKNfMmsihgd4wdkCX3u: 'src/venues/labels.ts',
 });
 const THIS_FILE = 'tests/architecture/fixture-scan.test.ts';
 
@@ -241,6 +248,40 @@ describe('the fixture scan: only allowlisted addresses, hashes, signatures and b
       assert.ok(Object.hasOwn(ALLOWED, entry), `${entry} is on the allowlist`);
       assert.match(ALLOWED[entry] ?? '', reason, `${entry} has its reason`);
     }
+  });
+
+  it('step 3g-1 (PHASE3_DESIGN s.20.1, A6): both router ids are on the allowlist, each with its reason', () => {
+    const labels = Object.keys(ONLY_IN).filter((t) => ONLY_IN[t] === 'src/venues/labels.ts');
+    assert.equal(labels.length, 2);
+    for (const t of labels) {
+      assert.ok(Object.hasOwn(ALLOWED, t), `${t} is on the allowlist`);
+      assert.match(ALLOWED[t] ?? '', /a router label, MEDIUM, VERIFIED_FACTS s\.19; never money/, `${t} has its reason`);
+    }
+  });
+
+  it('CANARY: A8 (step 3g-1), the two router ids only in src/venues/labels.ts', () => {
+    const labels = Object.keys(ONLY_IN).filter((t) => ONLY_IN[t] === 'src/venues/labels.ts');
+    assert.equal(labels.length, 2);
+    for (const t of labels) {
+      assert.deepEqual(misplaced('src/fomo/trades.ts', `const router = '${t}';`), [t], "s.20.1's canary: one written in fomo/trades.ts");
+      assert.deepEqual(misplaced('src/ingest/logs.ts', `const d = "${t}";`), [t], 'the log parser imports them, never writes them');
+      assert.deepEqual(misplaced('src/venues/programs.ts', `x: address('${t}'),`), [t], 'not beside the programs either');
+      assert.deepEqual(misplaced('tests/unit/ingest/logs-labels.test.ts', `'${t}'`), [t], 'a test imports them too');
+      assert.deepEqual(misplaced('src/venues/labels.ts', `dflow: address('${t}'),`), []);
+      assert.deepEqual(misplaced('src/venues/Labels.ts', `dflow: address('${t}'),`), [t], 'a look-alike name is another file');
+    }
+  });
+
+  it('A8 (step 3g-1): src/venues/labels.ts writes each router id once, and ROUTER_LABELS is exactly those two (R12)', async () => {
+    const labels = Object.keys(ONLY_IN).filter((t) => ONLY_IN[t] === 'src/venues/labels.ts');
+    const text = readFileSync(join(ROOT, 'src', 'venues', 'labels.ts'), 'utf8');
+    assert.deepEqual(
+      labels.map((t) => text.split(t).length - 1),
+      [1, 1],
+      'each id written once, as a literal the scan sees',
+    );
+    const { ROUTER_LABELS } = (await import('../../src/venues/labels.ts')) as { readonly ROUTER_LABELS: Readonly<Record<string, string>> };
+    assert.deepEqual({ ...ROUTER_LABELS }, { dflow: labels[0], 'okx-router': labels[1] });
   });
 
   it('every allowlist entry is itself 32 bytes of canonical base58', () => {

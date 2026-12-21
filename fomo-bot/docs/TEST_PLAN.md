@@ -1952,6 +1952,22 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      container or passed through a generic (17 canaries), allowed controls for the real wiring.
    - Planted bugs: 8 of 8 on the real fixes; the stand-in runs 8 of 8 each (one gap of the test-engineer's own closed).
 
+   Done in step 3g-1 (PHASE3_DESIGN.md s.20.20; UNREVIEWED, to review R4): the flow event decoders, the two IDL event
+   lists (C109), venues/labels.ts and the log parser's labels and Frame.parent. Tests by the test-engineer from s.20
+   without the new code (readings R1 to R12); on HEAD every new file failed for a missing module or export only, then
+   all 400 tests of the 11 files passed on the first run:
+   - tests/unit/venues/flow-events.test.ts (114) and tests/property/venues/flow-events.property.test.ts (18): every
+     field at its offset, `ix_name` and shareholders at their bounds, the zero quote mint, each length edge, the 35-field
+     TradeEvent 'short', non-SOL legs decoded, the live golden sizes with newer false, classifyEvent keyed by program,
+     the 32 and 27 names with each discriminator = sha256("event:" + name), the 9 shared names, the refusal order,
+     hostile and proxied views; the encoders in tests/unit/fomo/flow-fixtures.ts (synthetic keys only).
+   - tests/unit/ingest/logs-labels.test.ts (12), tests/property/ingest/logs.property.test.ts (2): the two labels,
+     `parent` over random invoke forests; tests/unit/safety/probe-labels.test.ts (30): a label-named failing program is
+     'other' to the probe; tests/unit/venues/labels.test.ts (3); tests/architecture/events-pin.test.ts (18): 3f's
+     decoders and EVENT_RULES byte-identical; A4, A6, A8 and A12 entries with canaries.
+   - Planted bugs: 45 on the real code, 43 caught; one equivalent (its stronger form caught), one that changes no answer
+     (s.20.20 item 4).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

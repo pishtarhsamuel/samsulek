@@ -199,6 +199,9 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => rel.startsWith('fomo/') || rel.startsWith('ingest/') || rel.startsWith('app/'),
     who: "fomo/, ingest/ and app/ (FOMO's addresses, A4 and A8)",
   },
+  // step 3g-1 (PHASE3_DESIGN s.20.1, decision 1): the two router labels (MEDIUM, VERIFIED_FACTS s.19) name a frame for
+  // reporting and the no-user rule only; no builder, quote or check may use them, so only the log parser imports them
+  'venues/labels.ts': { allows: (rel) => rel === 'ingest/logs.ts', who: 'ingest/logs.ts (router labels, never money; s.20.1, A4)' },
 };
 /**
  * Files that may import at runtime only the files listed (types are fine): the 2x shadow (step 8i, invariant 23) runs a
@@ -338,6 +341,13 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
       'config/caps.ts',
     ],
     why: 'the probe reads only through its injected client and prices only through its injected Pricer: no chain/, execution/, safety/vet.ts, safety/cost.ts or ingest/pools.ts at run time (s.19.12, A12)',
+  },
+  // step 3g-1 (PHASE3_DESIGN s.20.1's import table, A12): the router labels are two addresses and nothing else.
+  // Reading R8: s.20.1 lists no imports for venues/labels.ts beyond the `address` it needs (as venues/programs.ts
+  // does), so the entry allows core/solana.ts only; a type-only import is free as everywhere else in A12.
+  'venues/labels.ts': {
+    files: ['core/solana.ts'],
+    why: 'the router labels are two addresses: no other venue file, no other core file, no node: module (s.20.1, A12)',
   },
 };
 
@@ -6109,6 +6119,50 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       ['ingest/notes.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;"],
       ['app/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;"],
     ]);
+  });
+
+  it('CANARY: A4 (step 3g-1, PHASE3_DESIGN s.20.1), the router labels only from ingest/logs.ts; A12, venues/labels.ts imports core/solana.ts and nothing else', () => {
+    const only = 'venues/labels.ts may be imported at runtime only by ingest/logs.ts';
+    flaggedFor([
+      // s.20.1's canaries: the probe's builder, the paper model, the trade reader and an app/ file, each by name
+      ['safety/probe-tx.ts', "import { ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;", only],
+      ['execution/paper-model.ts', "import { ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;", only],
+      ['fomo/trades.ts', "import { ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;", only],
+      ['app/x.ts', "import { ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;", only],
+      // the other forms of import, from a disallowed file: a namespace, a default, a dynamic import, a re-export
+      ['safety/probe.ts', "import * as labels from '../venues/labels.ts';\nexport const f = labels;", only],
+      ['ingest/notes.ts', "import labels from '../venues/labels.ts';\nexport const f = labels;", only],
+      ['fomo/trades.ts', "export const load = async (): Promise<unknown> => import('../venues/labels.ts');", only],
+      ['venues/events.ts', "export { ROUTER_LABELS } from './labels.ts';", only],
+      ['venues/programs.ts', "export * from './labels.ts';", only],
+      ['ingest/notes.ts', "import { type RouterLabel, ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;\nexport type L = RouterLabel;", only], // survives type stripping
+      // a look-alike importer and a case variant of the target
+      ['ingest/Logs.ts', "import { ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;", only],
+      ['ingest/logs2.ts', "import { ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;", only],
+      ['app/x.ts', "import { ROUTER_LABELS } from '../venues/Labels.ts';\nexport const f = ROUTER_LABELS;", 'venues/Labels.ts may be imported at runtime only by ingest/logs.ts'], // the rule names the target as written
+      // the allowed importer may not hand the labels on: no value re-export, no dynamic import
+      ['ingest/logs.ts', "export { ROUTER_LABELS } from '../venues/labels.ts';", only],
+      ['ingest/logs.ts', "export * from '../venues/labels.ts';", only],
+      ['ingest/logs.ts', "export const load = async (): Promise<unknown> => import('../venues/labels.ts');", 'with a static import'],
+    ]);
+    allows([
+      ['ingest/logs.ts', "import { ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;"],
+      ['ingest/logs.ts', "import { ROUTER_LABELS, type RouterLabel } from '../venues/labels.ts';\nexport type { RouterLabel } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;\nexport type L = RouterLabel;"],
+      ['fomo/trades.ts', "import type { RouterLabel } from '../venues/labels.ts';\nexport type R = RouterLabel | 'jupiter-v6' | 'direct' | 'other';"],
+      ['safety/probe.ts', "import type { RouterLabel } from '../venues/labels.ts';\nexport type R = RouterLabel;"],
+      ['app/x.ts', "export type { RouterLabel } from '../venues/labels.ts';"],
+    ]);
+    const runs = 'may import at runtime only core/solana.ts';
+    flaggedFor([
+      ['venues/labels.ts', "import { base58Exact } from '../core/encode.ts';\nexport const f = base58Exact;", runs],
+      ['venues/labels.ts', "import { PROGRAMS } from './programs.ts';\nexport const f = PROGRAMS;", runs],
+      ['venues/labels.ts', "import { key } from './bytes.ts';\nexport const f = key;", runs],
+      ['venues/labels.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+      ['venues/labels.ts', "export const load = async (): Promise<unknown> => import('./events.ts');", runs],
+      ['venues/labels.ts', "export { PROGRAMS } from './programs.ts';", runs],
+      ['venues/Labels.ts', "import { PROGRAMS } from './programs.ts';\nexport const f = PROGRAMS;", runs], // a look-alike name
+    ]);
+    assert.deepEqual(checkSource('venues/labels.ts', "import { address, type Address } from '../core/solana.ts';\nexport const f: (v: unknown) => Address = address;"), []);
   });
 
   it('CANARY: A5, the money path imports nothing of safety/, fomo/ or ingest/ at runtime (strategies/: types only), and those reach no storage/', () => {

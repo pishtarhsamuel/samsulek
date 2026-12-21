@@ -797,3 +797,9 @@ blocks; nothing can trade, and no key or account exists anywhere.
   complete only when a separate check of FOMO's recent transactions shows at least 95% of them arrived. And crowd
   flow stays switched off until the connection's drop rate has been measured on the server. One question for the
   owner: let that check read 1,000 recent transactions instead of 100 (free, no money involved).
+- Dec 21, part 3g-1: reading FOMO's trade records. The bot can now turn each pump.fun and PumpSwap trade record in a
+  FOMO transaction into numbers: which coin, buy or sell, how much, paid in SOL or another token, and whether it was
+  one stop of a route through several pools. It also knows the full list of the two programs' other record kinds, so
+  a record it has never seen stands out, and it can name the two big routers FOMO uses. The tests, written without
+  looking at the code, passed on the first run; the planted-mistake run caught 43 of 45, and the two left change
+  nothing (one was caught once made stronger). Nothing uses these readers yet.

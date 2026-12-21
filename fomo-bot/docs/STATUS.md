@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-21, latest): 3g designed (s.20); next C109, then 3g-1
+## FIRST in the next session (written 2026-12-16, updated 2026-12-21, latest): 3g-1 built; next 3g-2
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -99,7 +99,15 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    C85 stays outside 3g (C113: before the first run that books paper fills). **One owner question** (P97, s.20.18):
    the stream audit's page from 100 to 1,000 entries (chain/rpc.ts MAX_SIGNATURES; 3h makes the change after a yes).
    C109 (the IDL event lists recorded by the researcher) comes before 3g-1 is final.
-Next: **3g-1 to 3g-7** (s.20.19, each tests first by the test-engineer, then planted bugs, as built, checks, commit,
+13. **C109** (researcher, commit ac158dd; VERIFIED_FACTS s.19's C109 addendum): the 32 pump.fun and 27 PumpSwap event
+   names, discriminators and IDL lengths at e244b35; all 59 equal sha256("event:" + name), name as written; 9 names
+   are in both lists (so lookups stay keyed by program).
+14. **Step 3g-1** (venues/events.ts: FLOW_EVENT_RULES with the two lists, classifyEvent, decodeCurveTradeLeg,
+   decodeSwapBuyLeg, decodeSwapSellLeg; venues/labels.ts; ingest/logs.ts: the two router labels and Frame.parent):
+   tests first by the test-engineer (197 new tests in 7 files, 4 more in the architecture tests; readings R1 to R12, all
+   accepted), all passed on the first run; planted bugs 43 of 45 (one equivalent, its stronger form caught; one changes
+   no answer), s.20.20 as built. Nothing calls the flow decoders yet.
+Next: **3g-2 to 3g-7** (s.20.19, each tests first by the test-engineer, then planted bugs, as built, checks, commit,
 push both branches), then 3h and 3i, which close Phase 3.
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports

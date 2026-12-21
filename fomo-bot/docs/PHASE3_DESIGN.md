@@ -6157,3 +6157,55 @@ baselines' 45 minutes, 3 audits and 2 readings; every FOMO_SIGNAL threshold and 
 earliest-kept and clock checks; `isBook`; createSafety's refusal; the tagger's domain, separator and 16 bytes.
 
 This design is UNREVIEWED: review R4 reads it with 3g-1 to 3g-7 and 3h.
+
+### 20.20 As built in step 3g-1 (2026-12-21; UNREVIEWED, to review R4)
+
+Built as s.20.1 and s.20.6 say:
+1. **Changes**: new **venues/labels.ts** (ROUTER_LABELS: `dflow` and `okx-router`, MEDIUM, labels only; RouterLabel;
+   one runtime value, imported only by ingest/logs.ts, A4; the two ids written only there, A8). **ingest/logs.ts**:
+   FrameProgram gains RouterLabel (the name table holds PROGRAMS and the two labels); Frame gains `parent` (the index
+   in `frames` of the open frame that invoked it, null at depth 1; a Frame has six fields). A failing program that is
+   a label is named by it in LogFailure; the probe's own name set already judges any name outside it as 'other' (its
+   table is unchanged, pinned by tests). **venues/events.ts**: the two IDL event lists of C109 as module-private frozen
+   records {name: discriminator hex} in IDL order (32 and 27, read through FLOW_EVENT_RULES.knownPump and
+   .knownPumpSwap), FLOW_EVENT_RULES (eight keys, frozen through), the leg types CurveTradeLeg, SwapBuyLeg and
+   SwapSellLeg, EventClass, decodeCurveTradeLeg, decodeSwapBuyLeg, decodeSwapSellLeg and classifyEvent. 3f's
+   decodeCurveTradeEvent, decodeSwapSellEvent and EVENT_RULES are unchanged (a source pin holds them; only the file's
+   header comment grew).
+2. **Main-session choices**: each decoder copies its payload once and checks every length before a read; a bound (n
+   over 64, k over 16) is refused right after its length is read, the bool last (as 3f-1's order); classifyEvent
+   copies the payload once to read the discriminator and hands that copy to the decoder (which copies again: each
+   decoder stands alone); a payload that is not bytes or is under 8 bytes is 'unknown'; a known non-trade event matches
+   at any length (never length-judged); `multiHop` compares all n bytes against the 14 of "multi_hop_swap" after
+   checking n is 14; FLOW_EVENT_RULES.maxStringBytes is written as EVENT_RULES.maxStringBytes (R2 pins them equal, and
+   3f-4's C108 test edits the text "maxStringBytes: 64," in memory, which must stay unique). The test-engineer's
+   readings R1 to R12 (header of tests/unit/venues/flow-events.test.ts and the other new files) are all accepted; R1's
+   shape (the lists as {name: hex} records, not exported by name) replaced the first draft's arrays. One main-session
+   test: a program name outside the two venues is 'unknown' (the last line of classifyEvent).
+3. **Tests first**: written by the test-engineer from s.20 without the new code (D14), checked only against throwaway
+   in-memory stubs; on HEAD every new file failed for a missing module, export or field only. Against the code all
+   passed on the first run (400 of 400 over the 11 files, the 3b and 3f files included). New:
+   tests/unit/fomo/flow-fixtures.ts (the event encoders `tradeEvent`, `buyEvent`, `sellEvent`, `knownEvent` taking each
+   length from its own program's table, the C109 rows, synthetic keys only); tests/unit/venues/flow-events.test.ts
+   (114: each field at its offset with distinct bytes, `ix_name` n = 0 to 65, k = 0 to 17, the zero quote mint, every
+   length edge, the 35-field payload 'short', non-SOL legs decoded, the golden live sizes 398, 399, 413, 411, 409, 500,
+   515, 512, 508, 497 and 449 with newer false, classifyEvent keyed by program, the counts, every discriminator =
+   sha256("event:" + name), names in one list only and the 9 shared ones, the refusal order, hostile views);
+   tests/property/venues/flow-events.property.test.ts (18); tests/unit/ingest/logs-labels.test.ts (12) and
+   tests/property/ingest/logs.property.test.ts (2: the labels, `parent` over random invoke forests);
+   tests/unit/safety/probe-labels.test.ts (30: a label-named failing program judged 'other');
+   tests/unit/venues/labels.test.ts (3); tests/architecture/events-pin.test.ts (18: 3f's declarations byte-identical).
+   Changed: import-graph.test.ts (A4 and A12 entries for labels.ts, a canary), fixture-scan.test.ts (A6 entries with
+   reasons, ONLY_IN for the two ids, 3 tests). No existing assertion changed.
+4. **Planted bugs** (scratchpad mut-3g1.py, on the real code): 45, 43 caught at first. e18 (the multi-hop length check
+   loosened to `<`) was equivalent: the loop still compares all n bytes, so a longer name still differs; a stronger
+   form (14 bytes compared, mut-3g1b.py) was caught. e36 (the 8-byte floor of classifyEvent removed, and a 7-byte form)
+   changes no answer: a shorter payload is read with zero bytes after it, and no listed discriminator ends in a zero
+   byte.
+5. **What it means today**: nothing calls the flow decoders yet (3g-3's fomo/trades.ts will); the log parser now names
+   the two routers and each frame's parent; the probe judges exactly as before.
+6. **Checks** (2026-12-21), all exit 0: typecheck; lockfile; the coverage run with the gate, over a scratch checkout
+   of exactly this change: 5,037 tests, 5,036 passed, 0 failed, 1 skipped (a storage test that needs a folder another
+   user can read, which the scratch checkout is not), 99.66% lines (venues/events.ts 99.79%, its one open line the
+   last of classifyEvent, which the main-session test then covered: 115 of 115 in its file; labels.ts 100%;
+   ingest/logs.ts 99.22%); the root pytest, ruff, mypy and the guard-hook tests.

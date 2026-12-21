@@ -19,14 +19,18 @@
 // The first `failed` line names the program the error came from (a failing CPI ends each caller with the same error):
 // its program, its top-level index (its position among the `invoke [1]` lines, not the instruction index), whether a
 // Token-2022 frame is among its callers (a transfer hook), and its Custom code (`custom program error: 0x<hex>` in
-// canonical form, a u32). Program ids are compared against venues/programs.ts; any other program is 'other' and its
-// id is not kept. Raw lines in a failed note are counted as unknown lines; the probe's rules for them are 3f's.
+// canonical form, a u32). Program ids are compared against venues/programs.ts and the two router labels of
+// venues/labels.ts (s.20.1: labels only, never money; the probe judges a label as 'other'); any other program is
+// 'other' and its id is not kept. Raw lines in a failed note are counted as unknown lines; the probe's rules for them
+// are 3f's. Each frame names the frame that invoked it (`parent`, s.20.1), which 3g's multi-hop rule reads (s.20.5 L2).
 // No text leaves the parser: the answer holds program names, numbers and its own copies of the payloads.
 import { untrustedText, MAX_LOG_LINES, type UntrustedText } from '../chain/decode.ts';
 import { base58Exact, base64Canonical, base64Strict } from '../core/encode.ts';
+import { ROUTER_LABELS, type RouterLabel } from '../venues/labels.ts';
 import { PROGRAMS, type KnownProgram } from '../venues/programs.ts';
 
 export type { KnownProgram } from '../venues/programs.ts';
+export type { RouterLabel } from '../venues/labels.ts';
 
 /** The parser's fixed bounds (VERIFIED_FACTS s.11, U27). */
 export const LOG_RULES = Object.freeze({
@@ -36,12 +40,14 @@ export const LOG_RULES = Object.freeze({
   maxReturnBytes: 1_024,
 });
 
-export type FrameProgram = KnownProgram | 'other';
+export type FrameProgram = KnownProgram | RouterLabel | 'other';
 
 export interface Frame {
   readonly program: FrameProgram;
   /** 1 for a top-level instruction. */
   readonly depth: number;
+  /** The index in `frames` of the frame that invoked it; null at depth 1. */
+  readonly parent: number | null;
   /** Its top-level instruction's position among the `invoke [1]` lines (from 0). */
   readonly topIndex: number;
   /** The payloads of its `Program data:` lines of exactly one non-empty part, in order (copies). */
@@ -70,7 +76,10 @@ export interface ParsedLogs {
   readonly unknownLines: number;
 }
 
-const NAMES: ReadonlyMap<string, KnownProgram> = new Map((Object.keys(PROGRAMS) as KnownProgram[]).map((k) => [PROGRAMS[k], k]));
+const NAMES: ReadonlyMap<string, KnownProgram | RouterLabel> = new Map<string, KnownProgram | RouterLabel>([
+  ...(Object.keys(PROGRAMS) as KnownProgram[]).map((k): [string, KnownProgram] => [PROGRAMS[k], k]),
+  ...(Object.keys(ROUTER_LABELS) as RouterLabel[]).map((k): [string, RouterLabel] => [ROUTER_LABELS[k], k]),
+]);
 const CUSTOM = /^custom program error: 0x(0|[1-9a-f][0-9a-f]{0,7})$/;
 const DEPTH = /^invoke \[([0-9]+)\]$/;
 const CONSUMED = /^consumed (0|[1-9][0-9]*) of (0|[1-9][0-9]*) compute units$/;
@@ -80,6 +89,9 @@ interface Open {
   readonly id: string;
   readonly program: FrameProgram;
   readonly depth: number;
+  /** Its own index in `frames`. */
+  readonly index: number;
+  readonly parent: number | null;
   readonly topIndex: number;
   readonly data: Uint8Array[];
   oddData: number;
@@ -185,7 +197,16 @@ export function parseLogs(lines: readonly UntrustedText[]): ParsedLogs {
       if (n === 1) {
         tops += 1;
       }
-      const frame: Open = { id: r.id, program: NAMES.get(r.id) ?? 'other', depth: n, topIndex: tops - 1, data: [], oddData: 0 };
+      const frame: Open = {
+        id: r.id,
+        program: NAMES.get(r.id) ?? 'other',
+        depth: n,
+        index: frames.length,
+        parent: top === undefined ? null : top.index, // the invoker is the open frame on top of the stack
+        topIndex: tops - 1,
+        data: [],
+        oddData: 0,
+      };
       frames.push(frame);
       stack.push(frame);
       continue;
@@ -223,7 +244,9 @@ export function parseLogs(lines: readonly UntrustedText[]): ParsedLogs {
   return Object.freeze({
     frames: Object.freeze(
       // each payload is base64Strict's own new array, decoded for this answer alone: a copy already
-      frames.map((f) => Object.freeze({ program: f.program, depth: f.depth, topIndex: f.topIndex, data: Object.freeze(f.data), oddData: f.oddData })),
+      frames.map((f) =>
+        Object.freeze({ program: f.program, depth: f.depth, parent: f.parent, topIndex: f.topIndex, data: Object.freeze(f.data), oddData: f.oddData }),
+      ),
     ),
     firstFailure: truncated ? null : firstFailure,
     truncated,
