@@ -5180,8 +5180,9 @@ type NoUser = 'router' | 'pda';                   // s.20.5 rules L4 and L5
 interface FomoLeg { venue: 'pump-curve' | 'pumpswap'; side: 'buy' | 'sell'; mint: Address | null;
   pool: Address | null;                           // PumpSwap only: the mint comes from the pool cache (s.20.7)
   userTag: Tag | null; noUser: NoUser | null; tokens: TokenUnits | null;
-  lamports: Lamports | null;                      // SOL legs only: curve solAmount, pool buy quoteIn, pool sell quoteOut
-  quoteAmount: bigint | null;                     // a non-SOL curve leg's amount in its quote token
+  lamports: Lamports | null;                      // a SOL curve leg's solAmount; null on every other leg (R23, R24)
+  quoteAmount: bigint | null;                     // in the quote token: a non-SOL curve leg's amount, a pool buy's quoteIn, a
+                                                  // pool sell's quoteOut (the reader moves it to lamports once the quote is WSOL)
   quote: 'sol' | 'other' | 'pending';             // a pool leg is 'pending' until its pool's quote mint is known
   hop: 'single' | 'multi'; zeroFee: boolean; sizeComplete: boolean; newer: boolean }
 interface FomoTrade { sigTag: Tag; slot: Slot; monoMs: number; late: boolean; failed: boolean;
@@ -5200,24 +5201,29 @@ const HARD_GAPS: readonly GapCode[] = ['dedupe-overflow', 'pool-unresolved', 'mi
 interface GapEvent { code: GapCode; fromMono: number; toMono: number | null /* open */; count: number;
   fromSlot: Slot | null; toSlot: Slot | null;     // from the slot ring; null: unknown (never excused)
   mint: Address | null }                          // mint-evicted only; in memory only
-interface SlotRing { watermarkAt(monoMs: number): Slot | null }   // null before the ring's first drain or past 20 min
-interface GapLedger { observe(d: DrainView): readonly GapEvent[]; note(n: NoteSeq, monoMs: number): readonly GapEvent[];
-  point(code: GapCode, count: number, fromMono: number, toMono: number): GapEvent;
+interface SlotRing { watermarkAt(monoMs: number): Slot | null }   // null before the ring's first drain or past 20 min,
+                                                                  // or when that drain's tip was unknown (P103)
+interface GapLedger { observe(d: DrainView): readonly GapEvent[];
+  note(n: NoteSeq, monoMs: number): { keep: boolean; events: readonly GapEvent[] };   // keep false: drop the note
+  point(code: GapCode, count: number, fromMono: number, toMono: number, slot?: Slot): GapEvent;   // slot: P104
   open(): readonly GapEvent[]; ring(): SlotRing }
-interface DrainView { monoMs: number; stats: StreamStats; asked: number; watermark: Slot | null }
+interface DrainView { monoMs: number; stats: StreamStats; asked: number; watermark: Slot | null /* the drain's tip, P103 */ }
 interface NoteSeq { seq: number; round: number; generation: number }
 const GAP_RULES = Object.freeze({ preCloseMs: 15_000, ringMs: 1_200_000, ringMax: 6_000, padSlots: 150 });
+function createGapLedger(): GapLedger;
 
 // ---- ingest/notes.ts (new; 3g-4). Pure; every dependency injected.
 const NOTE_RULES = Object.freeze({ maxPerDrain: 500, aheadSlots: 150, staleSlots: 150, lateSlots: 10,
-  dedupeMax: 20_000, dedupeTtlMs: 900_000, poolCacheMax: 1_024, poolBatchMax: 100, pendingMaxMs: 60_000 });
-interface IngestDeps { tagger: Tagger; firstSeen: Pick<FirstSeenBook, 'see'>; flow: Pick<FlowBook, 'add' | 'gap'> }
+  dedupeMax: 20_000, dedupeTtlMs: 900_000, poolCacheMax: 1_024, poolBatchMax: 100, pendingMaxMs: 60_000,
+  pendingMax: 5_000 /* P109 */ });
+interface IngestDeps { tagger: Tagger; firstSeen: Pick<FirstSeenBook, 'see'>; flow: FlowSink }   // fomo/flow.ts
 interface Ingest {
   tick(i: { notes: readonly LogsNote[]; stats: StreamStats; asked: number; feedSlot: Slot | null; monoMs: number })
     : IngestCounts;                               // numbers only (3h's health inputs)
   pendingPools(): readonly Address[];             // at most 100, oldest first: 3h's P3 'crowdflow' read
   learnPools(answer: readonly { pool: Address; owner: Address | null; data: Uint8Array | null }[] | 'failed',
     monoMs: number): IngestCounts;
+  oldestPendingMono(): number | null;            // the longest waiting leg's receive time (P108)
   delivered(t: Tag): 'counted' | 'uncounted' | null;   // the audit's lookup, cross-generation
   ledger(): GapLedger }
 function createIngest(d: IngestDeps): Ingest;
@@ -5260,10 +5266,17 @@ interface FlowWindow { minutes: 1 | 5 | 15; fromMono: number; toMono: number;
 interface CrowdFlowSnapshot { mint: Address; atMono: number; watermarkSlot: Slot | null; firstSeenMono: number | null;
   windows: readonly FlowWindow[]; accelerationBps: number | null;
   evidence: { fomoSignalOpen: boolean; baselineReady: boolean; auditAgeMs: number | null } }  // 3h fills `evidence`
-interface FlowBook { add(l: FlowLeg): void; gap(g: GapEvent): void;
-  snapshot(mint: Address, nowMono: number, c: { ring: SlotRing; segments: readonly AuditSegment[] }): CrowdFlowSnapshot | null;
+interface FlowSink { add(l: FlowLeg): void; gap(g: GapEvent): void;
+  expire(monoMs: number): void }                // every tick, P110. 3g-4 declares FlowLeg and FlowSink (types)
+interface SnapshotContext { ring: SlotRing; segments: readonly AuditSegment[];
+  pendingSince: number | null;                  // ingest's oldestPendingMono(), P108
+  firstSeenMono: number | null; evidence: CrowdFlowSnapshot['evidence'] }   // what the book cannot know, P111
+interface FlowBook extends FlowSink {
+  snapshot(mint: Address, nowMono: number, c: SnapshotContext): CrowdFlowSnapshot | null;   // null: no leg held
   mints(): readonly Address[]; sharedSuspects(nowMono: number): number; tagCount(): number }
 function createFlowBook(): FlowBook;
+interface FlowMinuteRecord { mint: Address; atMono: number; accelerationBps: number | null;
+  windows: readonly Omit<FlowWindow, 'fromMono' | 'toMono'>[] }
 function minuteRecordOf(s: CrowdFlowSnapshot): FlowMinuteRecord;   // numbers and codes only: 3i's row (C112)
 
 // ---- fomo/anchors.ts (new; 3g-6). Pure.
@@ -5274,20 +5287,25 @@ function ratioBps(num: AnchorReading, den: AnchorReading): Bps | null;    // rat
 interface HourReading { hourUtcMs: number; markerPerMin: number | null; decodeShareBps: Bps | null;
   signerRatioBps: Bps | null; feeRatioBps: Bps | null }                // numbers only: 3i stores them (C112)
 interface Baselines { markerPerMin: number | null; decodeShareBps: Bps | null; signerRatioBps: Bps | null;
-  feeRatioBps: Bps | null; hoursOfReadings: number; ready: boolean }
-interface BaselineBook { minute(utcMs: number, m: { markerNotes: number; liveMs: number; decode: { legs: number;
-  decoded: number } }): void; audit(utcMs: number, r: { signerRatioBps: Bps | null; feeRatioBps: Bps | null }): void;
-  current(utcMs: number): Baselines; readings(): readonly HourReading[]; load(r: readonly HourReading[]): number }
+  feeRatioBps: Bps | null; hoursOfReadings: number; ready: boolean /* P115 */ }
+const BASELINE_RULES = Object.freeze({ minLiveMs: 2_700_000, minAudits: 3, minReadings: 2, sameHourDays: 7, keep: 168 });
+interface MinuteCounts { markerNotes: number; liveMs: number; decode: { legs: number; decoded: number } }
+interface AuditRatios { signerRatioBps: Bps | null; feeRatioBps: Bps | null }
+interface BaselineBook { minute(utcMs: number /* when the minute began */, m: MinuteCounts): void;
+  audit(utcMs: number, r: AuditRatios): void; current(utcMs: number): Baselines; readings(): readonly HourReading[];
+  load(r: readonly HourReading[], utcMs: number): number /* how many were refused, P116 */ }
 function createBaselines(): BaselineBook;
 type FomoSignalReason = 'marker-silent' | 'rate-low' | 'ratio-moved' | 'coverage-low' | 'logs-missing'
   | 'drops-unmeasured';                           // (s.20) new: decision (a), C110
 const FOMO_SIGNAL_RULES = Object.freeze({ silentMs: 600_000, rateLowBps: 3_000, rateLowMs: 600_000,
-  rateClearBps: 7_000, rateClearMs: 1_800_000, ratioMovedBps: 2_000, ratioApartMs: 600_000, auditStaleMs: 3_600_000,
+  rateClearBps: 7_000, rateClearMs: 1_800_000, rateLiveBps: 7_500 /* P117 */, ratioMovedBps: 2_000,
+  ratioApartMs: 600_000, auditStaleMs: 3_600_000, coverageLowBps: 8_000, coverageClearBps: 9_500,
   logsMissingMs: 30_000, dropRateMeasured: false });   // false until C110: a reviewed change, never a tunable
 interface FomoSignal { open: boolean; reasons: readonly FomoSignalReason[]; degraded: boolean; since: number | null }
 function createFomoSignal(): { step(i: SignalInput): FomoSignal };
+interface AuditResult extends AuditRatios { stream: StreamAudit }             // P117: the ratios travel with it
 interface SignalInput { monoMs: number; streamLive: boolean; markerNotes: number /* since the last step */;
-  logsMissingSince: number | null; baselines: Baselines; audit: StreamAudit | null /* one new audit, if any */ }
+  logsMissingSince: number | null; baselines: Baselines; audit: AuditResult | null /* one new audit, if any */ }
 
 // ---- app/data-plane.ts (3f-4 code; 3g-7)
 // SafetyWiring gains   firstSeen: FirstSeenBook   // the stream's book (3h's engine hands the same object to createIngest)
@@ -5319,10 +5337,10 @@ sequenceDiagram
       N->>B: see(mint) for each resolved leg of a successful note
       N->>F: add(leg) for single-hop, fee-paying, resolved, successful legs
     end
-    N->>F: gap(each new or closed GapEvent)
+    N->>F: gap(each new or closed GapEvent), then expire(now)
   end
   E->>N: every 5 s: pendingPools() -> P3 accounts -> learnPools(answer)
-  E->>F: every 5 s: snapshot(mint, now, {ring, segments}) per mint
+  E->>F: every 5 s: snapshot(mint, now, SnapshotContext) per mint
   E->>F: every 2 min: auditOf(marker page) -> segment kept 20 min
 ```
 
@@ -5374,15 +5392,16 @@ rule is about imports, as A11's):
 ### 20.2 Note intake: the try/catch, slot judgement, dedupe (C25, C28, C30)
 
 `tick` reads its input once (each field one read), then, in this order:
-1. **The ledger first**: `ledger.observe({monoMs, stats, asked, watermark})` (s.20.3). A throw there is a bug: the
-   whole tick ends, and `IngestCounts` carries `unreadable` = the drain's size; 3h maps a tick throw to DATA_STALE
-   and the `bug` alert (s.8's last-but-three row). The notes are dropped and the ledger's next drain sees a
-   `note-unreadable` gap over the interval.
+1. **The ledger first**: `ledger.observe({monoMs, stats, asked, watermark})` (s.20.3), `watermark` being the drain's
+   tip (P103). A throw there is a bug: the whole tick throws, its notes are dropped, and 3h maps the throw to DATA_STALE
+   and the `bug` alert (s.8's last-but-three row). **P106**: the next tick that does not throw adds the dropped notes to
+   its `unreadable` count (at least 1 per tick that threw) and opens a `note-unreadable` gap over (the last good drain,
+   this drain] with that count. A gap already made is never lost to a throw: it goes to the flow book with the next tick.
 2. **Each note in its own try/catch** (C30). A throw (a cloned or foreign line, a bad signature, a tagger refusal) is
    `note-unreadable`, a gap over (previous drain, this drain], count 1; the next note goes on. Notes never cross
    threads.
 3. **The sequence**: `ledger.note({seq, round, generation}, monoMs)` (s.20.3, codes seq-jump, new-round,
-   new-generation).
+   new-generation); `keep` false drops the note here (it is in no count but `notes`).
 4. **The signature**: `base58Exact(signature, 64)` (else note-unreadable), `sigTag = tagger.tag('sig', bytes)`. The
    signature string is never kept past this step.
 5. **Slot judgement** (s.5.1, changed by research s.5.1 "Slot judgement", P98). With F = `feedSlot` and H = the
@@ -5413,7 +5432,9 @@ rule is about imports, as A11's):
     single-hop, fee-paying, resolved leg goes to `flow.add`; a PumpSwap leg whose pool is not cached waits in the
     pending list (s.20.7).
 11. **Gaps out**: every gap the ledger opened or closed during the tick goes to `flow.gap` once per change (a closing
-    gap is sent again with its `toMono`).
+    gap is sent again with its `toMono`). **P107**: closed gaps of one code over one interval go out as one event, their
+    counts added (the lowest fromSlot, the highest toSlot, null if either is null), so a flood of bad notes is one event
+    per drain. An open gap and its close in one tick are two events, in that order.
 
 At most 500 notes are drained per tick (3h's drainLogs(500), STREAM_RULES' queue of 5,000): more than 500 waiting is
 not a loss (they come next tick), so no gap; a full queue is counted by ws.ts and becomes `queue-dropped`.
@@ -5425,11 +5446,22 @@ note happened somewhere between two drains, so it covers (previous drain's monoM
 lasts (stream down, logs missing) is an open gap until the drain that sees it end. A window [from, to) is touched by a
 gap when the intervals overlap (an open gap overlaps everything after its start).
 
-**The slot ring.** At every drain the ledger records (monoMs, W) when W is known: at most 6,000 pairs, none older than
-20 minutes (ringMs). `watermarkAt(m)` is W at the last drain at or before m; null when m is before the ring's first
-pair or older than 20 minutes (fail closed: such a gap or window has no slot interval and is never excused). A gap's
-`fromSlot` = watermarkAt(fromMono) - 150 and `toSlot` = watermarkAt(toMono) + 150 (padSlots: the slot judgement's own
-bound, so every note the gap could have lost lies inside; P82's safety margin).
+**The slot ring.** At every drain the ledger records (monoMs, the drain's tip): at most 6,000 pairs, none older than
+20 minutes (ringMs, against the newest drain). `watermarkAt(m)` is the tip of the last drain at or before m; null when m
+is before the ring's first pair, older than 20 minutes, or that drain's tip was unknown (fail closed: such a gap or
+window has no slot interval and is never excused). A gap's `fromSlot` = watermarkAt(fromMono) - 150 (at least 0) and
+`toSlot` = watermarkAt(toMono) + 150 (padSlots: the slot judgement's own bound, so every note the gap could have lost
+lies inside; P82's safety margin); an open gap's toSlot is null.
+
+**The drain's tip (P103, corrected before 3g-4).** The first text recorded W, the highest accepted slot *before* the
+drain's notes. After a long outage W is old: a `new-generation` gap that ended at the first new note would have got a
+toSlot far below the slots it lost, and rule (b) could have excused it without auditing them. So the reader passes the
+newest slot it knows of: the highest of F, W and every slot of this drain's notes (dropped ones included); with F
+unknown and no note in the drain, null.
+
+**A lost note's own slot (P104, corrected before 3g-4).** A stale note lies below W - 150 and an ahead note above F + 150
+by definition, so outside the padded interval. `point` therefore takes the note's slot when it is known (stale-note,
+ahead-note, note-broken, note-truncated, note-unreadable) and widens the interval to hold it.
 
 | Code | Source (compared with the previous drain) | Count | Interval |
 |---|---|---|---|
@@ -5456,6 +5488,20 @@ A counter that goes backwards (a new StreamClient, a bug) is read as a delta of 
 closed); a non-finite or non-integer stat is a tick throw. `dropped.unknownSub` (a notification for an id that is not
 ours) is not a gap: it is counted for health (C11). The first drain of a process has no previous: its deltas are taken
 against zero only for the `stream-down` and `logs-missing` states, and the counters are just recorded.
+
+Made exact before 3g-4 (P107):
+- One event per code and drain, its count the sum: `malformed` adds 1 for each counter that went back, `oversize` adds
+  the oversize and the binary delta.
+- `observe` reads and checks every value before it changes anything: a number that is not a whole number from 0, a
+  monoMs that is not finite or is below the last drain's, or a tip that is no slot is a TypeError, and the ledger is as
+  before the call. `note` does the same with seq, round and generation (the note's try/catch then counts it).
+- `new-generation`: ws.ts raises the generation at the close itself and again at the new connection, so the gap opens at
+  the first drain after the close, from the last drain that saw the old generation live, minus 15,000 ms (never live:
+  from the process's first drain). It closes at the first note whose generation is at least the newest the stats have
+  shown; an older note still in the queue never closes it, and a second drop before any note keeps the one gap open from
+  its first start. A generation that goes back is one `malformed` more and a new connection whose seq and round start
+  again.
+- In the first drain "previous drain" is the drain itself (a gap [this, this]).
 
 Why 15 s before the last live drain: the research saw the notes of the last about 5 s before a close never arrive
 (a median 23 slots behind), and each drop cost about 10 s of chain time. 15 s is three times the observed loss before
@@ -5512,8 +5558,10 @@ Rules in order, per note (the decoders' offsets are s.20.6):
   layout was never seen live. Such a leg reaches the first-seen book but no window (it has no size).
 - **L7, non-SOL legs** (research item 12): a curve leg with a non-zero `quote_mint` has `quote: 'other'`, `lamports`
   null and `quoteAmount` set; it counts in legs, buys, sells and the distinct counts, and in no lamport metric. A
-  PumpSwap leg is `quote: 'pending'` until its pool is cached, then 'sol' when the pool's quote mint is WSOL (venues/
-  programs.ts), else 'other'. 39.1% of curve legs live are non-SOL.
+  PumpSwap leg is `quote: 'pending'`, its amount in `quoteAmount` and `lamports` null, until its pool is cached: nobody
+  can read it as SOL before then (R23). When the pool's quote mint is WSOL (venues/programs.ts) the reader makes it 'sol'
+  and moves the amount to `lamports`; else 'other', the amount left where it is. At most one of the two is ever set
+  (R24). 39.1% of curve legs live are non-SOL.
 - **L8, zero-fee curve legs** (C74): a single-hop curve leg with `fee` 0 and `creatorFee` 0 is `zeroFee: true` and
   reaches no window (the mayhem agent's form; live 2 an hour, both non-SOL). Its mint goes to the first-seen book.
   PumpSwap legs are not judged for zero fees: the SellEvent's fee offsets are not recorded (U45).
@@ -5603,6 +5651,12 @@ from app/pool-reader.ts's 256-entry key cache (a different purpose).
   'newer' (a P3 read's 'newer' is only a null, C49) drops that pool's legs with one `pool-unresolved` gap (hard).
   `'failed'` (shed, denied, timed out) changes nothing: the legs stay pending.
 - A pending leg older than 60 s (pendingMaxMs, twelve 5 s batches) is dropped with a `pool-unresolved` gap.
+- At most 5,000 legs wait (pendingMax, P109; live about 150 in a minute if every read failed): past it the longest
+  waiting are dropped as after 60 s. Each drop of one pool's legs is one `pool-unresolved` gap from its oldest leg's
+  `monoMs` to now, its count the legs. Multi-hop pool legs wait too (their mint goes to the first-seen book); a pool leg
+  is never zero-fee or size-incomplete (L6 and L8 are curve rules). The 60 s are judged at each tick; a release or an answer for a pool nothing waits for only fills the
+  cache.
+- `oldestPendingMono()` is the longest waiting leg's `monoMs` (P108): how the flow book learns that a leg is pending.
 - Pending legs never count against DECODE (s.5.2) and a P3 failure never feeds a breaker (C49).
 - Windows are computed 10 s behind now (settleMs, s.20.8), so a leg released by the next batch is in place before any
   window that covers it is judged; a leg still pending when its window is judged makes the snapshot incomplete
@@ -5638,14 +5692,19 @@ from app/pool-reader.ts's 256-entry key cache (a different purpose).
 
 Each window gets two answers, `gapFree` (s.5.1's strict rule) and `complete` (rule (b)), and `why`.
 `windowCompleteness(w, gaps, pending, ring, segments)`, in this order:
-1. A pending leg received before w.toMono and still pending: `complete` false, `gapFree` false, why 'pending'.
+1. A pending leg received before w.toMono and still pending: `complete` false, `gapFree` false, why 'pending'. (P108: the
+   caller's `pending` = pendingSince is not null and below w.toMono; the longest waiting leg decides for all.)
 2. A hard gap touching w (`dedupe-overflow`, `pool-unresolved`, or `mint-evicted` of this mint): false, false,
    'hard-gap'.
-3. No gap touches w: `complete` true, `gapFree` true, why 'gap-free'. (The strict rule, unchanged.)
+3. No gap touches w: `complete` true, `gapFree` true, why 'gap-free'. (The strict rule, unchanged.) **P105**: only when
+   watermarkAt(w.fromMono) is known; else false, false, 'slot-unknown'. A window that starts before the process's first
+   drain has no gap to touch and yet no data: "a restart (the ring starts empty)" below promises it is incomplete, and
+   steps 1 to 5 alone did not keep that promise when the first drain already saw the stream live.
 4. From here `gapFree` is false. An open gap touching w: 'open-gap'.
 5. Any touching gap with a null `fromSlot` or `toSlot`, or watermarkAt(w.fromMono) or watermarkAt(w.toMono) null:
    'slot-unknown'.
-6. The audited slots: the union of the segments (s.20.10) no older than 20 minutes. Every touching gap's interval
+6. The audited slots: the union of the segments (s.20.10) no older than 20 minutes (**P113**: w.toMono - the segment's
+   monoMs is at most 1,200,000; this function has no clock). Every touching gap's interval
    [fromSlot, toSlot] (already padded by 150) must lie inside that union, with no hole between segments over it; else
    'unaudited'. A gap in the window's last minutes, newer than the newest audit's upper slot (F - 10 at that audit),
    is never inside: such a window stays incomplete until the next audit covers it (up to about 2 minutes).
@@ -5688,8 +5747,11 @@ change after C110's measurement is in VERIFIED_FACTS, never by a tunable or Tele
 needs the owner's answer, s.20.18; until then the call stays at 100 and the rule below works the same, with shorter
 segments and more 'unaudited' windows) and calls `auditOf`:
 - skipped, no segment: page null ('unread'), F unknown ('feed-unknown'), stream not live ('stream-down');
-- the segment's upper = F - 10 (tailSlots); its lower = max(the page's oldest slot, previousUpper + 1), with
-  `holeBefore` true when the page's oldest slot is above previousUpper + 1 (unaudited slots between);
+- **P112**: the segment's upper = min(F - 10 (tailSlots), the page's newest slot): a node behind the feed lists nothing
+  above its own newest slot, and silence there is not "no transactions". Its lower = max(the page's oldest slot + 1,
+  previousUpper + 1): a page is cut at its limit, maybe inside its oldest slot, so only the slots above it are listed
+  whole. `holeBefore` is true when lower is above previousUpper + 1 (unaudited slots between) and when previousUpper is
+  null. An empty page, or upper below lower: 'page-short' with no segment (expected and seen 0);
 - its entries: the page entries with a slot in [lower, upper]; each signature is tagged in this call
   (`tagger.tag('sig', ...)`) and looked up with `delivered`; `seen` = 'counted'. The tag and the signature are dropped
   at once: the segment holds {slot, seen} only;
@@ -5713,10 +5775,17 @@ audit's two ratios. An **hour reading** is made when a UTC hour ends, only if th
 60 minutes: markerPerMin = floor(notes / live minutes); decodeShareBps = floor(decoded x 10,000 / legs) (legs 0:
 null); the two ratios = the lower median of that hour's audit ratios (fewer than 3 audits: null). `current(utcMs)`:
 per metric, the lower median of the last 7 days' readings at the same UTC hour; with none, the lower median of every
-reading of the last 24 hours; `hoursOfReadings` = readings made; `ready` = at least 2 readings (**no baseline before
-2 complete hours**: between 2 and 3 hours after the first start; 3i's stored readings shorten it after a restart).
-`load()` refuses (counts and drops) a reading that is not plain integers in range or is in the future. At most 168
-readings kept.
+reading of the last 24 hours; `hoursOfReadings` = the readings of the last 7 days (**no baseline before 2 complete
+hours**: between 2 and 3 hours after the first start; 3i's stored readings shorten it after a restart). At most 168
+readings kept. Made exact while 3g-6 was drafted:
+- **P115**: with under 2 readings in the last 7 days every metric is null. `ready` = every one of the four metrics has a
+  baseline, not only "2 readings": two readings from three days ago at other hours count 2 and give no rate, and a
+  signer page that never came gives no ratio; in both cases a rule of FOMO_SIGNAL could not open, so crowd flow waits.
+  This is evidence that crowd flow reads, like the audit's age, not a breaker (C49).
+- **P116**: the book has no clock. An hour ends when any call carries a time in a later hour; a minute or an audit of an
+  hour already ended is ignored. `load(readings, now)` refuses, and returns how many: a value that is not whole numbers
+  in range (or null) on a whole hour, an hour not over yet, one older than 7 days, and one already held. A reading the
+  book makes itself must pass the same test, else none is made.
 
 **FOMO_SIGNAL** (scope crowdflow; s.5.4's reasons, made a pure state machine; 3h maps `open` to the breaker):
 - `drops-unmeasured` (new, decision (a)): open while `dropRateMeasured` is false. Never clears by itself.
@@ -5729,8 +5798,26 @@ readings kept.
   minutes with no successful audit (the audit-age rule of s.5.3 keeps crowd flow out meanwhile).
 - `coverage-low`: as above. Clears on a successful audit at 95% or more, or after 60 minutes with no successful audit.
 - `logs-missing`: `logsMissingSince` 30 s or more ago.
-`degraded` = the last successful audit under 95%. `since` = when it last went from closed to open. No reason waits on a
-P3 read to clear a breaker (C49): a missing audit only ages, and crowd flow waits through `auditAgeMs` (s.5.3).
+`degraded` = the last successful audit under 95%. `since` = when it last went from closed to open (null while closed). No
+reason waits on a P3 read to clear a breaker (C49): a missing audit only ages, and crowd flow waits through
+`auditAgeMs` (s.5.3).
+Made exact while 3g-6 was drafted:
+- **P117, what is judged**. (a) Live time: a step adds the time since the last step when the stream is live at it, else
+  none. Silence is counted in live time, so a stream that is down neither opens nor clears `marker-silent`. (b) The
+  10-minute rate = the notes over the live minutes of the steps in (now - 10 min, now]; it is judged only once the
+  machine has run for 10 minutes and at least 75% of them were live (rateLiveBps, the 45 of 60 of an hour reading; the
+  live link drops 34 times an hour, so "live throughout" would never be true). Not judged: `rate-low` keeps its answer.
+  (c) An audit carries its two ratios (AuditResult), as StreamAudit has none. The three reads fail apart, so
+  "successful" is per rule: for coverage, `coverageBps` is not null; for the ratios, either one ratio is away from its
+  baseline (moved) or both are known and within 20% (normal). One ratio within and the other unknown says nothing: it
+  neither opens, nor clears, nor counts as an audit for the 60 minutes.
+- **P118, how it clears**. `marker-silent` and `rate-low` clear at the first step where the last 30 minutes were all
+  good: at every step the rate was judged, the marker was not silent, and the rate was at 70% or more of the baseline
+  (with no baseline: not silent). One step that is not good, or not judged, starts the 30 minutes again.
+  `ratio-moved`'s two audits: the first moved one since the last normal one (or since the 60 minutes ran out), and a
+  moved one 10 minutes or more after it. Two low coverages "running": skipped audits between them do not break the run.
+- A step whose time is not finite or goes back, or whose note count is not a whole number, is our own bug: a TypeError
+  (3h maps it to `bug`), never a silent "all is well".
 
 **DECODE** (research s.5.4, item 12): per note, `decode.legs` = the trade legs of a successful pump-family note plus
 one per successful 'unknown'-family note (C63); `decode.decoded` = legs with side, mint (or pending), size (lamports
@@ -5771,7 +5858,9 @@ under for 10 minutes, s.5.4).
   and are equal under one key for the same domain and bytes.
 - **Tags expire**: user tags leave with their legs 910,000 ms (15 minutes plus the 10 s settle, P85) after receipt;
   sig tags leave the dedupe map 900,000 ms after receipt; audit segments hold no tag; the shared-account detector reads
-  the book's legs. After 15 minutes and 10 s with no new note, `tagCount()` is 0 (tested).
+  the book's legs. After 15 minutes and 10 s with no new note, `tagCount()` is 0 (tested). **P110**: the book has no
+  clock, so the reader calls `expire(now)` at the end of every tick, notes or none. **P114**: at exactly 910,000 ms a leg
+  is still held (it is the first leg of the 15-minute window that ends 10 s before now); 1 ms later it is gone.
 - **No third-party address or signature ever leaves process memory**: user, mint, pool and signature values exist
   only inside `tick`, `tradeOf` and `auditOf` (and as the book's own mint keys, which 3i may write only as a record's
   own allowed mint). IngestCounts, FlowWindow, minuteRecordOf, StreamAudit, AuditSegment, HourReading, FomoSignal and
@@ -5947,6 +6036,28 @@ Design points for the reviewers (P82 to P102; each equal or stricter unless flag
 - P101: a 35-field TradeEvent is undecoded. Stricter.
 - P102: the shared-account detector is an alert only. Equal.
 
+Corrections found while 3g-4 was drafted (main session, 2026-12-21; before its tests were written):
+- P103: the slot ring records the drain's tip (F, W and the drain's own notes), not W before the drain. Stricter.
+- P104: a gap at a note whose slot is known holds that slot. Stricter.
+- P105: no window whose start the ring does not know is complete, gaps or not. Stricter.
+- P106: what a tick that threw leaves behind (the count, the gap from the last good drain). Makes s.20.2 exact.
+- P107: one gap event per code and drain; the ledger's refusals change nothing; when `new-generation` closes. Exact.
+- P108: the flow book learns of waiting pool legs through `oldestPendingMono()` (the first text gave it no way).
+- P109: at most 5,000 legs wait for their pool. Stricter.
+- P110: `FlowSink.expire(now)`, called every tick: tags leave on time with no note arriving. Makes s.20.12 exact.
+- P111: the snapshot context carries first-seen and the evidence, which the book cannot know. Exact.
+- P112: an audit covers only slots its page surely lists whole (not the page's oldest slot, nothing above its newest).
+  Stricter: fewer slots excused, and no slot judged on a partial list.
+- P113: a segment's age is taken against the window's end (windowCompleteness has no clock): 1,200,000 ms is still
+  used, 1 ms more is not. 10 s looser than against now, and exact.
+- P114: a leg lives 910,000 ms inclusive. Exact.
+- P115: `ready` needs a baseline for each of the four metrics. Stricter.
+- P116: an hour ends by the time in the calls; `load` takes now and refuses what is malformed, unfinished, old or held.
+- P117: live time, when a rate is judged, and which audit counts for which rule. Makes s.5.4 exact.
+- P118: 30 good minutes running, not an average over them. Stricter.
+- For R4 to weigh: a PumpSwap pool whose base mint is WSOL would put its legs under WSOL as the coin. None was
+  looked for, and whether the vet refuses WSOL as a coin is not tested here: R4 decides if the reader should drop it.
+
 Conditions met here: C25 (s.20.2 step 6), C27 (s.20.3), C28 (s.20.2 step 7), C30 (s.20.2 step 2), C35 (STREAM_LOGS,
 3g's half), C61 (3g's property, s.20.12; 3i's half stays), C63 (s.20.4 step 1), C74 (L2, L7, L8); U22 settled
 (VERIFIED_FACTS s.19) with the multi-hop and completing-buy exceptions designed in.
@@ -6060,7 +6171,8 @@ parts use only the earlier parts' types and the fixture helpers.
 - L5: an off-curve user gives noUser 'pda' under any router; an on-curve user is tagged (P: isOnCurve inverted).
 - L6: a frame with CompleteEvent or PostCompleteBuyEvent beside a TradeEvent: sizeComplete false, tokens and
   lamports null, mint kept (P: only one of the two names checked; the whole note marked).
-- L7: non-SOL quote 'other', lamports null, quoteAmount set (P: lamports from sol_amount 0); a pool leg 'pending'.
+- L7: non-SOL quote 'other', lamports null, quoteAmount set (P: lamports from sol_amount 0); a pool leg 'pending', its
+  amount in quoteAmount (R23).
 - L8: fee 0 and creator 0 zeroFee; fee 0 and creator 30 not (P: either alone).
 - L10 and DECODE: each flag removed in turn drops `decoded` by one; an OKX leg counts as decoded; a non-SOL leg
   counts; failed notes and known events are outside (P each).
@@ -6095,18 +6207,28 @@ parts use only the earlier parts' types and the fixture helpers.
   any other 'other' (P: quote from the event); 1,024 LRU (P: FIFO).
 - The ring: watermarkAt at, between and before drains, null past 20 minutes and before the first (P: the next drain's
   value); gaps' slots padded by 150 (P: unpadded).
+- P103 to P109: after an outage of 1,000 slots the `new-generation` gap's toSlot is above the new notes' slots (P: W
+  before the drain recorded); an unknown tip is null at that drain (P: the last known one kept); a stale and an ahead
+  note's gap holds the note's slot (P each: not widened); a bad stat, then a good drain: the dropped notes counted
+  unreadable and the gap from the last good drain (P: from the drain that threw; the count lost); 100 broken notes in
+  one drain are one event of count 100 (P: 100 events); a second drop before any note keeps one open gap, and an old
+  generation's queued note never closes it (P each); a generation that goes back does not drop every later note (P: the
+  old seq kept); oldestPendingMono (P: the newest); the 5,001st waiting leg drops the longest waiting (P: no bound).
 - A12 and A14 canaries.
 
 **3g-5, tests first** (fomo/audit.ts and fomo/flow.ts):
-- auditOf: each skip reason (P: a null page read as 0 coverage); upper = F - 10 (P: F); lower above previousUpper and
+- auditOf: each skip reason (P: a null page read as 0 coverage); upper = F - 10 (P: F) or the page's newest slot when
+  lower (P112; P: F - 10 always); the page's oldest slot left out (P112; P: kept); lower above previousUpper and
   holeBefore (P: overlap counted twice); `seen` = 'counted' only ('uncounted' unseen; P: any entry present seen); under
   50 'page-short' with the segment kept; coverage floor; the segment holds only slot and seen (P: a tag kept: checked by
   the C61 helper on the segment).
-- windowCompleteness: s.20.9's table and properties, every step at its edge (P each: a step skipped; `>` for `>=` at
+- windowCompleteness: a window that starts before the ring's first drain, no gap in sight, is 'slot-unknown' (P105; P:
+  'gap-free'); pendingSince at w.toMono - 1 and at w.toMono (P108); s.20.9's table and properties, every step at its edge (P each: a step skipped; `>` for `>=` at
   9,500; 100 entries; a gap interval one slot outside the union; a hole; an open gap; a 20 minutes plus 1 ms segment
   used; a hard gap excused).
 - Flow: windows end at now - 10,000 (P: at now); a leg at E - 1 min exactly in the 1-minute window and one at E out (P:
-  closed end); legs dropped at 910,000 ms with their tags (P: 900,000 or never); distinct counts over tagged legs
+  closed end); legs and tags held at 910,000 ms, gone 1 ms later by `expire` alone, with no add (P110, P114; P: 900,000
+  or never; P: only at the next add); NEVER_EXCUSED equal to ingest/gaps.ts HARD_GAPS; distinct counts over tagged legs
   only (P: null tags counted as one user); lamport metrics over SOL legs only (P: non-SOL lamports as 0 counted);
   solLegShareBps floor; each sybil share ceil and its denominator (P: floor; top buyer over all SOL buys); the lower
   median; acceleration floor, null when the prior count is 0 or a span incomplete, late legs out (P: late in; ceil);
@@ -6241,3 +6363,33 @@ Built as s.20.1, s.20.11 and s.20.12 say:
 6. **Checks** (2026-12-21), all exit 0: typecheck; lockfile; the coverage run with the gate: 5,095 tests, 5,095 passed,
    99.66% lines (tags.ts, addresses.ts and rng.ts 100%; first-seen.ts 97.10%, its two open lines an empty-map guard
    that cannot be reached); the root pytest, ruff, mypy and the guard-hook tests.
+
+### 20.22 As built in step 3g-3 (2026-12-21; UNREVIEWED, to review R4)
+
+Built as s.20.1, s.20.4, s.20.5 and s.20.10 say:
+1. **Changes**: new **fomo/trades.ts** (`tradeOf`, its one run-time export; the types Router, NoUser, FomoLeg, FomoTrade
+   and NoteMeta). It imports three of the four files A12 allows it (venues/programs.ts was not needed).
+2. **Main-session choices**: the walk from a frame up to its callers follows `Frame.parent` only backwards and at most
+   as many steps as there are frames, so a forged list of parents ends it; the answer and everything in it is frozen; an
+   event user that is no 32-byte key throws a TypeError (no decoder can give one). The test-engineer's readings R23 to
+   R34 (header of tests/unit/fomo/trades.test.ts) are all accepted. **R23 changed the design's text**: a PumpSwap leg's
+   amount is in `quoteAmount`, never in `lamports`, until the pool's quote mint is known; s.20.1 had put it in `lamports`
+   at once, where a pool quoted in another token would have been read as SOL. s.20.1, L7, s.20.7 and s.20.19 now say so.
+   R27: a broken, truncated or unknown note counts one undecoded leg only when the transaction succeeded.
+3. **Tests first**: written by the test-engineer from s.20 without the new code (D14); on HEAD every new file failed for
+   the missing module only. Against the first draft the tests aimed at R23 failed (the draft followed the old text); with
+   R23 applied all passed. New: tests/unit/fomo/trades.test.ts (58), tests/property/fomo/trades.property.test.ts (7:
+   random frame trees through the real decoder and parser, notes cut at any line, hostile frames and payloads, a tagger
+   that refuses, no address out but the legs' mints and pools), tests/unit/fomo/flow-fixtures.test.ts (12: the note
+   builder against the real parser). Changed: flow-fixtures.ts (the note builder, the seven live multi-hop shapes),
+   import-graph.test.ts (the A12 entry; a new rule, NAMED_IMPORTS_ONLY, by which trades.ts takes `isOnCurve` alone from
+   venues/pda.ts; 3 canary tests). Nothing loosened.
+4. **Planted bugs** (scratchpad mut-3g3.py, on the real code): 62, 60 caught. The two left change no answer: a completing
+   event looked for in PumpSwap frames too (no PumpSwap event has either name), and DECODE not asking `sizeComplete` (such
+   a leg has no token amount, which is asked).
+5. **What it means today**: nothing calls `tradeOf` yet (3g-4's ingest/notes.ts will).
+6. **Checks** (2026-12-21), all exit 0: typecheck; lockfile; the coverage run with the gate, over a scratch checkout
+   of exactly this change: 5,175 tests, 5,174 passed, 0 failed, 1 skipped (a storage test that needs a folder another
+   user can read, which the scratch checkout is not), 99.65% lines (trades.ts 98.59%: its four open lines are two guards
+   that cannot be reached, a hole in the frame list and an event user that is no key); the root pytest, ruff, mypy and
+   the guard-hook tests.

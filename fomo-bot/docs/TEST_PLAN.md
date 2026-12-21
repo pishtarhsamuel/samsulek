@@ -1979,6 +1979,17 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/unit/fomo/addresses.test.ts (3); A4, A8 and A12 entries with canaries; app/tags.ts takes createHmac alone.
    - Planted bugs: 39 on the real code, 37 caught; the two left change no answer (s.20.21 item 4).
 
+   Done in step 3g-3 (PHASE3_DESIGN.md s.20.22; UNREVIEWED, to review R4): the trade decoder. Tests by the test-engineer
+   from s.20 without the new code (readings R23 to R34):
+   - tests/unit/fomo/trades.test.ts (58): the family rule in order (broken first), the router at depth 1, one event one
+     leg, the three multi-hop tests each alone, failed notes, the two no-user rules, completing buys, non-SOL and
+     zero-fee legs, DECODE's flags one by one, what the tagger is given, the venue counts.
+   - tests/property/fomo/trades.property.test.ts (7): random frame trees through the real decoder and parser, a cut at any
+     line, hostile frames and payloads, a refusing tagger, no address out but the legs' mints and pools.
+   - tests/unit/fomo/flow-fixtures.test.ts (12): the note builder against the real parser; import-graph.test.ts: the A12
+     entry and NAMED_IMPORTS_ONLY (`isOnCurve` alone from venues/pda.ts), 3 canary tests.
+   - Planted bugs: 62 on the real code, 60 caught; the two left change no answer (s.20.22 item 4).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

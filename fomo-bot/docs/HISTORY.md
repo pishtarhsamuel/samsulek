@@ -807,3 +807,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
   means nothing after a restart, so no one else's address is ever kept; the list of FOMO's own three addresses; and a
   book of when the bot first saw each coin, which the coin-age check will use. The tests found one way to fool the
   book that the plan had missed (a modified copy of it could claim an earlier time), now closed. Nothing uses these yet.
+- Dec 21, part 3g-3: one FOMO transaction as a trade. The bot can now read a whole FOMO transaction and say which coin
+  was bought or sold, for how much, through which router, and whether it is a trade to count or one to leave out (a
+  failed one, one stop of a longer route, a trade with no fee). The tests caught a mistake in the plan: a trade paid in
+  another token could have been counted as SOL. It is now held apart until the bot knows what it was paid in. The
+  planted-mistake run caught 60 of 62, and the two left change nothing. Nothing uses this reader yet.

@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-21, latest): 3g-2 built; next 3g-3
+## FIRST in the next session (written 2026-12-16, updated 2026-12-21, latest): 3g-3 built; next 3g-4
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -111,7 +111,12 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    STREAM_LOGS; fomo/first-seen.ts FirstSeenBook): tests first by the test-engineer (56 new tests; readings R13 to R22,
    all accepted), planted bugs 37 of 39 (the two left change no answer), s.20.21 as built. One gap in the design closed (R18: isBook refuses a
    subclass). Nothing uses the pieces yet.
-Next: **3g-3 to 3g-7** (s.20.19, each tests first by the test-engineer, then planted bugs, as built, checks, commit,
+16. **Step 3g-3** (fomo/trades.ts `tradeOf`: one FOMO note as its family, router, legs and counts): tests first by the
+   test-engineer (80 new tests; readings R23 to R34, all accepted), planted bugs 60 of 62 (the two left change no
+   answer), s.20.22 as built. One error in the design's text corrected (R23: a pool trade's amount is not called SOL
+   until the pool's quote is known). The design points P103 to P118, found while 3g-4 to 3g-6 were drafted, are in
+   s.20.18. Nothing calls `tradeOf` yet.
+Next: **3g-4 to 3g-7** (s.20.19, each tests first by the test-engineer, then planted bugs, as built, checks, commit,
 push both branches), then 3h and 3i, which close Phase 3.
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports

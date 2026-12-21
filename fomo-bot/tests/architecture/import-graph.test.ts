@@ -371,6 +371,21 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: ['node:crypto', 'core/rng.ts'],
     why: 'the tagger is an HMAC under a key from core/rng.ts: nothing else at run time (s.20.1, A12)',
   },
+  // step 3g-3 (PHASE3_DESIGN s.20.1's import table, A12): the trade decoder reads the frames it is handed with
+  // venues/events.ts and tags through the injected Tagger; of venues/pda.ts it takes isOnCurve only (NAMED_IMPORTS_ONLY)
+  'fomo/trades.ts': {
+    files: ['venues/events.ts', 'venues/pda.ts', 'venues/programs.ts', 'core/encode.ts'],
+    why: 'the trade decoder reads the parsed frames it is handed and tags through the injected Tagger: no ingest/, no chain/, no other venue file, no node: module (s.20.1, A12)',
+  },
+};
+/**
+ * Where A12 allows a file but only some of its values (step 3g-3, PHASE3_DESIGN s.20.1's import table: fomo/trades.ts
+ * takes "isOnCurve only" from venues/pda.ts). By a static named import: no default, namespace, bare or dynamic import,
+ * no other value and no re-export (an alias of a listed name and types are fine). Keys and targets are lower case (a
+ * look-alike name in another case is held to the same list).
+ */
+const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  'fomo/trades.ts': { 'venues/pda.ts': ['isOnCurve'] },
 };
 
 /**
@@ -887,6 +902,14 @@ export function checkSource(rel: string, text: string): string[] {
   /** A relative specifier's file under src/, in lower case (Windows and macOS ignore case), or null for anything else. */
   const fileOf = (spec: string): string | null =>
     spec.startsWith('.') ? path.relative(SRC, path.resolve(SRC, path.dirname(rel), spec)).split(path.sep).join('/').toLowerCase() : null;
+  /** The only values this file may take from the file a specifier names (NAMED_IMPORTS_ONLY), or null for any. */
+  const namedOnly = (spec: string): readonly string[] | null => {
+    const targets = Object.hasOwn(NAMED_IMPORTS_ONLY, rel.toLowerCase()) ? NAMED_IMPORTS_ONLY[rel.toLowerCase()] : undefined;
+    const file = fileOf(spec);
+    return targets !== undefined && file !== null && Object.hasOwn(targets, file) ? (targets[file] ?? null) : null;
+  };
+  const namedOnlyProblem = (spec: string, names: readonly string[]): string =>
+    `${rel}: takes only ${names.join(', ')} from ${fileOf(spec) ?? spec}, by a static named import, and hands none of it on (s.20.1, A12; types are fine)`;
 
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
@@ -902,6 +925,15 @@ export function checkSource(rel: string, text: string): string[] {
         const values = bindings !== undefined && ts.isNamedImports(bindings) ? bindings.elements.filter((e) => !e.isTypeOnly).map((e) => (e.propertyName ?? e.name).text) : [];
         if (clause === undefined || clause.name !== undefined || bindings === undefined || ts.isNamespaceImport(bindings) || values.length === 0 || values.some((v) => !edgeNames.includes(v))) {
           problems.push(`${rel}: ${SAFETY_INGEST_RULE} (by a named import of ${edgeNames.join(', ')} only)`);
+        }
+      }
+      // A12's named entries (s.20.1): the same test for a file that may take only some values of an allowed file
+      const only = namedOnly(node.moduleSpecifier.text);
+      if (only !== null && clause?.isTypeOnly !== true) {
+        const bindings = clause?.namedBindings;
+        const values = bindings !== undefined && ts.isNamedImports(bindings) ? bindings.elements.filter((e) => !e.isTypeOnly).map((e) => (e.propertyName ?? e.name).text) : [];
+        if (clause?.name !== undefined || values.length === 0 || values.some((v) => !only.includes(v))) {
+          problems.push(namedOnlyProblem(node.moduleSpecifier.text, only)); // no value at all: a namespace, a bare import, or inline types only
         }
       }
       // A2 (C28): untrustedText by name into ingest/logs.ts only; the module never as a whole value (R1 security 3)
@@ -960,6 +992,10 @@ export function checkSource(rel: string, text: string): string[] {
       if (isCrypto(node.moduleSpecifier) && !node.isTypeOnly) {
         problems.push(`${rel}: node:crypto may not be re-exported`);
       }
+      const only = namedOnly(node.moduleSpecifier.text);
+      if (only !== null && !node.isTypeOnly) {
+        problems.push(namedOnlyProblem(node.moduleSpecifier.text, only));
+      }
       // A2: `export *` and `export * as ns` hand untrustedText on with the rest
       if (!node.isTypeOnly && fileOf(node.moduleSpecifier.text) === DECODE_FILE && (node.exportClause === undefined || ts.isNamespaceExport(node.exportClause))) {
         problems.push(`${rel}: chain/decode.ts re-exported whole: ${LOG_TEXT_RULE}`);
@@ -976,6 +1012,10 @@ export function checkSource(rel: string, text: string): string[] {
           checkSpecifier(arg.text, false, false, true);
           if (isCrypto(arg)) {
             problems.push(`${rel}: node:crypto may not be imported dynamically`);
+          }
+          const only = namedOnly(arg.text);
+          if (only !== null) {
+            problems.push(namedOnlyProblem(arg.text, only));
           }
           if (isReserve(arg.text)) {
             problems.push(`${rel}: risk/reserve.ts is not imported dynamically outside risk/: ${BUDGET_RULE}`);
@@ -6481,5 +6521,116 @@ describe('architecture: step 3g-2 (PHASE3_DESIGN s.20.1 and s.20.19: the tagger,
       ['fomo/Addresses.ts', "import { PROGRAMS } from '../venues/programs.ts';\nexport const f = PROGRAMS;", runs], // a look-alike name
     ]);
     allows([['fomo/addresses.ts', "import { address, type Address } from '../core/solana.ts';\nexport const f: (v: unknown) => Address = address;"]]);
+  });
+});
+
+describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade decoder)', () => {
+  const rel = 'fomo/trades.ts';
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [file, text] of cases) {
+      assert.deepEqual(checkSource(file, text), [], `should allow ${file}: ${text}`);
+    }
+  };
+  /** The imports s.20.1 gives it, and the types it needs (types are free). */
+  const TRADES = [
+    "import { hexOf } from '../core/encode.ts';",
+    "import type { Address, Slot } from '../core/solana.ts';",
+    "import type { Tag, Tagger } from '../core/tags.ts';",
+    "import type { Lamports, TokenAmount } from '../core/units.ts';",
+    "import type { ParsedLogs } from '../ingest/logs.ts';",
+    "import { classifyEvent } from '../venues/events.ts';",
+    "import type { RouterLabel } from '../venues/labels.ts';",
+    "import { isOnCurve } from '../venues/pda.ts';",
+    "import { PROGRAMS } from '../venues/programs.ts';",
+    'export const f = [hexOf, classifyEvent, isOnCurve, PROGRAMS];',
+    'export type T = [Address, Slot, Tag, Tagger, Lamports, TokenAmount, ParsedLogs, RouterLabel];',
+  ].join('\n');
+
+  it("CANARY: A1, fomo/trades.ts is pure (s.20.1's canary: node:crypto): its tags come from the injected Tagger, its times from the note", () => {
+    flaggedFor([
+      [rel, "import { createHmac } from 'node:crypto';\nexport const f = createHmac;", 'node:crypto is not allowed in fomo/ (pure code)'],
+      [rel, "import { createHash } from 'node:crypto';\nexport const f = createHash;", 'node:crypto is not allowed in fomo/ (pure code)'],
+      [rel, "import * as c from 'node:crypto';\nexport const f = c;", 'node:crypto is not allowed in fomo/ (pure code)'],
+      [rel, "import c from 'node:crypto';\nexport const f = c;", 'node:crypto is not allowed in fomo/ (pure code)'],
+      [rel, "export { createHmac } from 'node:crypto';", 'node:crypto is not allowed in fomo/ (pure code)'],
+      [rel, "export const load = async (): Promise<unknown> => import('node:crypto');", 'node:crypto is not allowed in fomo/ (pure code)'],
+      ['fomo/Trades.ts', "import { createHmac } from 'node:crypto';\nexport const f = createHmac;", 'node:crypto is not allowed in fomo/ (pure code)'], // a look-alike name
+      [rel, "import { Buffer } from 'node:buffer';\nexport const f = Buffer;", 'node:buffer is not allowed in fomo/ (pure code)'],
+      [rel, "export const b = Buffer.from('00', 'hex');", 'the global Buffer is not allowed in fomo/ (pure code'],
+      [rel, 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
+      [rel, 'export const n = performance.now();', 'performance is not allowed in fomo/ (pure code)'],
+      [rel, 'const t = setTimeout(() => 1, 5);\nexport const u = t;', 'setTimeout is not allowed in fomo/ (pure code)'],
+      [rel, 'console.log(1);', 'console is not allowed in fomo/ (pure code)'],
+      [rel, "import { bootTagger } from '../app/tags.ts';\nexport const f = bootTagger;", 'fomo/ may not import app/'],
+    ]);
+    allows([[rel, TRADES]]);
+  });
+
+  it('CANARY: A12, fomo/trades.ts imports venues/events.ts, venues/pda.ts, venues/programs.ts and core/encode.ts at run time and nothing else', () => {
+    const runs = 'may import at runtime only venues/events.ts, venues/pda.ts, venues/programs.ts, core/encode.ts';
+    flaggedFor([
+      // what the decoder may be tempted by: the address check, the scan, the byte readers, a pool's quote, FOMO's
+      // addresses, the parser, the labels, the clean-up of log text
+      [rel, "import { address } from '../core/solana.ts';\nexport const f = address;", runs],
+      [rel, "import { assertNoAddress } from '../core/redact.ts';\nexport const f = assertNoAddress;", runs],
+      [rel, "import { lamports } from '../core/units.ts';\nexport const f = lamports;", runs],
+      [rel, "import { u64 } from '../venues/bytes.ts';\nexport const f = u64;", runs],
+      [rel, "import { decodePool } from '../venues/pumpswap.ts';\nexport const f = decodePool;", runs],
+      [rel, "import { ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;", runs],
+      [rel, "import { FOMO } from './addresses.ts';\nexport const f = FOMO;", runs],
+      [rel, "import { FlowWindows } from './flow.ts';\nexport const f = FlowWindows;", runs],
+      [rel, "import { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;", runs],
+      [rel, "import { decodeLogsResult } from '../chain/decode.ts';\nexport const f = decodeLogsResult;", runs],
+      // every form: a namespace, a default, a bare import, a dynamic one, a re-export, and `import { type X }`, which
+      // survives type stripping
+      [rel, "import * as solana from '../core/solana.ts';\nexport const f = solana;", runs],
+      [rel, "import solana from '../core/solana.ts';\nexport const f = solana;", runs],
+      [rel, "import '../ingest/logs.ts';", runs],
+      [rel, "export const load = async (): Promise<unknown> => import('../ingest/logs.ts');", runs],
+      [rel, "export { parseLogs } from '../ingest/logs.ts';", runs],
+      [rel, "export * from '../venues/bytes.ts';", runs],
+      [rel, "import { type ParsedLogs } from '../ingest/logs.ts';\nexport type P = ParsedLogs;", runs],
+      ['fomo/Trades.ts', "import { address } from '../core/solana.ts';\nexport const f = address;", runs], // a look-alike name
+    ]);
+    // the entry is s.20.1's four files, no more
+    assert.deepEqual(RUNTIME_IMPORTS_ONLY[rel]?.files, ['venues/events.ts', 'venues/pda.ts', 'venues/programs.ts', 'core/encode.ts']);
+    allows([
+      [rel, TRADES],
+      // another fomo/ file has no such list
+      ['fomo/x.ts', "import { u64 } from '../venues/bytes.ts';\nexport const f = u64;"],
+    ]);
+  });
+
+  it('CANARY: A12, of venues/pda.ts fomo/trades.ts takes isOnCurve only, by a static named import, and hands none of it on', () => {
+    const only = 'takes only isOnCurve from venues/pda.ts';
+    flaggedFor([
+      [rel, "import { findPda } from '../venues/pda.ts';\nexport const f = findPda;", only],
+      [rel, "import { isOnCurve, curvePda } from '../venues/pda.ts';\nexport const f = [isOnCurve, curvePda];", only], // beside it
+      [rel, "import { findPda as isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;", only], // under its name
+      [rel, "import { default as isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;", only],
+      [rel, "import * as pda from '../venues/pda.ts';\nexport const f = pda.isOnCurve;", only],
+      [rel, "import pda from '../venues/pda.ts';\nexport const f = pda;", only],
+      [rel, "import pda, { isOnCurve } from '../venues/pda.ts';\nexport const f = [pda, isOnCurve];", only],
+      [rel, "import '../venues/pda.ts';", only],
+      [rel, "import {} from '../venues/pda.ts';", only],
+      [rel, "import { type FoundPda } from '../venues/pda.ts';\nexport type P = FoundPda;", only], // survives type stripping
+      [rel, "export const load = async (): Promise<unknown> => import('../venues/pda.ts');", only],
+      [rel, "export { isOnCurve } from '../venues/pda.ts';", only],
+      [rel, "export * from '../venues/pda.ts';", only],
+      [rel, "export * as pda from '../venues/pda.ts';", only],
+      [rel, "import { findPda } from '../venues/PDA.ts';\nexport const f = findPda;", only], // case of the target
+      ['fomo/Trades.ts', "import { findPda } from '../venues/pda.ts';\nexport const f = findPda;", only], // a look-alike importer
+    ]);
+    assert.deepEqual(NAMED_IMPORTS_ONLY, { 'fomo/trades.ts': { 'venues/pda.ts': ['isOnCurve'] } }, 'one file, one target, one name');
+    allows([
+      [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
+      [rel, "import { isOnCurve as onCurve } from '../venues/pda.ts';\nexport const f = onCurve;"],
+      [rel, "import { isOnCurve, type FoundPda } from '../venues/pda.ts';\nexport const f = isOnCurve;\nexport type P = FoundPda;"],
+      [rel, "import type { FoundPda } from '../venues/pda.ts';\nexport type P = FoundPda;"],
+      [rel, "export type { FoundPda } from '../venues/pda.ts';"],
+      // other importers of venues/pda.ts keep what they had
+      ['safety/probe-tx.ts', "import { curvePda, findPda } from '../venues/pda.ts';\nexport const f = [curvePda, findPda];"],
+      ['fomo/x.ts', "import * as pda from '../venues/pda.ts';\nexport const f = pda;"],
+    ]);
   });
 });

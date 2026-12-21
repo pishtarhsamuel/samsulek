@@ -13,9 +13,14 @@
 // person's or coin's address (D13). The C109 tables below hold names, discriminators and lengths only.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { base58Of } from '../../../src/core/encode.ts';
-import { address, type Address } from '../../../src/core/solana.ts';
+import { decodeLogsResult } from '../../../src/chain/decode.ts';
+import type { LogsNote } from '../../../src/chain/ws.ts';
+import { base58Exact, base58Of, base64Of } from '../../../src/core/encode.ts';
+import { parseLossless } from '../../../src/core/json.ts';
+import { address, type Address, type Slot } from '../../../src/core/solana.ts';
+import { ROUTER_LABELS, type RouterLabel } from '../../../src/venues/labels.ts';
 import { isOnCurve } from '../../../src/venues/pda.ts';
+import { PROGRAMS, type KnownProgram } from '../../../src/venues/programs.ts';
 import {
   SELL_DEFAULTS,
   TRADE_DEFAULTS,
@@ -587,3 +592,184 @@ export const BUY_GOLDEN: readonly (readonly [string, number])[] = Object.freeze(
   [MULTI_HOP, 508],
   ['buy', 497],
 ] as const);
+
+// ---------------------------------------------------------------- notes (s.20.15, part two: step 3g-3)
+//
+// `note` writes a transaction's log lines from a tree of frames, as agave writes them (VERIFIED_FACTS s.11 and s.19), and
+// reads them back through chain/decode.ts, so each line is a real UntrustedText and the answer is what chain/ws.ts queues.
+// Program ids come from venues/programs.ts and venues/labels.ts (imported, never written: A8); every "other" program is
+// a synthetic key. tests/unit/fomo/flow-fixtures.test.ts checks the builder against the real parser.
+
+/** A program: its name in venues/programs.ts or venues/labels.ts, or any other id (otherProgram). */
+export type Who = KnownProgram | RouterLabel | Address;
+const PROGRAM_IDS: ReadonlyMap<string, Address> = new Map<string, Address>([...Object.entries(PROGRAMS), ...Object.entries(ROUTER_LABELS)]);
+export const programId = (who: Who): Address => PROGRAM_IDS.get(who) ?? address(who);
+/** The i-th synthetic program the parser does not know ('other'). */
+export const otherProgram = (i: number): Address => addr(synth('program', i));
+/** A synthetic 64-byte signature. */
+export const synthSig = (name: string, i: number): Uint8Array => concat(synth(name, 2 * i), synth(name, 2 * i + 1));
+
+/** One log line: a `Program data:` line of these parts, a `Program log:` line, or a line as written. */
+export type LineSpec = { readonly data: readonly Uint8Array[] } | { readonly log: string } | { readonly raw: string };
+/** How a frame ends: `success`, `failed: <error>`, the `success` of another program (a broken note), or no end line (broken). */
+export type FrameEnd = 'success' | { readonly failed: string } | { readonly successOf: Who } | 'open';
+export interface FrameSpec {
+  readonly program: Who;
+  /** What it writes and invokes, in order. A Uint8Array is a `Program data:` line of that one part (an event). */
+  readonly body?: readonly NoteItem[];
+  readonly end?: FrameEnd;
+  /** The number written in `invoke [n]` in place of the real depth (a broken note). */
+  readonly depth?: number;
+}
+export type NoteItem = Uint8Array | LineSpec | FrameSpec;
+
+export const frame = (program: Who, body: readonly NoteItem[] = [], end: FrameEnd = 'success'): FrameSpec => ({ program, body, end });
+/** A data line of several parts (or of none, or an empty one): the parser's `oddData`. */
+export const dataLine = (...parts: readonly Uint8Array[]): LineSpec => ({ data: parts });
+export const logLine = (text: string): LineSpec => ({ log: text });
+export const rawLine = (text: string): LineSpec => ({ raw: text });
+
+/** The lines of these items, the frames among them opened at `depth`. */
+export function noteLines(items: readonly NoteItem[], depth = 1): string[] {
+  const out: string[] = [];
+  for (const item of items) {
+    if (item instanceof Uint8Array) {
+      out.push(`Program data: ${base64Of(item)}`);
+    } else if ('data' in item) {
+      out.push(`Program data: ${item.data.map((p) => base64Of(p)).join(' ')}`);
+    } else if ('log' in item) {
+      out.push(`Program log: ${item.log}`);
+    } else if ('raw' in item) {
+      out.push(item.raw);
+    } else {
+      const id = programId(item.program);
+      const end = item.end ?? 'success';
+      out.push(`Program ${id} invoke [${String(item.depth ?? depth)}]`, ...noteLines(item.body ?? [], depth + 1));
+      if (end === 'success') {
+        out.push(`Program ${id} success`);
+      } else if (end !== 'open') {
+        out.push('failed' in end ? `Program ${id} failed: ${end.failed}` : `Program ${programId(end.successOf)} success`);
+      }
+    }
+  }
+  return out;
+}
+
+/** A transaction's `err` as the node writes it (JSON): null, a unit variant's name, or a one-key object. */
+export type NoteErr = null | string | { readonly [variant: string]: unknown };
+/** The most common live failure (VERIFIED_FACTS s.19): the router's Custom 6001. */
+export const ERR_6001: NoteErr = Object.freeze({ InstructionError: [2, { Custom: 6_001 }] });
+
+export interface NoteSpec {
+  /** The top-level instructions, in order. */
+  readonly frames?: readonly NoteItem[];
+  readonly err?: NoteErr;
+  /** `Log truncated` in place of line `truncate` (from 0) and all after it: noteLines(frames) gives the lines. */
+  readonly truncate?: number;
+  /** After the frames, an end line with no frame open (an end off the stack): the note is broken. */
+  readonly broken?: boolean;
+  /** Lines written after everything else, `Log truncated` included, as they are. */
+  readonly tail?: readonly string[];
+  readonly slot?: bigint;
+  /** 64 bytes; by default a synthetic one of its own for each `seq`. */
+  readonly signature?: Uint8Array;
+  readonly sub?: number;
+  readonly round?: number;
+  readonly seq?: number;
+  readonly generation?: number;
+}
+export const NOTE_SLOT = 387_000_123n;
+
+/**
+ * One LogsNote as chain/ws.ts queues it: frozen, its slot, signature, err and lines read by chain/decode.ts. A note the
+ * node cannot send (a bad signature, a cloned line) is a spread of one: `{ ...note(), signature: 'x' as Signature }`.
+ */
+export function note(s: NoteSpec = {}): LogsNote {
+  const seq = s.seq ?? 1;
+  const all = noteLines(s.frames ?? []);
+  if (s.broken === true) {
+    all.push(`Program ${programId('spl-token')} success`);
+  }
+  assert.ok(s.truncate === undefined || (Number.isInteger(s.truncate) && s.truncate >= 0 && s.truncate <= all.length), 'the cut is at a line');
+  const texts = [...(s.truncate === undefined ? all : [...all.slice(0, s.truncate), 'Log truncated']), ...(s.tail ?? [])];
+  const sig = base58Of(s.signature ?? synthSig('flow-note', seq));
+  const json = `{"context":{"slot":${String(s.slot ?? NOTE_SLOT)}},"value":{"signature":${JSON.stringify(sig)},"err":${JSON.stringify(s.err ?? null)},"logs":${JSON.stringify(texts)}}}`;
+  const d = decodeLogsResult(parseLossless(json));
+  assert.ok(d.ok, 'the note is one chain/decode.ts reads');
+  const v = d.value;
+  return Object.freeze({ sub: s.sub ?? 0, round: s.round ?? 1, seq, generation: s.generation ?? 1, slot: v.slot, signature: v.signature, err: v.err, logs: v.logs });
+}
+
+/** What the reader hands to tradeOf beside the parsed lines (s.20.2 steps 4, 5 and 8), structurally fomo/trades.ts's NoteMeta. */
+export interface NoteFacts {
+  readonly slot: Slot;
+  readonly monoMs: number;
+  readonly late: boolean;
+  readonly failed: boolean;
+  readonly signatureBytes: Uint8Array;
+}
+export function metaOf(n: LogsNote, o: { readonly monoMs?: number; readonly late?: boolean } = {}): NoteFacts {
+  const signatureBytes = base58Exact(n.signature, 64);
+  assert.ok(signatureBytes !== null, 'a 64-byte signature');
+  return Object.freeze({ slot: n.slot, monoMs: o.monoMs ?? 5_000, late: o.late ?? false, failed: n.err !== null, signatureBytes });
+}
+
+// ---------------------------------------------------------------- live shapes as frame trees (VERIFIED_FACTS s.19)
+
+/** The 3-byte line DFlow writes in its own frame in place of an event. */
+export const DFLOW_LINE: Uint8Array = Uint8Array.of(0x64, 0x72, 0x30);
+/** DFlow's two-part line (0.36% of notes): 4 + 56 B, odd data to the parser. */
+export const DFLOW_TWO_PART: LineSpec = dataLine(new Uint8Array(4).fill(0x11), new Uint8Array(56).fill(0x22));
+
+/**
+ * One instruction of a venue as live: the program's log line, what it invokes first (`inside`), its events, one line
+ * each, then its self-invoke (`emit_cpi!`), a frame of the same program that writes no line.
+ */
+export const venueFrame = (venue: Venue, events: readonly NoteItem[], inside: readonly NoteItem[] = []): FrameSpec =>
+  frame(venue, [logLine('Instruction: Swap'), ...inside, ...events, frame(venue)]);
+/** The accumulator instructions the routers put around most trades; each writes its own event in its own frame. */
+export const accInit = (venue: Venue): FrameSpec => venueFrame(venue, [knownEvent(venue, 'InitUserVolumeAccumulatorEvent')]);
+export const accClose = (venue: Venue): FrameSpec => venueFrame(venue, [knownEvent(venue, 'CloseUserVolumeAccumulatorEvent')]);
+/** A PumpSwap trade frame, and a pump.fun one: each calls the pump fees program (a program of its own) and SPL Token inside. */
+export const poolTrade = (...events: readonly NoteItem[]): FrameSpec => venueFrame('pumpswap', events, [frame('pump-fees'), frame('spl-token')]);
+export const curveTrade = (...events: readonly NoteItem[]): FrameSpec => venueFrame('pump', events, [frame('pump-fees'), frame('spl-token')]);
+
+/** FOMO's top level around the router (s.19): [ATA create], the router, [`prepare_vault`], SPL Token (the fee), System. */
+export const topLevel = (...router: readonly NoteItem[]): readonly NoteItem[] => [frame('ata', [frame('system'), frame('spl-token')]), ...router, frame(otherProgram(900)), frame('spl-token'), frame('system')];
+
+/** The i-th hop's synthetic pool and curve mint. */
+export const hopPool = (i: number): Uint8Array => synth('hop-pool', i);
+export const hopMint = (i: number): Uint8Array => synth('hop-mint', i);
+
+export interface MultiHopShape {
+  readonly name: string;
+  /** Notes in the 60 live minutes (VERIFIED_FACTS s.19: 89 in all). */
+  readonly live: number;
+  /** The one PumpSwap frame that holds the route. */
+  readonly route: FrameSpec;
+  /** Its events in frame order (the PumpSwap frame's own, then each curve hop's): venue, side and hop index. */
+  readonly legs: readonly (readonly ['pumpswap' | 'pump-curve', 'buy' | 'sell', number])[];
+}
+const buyHop = (i: number): Uint8Array => buyEvent({ pool: hopPool(i), ixName: MULTI_HOP });
+const sellHop = (i: number): Uint8Array => sellEvent({ pool: hopPool(i) });
+const curveHop = (i: number): FrameSpec => curveTrade(tradeEvent({ mint: hopMint(i), isBuy: 1, ixName: MULTI_HOP }));
+/** The seven multi-hop shapes seen live; with a curve hop, the pool's event is logged first and the curve frame is at depth 3. */
+export const MULTI_HOP_SHAPES: readonly MultiHopShape[] = Object.freeze([
+  { name: 'two pool buys', live: 26, route: poolTrade(buyHop(0), buyHop(1)), legs: [['pumpswap', 'buy', 0], ['pumpswap', 'buy', 1]] },
+  { name: 'pool sell + curve', live: 20, route: poolTrade(sellHop(0), curveHop(1)), legs: [['pumpswap', 'sell', 0], ['pump-curve', 'buy', 1]] },
+  { name: 'two pool sells', live: 19, route: poolTrade(sellHop(0), sellHop(1)), legs: [['pumpswap', 'sell', 0], ['pumpswap', 'sell', 1]] },
+  { name: 'pool buy + curve', live: 16, route: poolTrade(buyHop(0), curveHop(1)), legs: [['pumpswap', 'buy', 0], ['pump-curve', 'buy', 1]] },
+  { name: 'two pool buys + curve', live: 3, route: poolTrade(buyHop(0), buyHop(1), curveHop(2)), legs: [['pumpswap', 'buy', 0], ['pumpswap', 'buy', 1], ['pump-curve', 'buy', 2]] },
+  { name: 'three pool buys', live: 3, route: poolTrade(buyHop(0), buyHop(1), buyHop(2)), legs: [['pumpswap', 'buy', 0], ['pumpswap', 'buy', 1], ['pumpswap', 'buy', 2]] },
+  { name: 'three pool sells', live: 2, route: poolTrade(sellHop(0), sellHop(1), sellHop(2)), legs: [['pumpswap', 'sell', 0], ['pumpswap', 'sell', 1], ['pumpswap', 'sell', 2]] },
+]);
+
+/** Another program's event of `length` bytes with this discriminator (hex): never a leg outside a venue's own frame (s.20.5 L1). */
+export function foreignEvent(disc: string, length: number): Uint8Array {
+  const b = new Uint8Array(length).fill(0x5a);
+  b.set(hexBytes(disc), 0);
+  return b;
+}
+/** Raydium CPMM's SwapEvent (170 B) and Raydium LaunchLab's TradeEvent (147 B), which has pump.fun's discriminator. */
+export const CPMM_SWAP: Uint8Array = foreignEvent('40c6cde8260871e2', 170);
+export const LAUNCHLAB_TRADE: Uint8Array = foreignEvent('bddb7fd34ee661ee', 147);
