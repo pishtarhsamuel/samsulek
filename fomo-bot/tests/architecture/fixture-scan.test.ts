@@ -284,6 +284,29 @@ describe('the fixture scan: only allowlisted addresses, hashes, signatures and b
     assert.deepEqual({ ...ROUTER_LABELS }, { dflow: labels[0], 'okx-router': labels[1] });
   });
 
+  it("A8 (step 3g-2, PHASE3_DESIGN s.20.1): src/fomo/addresses.ts writes each of FOMO's three addresses once; FOMO is exactly them by VERIFIED_FACTS s.1 rows 1 to 3, and STREAM_LOGS exactly [marker] (P: the signer subscribed; two swapped)", async () => {
+    const fomo = Object.keys(ONLY_IN).filter((t) => ONLY_IN[t] === 'src/fomo/addresses.ts');
+    assert.equal(fomo.length, 3);
+    // each by the reason this scan's allowlist gives it (VERIFIED_FACTS s.1: the signer and fee payer, the trade marker, the fee account)
+    const byReason = (reason: RegExp): string => {
+      const hits = fomo.filter((t) => reason.test(ALLOWED[t] ?? ''));
+      assert.equal(hits.length, 1, `exactly one of FOMO's three is ${String(reason)}`);
+      return hits[0] ?? '';
+    };
+    const signer = byReason(/signer and fee payer/);
+    const marker = byReason(/trade marker/);
+    const feeAccount = byReason(/fee account/);
+    const text = readFileSync(join(ROOT, 'src', 'fomo', 'addresses.ts'), 'utf8');
+    assert.deepEqual(
+      [signer, marker, feeAccount].map((t) => text.split(t).length - 1),
+      [1, 1, 1],
+      'each written once, as a literal the scan sees',
+    );
+    const file = (await import('../../src/fomo/addresses.ts')) as { readonly FOMO: Readonly<Record<string, string>>; readonly STREAM_LOGS: readonly string[] };
+    assert.deepEqual({ ...file.FOMO }, { marker, signer, feeAccount });
+    assert.deepEqual([...file.STREAM_LOGS], [marker], 'C35: the stream subscribes the marker alone');
+  });
+
   it('every allowlist entry is itself 32 bytes of canonical base58', () => {
     for (const t of Object.keys(ALLOWED)) {
       assert.ok(base58Exact(t, 32) !== null, t);

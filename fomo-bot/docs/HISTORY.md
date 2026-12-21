@@ -803,3 +803,7 @@ blocks; nothing can trade, and no key or account exists anywhere.
   a record it has never seen stands out, and it can name the two big routers FOMO uses. The tests, written without
   looking at the code, passed on the first run; the planted-mistake run caught 43 of 45, and the two left change
   nothing (one was caught once made stronger). Nothing uses these readers yet.
+- Dec 21, part 3g-2: three small building blocks. A tool that turns another trader's address into a short code that
+  means nothing after a restart, so no one else's address is ever kept; the list of FOMO's own three addresses; and a
+  book of when the bot first saw each coin, which the coin-age check will use. The tests found one way to fool the
+  book that the plan had missed (a modified copy of it could claim an earlier time), now closed. Nothing uses these yet.

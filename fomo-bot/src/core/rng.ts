@@ -77,6 +77,14 @@ export function newApprovalKey(): Uint8Array {
   return drawKey(() => randomBytes(KEY_BYTES));
 }
 
+/**
+ * The per-boot tag key (PHASE3_DESIGN s.20.12; app/tags.ts's bootTagger): 32 random bytes through the same draw and
+ * filter as the approval key, independent of it (its own draw).
+ */
+export function newBootKey(): Uint8Array {
+  return drawKey(() => randomBytes(KEY_BYTES));
+}
+
 /** The id of these 16 bytes, or null when the secret filter refuses it or it looks like an address (step 8h). */
 export function idFromBytes(kind: IdKind, bytes: Uint8Array): string | null {
   if (!Object.hasOwn(PREFIX, kind) || !(bytes instanceof Uint8Array) || bytes.length !== ID_BYTES) {

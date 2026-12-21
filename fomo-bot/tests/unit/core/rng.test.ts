@@ -33,7 +33,8 @@ function rngError(fn: () => unknown, code: RngError['code']): void {
 
 describe('the randomness file: only what it may do', () => {
   it('exports the key and id makers, their test doors and the error, and nothing else', () => {
-    assert.deepEqual(Object.keys(rngFile).sort(), ['RngError', 'drawId', 'drawKey', 'idFromBytes', 'keyFromBytes', 'newApprovalKey', 'newId', 'systemRng', 'unitFromBytes', 'unitInterval']);
+    // step 3g-2 (PHASE3_DESIGN s.20.1): newBootKey, the per-boot tag key (tests/unit/core/rng-boot.test.ts)
+    assert.deepEqual(Object.keys(rngFile).sort(), ['RngError', 'drawId', 'drawKey', 'idFromBytes', 'keyFromBytes', 'newApprovalKey', 'newBootKey', 'newId', 'systemRng', 'unitFromBytes', 'unitInterval']);
   });
 });
 

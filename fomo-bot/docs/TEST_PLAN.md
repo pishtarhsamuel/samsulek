@@ -1968,6 +1968,17 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: 45 on the real code, 43 caught; one equivalent (its stronger form caught), one that changes no answer
      (s.20.20 item 4).
 
+   Done in step 3g-2 (PHASE3_DESIGN.md s.20.21; UNREVIEWED, to review R4): the per-boot tagger and its key, FOMO's
+   addresses, the first-seen book. Tests by the test-engineer from s.20 without the new code (readings R13 to R22):
+   - tests/unit/core/rng-boot.test.ts (5): newBootKey's draw and filter with scripted random bytes, newApprovalKey beside
+     it as the control.
+   - tests/unit/app/tags.test.ts (17), tests/property/app/tags.property.test.ts (6): known answers from the formula, the
+     domain and its 0x00, the key copied, refused and never reachable; bootTagger in fresh processes.
+   - tests/unit/fomo/first-seen.test.ts (18), tests/property/fomo/first-seen.property.test.ts (3): the first stamp kept,
+     clocks that go back or are no number, eviction by recency at 20,000, isBook (a subclass refused, R18).
+   - tests/unit/fomo/addresses.test.ts (3); A4, A8 and A12 entries with canaries; app/tags.ts takes createHmac alone.
+   - Planted bugs: 39 on the real code, 37 caught; the two left change no answer (s.20.21 item 4).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

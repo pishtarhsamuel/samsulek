@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-20
+Updated: 2026-12-21
 
 ## FIRST: make sure this is the newest handoff
 
@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-21, latest): 3g-1 built; next 3g-2
+## FIRST in the next session (written 2026-12-16, updated 2026-12-21, latest): 3g-2 built; next 3g-3
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -107,7 +107,11 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    tests first by the test-engineer (197 new tests in 7 files, 4 more in the architecture tests; readings R1 to R12, all
    accepted), all passed on the first run; planted bugs 43 of 45 (one equivalent, its stronger form caught; one changes
    no answer), s.20.20 as built. Nothing calls the flow decoders yet.
-Next: **3g-2 to 3g-7** (s.20.19, each tests first by the test-engineer, then planted bugs, as built, checks, commit,
+15. **Step 3g-2** (app/tags.ts createTagger and bootTagger; core/rng.ts newBootKey; fomo/addresses.ts FOMO and
+   STREAM_LOGS; fomo/first-seen.ts FirstSeenBook): tests first by the test-engineer (56 new tests; readings R13 to R22,
+   all accepted), planted bugs 37 of 39 (the two left change no answer), s.20.21 as built. One gap in the design closed (R18: isBook refuses a
+   subclass). Nothing uses the pieces yet.
+Next: **3g-3 to 3g-7** (s.20.19, each tests first by the test-engineer, then planted bugs, as built, checks, commit,
 push both branches), then 3h and 3i, which close Phase 3.
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports

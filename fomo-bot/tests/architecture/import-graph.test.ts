@@ -202,6 +202,13 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // step 3g-1 (PHASE3_DESIGN s.20.1, decision 1): the two router labels (MEDIUM, VERIFIED_FACTS s.19) name a frame for
   // reporting and the no-user rule only; no builder, quote or check may use them, so only the log parser imports them
   'venues/labels.ts': { allows: (rel) => rel === 'ingest/logs.ts', who: 'ingest/logs.ts (router labels, never money; s.20.1, A4)' },
+  // step 3g-2 (PHASE3_DESIGN s.20.1 and s.20.11, A4): the stream's first-seen book is made once, by the engine, and wired
+  // into the vet by the data plane; the reader gets it as a Pick<FirstSeenBook, 'see'> (types only), so nothing else can
+  // make a second book or reach its class at run time
+  'fomo/first-seen.ts': {
+    allows: (rel) => rel === 'app/data-plane.ts' || rel === 'app/engine.ts',
+    who: 'app/data-plane.ts and app/engine.ts (one first-seen book per process, wired into the vet; s.20.1, A4)',
+  },
 };
 /**
  * Files that may import at runtime only the files listed (types are fine): the 2x shadow (step 8i, invariant 23) runs a
@@ -349,6 +356,21 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: ['core/solana.ts'],
     why: 'the router labels are two addresses: no other venue file, no other core file, no node: module (s.20.1, A12)',
   },
+  // step 3g-2 (PHASE3_DESIGN s.20.1's import table, A12; reading R13): the first-seen book takes its clock by injection
+  // and imports nothing at run time (types only); FOMO's addresses are three literals through `address`; the tagger is
+  // node:crypto's createHmac (FILE_CRYPTO below) over a key from core/rng.ts and nothing else
+  'fomo/first-seen.ts': {
+    files: [],
+    why: 'the first-seen book takes its clock by injection and imports nothing at run time (s.20.1, A12)',
+  },
+  'fomo/addresses.ts': {
+    files: ['core/solana.ts'],
+    why: "FOMO's addresses are three literals: no other core file, no venue file, no node: module (s.20.1, A12)",
+  },
+  'app/tags.ts': {
+    files: ['node:crypto', 'core/rng.ts'],
+    why: 'the tagger is an HMAC under a key from core/rng.ts: nothing else at run time (s.20.1, A12)',
+  },
 };
 
 /**
@@ -440,6 +462,14 @@ const PURE_CRYPTO: Readonly<Record<string, ReadonlySet<string>>> = {
   execution: new Set(['createHmac']),
   telegram: new Set(['createHash', 'timingSafeEqual']),
   venues: new Set(['createHash']),
+};
+/**
+ * Single files that may import even less of node:crypto than CRYPTO_ALLOWED (step 3g-2, PHASE3_DESIGN s.20.1 and
+ * s.20.19): the per-boot tagger keys its tags with createHmac and needs nothing else. Keys are lower case (a look-alike
+ * name in another case is held to the same list).
+ */
+const FILE_CRYPTO: Readonly<Record<string, ReadonlySet<string>>> = {
+  'app/tags.ts': new Set(['createHmac']),
 };
 /**
  * The only files that reach the network (step 7, CHAIN_DESIGN s.10 rules 1 and 2), each with the only
@@ -744,7 +774,8 @@ export function checkSource(rel: string, text: string): string[] {
     if (onlyImports !== undefined && !typeOnly) {
       const named = spec.startsWith('.') ? path.relative(SRC, path.resolve(SRC, path.dirname(rel), spec)).split(path.sep).join('/').toLowerCase() : spec;
       if (!onlyImports.files.includes(named)) {
-        problems.push(`${rel}: may import at runtime only ${onlyImports.files.join(', ')} ("${spec}"): ${onlyImports.why}`);
+        const list = onlyImports.files.length === 0 ? 'types, nothing' : onlyImports.files.join(', ');
+        problems.push(`${rel}: may import at runtime only ${list} ("${spec}"): ${onlyImports.why}`);
       }
     }
     // AK re-check, security 2: modules that compile text (the flag does not stop them), in every folder, the network
@@ -918,6 +949,8 @@ export function checkSource(rel: string, text: string): string[] {
               problems.push(rel === RNG_FILE ? `${rel}: core/rng.ts imports randomBytes only from node:crypto (not ${imported})` : `${rel}: ${imported} from node:crypto is not allowed outside core/rng.ts`);
             } else if (!element.isTypeOnly && Object.hasOwn(PURE_CRYPTO, folder) && PURE_CRYPTO[folder]?.has(imported) !== true) {
               problems.push(`${rel}: ${folder}/ imports only ${[...(PURE_CRYPTO[folder] ?? [])].join(', ')} from node:crypto (not ${imported})`);
+            } else if (!element.isTypeOnly && Object.hasOwn(FILE_CRYPTO, rel.toLowerCase()) && FILE_CRYPTO[rel.toLowerCase()]?.has(imported) !== true) {
+              problems.push(`${rel}: ${rel.toLowerCase()} imports only ${[...(FILE_CRYPTO[rel.toLowerCase()] ?? [])].join(', ')} from node:crypto (not ${imported})`);
             }
           }
         }
@@ -6280,5 +6313,173 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       }
     }
     assert.deepEqual(writeProblems('storage/repo-x.ts', 'INSERT INTO halt_reasons (reason, set_at, set_audit_id) VALUES (?, ?, ?)'), [], 'other files keep their rules');
+  });
+});
+
+describe('architecture: step 3g-2 (PHASE3_DESIGN s.20.1 and s.20.19: the tagger, FOMO\'s addresses, the first-seen book)', () => {
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+  const BOOK = "import { FirstSeenBook } from '../fomo/first-seen.ts';\nexport const f = FirstSeenBook;";
+
+  it('CANARY: A1, fomo/first-seen.ts is pure: no clock of its own, no timer, no node: module, plain ECMAScript globals only (s.20.1\'s canary: Date.now())', () => {
+    const rel = 'fomo/first-seen.ts';
+    flaggedFor([
+      [rel, 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
+      [rel, 'export const d = new Date();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
+      [rel, 'export const n = performance.now();', 'performance is not allowed in fomo/ (pure code)'],
+      [rel, 'export const n = globalThis.performance.now();', 'globalThis.performance outside core/clock.ts'],
+      [rel, 'export const n = process.hrtime.bigint();', 'process is not allowed in fomo/ (pure code)'],
+      [rel, 'export const n = Math.random();', 'Math may only be Math.<member>, never random'],
+      [rel, 'export const n = Temporal.Now.instant();', 'Temporal may only be Temporal.<type>, never Now'],
+      [rel, 'const t = setTimeout(() => 1, 5);\nexport const u = t;', 'setTimeout is not allowed in fomo/ (pure code)'],
+      [rel, 'const t = setInterval(() => 1, 5);\nexport const u = t;', 'setInterval is not allowed in fomo/ (pure code)'],
+      [rel, 'queueMicrotask(() => undefined);', 'queueMicrotask is not allowed in fomo/ (pure code)'],
+      [rel, "import { createHash } from 'node:crypto';\nexport const f = createHash;", 'node:crypto is not allowed in fomo/ (pure code)'],
+      [rel, "import { performance as p } from 'node:perf_hooks';\nexport const f = p;", 'node:perf_hooks reads the clock outside core/clock.ts'],
+      [rel, "import { systemMono } from '../core/clock.ts';\nexport const m = systemMono;", 'pure code may import core/clock.ts only as types'],
+      [rel, "import { newBootKey } from '../core/rng.ts';\nexport const k = newBootKey;", 'pure code may import core/rng.ts only as types'],
+      [rel, 'console.log(1);', 'console is not allowed in fomo/ (pure code)'],
+      [rel, 'export const c = structuredClone({ a: 1 });', 'the global structuredClone is not allowed in fomo/'],
+      [rel, 'export const r = new WeakRef({});', 'the global WeakRef is not allowed in fomo/'], // its answer depends on the collector's timing
+      [rel, "export const load = async (): Promise<unknown> => import('./x.ts');", 'no dynamic import in fomo/ (pure code)'],
+    ]);
+    allows([
+      [
+        rel,
+        [
+          "import type { MonoClock } from '../core/clock.ts';",
+          "import type { Address } from '../core/solana.ts';",
+          'export const FIRST_SEEN_RULES = Object.freeze({ maxMints: 20_000 });',
+          'export class FirstSeenBook {',
+          '  readonly #seen = new Map<Address, number>();',
+          '  readonly #mono: MonoClock;',
+          '  constructor(mono: MonoClock) {',
+          '    this.#mono = mono;',
+          '  }',
+          '  size(): number {',
+          '    return this.#seen.size;',
+          '  }',
+          '  reading(): number {',
+          '    return this.#mono.nowMs();',
+          '  }',
+          '  static isBook(x: unknown): x is FirstSeenBook {',
+          "    return typeof x === 'object' && x !== null && #seen in x;",
+          '  }',
+          '}',
+        ].join('\n'),
+      ],
+    ]);
+  });
+
+  it('CANARY: A4, fomo/first-seen.ts only from app/data-plane.ts and app/engine.ts at run time; A12, it imports nothing at run time (types only)', () => {
+    const only = 'fomo/first-seen.ts may be imported at runtime only by app/data-plane.ts and app/engine.ts';
+    flaggedFor([
+      // s.20.1's canaries: the reader, the vet and an app/ file, each by name
+      ['ingest/notes.ts', BOOK, only],
+      ['safety/vet.ts', BOOK, only],
+      ['app/x.ts', BOOK, only],
+      // the rest of the code that has no business with the book: cli/ (the engine hands it on), fomo/ itself, the vet's cache
+      ['cli/x.ts', "import { FirstSeenBook } from '../fomo/first-seen.ts';\nexport const f = FirstSeenBook;", only],
+      ['fomo/flow.ts', "import { FirstSeenBook } from './first-seen.ts';\nexport const f = FirstSeenBook;", only],
+      ['fomo/trades.ts', "import { FIRST_SEEN_RULES } from './first-seen.ts';\nexport const r = FIRST_SEEN_RULES;", only],
+      ['safety/cache.ts', BOOK, only],
+      // the other forms of import, from a disallowed file: a namespace, a default, a dynamic import, a re-export, and
+      // `import { type X, Y }` (it survives type stripping)
+      ['app/x.ts', "import * as seen from '../fomo/first-seen.ts';\nexport const f = seen;", only],
+      ['ingest/notes.ts', "import seen from '../fomo/first-seen.ts';\nexport const f = seen;", only],
+      ['app/x.ts', "export const load = async (): Promise<unknown> => import('../fomo/first-seen.ts');", only],
+      ['ingest/notes.ts', "export { FirstSeenBook } from '../fomo/first-seen.ts';", only],
+      ['fomo/flow.ts', "export * from './first-seen.ts';", only],
+      ['ingest/notes.ts', "import { type FirstSeenBook, FIRST_SEEN_RULES } from '../fomo/first-seen.ts';\nexport const r = FIRST_SEEN_RULES;\nexport type B = FirstSeenBook;", only],
+      // a look-alike importer and a case variant of the target
+      ['app/Engine.ts', BOOK, only],
+      ['app/data-plane2.ts', BOOK, only],
+      ['app/Data-plane.ts', BOOK, only],
+      ['app/x.ts', "import { FirstSeenBook } from '../fomo/First-seen.ts';\nexport const f = FirstSeenBook;", 'fomo/First-seen.ts may be imported at runtime only by app/data-plane.ts and app/engine.ts'], // the rule names the target as written
+      // the allowed importers may not hand it on: no value re-export, no dynamic import
+      ['app/data-plane.ts', "export { FirstSeenBook } from '../fomo/first-seen.ts';", only],
+      ['app/engine.ts', "export * from '../fomo/first-seen.ts';", only],
+      ['app/engine.ts', "export const load = async (): Promise<unknown> => import('../fomo/first-seen.ts');", 'with a static import'],
+    ]);
+    allows([
+      ['app/engine.ts', BOOK],
+      ['app/data-plane.ts', "import { FirstSeenBook, FIRST_SEEN_RULES } from '../fomo/first-seen.ts';\nexport const f = [FirstSeenBook, FIRST_SEEN_RULES];"],
+      ['app/data-plane.ts', "import { FirstSeenBook } from '../fomo/first-seen.ts';\nexport type { FirstSeenBook } from '../fomo/first-seen.ts';\nexport const f = FirstSeenBook;"],
+      // `import type` anywhere: the reader's Pick, the vet's wiring type, an app/ file, a type re-export
+      ['ingest/notes.ts', "import type { FirstSeenBook } from '../fomo/first-seen.ts';\nexport type D = Pick<FirstSeenBook, 'see'>;"],
+      ['app/x.ts', "import type { FirstSeenBook } from '../fomo/first-seen.ts';\nexport type B = FirstSeenBook;"],
+      ['fomo/flow.ts', "import type { FirstSeenBook } from './first-seen.ts';\nexport type B = FirstSeenBook;"],
+      ['app/x.ts', "export type { FirstSeenBook } from '../fomo/first-seen.ts';"],
+      // the 3g-1 entry beside it is unchanged: the log parser still takes the labels
+      ['ingest/logs.ts', "import { ROUTER_LABELS } from '../venues/labels.ts';\nexport const f = ROUTER_LABELS;"],
+    ]);
+    const runs = 'may import at runtime only types, nothing';
+    flaggedFor([
+      ['fomo/first-seen.ts', "import { address } from '../core/solana.ts';\nexport const f = address;", runs],
+      ['fomo/first-seen.ts', "import { FOMO } from './addresses.ts';\nexport const f = FOMO;", runs],
+      ['fomo/first-seen.ts', "import { type MonoClock, systemMono } from '../core/clock.ts';\nexport const f = systemMono;\nexport type M = MonoClock;", runs],
+      ['fomo/first-seen.ts', "export { address } from '../core/solana.ts';", runs],
+      ['fomo/first-seen.ts', "import './flow.ts';", runs], // a bare import runs the module too
+      ['fomo/First-seen.ts', "import { address } from '../core/solana.ts';\nexport const f = address;", runs], // a look-alike name
+    ]);
+  });
+
+  it('CANARY: app/tags.ts takes createHmac and nothing else from node:crypto (s.20.19\'s canary: randomBytes); A12, its run-time imports are node:crypto and core/rng.ts', () => {
+    const rel = 'app/tags.ts';
+    const hmacOnly = 'app/tags.ts imports only createHmac from node:crypto';
+    flaggedFor([
+      [rel, "import { randomBytes } from 'node:crypto';\nexport const f = randomBytes;", 'randomBytes from node:crypto is not allowed outside core/rng.ts'],
+      [rel, "import { createHmac, randomBytes } from 'node:crypto';\nexport const f = [createHmac, randomBytes];", 'randomBytes from node:crypto is not allowed outside core/rng.ts'],
+      [rel, "import { createHash } from 'node:crypto';\nexport const f = createHash;", `${hmacOnly} (not createHash)`],
+      [rel, "import { timingSafeEqual } from 'node:crypto';\nexport const f = timingSafeEqual;", `${hmacOnly} (not timingSafeEqual)`],
+      [rel, "import { createHmac, createHash as h } from 'node:crypto';\nexport const f = [createHmac, h];", `${hmacOnly} (not createHash)`],
+      [rel, "import { randomUUID } from 'node:crypto';\nexport const f = randomUUID;", 'randomUUID from node:crypto is not allowed outside core/rng.ts'],
+      [rel, "import { getRandomValues } from 'node:crypto';\nexport const f = getRandomValues;", 'getRandomValues from node:crypto is not allowed outside core/rng.ts'],
+      [rel, "import * as c from 'node:crypto';\nexport const f = c.createHmac;", 'import named functions from node:crypto (no default or namespace import)'],
+      [rel, "import c from 'node:crypto';\nexport const f = c;", 'import named functions from node:crypto (no default or namespace import)'],
+      [rel, "export { createHmac } from 'node:crypto';", 'node:crypto may not be re-exported'],
+      [rel, "export const load = async (): Promise<unknown> => import('node:crypto');", 'node:crypto may not be imported dynamically'],
+      [rel, 'export const r = crypto.getRandomValues(new Uint8Array(32));', 'the global crypto (randomness) is never used'],
+      ['app/Tags.ts', "import { createHash } from 'node:crypto';\nexport const f = createHash;", 'app/tags.ts imports only createHmac from node:crypto (not createHash)'], // a look-alike name
+    ]);
+    const runs = 'may import at runtime only node:crypto, core/rng.ts';
+    flaggedFor([
+      [rel, "import { base64UrlOf } from '../core/encode.ts';\nexport const f = base64UrlOf;", runs],
+      [rel, "import { readFileSync } from 'node:fs';\nexport const f = readFileSync;", runs],
+      [rel, "import { decisionLine } from './decisions.ts';\nexport const f = decisionLine;", runs],
+      [rel, "import { type Tagger, type Tag } from '../core/tags.ts';\nexport type T = [Tagger, Tag];", runs], // `import { type X }` survives type stripping
+      [rel, "export const load = async (): Promise<unknown> => import('../core/encode.ts');", runs],
+      [rel, "export { hexOf } from '../core/encode.ts';", runs],
+    ]);
+    allows([
+      [
+        rel,
+        [
+          "import { createHmac } from 'node:crypto';",
+          "import { newBootKey } from '../core/rng.ts';",
+          "import type { Tag, TagDomain, Tagger } from '../core/tags.ts';",
+          'export const f = [createHmac, newBootKey];',
+          'export type T = [Tag, TagDomain, Tagger];',
+        ].join('\n'),
+      ],
+      // other files keep CRYPTO_ALLOWED: the rule is the tagger's own
+      ['app/x.ts', "import { createHash, createHmac, timingSafeEqual } from 'node:crypto';\nexport const f = [createHash, createHmac, timingSafeEqual];"],
+      ['app/engine.ts', "import { createTagger, bootTagger } from './tags.ts';\nexport const f = [createTagger, bootTagger];"],
+    ]);
+  });
+
+  it("CANARY: A12, fomo/addresses.ts imports core/solana.ts and nothing else at run time (FOMO's three literals, A8)", () => {
+    const runs = 'may import at runtime only core/solana.ts';
+    flaggedFor([
+      ['fomo/addresses.ts', "import { base58Exact } from '../core/encode.ts';\nexport const f = base58Exact;", runs],
+      ['fomo/addresses.ts', "import { PROGRAMS } from '../venues/programs.ts';\nexport const f = PROGRAMS;", runs],
+      ['fomo/addresses.ts', "import { FirstSeenBook } from './first-seen.ts';\nexport const f = FirstSeenBook;", runs],
+      ['fomo/addresses.ts', "export { PROGRAMS } from '../venues/programs.ts';", runs],
+      ['fomo/Addresses.ts', "import { PROGRAMS } from '../venues/programs.ts';\nexport const f = PROGRAMS;", runs], // a look-alike name
+    ]);
+    allows([['fomo/addresses.ts', "import { address, type Address } from '../core/solana.ts';\nexport const f: (v: unknown) => Address = address;"]]);
   });
 });

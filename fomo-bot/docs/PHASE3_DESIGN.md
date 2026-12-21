@@ -6209,3 +6209,35 @@ Built as s.20.1 and s.20.6 say:
    user can read, which the scratch checkout is not), 99.66% lines (venues/events.ts 99.79%, its one open line the
    last of classifyEvent, which the main-session test then covered: 115 of 115 in its file; labels.ts 100%;
    ingest/logs.ts 99.22%); the root pytest, ruff, mypy and the guard-hook tests.
+
+### 20.21 As built in step 3g-2 (2026-12-21; UNREVIEWED, to review R4)
+
+Built as s.20.1, s.20.11 and s.20.12 say:
+1. **Changes**: new **app/tags.ts** (createTagger and bootTagger, nothing else exported; the key copied and held only in
+   the closure; the tagger a frozen object with the one member `tag`), **fomo/addresses.ts** (FOMO's three literals and
+   STREAM_LOGS = [marker], both frozen), **fomo/first-seen.ts** (FIRST_SEEN_RULES and FirstSeenBook).
+   **core/rng.ts**: newBootKey, its own draw through drawKey (the approval key's draw and filter).
+2. **Main-session choices**: bootTagger wipes the drawn key once createTagger has copied it, and makes a new tagger
+   each call: the engine must call it once per process (C111). The refusals name the rule, never the key or the bytes.
+   A book stamps only a reading at or above its highest stamp; an ignored `see` at the cap evicts nothing.
+   The test-engineer's readings R13 to R22 are all accepted. R17: a book is frozen (its private fields still move).
+   **R18, a real gap in s.20.1's text**: `#seen in x` alone is true for a subclass, whose own firstSeenMono could
+   answer an earlier time and pass createSafety's refusal (P92), so isBook also asks that the prototype is exactly
+   FirstSeenBook.prototype. Stricter than the design.
+3. **Tests first**: written by the test-engineer from s.20 without the new code (D14); on HEAD every new file failed for
+   a missing module or export only. Against the code, with R17 and R18 applied, all passed on the first run. New:
+   tests/unit/core/rng-boot.test.ts (5: scripted draws, the approval key as the control), tests/unit/app/tags.test.ts
+   (17: known answers from the formula, four in fresh processes) and tests/property/app/tags.property.test.ts (6),
+   tests/unit/fomo/first-seen.test.ts (18, one of them the main session's, for R18) and
+   tests/property/fomo/first-seen.property.test.ts (3), tests/unit/fomo/addresses.test.ts (3). Changed:
+   import-graph.test.ts (A4: first-seen.ts only from app/data-plane.ts and app/engine.ts; A12 entries for the three
+   files; app/tags.ts takes createHmac alone from node:crypto; 4 canary tests), fixture-scan.test.ts (addresses.ts's
+   three literals against A8's list), rng.test.ts (the export pin gains newBootKey). Nothing loosened.
+4. **Planted bugs** (scratchpad mut-3g2.py, on the real code): 39, 37 caught. The two left change no answer: the drawn
+   key overwritten with ones instead of zeros (it is gone either way), and the book's own check that a reading is a
+   number (Number.isFinite already refuses anything else).
+5. **What it means today**: nothing uses these four pieces yet. The vet still reads NEVER_SEEN (3g-7 wires the book), and
+   nothing subscribes STREAM_LOGS (3h).
+6. **Checks** (2026-12-21), all exit 0: typecheck; lockfile; the coverage run with the gate: 5,095 tests, 5,095 passed,
+   99.66% lines (tags.ts, addresses.ts and rng.ts 100%; first-seen.ts 97.10%, its two open lines an empty-map guard
+   that cannot be reached); the root pytest, ruff, mypy and the guard-hook tests.
