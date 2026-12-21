@@ -785,3 +785,15 @@ blocks; nothing can trade, and no key or account exists anywhere.
   a container; and two worked numbers in the risk policy were corrected (the fee reserve is about 0.027 SOL with four
   positions, not 0.015; the real rule was already the stricter one). The other notes are written down for the steps
   where they belong.
+- Dec 20, research for step 3g (reading FOMO's live trades). The researcher listened to FOMO's public on-chain
+  activity for about an hour and a half, read-only: about 4 FOMO transactions a second, about 60% of them trades on
+  pump.fun or PumpSwap that the bot can read in full. It found what the design had wrong: one trade record kind has
+  an extra text field, 4 in 10 pump.fun trades are paid in a token other than SOL, a route through several pools
+  writes several records at once, and one router (about a quarter of trades) hides who the trader is. The biggest
+  surprise: in our test machine the live connection dropped 34 times in the hour, losing about 10 seconds each time.
+  Whether that also happens on the server is not known yet.
+- Dec 21, the design for step 3g. The architect turned the findings into a detailed plan in seven parts, each to be
+  tested first. Trades whose trader cannot be told apart count as trades without a trader. A minute window counts as
+  complete only when a separate check of FOMO's recent transactions shows at least 95% of them arrived. And crowd
+  flow stays switched off until the connection's drop rate has been measured on the server. One question for the
+  owner: let that check read 1,000 recent transactions instead of 100 (free, no money involved).

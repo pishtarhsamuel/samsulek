@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-20, latest): R3 closed; next 3g
+## FIRST in the next session (written 2026-12-16, updated 2026-12-21, latest): 3g designed (s.20); next C109, then 3g-1
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -81,8 +81,26 @@ Done on 2026-12-20:
    and generics; RISK_POLICY s.3a's worked reserve corrected (27,040,000 at N = 4; stricter numbers, no limit changed);
    moveBps documented as curve-only. The carried notes, each with its step, are listed in s.19.23. Both reviewers
    CONFIRMED the fix round (REVIEWS.md): **review R3 closed 2026-12-20.**
-Next: **3g** (PHASE3_DESIGN s.11's 3g row: the remaining venue events, the fomo/ rules, ingest/notes.ts and gaps.ts,
-app/tags.ts; research and design detail first, then its parts tests first), then 3h and 3i, which close Phase 3.
+
+Done on 2026-12-20 and 21 (step 3g, research and design):
+11. **The 3g research** (researcher, read-only, commit 7b69221; VERIFIED_FACTS s.19, docs/research/phase3g-flow.md;
+   137 HTTP requests and 63 WebSocket connections, about 99 minutes): U22 settled with two exceptions (multi-hop routes
+   write several events in one frame; a curve-completing buy writes three, docs only). Live TradeEvent is 37 fields;
+   BuyEvent has an `ix_name` string at 393 and live Buy/Sell events are 8 B longer than the public IDL; 39% of curve
+   trades are quoted in another token (the 3f decoder refuses them); OKX-routed events name one shared account, not
+   the user; DFlow's id MEDIUM (its own docs blocked by the proxy); duplicate subscriptions share one id. **34
+   WebSocket drops in one hour in this sandbox** (cause unknown, the proxy suspected; the VPS rate unmeasured).
+12. **The 3g design detail** (architect, PHASE3_DESIGN s.20: P82 to P102, C109 to C116, U42 to U45, rules A14 and A15,
+   the split 3g-1 to 3g-7 in s.20.19; s.11's 3g row points to it). UNREVIEWED until R4. Main-session decisions applied:
+   the DFlow and OKX ids are labels only (venues/labels.ts), plus an id-free backstop (a trade whose user is a
+   program-owned account gets no user tag, P89); window completeness by rule (b) (complete when the stream audit saw
+   at least 95% of at least 100 transactions over the window, loss gaps only; the strict answer `gapFree` beside it;
+   P82) and gate (a) (FOMO_SIGNAL reason `drops-unmeasured` until the drop rate is measured where the bot runs, C110).
+   C85 stays outside 3g (C113: before the first run that books paper fills). **One owner question** (P97, s.20.18):
+   the stream audit's page from 100 to 1,000 entries (chain/rpc.ts MAX_SIGNATURES; 3h makes the change after a yes).
+   C109 (the IDL event lists recorded by the researcher) comes before 3g-1 is final.
+Next: **3g-1 to 3g-7** (s.20.19, each tests first by the test-engineer, then planted bugs, as built, checks, commit,
+push both branches), then 3h and 3i, which close Phase 3.
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports
 (5), the security audit (6), the server paper soak (7, weeks of waiting by design) and live readiness (8) still ahead.
