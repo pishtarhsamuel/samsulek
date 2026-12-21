@@ -769,6 +769,120 @@ gone); the cause of the WebSocket drops and the drop rate on the VPS (Phase 7 so
 public node's exact log limit; the FOMO rate over a whole day and at peak (one Sunday evening hour here); whether the 4
 pool legs whose amount differs from the user's change are split routes; the one base-vault mismatch.
 
+### C109 addendum: the two IDLs' event lists (research 2026-12-21)
+
+For PHASE3_DESIGN s.20.6 (`knownPump`, `knownPumpSwap`), s.20.15 (`knownEvent`) and the C109 row of s.20.18. Sources:
+**[pump]** https://github.com/pump-fun/pump-public-docs, git over HTTPS only: `git ls-remote` on 2026-12-21 02:09Z gave
+`HEAD` and `refs/heads/main` = `e244b35ba70864c029411e81ed1bbd4dee4d2926` (still the head, as s.17 to s.19). Blobless
+depth-1 clone in a scratch folder; the files taken with `git cat-file` and read as data: **idl/pump.json** (blob
+`62c20458...`, 332,293 B) **sha256 `a6c28543705f154d55215f6b12ecebdd1208bde6b68ea3b0dd30021b522a09c7`**, **idl/pump_amm.json**
+(blob `d907b16a...`, 191,835 B) **sha256 `b7d8c57a4d9c4dd0109a9ab893052352333252d4eedced10ac091d4d66cab89b`**: both equal
+to s.19's `a6c28543...` and `b7d8c57a...`. IDL `address`: pump `6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P`, pump_amm
+`pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`. Method: a scratch script (`python3 -I`) read each `events` entry (name,
+8-byte `discriminator`) and the struct of the same name in `types`, hashed "event:" + the name as written, in snake_case
+and in camelCase, and summed the Borsh field sizes (bool/u8 1, u16 2, u64/i64 8, u128/i128 16, pubkey 32; a string or
+vec counts its 4-byte prefix and is named as variable). Every event struct is `borsh`; no option, enum or generic occurs
+in any event. Node v22.23.5 `node:crypto` re-checked all 59 discriminators. No other network call. All rows: checked
+2026-12-21, **HIGH**, confirmed from the IDL source (two hash implementations).
+
+**Field bytes** = the length after the 8-byte discriminator as the IDL defines it; **payload** = 8 + field bytes.
+Offsets count from the first byte after the discriminator; n = a string's byte length, k = a vec's count.
+
+pump.fun, idl/pump.json `events` (**32**, in IDL order):
+
+| # | Event (as written) | Discriminator (IDL, hex) | = sha256("event:" + name)[0..8] | Fields | Field bytes (IDL) | Payload | Note |
+|---|---|---|---|---|---|---|---|
+| 1 | `AddQuoteControlMintEvent` | `a4af574a582d213e` | yes (as written) | 5 | 112 | 120 | - |
+| 2 | `AdminCtoEvent` | `6e7ce262aaff1178` | yes (as written) | 13 | 196 | 204 | - |
+| 3 | `AdminSetIdlAuthorityEvent` | `f53b46224bb96d5c` | yes (as written) | 1 | 32 | 40 | - |
+| 4 | `AdminUpdateTokenIncentivesEvent` | `93fa6c78f71d43de` | yes (as written) | 7 | 80 | 88 | also in the other list, same discriminator and layout |
+| 5 | `ClaimCashbackEvent` | `e2d6f62107f293e5` | yes (as written) | 5 | 64 | 72 | also in the other list, same discriminator and layout |
+| 6 | `ClaimTokenIncentivesEvent` | `4facf631cd5bcee8` | yes (as written) | 6 | 96 | 104 | also in the other list, same discriminator and layout |
+| 7 | `CloseUserVolumeAccumulatorEvent` | `929fbdac925838f4` | yes (as written) | 6 | 72 | 80 | also in the other list, same discriminator and layout |
+| 8 | `CollectCreatorFeeEvent` | `7a027f010ebf0caf` | yes (as written) | 4 | 80 | 88 | - |
+| 9 | `CompleteEvent` | `5f72619cd42e9808` | yes (as written) | 5 | 136 | 144 | - |
+| 10 | `CompletePumpAmmMigrationEvent` | `bde95db95c94ea94` | yes (as written) | 9 | 192 | 200 | - |
+| 11 | `CreateEvent` | `1b72a94ddeeb6376` | yes (as written) | 20 | variable: **264 + a + b + c**; strings `name` (at 0), `symbol`, `uri` (u32 length each, then the bytes) | 272 + a + b + c | - |
+| 12 | `DistributeCreatorFeesEvent` | `a537817004b3ca28` | yes (as written) | 8 | variable: **180 + 34k**; vec `shareholders` at 136 (u32 count k, then k x `Shareholder` {address pubkey, share_bps u16} = 34 B) | 188 + 34k | - |
+| 13 | `DistributeFeeToHoldersEvent` | `e3bed7ceb0b4a584` | yes (as written) | 5 | 88 | 96 | - |
+| 14 | `ExtendAccountEvent` | `6161d7905d92167c` | yes (as written) | 5 | 88 | 96 | same discriminator and length as PumpSwap's, other field order (`timestamp` last here) |
+| 15 | `InitUserVolumeAccumulatorEvent` | `86240d48e86582d8` | yes (as written) | 3 | 72 | 80 | also in the other list, same discriminator and layout |
+| 16 | `MigrateBondingCurveCreatorEvent` | `9ba768dcd56cf303` | yes (as written) | 6 | 168 | 176 | - |
+| 17 | `MinimumDistributableFeeEvent` | `a8d884efebb63134` | yes (as written) | 3 | 17 | 25 | - |
+| 18 | `PostCompleteBuyEvent` | `6fb06d8b316cd5fb` | yes (as written) | 17 | 232 | 240 | - |
+| 19 | `RemoveQuoteControlMintEvent` | `2e21568600d5d130` | yes (as written) | 4 | 104 | 112 | - |
+| 20 | `ReservedFeeRecipientsEvent` | `2bbcfa12dd4bbb5f` | yes (as written) | 3 | 264 | 272 | also in the other list, same discriminator and layout |
+| 21 | `SetCreatorEvent` | `ed347b25f5fb48d2` | yes (as written) | 4 | 104 | 112 | - |
+| 22 | `SetMetaplexCreatorEvent` | `8ecb06207f69bfa2` | yes (as written) | 5 | 136 | 144 | - |
+| 23 | `SetParamsEvent` | `dfc39ff63e308f83` | yes (as written) | 14 | 425 | 433 | - |
+| 24 | `SetQuoteControlAdminEvent` | `4af88d45ca511ef7` | yes (as written) | 5 | 136 | 144 | - |
+| 25 | `SetQuoteControlMintReservesEvent` | `a943276d6686b6e8` | yes (as written) | 6 | 120 | 128 | - |
+| 26 | `SetQuoteControlReservesAdminEvent` | `43fbb3b6575ca921` | yes (as written) | 5 | 136 | 144 | - |
+| 27 | `SweepBondingCurveFeeEvent` | `742b4dbd117a482b` | yes (as written) | 7 | 145 | 153 | - |
+| 28 | `SyncUserVolumeAccumulatorEvent` | `c57aa77c74515bff` | yes (as written) | 4 | 56 | 64 | also in the other list, same discriminator and layout |
+| 29 | `TradeEvent` | `bddb7fd34ee661ee` | yes (as written) | 37 | variable: **387 + n + 34k**; string `ix_name` at 250 (u32 length n), vec `shareholders` at 287 + n (u32 count k, 34 B each) | 395 + n + 34k | events.ts `EVENT_RULES.tradeEvent` |
+| 30 | `UpdateCreatorFeeConfigEvent` | `98c67c7c6af67fbf` | yes (as written) | 5 | 57 | 65 | same discriminator as PumpSwap's, **other layout** (adds `min_configurable_creator_fee_bps`; `authority`) |
+| 31 | `UpdateGlobalAuthorityEvent` | `b6c3892a23cecff7` | yes (as written) | 4 | 104 | 112 | - |
+| 32 | `UpdateMayhemVirtualParamsEvent` | `757be4b6a1a8dcd6` | yes (as written) | 8 | 88 | 96 | - |
+
+PumpSwap, idl/pump_amm.json `events` (**27**, in IDL order):
+
+| # | Event (as written) | Discriminator (IDL, hex) | = sha256("event:" + name)[0..8] | Fields | Field bytes (IDL) | Payload | Note |
+|---|---|---|---|---|---|---|---|
+| 1 | `AdminCtoPoolEvent` | `2f23a3f9969d937a` | yes (as written) | 9 | 154 | 162 | - |
+| 2 | `AdminUpdateTokenIncentivesEvent` | `93fa6c78f71d43de` | yes (as written) | 7 | 80 | 88 | also in the other list, same discriminator and layout |
+| 3 | `BoostBuyAndBurnEvent` | `3f451c16305cc2b9` | yes (as written) | 12 | 200 | 208 | - |
+| 4 | `BuyEvent` | `67f4521f2cf57777` | yes (as written) | 40 | variable: **478 + n**; string `ix_name` at 393 (u32 length n) | 486 + n | live 494 + n (s.19: one more u64) |
+| 5 | `ClaimCashbackEvent` | `e2d6f62107f293e5` | yes (as written) | 5 | 64 | 72 | also in the other list, same discriminator and layout |
+| 6 | `ClaimTokenIncentivesEvent` | `4facf631cd5bcee8` | yes (as written) | 6 | 96 | 104 | also in the other list, same discriminator and layout |
+| 7 | `CloseUserVolumeAccumulatorEvent` | `929fbdac925838f4` | yes (as written) | 6 | 72 | 80 | also in the other list, same discriminator and layout |
+| 8 | `CollectCoinCreatorFeeEvent` | `e8f5c2eeeada3a59` | yes (as written) | 5 | 112 | 120 | - |
+| 9 | `CreateConfigEvent` | `6b34598137e25116` | yes (as written) | 7 | 352 | 360 | - |
+| 10 | `CreatePoolEvent` | `b1310cd2a076a774` | yes (as written) | 24 | 336 | 344 | - |
+| 11 | `DepositEvent` | `78f83d531f8e6b90` | yes (as written) | 16 | 248 | 256 | - |
+| 12 | `DisableEvent` | `6bfdc14ce4ca1b68` | yes (as written) | 7 | 45 | 53 | - |
+| 13 | `ExtendAccountEvent` | `6161d7905d92167c` | yes (as written) | 5 | 88 | 96 | same discriminator and length as pump.fun's, other field order (`timestamp` first here) |
+| 14 | `InitBoostEvent` | `ae7c4af90451f611` | yes (as written) | 6 | 128 | 136 | - |
+| 15 | `InitUserVolumeAccumulatorEvent` | `86240d48e86582d8` | yes (as written) | 3 | 72 | 80 | also in the other list, same discriminator and layout |
+| 16 | `MigratePoolCoinCreatorEvent` | `aadd52c793a5f72e` | yes (as written) | 6 | 168 | 176 | - |
+| 17 | `ReservedFeeRecipientsEvent` | `2bbcfa12dd4bbb5f` | yes (as written) | 3 | 264 | 272 | also in the other list, same discriminator and layout |
+| 18 | `SellEvent` | `3e2f370aa503dc2a` | yes (as written) | 33 | 433 | 441 | events.ts `EVENT_RULES.sellEvent`; live 449 B (s.18 U38: one more u64) |
+| 19 | `SetBondingCurveCoinCreatorEvent` | `f2e7eb664163bdd3` | yes (as written) | 5 | 136 | 144 | - |
+| 20 | `SetBoostAuthorityEvent` | `5980f08d5bca4769` | yes (as written) | 4 | 104 | 112 | - |
+| 21 | `SetMetaplexCoinCreatorEvent` | `966bc77b7ccf66e4` | yes (as written) | 5 | 136 | 144 | - |
+| 22 | `SweepPoolFeeEvent` | `82a42461e48287a5` | yes (as written) | 8 | 177 | 185 | - |
+| 23 | `SyncUserVolumeAccumulatorEvent` | `c57aa77c74515bff` | yes (as written) | 4 | 56 | 64 | also in the other list, same discriminator and layout |
+| 24 | `UpdateAdminEvent` | `e198ab57f63f42ea` | yes (as written) | 3 | 72 | 80 | - |
+| 25 | `UpdateCreatorFeeConfigEvent` | `98c67c7c6af67fbf` | yes (as written) | 4 | 49 | 57 | same discriminator as pump.fun's, **other layout** (4 fields; `admin`) |
+| 26 | `UpdateFeeConfigEvent` | `5a1741233ef4bcd0` | yes (as written) | 7 | 352 | 360 | - |
+| 27 | `WithdrawEvent` | `1609851aa02c47c0` | yes (as written) | 16 | 248 | 256 | - |
+
+What C109 found:
+- **Counts as expected: 32 and 27** (59 entries, 50 distinct discriminators).
+- **All 59 discriminators = sha256("event:" + name)[0..8] with the name exactly as written in the IDL** (PascalCase).
+  The snake_case and camelCase forms match none.
+- **No collision within either list.** **Across the lists 9 discriminators are shared, each by the same name** (the rule
+  depends only on the name): rows marked "also in the other list", plus `ExtendAccountEvent` (same 88 B, other field
+  order: pump.fun `account, user, current_size, new_size, timestamp`, PumpSwap `timestamp` first) and
+  `UpdateCreatorFeeConfigEvent` (**pump.fun 57 B, PumpSwap 49 B**). No two different names share one. So a
+  discriminator alone does not tell the two programs apart: the lookup must go by the frame's program (s.20.6's two
+  lists do), and `knownEvent(program, name)` must take its length from that program's table.
+- **events.ts**: `tradeEvent` `bddb7fd34ee661ee` is pump.json's `TradeEvent` and `sellEvent` `3e2f370aa503dc2a` is
+  pump_amm.json's `SellEvent`, each found once in the two lists, so neither collides. Also no event discriminator here
+  equals an instruction or account discriminator of either IDL, the other discriminators in src (probe-tx.ts,
+  fee-config.ts, pump-curve.ts, pumpswap.ts), s.19's `40c6cde8260871e2`, `494f4e7fb8d50ddc`, `1041ae916c1621b8`, or
+  Anchor's event-CPI tag `e445a52e51cb9a1d`. The lists hold per program id only (s.19: Raydium LaunchLab writes
+  `bddb7fd34ee661ee` too).
+- **IDL lengths against the live lengths already on record**: the user-volume-accumulator Init and Close events 80 B,
+  ClaimCashbackEvent 72 B, ExtendAccountEvent 96 B, TradeEvent 395 + n with k = 0 (s.19): equal. BuyEvent and SellEvent
+  live payloads are 8 B longer than the IDL (494 + n, 449; s.18, s.19). s.20.15's fixture lengths (80, 72, 96) are the
+  payload column above.
+
+Still UNVERIFIED after C109: the live length of the events not seen in s.19's recording (seen: the four accumulator
+Init/Close events, ClaimCashbackEvent, ExtendAccountEvent, TradeEvent, BuyEvent, SellEvent); whether the deployed
+programs emit exactly these 59 (the public IDL is pump's published interface, not the deployed binary; s.19's 0 unknown
+in 15,036 notes is consistent with it). To confirm: a longer recording counting each name and its payload length.
+
 ## Superseded assumptions
 
 | Earlier assumption | Where | Now |
