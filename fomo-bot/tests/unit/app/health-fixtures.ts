@@ -243,12 +243,14 @@ export function calm(change: Partial<World> = {}, limiterOf: (w: World) => Alert
 
 // ---------------------------------------------------------------- what health is told
 
-/** One call's counts of ingest/notes.ts, zero but for what health reads. */
-export function counts(c: { readonly legs?: number; readonly decoded?: number; readonly pump?: number; readonly pumpswap?: number; readonly newer?: number } = {}): IngestCounts {
-  const { legs = 0, decoded = 0, pump = 0, pumpswap = 0, newer = 0 } = c;
+/** One call's counts of ingest/notes.ts, zero but for what health reads: P145 asked for the marker notes, P147 for `over`. */
+export function counts(
+  c: { readonly legs?: number; readonly decoded?: number; readonly pump?: number; readonly pumpswap?: number; readonly newer?: number; readonly notes?: number; readonly over?: number } = {},
+): IngestCounts {
+  const { legs = 0, decoded = 0, pump = 0, pumpswap = 0, newer = 0, notes = 0, over = 0 } = c;
   return {
-    notes: 0,
-    accepted: 0,
+    notes,
+    accepted: notes,
     duplicates: 0,
     ahead: 0,
     stale: 0,
@@ -258,10 +260,11 @@ export function counts(c: { readonly legs?: number; readonly decoded?: number; r
     truncated: 0,
     failed: 0,
     failedWithEvents: 0,
-    markerNotes: 0,
+    markerNotes: notes,
+    overLimit: over,
     family: { pump: 0, other: 0, unknown: 0 },
     router: { dflow: 0, 'okx-router': 0, 'jupiter-v6': 0, direct: 0, other: 0 },
-    legs: { total: legs, multi: 0, zeroFee: 0, noUserRouter: 0, noUserPda: 0, nonSol: 0, pending: 0, resolved: 0, unresolved: 0, sizeIncomplete: 0 },
+    legs: { total: legs, multi: 0, zeroFee: 0, noUserRouter: 0, noUserPda: 0, nonSol: 0, pending: 0, resolved: 0, unresolved: 0, sizeIncomplete: 0, foreign: 0 },
     decode: { legs, decoded },
     venue: { unknown: { pump, pumpswap }, newer: { pump: newer, pumpswap: newer }, known: legs },
     oddData: 0,

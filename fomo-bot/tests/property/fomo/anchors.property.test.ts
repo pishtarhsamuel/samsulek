@@ -8,7 +8,10 @@
 // - every returned object is frozen through and holds finite numbers, booleans, nulls and the listed words only;
 // - readings() of one book, written as JSON and loaded into a new one, gives the same current();
 // - anchorOf does not depend on the page's order, and ratioBps is the exact integer floor.
-// Where the design is silent the reference takes the readings of tests/unit/fomo/anchors.test.ts (R90 to R107), named
+// Changed for review R4 part 1 (s.21.20), before its code: the reference opens the two audit reasons at one bad audit and
+// closes them after 30 minutes of good ones (P142: looked back over, audit by audit), makes a reading only from an hour
+// proven good and loads none with a rate of 0 or a decode share under 9,000 (P144).
+// Where the design is silent the reference takes the readings of tests/unit/fomo/anchors.test.ts (R90 to R107, R352 to R355), named
 // where they are used.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -156,10 +159,11 @@ function reference(steps: readonly SignalInput[]): { readonly reasons: readonly 
   };
   const latched = (k: number, opens: readonly boolean[]): boolean => lastWhere(k, (i) => opens[i] === true) > lastWhere(k, (i) => clears[i] === true);
 
-  // the audits: judged for each rule on its own (P117 (c)), by the step's time and before the 60 minutes (R105)
+  // the audits: judged for each rule on its own (P117 (c)), by the step's time (R105)
   const kind = all.map((i): 'moved' | 'normal' | null => {
     const { audit, baselines } = step(i);
-    const one = (ratio: number | null, base: number | null): 'away' | 'within' | null => (ratio === null || base === null ? null : Math.abs(ratio - base) * 10_000 > 2_000 * base ? 'away' : 'within');
+    // P142: a page not read says nothing (R354), a side read with no baseline is within
+    const one = (ratio: number | null, base: number | null): 'away' | 'within' | null => (ratio === null ? null : base !== null && Math.abs(ratio - base) * 10_000 > 2_000 * base ? 'away' : 'within');
     if (audit === null) {
       return null;
     }
@@ -167,25 +171,23 @@ function reference(steps: readonly SignalInput[]): { readonly reasons: readonly 
     return two.includes('away') ? 'moved' : two.includes(null) ? null : 'normal';
   });
   const cover = all.map((i) => step(i).audit?.stream.coverageBps ?? null);
-  /** The steps at which 60 minutes have passed since the last audit this rule could judge (one in the step itself counts). */
-  const ranOut = (judged: (j: number) => boolean): readonly boolean[] =>
-    all.map((i) => {
-      const j = lastWhere(i, judged);
-      return j >= 0 && at(i) - at(j) >= 3_600_000;
-    });
-  const noRatios = ranOut((j) => kind[j] !== null);
-  const noCover = ranOut((j) => cover[j] !== null);
-  const moved = (k: number): boolean => {
-    const from = lastWhere(k, (i) => kind[i] === 'normal' || noRatios[i] === true);
-    const since = all.slice(from + 1, k + 1).filter((i) => kind[i] === 'moved');
-    return since.some((i) => at(i) - at(since[0] ?? i) >= 600_000);
+  /** Open at `k`: a bad audit, and since the last one no good audit that ends a row of 30 minutes without a hole (P142). */
+  const audited = (k: number, says: (i: number) => 'bad' | 'poor' | 'good' | null): boolean => {
+    const bad = lastWhere(k, (i) => says(i) === 'bad');
+    const spoke = all.filter((i) => i > bad && i <= k && says(i) !== null);
+    return (
+      bad >= 0 &&
+      !spoke.some((end) => {
+        const row = spoke.filter((i) => i <= end);
+        const from = row.findLastIndex((i, n) => says(i) !== 'good' || (n > 0 && at(i) - at(row[n - 1] ?? i) > 600_000));
+        // the row starts after the last poor one, or at the audit that follows the last hole
+        const first = from < 0 ? row[0] : says(row[from] ?? 0) === 'good' ? row[from] : row[from + 1];
+        return first !== undefined && at(end) - at(first) >= 1_800_000;
+      })
+    );
   };
-  const isLow = (i: number): boolean => i >= 0 && cover[i] !== null && (cover[i] ?? 0) < 8_000;
-  const uncovered = (k: number): boolean => {
-    const from = lastWhere(k, (i) => (cover[i] ?? 0) >= 9_500 || noCover[i] === true);
-    // R106: the low one before may be older than the 60 minutes
-    return all.slice(from + 1, k + 1).some((i) => isLow(i) && isLow(lastWhere(i - 1, (j) => cover[j] !== null)));
-  };
+  const moved = (k: number): boolean => audited(k, (i) => (kind[i] === 'moved' ? 'bad' : kind[i] === 'normal' ? 'good' : null));
+  const uncovered = (k: number): boolean => audited(k, (i) => (cover[i] === null ? null : (cover[i] ?? 0) < 8_000 ? 'bad' : (cover[i] ?? 0) < 9_500 ? 'poor' : 'good'));
 
   return all.map((k) => {
     const missing = step(k).logsMissingSince;
@@ -219,7 +221,7 @@ const BASES: readonly Baselines[] = Object.freeze([base(10, 8_700, 10_300), base
 
 const phase: fc.Arbitrary<Phase> = fc.record({
   steps: fc.integer({ min: 1, max: 40 }),
-  dt: fc.constantFrom(60_000, 60_000, 60_000, 120_000, 120_000, 30_000, 250, 0),
+  dt: fc.constantFrom(60_000, 60_000, 60_000, 120_000, 120_000, 30_000, 250, 0, 300_000, 600_000, 600_001),
   live: fc.constantFrom('up', 'up', 'up', 'up', 'flaky', 'down'),
   perStep: fc.constantFrom(0, 0, 1, 2, 3, 6, 7, 7, 14, 20, -1),
   base: fc.nat({ max: BASES.length - 1 }),
@@ -276,10 +278,13 @@ const EXAMPLES: [Phase[]][] = [
   [[{ ...still, steps: 13, perStep: 0 }, { ...still, steps: 45 }, { ...still, steps: 12, perStep: 0 }, { ...still, steps: 20, live: 'down' }, { ...still, steps: 50 }]],
   // the same without a baseline
   [[{ ...still, steps: 13, perStep: 0, base: 1 }, { ...still, steps: 45, perStep: 1, base: 1 }]],
-  // audits moved, normal, moved, then none for over an hour, then moved
-  [[{ ...still, steps: 14, audits: 'moved' }, { ...still, steps: 6, audits: 'good' }, { ...still, steps: 14, audits: 'moved' }, { ...still, steps: 40, dt: 120_000, perStep: 14 }, { ...still, steps: 14, audits: 'moved' }]],
-  // coverage low, 80 to 95%, good, low, only skipped ones for over an hour, low
-  [[{ ...still, steps: 8, audits: 'low' }, { ...still, steps: 8, audits: 'half' }, { ...still, steps: 4, audits: 'good' }, { ...still, steps: 8, audits: 'low' }, { ...still, steps: 40, dt: 120_000, perStep: 14, audits: 'skipped' }, { ...still, steps: 6, audits: 'low' }]],
+  // audits moved, good for 40 minutes, moved, good for 20, none for over an hour, good for 40
+  [[{ ...still, steps: 14, audits: 'moved' }, { ...still, steps: 40, audits: 'good' }, { ...still, steps: 14, audits: 'moved' }, { ...still, steps: 20, audits: 'good' }, { ...still, steps: 40, dt: 120_000, perStep: 14 }, { ...still, steps: 40, audits: 'good' }]],
+  // coverage low, good for 20 minutes, 80 to 95%, good for 40, low, only skipped ones for over an hour, good for 40
+  [[{ ...still, steps: 8, audits: 'low' }, { ...still, steps: 20, audits: 'good' }, { ...still, steps: 8, audits: 'half' }, { ...still, steps: 40, audits: 'good' }, { ...still, steps: 8, audits: 'low' }, { ...still, steps: 40, dt: 120_000, perStep: 14, audits: 'skipped' }, { ...still, steps: 40, audits: 'good' }]],
+  // both open, then good audits exactly 10 minutes apart, then 1 ms more
+  [[{ ...still, steps: 4, audits: 'moved' }, { ...still, steps: 2, dt: 120_000, audits: 'low' }, { ...still, steps: 5, dt: 600_000, audits: 'good' }]],
+  [[{ ...still, steps: 4, audits: 'moved' }, { ...still, steps: 2, dt: 120_000, audits: 'low' }, { ...still, steps: 8, dt: 600_001, audits: 'good' }]],
   // logs missing on and off
   [[{ ...still, steps: 3, missingFor: 30_000 }, { ...still, steps: 3, missingFor: 29_999 }, { ...still, steps: 3 }]],
 ];
@@ -376,20 +381,31 @@ describe('createFomoSignal: properties (s.20.10)', () => {
 const START = Date.UTC(2026, 10, 3, 5);
 const hourOf = (t: number): number => Math.floor(t / HOUR) * HOUR;
 
+/** One hour's input; `covered`: what each audit with a coverage expected and saw. */
+interface Held {
+  notes: number;
+  live: number;
+  legs: number;
+  decoded: number;
+  signer: number[];
+  fee: number[];
+  covered: (readonly [number, number])[];
+  open: boolean;
+}
 /** What was fed in, hour by hour, and what each load brought; readings and baselines are worked out from it anew. */
 class History {
-  readonly hours = new Map<number, { notes: number; live: number; legs: number; decoded: number; signer: number[]; fee: number[] }>();
+  readonly hours = new Map<number, Held>();
   readonly loaded: HourReading[] = [];
   latest = Number.NEGATIVE_INFINITY; // the latest hour any call carried (P116)
 
   /** The hour's sums, null when it is over already. */
-  at(t: number): { notes: number; live: number; legs: number; decoded: number; signer: number[]; fee: number[] } | null {
+  at(t: number): Held | null {
     const h = hourOf(t);
     if (h < this.latest) {
       return null;
     }
     this.latest = h;
-    const held = this.hours.get(h) ?? { notes: 0, live: 0, legs: 0, decoded: 0, signer: [], fee: [] };
+    const held = this.hours.get(h) ?? { notes: 0, live: 0, legs: 0, decoded: 0, signer: [], fee: [], covered: [], open: false };
     this.hours.set(h, held);
     return held;
   }
@@ -398,7 +414,10 @@ class History {
   readings(): HourReading[] {
     const made: HourReading[] = [];
     for (const [h, s] of this.hours) {
-      if (h < this.latest && s.live >= 2_700_000) {
+      // P144, each condition by itself, the shares exact
+      const [expected, seen] = [0, 1].map((k) => s.covered.reduce((n, x) => n + (x[k] ?? 0), 0)) as [number, number];
+      const proven = s.notes * 60_000 >= s.live && s.covered.length >= 3 && seen * 10_000 >= 9_500 * expected && !s.open && (s.legs === 0 || s.decoded * 10_000 >= 9_000 * s.legs);
+      if (h < this.latest && s.live >= 2_700_000 && proven) {
         made.push({
           hourUtcMs: h,
           markerPerMin: Number((BigInt(s.notes) * 60_000n) / BigInt(s.live)), // R92
@@ -417,8 +436,9 @@ class History {
     for (const r of list) {
       const whole = (v: number | null, max: number): boolean => v === null || (Number.isInteger(v) && v >= 0 && v <= max);
       const fits = Number.isInteger(r.hourUtcMs / HOUR) && whole(r.markerPerMin, Number.MAX_SAFE_INTEGER) && whole(r.decodeShareBps, 10_000) && whole(r.signerRatioBps, Number.MAX_SAFE_INTEGER) && whole(r.feeRatioBps, Number.MAX_SAFE_INTEGER);
+      const poor = r.markerPerMin === 0 || (r.decodeShareBps !== null && r.decodeShareBps < 9_000); // P144; null is taken (R355)
       const held = this.readings().some((x) => x.hourUtcMs === r.hourUtcMs);
-      if (!fits || held || r.hourUtcMs + HOUR > t || r.hourUtcMs < hourOf(t) - 7 * DAY) {
+      if (!fits || poor || held || r.hourUtcMs + HOUR > t || r.hourUtcMs < hourOf(t) - 7 * DAY) {
         refused += 1;
       } else {
         this.loaded.push(r);
@@ -454,29 +474,38 @@ interface HourPlan {
   readonly live: number;
   readonly notes: number;
   readonly legs: number;
-  readonly undecoded: number;
-  readonly audits: readonly (readonly [number | null, number | null])[];
+  /** The decode share in bps, met or just missed by the hour's own count. */
+  readonly share: number;
+  readonly audits: readonly (readonly [number | null, number | null, readonly [number, number] | null])[];
+  /** The minute a measured reason was open in; -1: none. */
+  readonly openAt: number;
   readonly late: number; // a stray minute and audit this many hours back; 0: none
   readonly look: number; // current() this far into the hour; -1: none
   readonly back: number; // and once more this many ms earlier (a clock gone back)
   readonly load: readonly { readonly ago: number; readonly off: number; readonly v: readonly (number | null)[] }[];
 }
 const metricValue = fc.oneof({ weight: 6, arbitrary: fc.integer({ min: 0, max: 12_000 }) }, { weight: 2, arbitrary: fc.constant(null) }, { weight: 1, arbitrary: fc.constantFrom(-1, 0.5, Number.NaN, 10_000, 10_001) });
+/** P144's edges of a rate and of a decode share, some refused, some no numbers at all. */
+const rateValue = fc.oneof({ weight: 6, arbitrary: fc.integer({ min: 1, max: 12_000 }) }, { weight: 2, arbitrary: fc.constantFrom(null, 0, 1) }, { weight: 1, arbitrary: fc.constantFrom(-1, 0.5, Number.NaN) });
+const shareValue = fc.oneof({ weight: 6, arbitrary: fc.integer({ min: 9_000, max: 10_000 }) }, { weight: 2, arbitrary: fc.constantFrom(null, 8_999, 9_000) }, { weight: 1, arbitrary: fc.constantFrom(-1, 0, 0.5, Number.NaN, 10_001) });
+/** What an audit expected and saw; null: it names no coverage. Three of them make 95% or miss it by a little. */
+const coveredArb = fc.constantFrom<(readonly [number, number] | null)[]>([1_000, 1_000], [1_000, 1_000], [1_000, 950], [1_000, 949], [200, 200], [50, 40], null);
 const auditRatio: fc.Arbitrary<number | null> = fc.option(fc.integer({ min: 0, max: 20_000 }), { freq: 5 });
 const plan = (maxSkip: number): fc.Arbitrary<HourPlan> =>
   fc.record({
     skip: fc.oneof({ weight: 5, arbitrary: fc.constant(0) }, { weight: 1, arbitrary: fc.integer({ min: 0, max: maxSkip }) }),
     live: fc.constantFrom(HOUR, HOUR, 2_700_000, 2_699_999, 2_730_000, 0),
-    notes: fc.integer({ min: 0, max: 40_000 }),
+    notes: fc.oneof({ weight: 6, arbitrary: fc.integer({ min: 0, max: 40_000 }) }, { weight: 1, arbitrary: fc.constantFrom(0, 44, 45, 46, 59, 60) }),
     legs: fc.constantFrom(0, 1, 3, 997, 8_000),
-    undecoded: fc.integer({ min: 0, max: 1_000 }),
-    audits: fc.array(fc.tuple(auditRatio, auditRatio), { maxLength: 7 }),
+    share: fc.constantFrom(10_000, 10_000, 9_700, 9_500, 9_000, 9_000, 8_999, 0),
+    audits: fc.oneof({ weight: 4, arbitrary: fc.array(fc.tuple(auditRatio, auditRatio, coveredArb), { minLength: 3, maxLength: 7 }) }, { weight: 1, arbitrary: fc.array(fc.tuple(auditRatio, auditRatio, coveredArb), { maxLength: 3 }) }),
+    openAt: fc.oneof({ weight: 6, arbitrary: fc.constant(-1) }, { weight: 1, arbitrary: fc.integer({ min: 0, max: 59 }) }),
     late: fc.constantFrom(0, 0, 1, 2, 30),
     look: fc.oneof(fc.constant(-1), fc.integer({ min: 0, max: HOUR - 1 })),
     back: fc.constantFrom(0, 0, 0, 1, HOUR, 26 * HOUR),
     load: fc.oneof(
       { weight: 5, arbitrary: fc.constant([]) },
-      { weight: 1, arbitrary: fc.array(fc.record({ ago: fc.oneof(fc.integer({ min: -1, max: 40 }), fc.integer({ min: 160, max: 170 }), fc.constantFrom(24, 48, 72, 168, 169)), off: fc.constantFrom(0, 0, 0, 0, 1), v: fc.array(metricValue, { minLength: 4, maxLength: 4 }) }), { maxLength: 8 }) },
+      { weight: 1, arbitrary: fc.array(fc.record({ ago: fc.oneof(fc.integer({ min: -1, max: 40 }), fc.integer({ min: 160, max: 170 }), fc.constantFrom(24, 48, 72, 168, 169)), off: fc.constantFrom(0, 0, 0, 0, 1), v: fc.tuple(rateValue, shareValue, metricValue, metricValue) }), { maxLength: 8 }) },
     ),
   });
 
@@ -500,38 +529,42 @@ function live(book: BaselineBook, history: History, plans: readonly HourPlan[]):
   };
   for (const p of plans) {
     hour += p.skip * HOUR;
-    const minute = (t: number, markerNotes: number, liveMs: number, legs: number, decoded: number): void => {
-      book.minute(t, { markerNotes, liveMs, decode: { legs, decoded } });
+    const minute = (t: number, markerNotes: number, liveMs: number, legs: number, decoded: number, signalOpen: boolean): void => {
+      book.minute(t, { markerNotes, liveMs, decode: { legs, decoded }, signalOpen });
       const h = history.at(t);
       if (h !== null) {
         h.notes += markerNotes;
         h.live += liveMs;
         h.legs += legs;
         h.decoded += decoded;
+        h.open ||= signalOpen;
       }
     };
-    const audit = (t: number, s: number | null, f: number | null): void => {
-      book.audit(t, { signerRatioBps: b(s), feeRatioBps: b(f) });
+    const audit = (t: number, s: number | null, f: number | null, covered: readonly [number, number] | null): void => {
+      const [expected, seen] = covered ?? [49, 0]; // a short page's entries count for nothing
+      const stream = { monoMs: t - START, fromSlot: null, toSlot: null, expected, seen, coverageBps: covered === null ? null : b(Math.floor((seen * 10_000) / expected)), skipped: covered === null ? ('page-short' as const) : null };
+      book.audit(t, { stream, signerRatioBps: b(s), feeRatioBps: b(f) });
       const h = history.at(t);
       if (h !== null) {
         h.signer.push(...(s === null ? [] : [s]));
         h.fee.push(...(f === null ? [] : [f]));
+        h.covered.push(...(covered === null ? [] : [covered]));
       }
     };
-    const decoded = Math.max(0, p.legs - p.undecoded);
+    const decoded = p.share === 8_999 ? Math.max(0, Math.ceil((p.legs * 9_000) / 10_000) - 1) : Math.ceil((p.legs * p.share) / 10_000);
     let left = p.live;
     for (let i = 0; i < 60; i += 1) {
       const ms = Math.min(MIN, left);
       left -= ms;
       const share = (total: number): number => Math.floor((total * (i + 1)) / 60) - Math.floor((total * i) / 60);
-      minute(hour + i * MIN, share(p.notes), ms, share(p.legs), share(decoded));
+      minute(hour + i * MIN, share(p.notes), ms, share(p.legs), share(decoded), i === p.openAt);
       const a = p.audits[Math.floor(i / 8)];
       if (i % 8 === 3 && a !== undefined) {
-        audit(hour + i * MIN + 17, a[0], a[1]);
+        audit(hour + i * MIN + 17, a[0], a[1], a[2]);
       }
       if (i === 30 && p.late > 0) {
-        minute(hour - p.late * HOUR + 59 * MIN, 1_000_000, MIN, 5, 5);
-        audit(hour - p.late * HOUR + 59 * MIN, 1, 1);
+        minute(hour - p.late * HOUR + 59 * MIN, 1_000_000, MIN, 5, 5, true);
+        audit(hour - p.late * HOUR + 59 * MIN, 1, 1, [1_000, 0]);
       }
       if (i === 40 && p.load.length > 0) {
         const t = hour + i * MIN;
@@ -569,7 +602,7 @@ describe('createBaselines: properties (s.20.10, P115, P116)', () => {
   });
 
   it('the same over 8 to 9 days without a pause: the 7 days and the 168 readings at their edges', () => {
-    const quiet = plan(0).map((p): HourPlan => ({ ...p, load: [], late: 0, back: 0, live: p.live === 0 ? HOUR : p.live }));
+    const quiet = plan(0).map((p): HourPlan => ({ ...p, load: [], late: 0, back: 0, live: p.live === 0 ? HOUR : p.live, notes: p.notes + 60, share: Math.max(p.share, 9_000), openAt: p.openAt > 50 ? p.openAt : -1, audits: [...p.audits.slice(0, 4), [null, null, [9_000, 9_000]], [8_700, 10_300, [1_000, 1_000]], [8_800, 10_200, [1_000, 1_000]]] }));
     fc.assert(
       fc.property(fc.array(quiet, { minLength: 192, maxLength: 216, size: 'max' }), (plans) => {
         const book = createBaselines();
@@ -577,6 +610,7 @@ describe('createBaselines: properties (s.20.10, P115, P116)', () => {
         const again = createBaselines();
         assert.equal(again.load(book.readings(), end), book.readings().filter((r: HourReading) => r.hourUtcMs < end - 7 * DAY).length);
         assert.deepEqual(again.current(end), book.current(end));
+        assert.ok(book.readings().length > 100, 'most hours were proven good');
       }),
       { numRuns: 4 },
     );

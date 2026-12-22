@@ -346,7 +346,90 @@ const pick = (k: number | null): (() => unknown) | undefined => (k === null ? un
 const SYNC = HOSTILE.filter((_f, i) => i !== 11);
 const pickSync = (k: number | null): (() => unknown) | undefined => (k === null ? undefined : SYNC[k % SYNC.length]);
 
+type Hostile = 'accounts' | 'simulate' | 'planned' | 'quote' | 'rent' | 'random' | 'mono' | 'holder';
+const CONTEXT = ['request', 'read', 'holders', 'creator', 'tokenProgram', 'maxLossBps'] as const;
+interface HostileCase extends Readonly<Record<Hostile, number | null>> {
+  readonly world: number;
+  readonly notes: boolean;
+  readonly ctx: (typeof CONTEXT)[number] | null;
+  readonly ctxValue: number;
+}
+const TAME: HostileCase = Object.freeze({ world: 0, accounts: null, simulate: null, planned: null, quote: null, rent: null, random: null, mono: null, holder: null, notes: false, ctx: null, ctxValue: 0 });
+
+/** One probe with these hostile answers: it resolves, well formed, and keeps no address and no text of theirs. */
+async function hostileRun(x: HostileCase): Promise<void> {
+  const h = harness(pworld(SPECS[x.world] ?? assert.fail()));
+  const a = pick(x.accounts);
+  if (a !== undefined) {
+    h.script.accounts = a;
+  }
+  const s = pick(x.simulate);
+  if (s !== undefined) {
+    h.script.simulate = s;
+  }
+  const p = pickSync(x.planned);
+  if (p !== undefined) {
+    h.script.planned = p;
+  }
+  const q = pickSync(x.quote);
+  if (q !== undefined) {
+    h.script.quote = q;
+  }
+  const r = pickSync(x.rent);
+  if (r !== undefined) {
+    h.script.rent = r;
+  }
+  const u = pickSync(x.random);
+  if (u !== undefined) {
+    h.script.random = u;
+  }
+  const m = pickSync(x.mono);
+  if (m !== undefined) {
+    h.script.mono = m;
+  }
+  if (x.notes) {
+    h.script.builderSuspect = thrower(h);
+    h.script.sellDisabled = thrower(h);
+  }
+  const hv = pickSync(x.holder);
+  if (hv !== undefined) {
+    h.holders = [hv(), ...h.holders, hv()] as never;
+  }
+  const over = x.ctx === null ? {} : { [x.ctx]: pickSync(x.ctxValue)?.() };
+  let o: Outcome;
+  try {
+    o = await h.run(over);
+  } catch (e) {
+    assert.fail(`run rejected: ${String(e)}`);
+  }
+  wellFormed(o);
+  assertNoAddress(o.check, [], 'probe-hostile-check');
+  assertNoAddress(o.summary, [], 'probe-hostile-summary');
+  assert.ok(!show(o).includes(MARK));
+  assert.equal(h.probe.selfTest('pump-curve') === 'green' || h.probe.selfTest('pump-curve') === 'not-green', true);
+}
+
 describe('never a throw on hostile deps (s.19.2)', () => {
+  // the random cases below mix up to nine hostile answers, and the first one ends most probes before the others are reached
+  it('each hostile answer alone, at each dep, on each venue', async () => {
+    const worlds = (['pump-curve', 'pumpswap'] as const).map((v) => SPECS.findIndex((s) => s.venue === v));
+    assert.ok(worlds.every((w) => w >= 0));
+    for (const world of worlds) {
+      for (let k = 0; k < HOSTILE.length; k += 1) {
+        await hostileRun({ ...TAME, world, accounts: k });
+        await hostileRun({ ...TAME, world, simulate: k });
+      }
+      for (let k = 0; k < SYNC.length; k += 1) {
+        for (const dep of ['planned', 'quote', 'rent', 'random', 'mono', 'holder'] as const) {
+          await hostileRun({ ...TAME, world, [dep]: k });
+        }
+        for (const ctx of CONTEXT) {
+          await hostileRun({ ...TAME, world, ctx, ctxValue: k });
+        }
+      }
+    }
+  });
+
   it('the promise resolves to a well-formed answer, whatever the deps answer', async () => {
     const opt = fc.option(fc.nat({ max: 10_000 }), { nil: null });
     await fc.assert(
@@ -362,60 +445,10 @@ describe('never a throw on hostile deps (s.19.2)', () => {
           mono: opt,
           notes: fc.boolean(),
           holder: opt,
-          ctx: fc.option(fc.constantFrom('request', 'read', 'holders', 'creator', 'tokenProgram', 'maxLossBps'), { nil: null }),
+          ctx: fc.option(fc.constantFrom(...CONTEXT), { nil: null }),
           ctxValue: fc.nat({ max: 10_000 }),
         }),
-        async (x) => {
-          const h = harness(pworld(SPECS[x.world] ?? assert.fail()));
-          const a = pick(x.accounts);
-          if (a !== undefined) {
-            h.script.accounts = a;
-          }
-          const s = pick(x.simulate);
-          if (s !== undefined) {
-            h.script.simulate = s;
-          }
-          const p = pickSync(x.planned);
-          if (p !== undefined) {
-            h.script.planned = p;
-          }
-          const q = pickSync(x.quote);
-          if (q !== undefined) {
-            h.script.quote = q;
-          }
-          const r = pickSync(x.rent);
-          if (r !== undefined) {
-            h.script.rent = r;
-          }
-          const u = pickSync(x.random);
-          if (u !== undefined) {
-            h.script.random = u;
-          }
-          const m = pickSync(x.mono);
-          if (m !== undefined) {
-            h.script.mono = m;
-          }
-          if (x.notes) {
-            h.script.builderSuspect = thrower(h);
-            h.script.sellDisabled = thrower(h);
-          }
-          const hv = pickSync(x.holder);
-          if (hv !== undefined) {
-            h.holders = [hv(), ...h.holders, hv()] as never;
-          }
-          const over = x.ctx === null ? {} : { [x.ctx]: pickSync(x.ctxValue)?.() };
-          let o: Outcome;
-          try {
-            o = await h.run(over);
-          } catch (e) {
-            assert.fail(`run rejected: ${String(e)}`);
-          }
-          wellFormed(o);
-          assertNoAddress(o.check, [], 'probe-hostile-check');
-          assertNoAddress(o.summary, [], 'probe-hostile-summary');
-          assert.ok(!show(o).includes(MARK));
-          assert.equal(h.probe.selfTest('pump-curve') === 'green' || h.probe.selfTest('pump-curve') === 'not-green', true);
-        },
+        hostileRun,
       ),
       { numRuns: 300 },
     );

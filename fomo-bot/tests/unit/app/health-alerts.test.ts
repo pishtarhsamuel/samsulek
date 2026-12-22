@@ -56,6 +56,7 @@ describe('the tables', () => {
       shareRecycles: 2,
       shareWindowMs: 900_000,
       slotMs: 30_000,
+      newerEvents: 5, // P143: VENUE_CHANGED opens at one, this message stays at five
     });
     assert.ok(Object.isFrozen(LIMITER_RULES) && Object.isFrozen(ALERT_RULES));
   });
@@ -172,7 +173,7 @@ describe('createAlertLimiter', () => {
       ...EVENT_CODES, 'chain-event-unknown', 'chain-p0-blind:getSlot', 'chain-p0-blind:getGenesisHash', 'health-bug', 'health-loop-bug:tick', 'health-loop-bug:health', 'health-loop-bug:p0',
       'health-loop-bug:p3', 'loop-stuck:p0', 'loop-stuck:p3', 'logs-missing', 'stream-share-recycles', 'token-refusals:simulateTransaction', 'token-refusals:getProgramAccounts',
       'venue-events-newer:pump-curve', 'venue-events-newer:pumpswap', 'vet-stuck', 'sell-disabled', 'flow-shared-suspects', 'audit-page-too-large', 'slot-unknown-positions', 'slot-one-channel',
-      'entry-expired-slot-known', 'money-check-stale',
+      'entry-expired-slot-known', 'money-check-stale', 'notes-over-limit',
     ];
     for (const code of keys) {
       assert.equal(l.send({ code, severity: 'info' }), true, code);

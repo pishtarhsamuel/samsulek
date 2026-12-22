@@ -17,6 +17,7 @@ import type { Tag } from '../../../src/core/tags.ts';
 import { ERR_6001, addr, buyEvent, curveTrade, frame, note, poolTrade, synth, synthOnCurve, synthSig, topLevel, tradeEvent } from '../fomo/flow-fixtures.ts';
 import { buildSwapPool } from '../venues/layouts.ts';
 import { PROGRAMS } from '../../../src/venues/programs.ts';
+import { canonicalCreator } from './notes-fixtures.ts';
 import { Reader, SPAN, T0, TAGGER, slotAt } from './replay-fixtures.ts';
 
 const SETTLED = 910_000;
@@ -33,7 +34,7 @@ function notes(at: bigint, from = 1): readonly LogsNote[] {
   const others = [topLevel(poolTrade(buyEvent({ pool, user: user(8) }))), topLevel(curveTrade(tradeEvent({ mint: mint(1), user: user(9) }))), topLevel(curveTrade(tradeEvent({ mint: mint(1), user: user(10) }))), topLevel()];
   return [...curve, ...others].map((frames, i) => note({ frames, seq: from + i, slot: at, signature: signature(from + i), err: i === 9 ? ERR_6001 : null, broken: i === 10 }));
 }
-const pools = new Map([[addr(pool), { pool: addr(pool), owner: PROGRAMS.pumpswap, data: buildSwapPool(301, { baseMint: mint(7) }) }]]);
+const pools = new Map([[addr(pool), { pool: addr(pool), owner: PROGRAMS.pumpswap, data: buildSwapPool(301, { baseMint: mint(7), index: 0, creator: canonicalCreator(mint(7)) }) }]]); // canonical: only such a pool counts (P148)
 
 /** Empty ticks, live stream and moving feed, up to and including `to`. */
 function idle(r: Reader, to: number): void {

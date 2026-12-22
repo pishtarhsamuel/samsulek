@@ -5,10 +5,13 @@
 // createIngest (notes-fixtures.ts), and the whole reader with its flow book and audit (replay-fixtures.ts). Synthetic keys
 // only (D13). Written before the code (D14). notes.property.test.ts holds the same over random streams.
 //
+// Changed for review R4 part 1 (s.21.20, P146), before its code: an unknown discriminator in a venue frame makes the gap also
+// when a trade beside it was decoded (it was among the controls here). Planted bug: only the family 'unknown' asked.
+//
 // Planted bugs, and the tests that catch them:
 // - hard, or excusable by nothing: "soft". `counted` left true: "1 of 2", "an unknown discriminator and no trade", "the
-//   audit". Only undecodedLegs read: "an unknown discriminator and no trade". The venue's unknown count used: "beside a
-//   decoded trade". `decoded` < `legs` used: "a completing buy", in the note and in the windows.
+//   audit". Only undecodedLegs read: "an unknown discriminator and no trade". The venue's unknown count not
+//   used (P146): "beside a decoded trade". `decoded` < `legs` used: "a completing buy", in the note and in the windows.
 // - also for failed notes: "a failed note". A second gap for a broken or a truncated note: "keep their own". One gap per
 //   event: "however many events". Its slot not held: "holds the note's slot". The good leg dropped with the bad: "1 of 2".
 // - again for a copy, or a copy that counts the note: "a copy".
@@ -69,13 +72,15 @@ const RAISED: readonly Case[] = [
   { name: 'an unknown discriminator and no trade, in pump\'s frame', spec: frames(venueFrame('pump', [UNKNOWN])), gaps: LOST, delivered: 'uncounted', counts: countsOver(ONE, { family: { unknown: 1 }, decode: { legs: 1 }, venue: { unknown: { pump: 1 } } }) },
   { name: 'an unknown discriminator and no trade, in PumpSwap\'s, a known event beside it', spec: frames(venueFrame('pumpswap', [UNKNOWN, UNKNOWN, knownEvent('pumpswap', 'InitUserVolumeAccumulatorEvent')])), gaps: LOST, delivered: 'uncounted', counts: countsOver(ONE, { family: { unknown: 1 }, decode: { legs: 1 }, venue: { unknown: { pumpswap: 2 }, known: 1 } }) },
   { name: 'an undecoded trade beside a completing buy: the undecoded one makes the gap', spec: frames(curveTrade(curveBuy(1), COMPLETE), curveTrade(cutCurve(2))), gaps: LOST, delivered: 'uncounted', seen: [mintOf(1)], counts: countsOver(ONE, { family: { pump: 1 }, legs: { total: 1, sizeIncomplete: 1 }, decode: { legs: 2 }, venue: { known: 1 } }) },
+  { name: 'P146, an unknown discriminator beside a decoded trade, in its frame: the leg in its window all the same (P: only the family asked)', spec: frames(curveTrade(curveBuy(1), UNKNOWN)), gaps: LOST, delivered: 'uncounted', ...good, counts: countsOver(ONE, { family: { pump: 1 }, legs: { total: 1 }, decode: { legs: 1, decoded: 1 }, venue: { unknown: { pump: 1 } } }) },
+  { name: 'P146, in another venue\'s frame beside a decoded trade (P: pump alone, or PumpSwap alone, asked)', spec: frames(curveTrade(curveBuy(1)), venueFrame('pumpswap', [UNKNOWN])), gaps: LOST, delivered: 'uncounted', ...good, counts: countsOver(ONE, { family: { pump: 1 }, legs: { total: 1 }, decode: { legs: 1, decoded: 1 }, venue: { unknown: { pumpswap: 1 } } }) },
+  { name: 'P146, beside an undecoded trade: still one gap of count 1', spec: frames(curveTrade(curveBuy(1)), curveTrade(cutCurve(2), UNKNOWN)), gaps: LOST, delivered: 'uncounted', ...good, counts: countsOver(ONE, { family: { pump: 1 }, legs: { total: 1 }, decode: { legs: 2, decoded: 1 }, venue: { unknown: { pump: 1 } } }) },
 ];
 
 const failedOne = countsOver(ONE, { failed: 1 });
 const CONTROLS: readonly Case[] = [
   { name: 'a completing buy: read, its coin in the first-seen book, no leg in a window (L6, R169)', spec: frames(curveTrade(curveBuy(1), COMPLETE)), gaps: [], delivered: 'counted', seen: [mintOf(1)], counts: countsOver(ONE, { family: { pump: 1 }, legs: { total: 1, sizeIncomplete: 1 }, decode: { legs: 1 }, venue: { known: 1 } }) },
-  { name: 'an unknown discriminator beside a decoded trade', spec: frames(curveTrade(curveBuy(1), UNKNOWN)), gaps: [], delivered: 'counted', ...good, counts: countsOver(ONE, { family: { pump: 1 }, legs: { total: 1 }, decode: { legs: 1, decoded: 1 }, venue: { unknown: { pump: 1 } } }) },
-  { name: 'an unknown discriminator in another venue\'s frame beside a decoded trade', spec: frames(curveTrade(curveBuy(1)), venueFrame('pumpswap', [UNKNOWN])), gaps: [], delivered: 'counted', ...good, counts: countsOver(ONE, { family: { pump: 1 }, legs: { total: 1 }, decode: { legs: 1, decoded: 1 }, venue: { unknown: { pumpswap: 1 } } }) },
+  { name: 'a failed note with an unknown discriminator beside its trade (P146 is for successful ones)', spec: { ...frames(curveTrade(curveBuy(1), UNKNOWN)), err: ERR_6001 }, gaps: [], delivered: 'counted', counts: countsOver(ONE, { failed: 1, failedWithEvents: 1, family: { pump: 1 }, venue: { unknown: { pump: 1 } } }) },
   { name: 'a failed note with an undecoded trade event', spec: { ...frames(curveTrade(cutCurve(1))), err: ERR_6001 }, gaps: [], delivered: 'counted', counts: countsOver(failedOne, { failedWithEvents: 1, family: { pump: 1 } }) },
   { name: 'a failed note with an unknown event', spec: { ...frames(venueFrame('pump', [UNKNOWN])), err: ERR_6001 }, gaps: [], delivered: 'counted', counts: countsOver(failedOne, { family: { unknown: 1 }, venue: { unknown: { pump: 1 } } }) },
   { name: 'a note with only listed non-trade events, and one with none', spec: frames(venueFrame('pump', [COMPLETE]), frame('spl-token')), gaps: [], delivered: 'counted', counts: countsOver(ONE, { family: { other: 1 }, venue: { known: 1 } }) },
@@ -189,6 +194,7 @@ describe('what the windows and the audit make of it (3h-1; s.20.8, s.20.9)', () 
     for (const [what, spec, codes, missed] of [
       ['an undecoded trade', frames(curveTrade(cutCurve(1))), ['note-undecoded'], 1],
       ['an unknown event alone', frames(venueFrame('pump', [UNKNOWN])), ['note-undecoded'], 1],
+      ['an unknown event beside a decoded trade (P146)', frames(curveTrade(curveBuy(1), UNKNOWN)), ['note-undecoded'], 1],
       ['a completing buy', frames(curveTrade(curveBuy(1), COMPLETE)), [], 0],
       ['an ordinary buy', frames(curveTrade(curveBuy(1))), [], 0],
     ] as const) {

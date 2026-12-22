@@ -327,6 +327,12 @@ describe('vetOnce: how every answer is judged, in order (s.18.2, P41)', () => {
       }
     });
 
+    it(`${read}: a kind the client does not have is read-failed {why: unknown}, its text never kept (s.21.20 point 12)`, async () => {
+      const { v, calls } = await vetWith(() => ({ ok: false, failure: { kind: 'svc-gone' } }));
+      stoppedAtVenue(v, 'error', 'read-failed', { read, why: 'unknown' });
+      assert.deepEqual(calls, stopped);
+    });
+
     it(`${read}: judged anything but true is stale-read {why: unjudged}, before the context slot and the length (P: judged ignored, truthy taken)`, async () => {
       for (const judged of [false, 1, 'true', undefined, null]) {
         // a null context slot and a wrong length beside it: the judgement comes first

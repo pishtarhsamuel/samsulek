@@ -90,7 +90,7 @@ const vet = async (w: PlaneWorld, v: World) => {
 
 describe('PLANE_RULES and construction', () => {
   it('the numbers of s.21.3 and s.21.6, frozen', () => {
-    assert.deepEqual({ ...PLANE_RULES }, { tickMs: 250, secondMs: 1_000, notesPerTick: 500, signalMs: 10_000, sampleMs: 60_000, stuckMs: 60_000, auditsKept: 720 });
+    assert.deepEqual({ ...PLANE_RULES }, { tickMs: 250, secondMs: 1_000, notesPerTick: 100, signalMs: 10_000, sampleMs: 60_000, stuckMs: 60_000, auditsKept: 720 });
     assert.ok(Object.isFrozen(PLANE_RULES));
   });
 
@@ -426,10 +426,10 @@ describe('the ticks', () => {
     assert.deepEqual([between(1_000, 10_100), between(10_100, 11_100), between(12_000, 15_000)], [new Set([true]), new Set([false]), new Set([true])]);
   });
 
-  it('at most 500 notes a tick, the rest at the next ones', async () => {
+  it('at most 100 notes a tick (P147), the rest at the next ones', async () => {
     const w = await started(20_000, { hide: (m) => m - M0 >= 20_000 && m - M0 < 21_000 });
     w.at(20_100, () => {
-      for (let i = 0; i < 1_100; i += 1) {
+      for (let i = 0; i < 250; i += 1) {
         w.trade({ user: USERS[i % USERS.length] as Uint8Array });
       }
     });
@@ -438,7 +438,7 @@ describe('the ticks', () => {
       await w.until(at);
       taken.push(w.report().ingest.notes);
     }
-    assert.deepEqual(taken, [0, 500, 1_000, 1_100]);
+    assert.deepEqual(taken, [0, 100, 200, 250]);
   });
 
   it("a tick that throws: DATA_STALE, the 'bug' alert, and the next tick runs", async () => {
@@ -912,7 +912,7 @@ describe('what it hands out', () => {
     assert.ok(s !== null);
     const taken = (s.firstSeenMono ?? 0) - M0;
     near(taken, 20_000, 20_250, 'the drain that took it');
-    assert.deepEqual({ ...s.evidence }, { fomoSignalOpen: true, baselineReady: false, auditAgeMs: null });
+    assert.deepEqual({ ...s.evidence }, { fomoSignalOpen: true, baselineReady: false, auditAgeMs: null, auditCoverageBps: null });
     assert.deepEqual(s.windows.map((x) => [x.minutes, x.legs]), [[1, 0], [5, 0], [15, 0]]);
     await w.advance(10_000);
     assert.deepEqual(w.plane.crowd(mintAt(0))?.windows.map((x) => [x.minutes, x.legs]), [[1, 1], [5, 1], [15, 1]]);

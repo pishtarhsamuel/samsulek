@@ -13,6 +13,8 @@
 // - Every answer of both plans, null included, is the one a reference written here from s.21.6 gives (so nothing runs too
 //   early, too late or in the wrong order), and the rent book gives each rent under 25 h of age and no longer.
 // - A calm run never meets a denial of any kind, and has the rates of s.21.6's table.
+// - A rent far too low (P150) ends its job as failed, as the data plane will do with `learn`'s answer: it is asked again
+//   15 s later and the one known stays; and the rent book alone equals its model at any values, sizes and times.
 // The readings R180 to R195 are those of tests/unit/app/data-jobs.test.ts. One more, left open on purpose:
 // - R196: when a block ends while a 'blocked' denial still holds the cluster check back (at most 60,000 ms), the plan may
 //   ask at the 15,000 ms rule or wait for the denial: both are accepted.
@@ -62,8 +64,10 @@ interface Knobs {
   readonly busy: number;
   /** The hour from which nothing answers any more (48: never), so that the rents grow old. */
   readonly deadFrom: number;
+  /** Per rent answer: it is one lamport under a tenth of the formula (P150). */
+  readonly low: number;
 }
-const CALM: Knobs = { seed: 1, forbidden: 0, limited: 0, broken: 0, unjudged: 0, ahead: 0, noTime: 0, tooLarge: 0, slow: 0, late: 0, busy: 0, deadFrom: 48 };
+const CALM: Knobs = { seed: 1, forbidden: 0, limited: 0, broken: 0, unjudged: 0, ahead: 0, noTime: 0, tooLarge: 0, slow: 0, late: 0, busy: 0, deadFrom: 48, low: 0 };
 
 interface Refusal {
   readonly method: ReadMethod;
@@ -86,6 +90,8 @@ type Sleeper<T> = Generator<number, T, void>;
 
 const SIZES = [165, 170, 0] as const;
 const RENTS = { 165: lamports(2_039_280n), 170: lamports(2_074_080n), 0: lamports(890_880n) } as const;
+/** chain/decode.ts's formula, written here: what P150 takes a tenth of. */
+const formula = (bytes: number): bigint => (128n + BigInt(bytes)) * 2_575n;
 const LADDER = [1_000, 500, 250, 100] as const;
 
 function simulate(k: Knobs, hours = 48): Outcome {
@@ -264,12 +270,16 @@ function simulate(k: Knobs, hours = 48): Outcome {
         const reply = yield* request(true, 'getMinimumBalanceForRentExemption', 'P0');
         const retryAtMs = reply.ok ? null : reply.retryAtMs;
         last.rent = { end: now, hold: holdOf(retryAtMs) };
-        if (reply.ok) {
+        const low = reply.ok && k.low > 0 && chance(k.low); // no draw at 0: the other runs stay as they were
+        const kept = reply.ok && book.learn(j.bytes, low ? lamports(formula(j.bytes) / 10n - 1n) : RENTS[j.bytes]);
+        check(!reply.ok || kept === !low, () => `learn says ${String(kept)} for a rent ${low ? 'far too low' : 'as it should be'}`);
+        if (reply.ok && !low) {
           seen.add(rentAt.has(j.bytes) ? `rent ${String(j.bytes)} again` : `rent ${String(j.bytes)}`);
           rentAt.set(j.bytes, now);
-          book.learn(j.bytes, RENTS[j.bytes]);
+        } else if (low) {
+          seen.add(rentAt.has(j.bytes) ? 'a rent refused beside a known one' : 'a rent refused');
         }
-        p0.done(j, reply.ok ? 'ok' : 'failed', now, retryAtMs);
+        p0.done(j, kept ? 'ok' : 'failed', now, retryAtMs);
       }
       yield pause();
     }
@@ -380,6 +390,7 @@ const FIXED: readonly (readonly [string, Knobs])[] = [
   ['nothing ever answers', { ...CALM, seed: 10, broken: 1_000 }],
   ['a 429 for every third request', { ...CALM, seed: 11, limited: 300 }],
   ['a node that dies after 20 hours', { ...CALM, seed: 12, deadFrom: 20 }],
+  ['rents far too low', { ...CALM, seed: 13, low: 700, broken: 30 }],
 ];
 const outcomes = new Map<string, Outcome>();
 /** Each fixed run once for all the tests. */
@@ -430,9 +441,51 @@ describe('48 hours of both plans through the real governor, fixed seeds', () => 
       ...['clock none before any time', 'clock ahead-of-feed before any time', 'clock ahead-of-feed at the retry before any time'],
       ...SIZES.flatMap((b) => [`rent ${String(b)}`, `rent ${String(b)} again`]),
       ...LADDER.map((l) => `marker at ${String(l)}`),
-      ...['a step up', 'a rent past 25 h'],
+      ...['a step up', 'a rent past 25 h', 'a rent refused', 'a rent refused beside a known one'],
     ];
     assert.deepEqual(wanted.filter((w) => !seen.has(w)), []);
+  });
+});
+
+describe('the rent book alone (P150)', () => {
+  it('keeps a value exactly from a tenth of the formula up, says so, and gives each kept one for 25 h; a refused one changes nothing', () => {
+    const met = { kept: 0, refused: 0, old: 0 };
+    const size = fc.constantFrom(...SIZES);
+    const step = fc.oneof(
+      { weight: 5, arbitrary: fc.record({ bytes: size, off: fc.oneof(fc.constantFrom(-1n, 0n, 1n), fc.bigInt({ min: -80_000n, max: 5_000_000n })) }) },
+      { weight: 3, arbitrary: fc.record({ pass: fc.oneof(fc.constantFrom(1, 25 * HOUR - 1, 25 * HOUR), fc.integer({ min: 0, max: 10 * HOUR })) }) },
+    );
+    fc.assert(
+      fc.property(fc.array(step, { minLength: 1, maxLength: 60 }), (steps) => {
+        let now = START;
+        const book = createRentBook({ mono: { nowMs: () => now } });
+        const known = new Map<number, { readonly v: bigint; readonly at: number }>();
+        for (const s of steps) {
+          if ('pass' in s) {
+            now += s.pass;
+          } else {
+            const v = formula(s.bytes) / 10n + s.off;
+            const inTheHalf = v * 10n < formula(s.bytes) && (v + 1n) * 10n > formula(s.bytes) && formula(s.bytes) % 10n !== 0n;
+            const given = v < 0n ? 0n : inTheHalf ? v + 1n : v; // 75,447 for 165 bytes: half a lamport under the tenth, left open
+            const keeps = given * 10n >= formula(s.bytes);
+            assert.equal(book.learn(s.bytes, lamports(given)), keeps, `${String(given)} for ${String(s.bytes)}`);
+            if (keeps) {
+              known.set(s.bytes, { v: given, at: now });
+            }
+            met[keeps ? 'kept' : 'refused'] += 1;
+          }
+          for (const bytes of SIZES) {
+            const k = known.get(bytes);
+            const young = k !== undefined && now - k.at < 25 * HOUR;
+            met.old += k !== undefined && !young ? 1 : 0;
+            assert.equal(book.rent.rentFor(bytes), young ? k.v : null, String(bytes));
+          }
+          assert.equal(book.rent.wsolHelperRent(), book.rent.rentFor(165));
+        }
+      }),
+      { numRuns: 500 },
+    );
+    assert.ok(met.kept > 0 && met.refused > 0 && met.old > 0, JSON.stringify(met));
   });
 });
 
@@ -450,6 +503,7 @@ describe('48 hours of both plans through the real governor, random', () => {
     late: fc.constantFrom(0, 0, 1, 10),
     busy: fc.constantFrom(0, 100, 1_000),
     deadFrom: fc.constantFrom(48, 48, 48, 20),
+    low: fc.constantFrom(0, 0, 300, 1_000),
   });
 
   it('no cap ever refuses a plan, and every answer is the design\'s', () => {

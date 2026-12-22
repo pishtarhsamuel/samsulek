@@ -2079,6 +2079,14 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/property/app/data-plane.property.test.ts: any run of notes, slots and failures.
    - Planted bugs: 88 on the real code.
 
+   Done in R4 part 1's fix round (s.21.20; UNREVIEWED, to review R4 part 2), readings from R350:
+   - the tests of audit, anchors, trades, flow, notes, gaps, health, data-jobs and vet-tally follow P141 to P151, each limit one
+     step before and on it; the reviewers' two cases (500 of 500 unseen without a gap; a silent first hour) are pinned.
+   - tests/unit/app/data-plane-limits.test.ts: what the plane passes on (coverage, left-out legs, open reasons, a refused rent).
+   - point 12: a failure kind the client does not have, at the vet, the deploy watch and the probe; the probe's hostile answers
+     each alone, at every dep (its random test mixes them and seldom gets past the first one).
+   - Planted bugs: 112 on the real code.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

@@ -26,10 +26,10 @@ import type { Tagger } from '../core/tags.ts';
 import { lamports, type Bps, type Lamports } from '../core/units.ts';
 import { exactQuote, type PoolRead, type PoolReader } from '../execution/paper-model.ts';
 import { FOMO, STREAM_LOGS } from '../fomo/addresses.ts';
-import { anchorOf, createBaselines, createFomoSignal, ratioBps, type AnchorReading, type AuditResult, type FomoSignal } from '../fomo/anchors.ts';
+import { anchorOf, createBaselines, createFomoSignal, ratioBps, type AnchorReading, type AuditResult, type FomoSignal, type FomoSignalReason } from '../fomo/anchors.ts';
 import { AUDIT_RULES, auditOf, type AuditSegment, type CompletenessWhy, type StreamAudit } from '../fomo/audit.ts';
 import { FirstSeenBook } from '../fomo/first-seen.ts';
-import { createFlowBook, type CrowdFlowSnapshot, type FlowLeg, type FlowSink } from '../fomo/flow.ts';
+import { createFlowBook, type CrowdFlowSnapshot, type FlowLeg, type FlowSink, type LeftOut } from '../fomo/flow.ts';
 import type { GapCode, GapEvent } from '../ingest/gaps.ts';
 import { createIngest, type IngestCounts, type PoolAnswer } from '../ingest/notes.ts';
 import { attemptCost, reserveCapsInEffect, type ReserveCaps } from '../risk/reserve.ts';
@@ -298,6 +298,8 @@ export interface DataPlaneReport {
   };
   /** The minute sample: every coin's windows, by why each is or is not complete. */
   readonly windows: Readonly<Record<1 | 5 | 15, Readonly<Record<CompletenessWhy, number>>>>;
+  /** Each reason of FOMO_SIGNAL: how often it opened and how long it was open, from signal step to signal step (C115). */
+  readonly signal: Readonly<Record<FomoSignalReason, { readonly opened: number; readonly openMs: number }>>;
   readonly sharedSuspectsHighest: number;
   /** The book's size now. */
   readonly firstSeen: number;
@@ -327,7 +329,7 @@ export const PLANE_RULES = Object.freeze({
   tickMs: 250,
   /** The health loop, and the two loops that read. */
   secondMs: 1_000,
-  notesPerTick: 500,
+  notesPerTick: 100,
   /** The FOMO signal, the decode baseline and the settings. */
   signalMs: 10_000,
   sampleMs: 60_000,
@@ -355,11 +357,13 @@ const GAPS: DataPlaneReport['gaps'] = Object.freeze({
   'note-broken': 0,
   'note-truncated': 0,
   'note-undecoded': 0,
+  'over-limit': 0,
   'dedupe-overflow': 0,
   'pool-unresolved': 0,
 });
 const SKIPS: DataPlaneReport['audits']['skipped'] = Object.freeze({ 'feed-unknown': 0, 'page-short': 0, 'stream-down': 0, unread: 0 });
 const FLOW_MINUTES = Object.freeze([1, 5, 15] as const);
+const SIGNAL_REASONS: readonly FomoSignalReason[] = Object.freeze(['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'drops-unmeasured']);
 
 /** Adds every number of `more` to the same one of `sum`, however deep; both have the same shape. */
 function plus<T>(sum: T, more: T): T {
@@ -413,9 +417,12 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   let streamBytes = 0;
   let clockAheadOfFeed = 0;
   let lastSignal: FomoSignal | null = null;
+  let lastSignalAt = 0;
+  const reasons = new Map(SIGNAL_REASONS.map((r) => [r, { opened: 0, openMs: 0 }]));
   let baselineReady = false;
   let newAudit: AuditResult | null = null;
-  let auditedAt: number | null = null;
+  /** The last audit that had a coverage. */
+  let audited: { readonly at: number; readonly coverageBps: Bps } | null = null;
   let segments: readonly AuditSegment[] = [];
   let lastUpper: Slot | null = null;
   let coverages: readonly number[] = [];
@@ -522,6 +529,9 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     add: (l: FlowLeg): void => {
       flow.add(l);
     },
+    leftOut: (l: LeftOut): void => {
+      flow.leftOut(l);
+    },
     gap: (g: GapEvent): void => {
       flow.gap(g);
       const key = `${g.code}:${g.fromMono}`;
@@ -553,7 +563,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   /** Every count since construction: an answer about no pool counts nothing and has every count's shape. */
   let total: IngestCounts = ingest.learnPools([], 0);
   let lastTickAt: number | null = null;
-  const newSums = (): { markerNotes: number; liveMs: number; legs: number; decoded: number } => ({ markerNotes: 0, liveMs: 0, legs: 0, decoded: 0 });
+  const newSums = (): { markerNotes: number; liveMs: number; legs: number; decoded: number; signalOpen: boolean } => ({ markerNotes: 0, liveMs: 0, legs: 0, decoded: 0, signalOpen: false });
   /** Since the last wall minute began. */
   let minute = newSums();
   /** Accepted marker notes since the last signal step. */
@@ -595,7 +605,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
       segments,
       pendingSince: ingest.oldestPendingMono(),
       firstSeenMono: firstSeen.firstSeenMono(mint),
-      evidence: Object.freeze({ fomoSignalOpen: lastSignal === null || lastSignal.open, baselineReady, auditAgeMs: auditedAt === null ? null : at - auditedAt }),
+      evidence: Object.freeze({ fomoSignalOpen: lastSignal === null || lastSignal.open, baselineReady, auditAgeMs: audited === null ? null : at - audited.at, auditCoverageBps: audited?.coverageBps ?? null }),
     });
   const sample = (at: number): void => {
     for (const mint of flow.mints()) {
@@ -616,7 +626,14 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     const s = signal.step({ monoMs: at, streamLive: live, markerNotes, logsMissingSince, baselines: base, audit: newAudit });
     markerNotes = 0;
     newAudit = null; // one audit is given to one step
+    for (const [r, n] of reasons) {
+      const was = lastSignal?.reasons.includes(r) ?? false;
+      n.openMs += was ? at - lastSignalAt : 0;
+      n.opened += !was && s.reasons.includes(r) ? 1 : 0;
+    }
     lastSignal = s;
+    lastSignalAt = at;
+    minute.signalOpen ||= s.reasons.some((r) => r !== 'drops-unmeasured'); // P144: such an hour teaches no baseline
     health.signal(s);
     const now = ruleVersionOf(tunables());
     if (now !== version) {
@@ -643,7 +660,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     // a wall minute that ended goes in before anything asks for the baselines of a later hour
     const wallMinute = Math.floor(clock.now() / 60_000);
     if (minuteOf !== null && wallMinute !== minuteOf) {
-      baselines.minute(minuteOf * 60_000, { markerNotes: minute.markerNotes, liveMs: minute.liveMs, decode: { legs: minute.legs, decoded: minute.decoded } });
+      baselines.minute(minuteOf * 60_000, { markerNotes: minute.markerNotes, liveMs: minute.liveMs, decode: { legs: minute.legs, decoded: minute.decoded }, signalOpen: minute.signalOpen });
     }
     if (wallMinute !== minuteOf) {
       minuteOf = wallMinute;
@@ -675,10 +692,10 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     }
     if (job.kind === 'rent') {
       const r = await p0Reads.rentExemptMinimum(job.bytes, { priority: 'P0', feature: 'rent' });
-      if (r.ok && !isStopped()) {
-        rents.learn(job.bytes, r.value);
+      if (!r.ok) {
+        return { r: 'failed', retryAt: retryOf(r.failure) };
       }
-      return r.ok ? { r: 'ok', retryAt: null } : { r: 'failed', retryAt: retryOf(r.failure) };
+      return { r: isStopped() || rents.learn(job.bytes, r.value) ? 'ok' : 'failed', retryAt: null }; // P150: a rent not believed is asked again
     }
     const reading = await p0Reads.chainTime({ priority: 'P0', feature: 'clock' });
     if (isStopped()) {
@@ -718,7 +735,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     lastUpper = segment?.upperSlot ?? lastUpper;
     if (audit.coverageBps !== null) {
       auditsDone += 1;
-      auditedAt = at;
+      audited = Object.freeze({ at, coverageBps: audit.coverageBps });
       coverages = [...coverages, audit.coverageBps].slice(-D.auditsKept);
     } else if (audit.skipped !== null) {
       skipped[audit.skipped] += 1;
@@ -728,11 +745,9 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   const endCycle = (): void => {
     const { marker, signer, 'fee-account': fee } = cycle.readings;
     const ratios = { signerRatioBps: marker === null || signer === null ? null : ratioBps(marker, signer), feeRatioBps: marker === null || fee === null ? null : ratioBps(fee, marker) };
-    if (ratios.signerRatioBps !== null || ratios.feeRatioBps !== null) {
-      baselines.audit(clock.now(), ratios);
-    }
     if (cycle.audit !== null) {
       newAudit = Object.freeze({ stream: cycle.audit, ...ratios });
+      baselines.audit(clock.now(), newAudit);
     }
   };
   const PAGE_OF: Readonly<Record<'marker' | 'signer' | 'fee-account', Address>> = Object.freeze({ marker: FOMO.marker, signer: FOMO.signer, 'fee-account': FOMO.feeAccount });
@@ -871,6 +886,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
           markerLimit: p3.markerLimit(),
         }),
         windows: Object.freeze(Object.fromEntries(FLOW_MINUTES.map((m) => [m, Object.freeze({ ...windows[m] })]))) as DataPlaneReport['windows'],
+        signal: Object.freeze(Object.fromEntries([...reasons].map(([r, n]) => [r, Object.freeze({ ...n })]))) as DataPlaneReport['signal'],
         sharedSuspectsHighest,
         firstSeen: firstSeen.size(),
         clockAheadOfFeed,

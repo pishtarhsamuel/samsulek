@@ -13,8 +13,8 @@ import assert from 'node:assert/strict';
 import { assertNoAddress } from '../../../src/core/redact.ts';
 import { DEFAULT_TUNABLES, type Tunables } from '../../../src/config/tunables.ts';
 import { holdersOf, type HolderStats, type HoldersOutcome } from '../../../src/safety/holders.ts';
-import { holderChecks, type CheckResult, type RejectCode, type SafetyCheck, type SafetyLimits } from '../../../src/safety/policy.ts';
-import { CREATOR, MINT, POOL, PUMP_SUPPLY, holderFailure, ownerKey, throwingAt, throwingProxy, withInput, world, type Holding } from './holder-fixtures.ts';
+import { failureWord, holderChecks, type CheckResult, type RejectCode, type SafetyCheck, type SafetyLimits } from '../../../src/safety/policy.ts';
+import { CREATOR, FAILURE_KINDS, MINT, POOL, PUMP_SUPPLY, holderFailure, ownerKey, throwingAt, throwingProxy, withInput, world, type Holding } from './holder-fixtures.ts';
 import { CREATOR_INTERNAL, HOLDERS_INTERNAL, refHolderChecks, refHoldersOf, type RefCheck } from './holder-ref.ts';
 
 type Limits = Pick<SafetyLimits, 'maxTop10ShareBps' | 'maxCreatorShareBps'>;
@@ -82,6 +82,19 @@ describe('the s.3 types policy.ts exports (pinned by tsc: SafetyCheck, RejectCod
     assert.equal(TYPES_PINNED.length, 6);
     assert.equal(new Set(SAFETY_CHECKS).size, 13);
     assert.equal(new Set(REJECT_CODES).size, 37);
+  });
+});
+
+describe("failureWord: the client's own words only (C87, s.21.20 point 12)", () => {
+  it('each kind of ChainFailure is its own word', () => {
+    assert.equal(FAILURE_KINDS.length, 16);
+    assert.deepEqual(FAILURE_KINDS.map((k) => failureWord(k)), [...FAILURE_KINDS]);
+  });
+
+  it('anything else is unknown, however near or short: the text is never handed on (P: any string, a cut one)', () => {
+    for (const x of ['', 'x', 'TIMEOUT', 'timeout ', 'time', 'constructor', '__proto__', 'a transport bug', 42, 0n, null, undefined, {}, ['timeout'], Symbol('timeout'), throwingProxy({})]) {
+      assert.equal(failureWord(x), 'unknown');
+    }
   });
 });
 

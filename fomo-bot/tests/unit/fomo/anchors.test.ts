@@ -10,6 +10,23 @@
 // Where the design is silent the test says which reading it takes ("reading R90" to "reading R105"): each is for the main
 // session to answer. While FOMO_SIGNAL_RULES.dropRateMeasured is false the signal is always open, so the other reasons are
 // read through `reasons` (Drive.step returns them without 'drops-unmeasured', after checking it is there).
+//
+// Changed for review R4 part 1 (s.21.20), before its code. P142: `ratio-moved` and `coverage-low` open at one bad audit and
+// close only after 30 minutes of good ones with no hole over 10 minutes; no time without audits closes anything (the
+// readings R105 and R106 about the 60 minutes go with that rule). P144: an hour gives a reading only when it is proven good
+// (`fill` therefore makes good audits and a note a minute unless a test says otherwise), `load` refuses a rate of 0 and a
+// decode share under 9,000, `audit` takes the whole AuditResult, a minute says whether a measured reason was open.
+// Planted bugs for it: two audits needed; cleared by one good audit, at 29 minutes, by time alone; the 30 minutes counted
+// from the last bad audit; a hole of 600,000 ms refused or one of 600,001 taken; an audit between 8,000 and 9,499 read as
+// good, or as saying nothing; a page not read counted as good, or starting the time again; a side without a baseline
+// blocking the close; each condition of P144 dropped; the mean of the coverages for their sum; a short page counted.
+// - R352: the 30 minutes run from the first good audit of the row, not from the last bad one: "good for 1,800,000 ms before
+//   it" needs audits that say so at both ends.
+// - R353: an audit with one side away and the other page not read opens `ratio-moved`. The two sentences of P142 disagree
+//   ("opens at one audit with a side over 20%", "a side whose page was not read ... such an audit neither opens"); the
+//   strict one is taken, and it is what P117 (c) already did.
+// - R354: a side without a baseline still has to be read: an audit whose page did not come says nothing, baseline or not.
+// - R355: `load` still takes a reading whose rate or decode share is null: P144 names 0 and "under 9,000" only.
 // Signatures are synthetic bytes (sha512 of a label; D13). The random sequences are in
 // tests/property/fomo/anchors.property.test.ts.
 import { describe, it } from 'node:test';
@@ -63,7 +80,7 @@ describe('fomo/anchors.ts: the module (s.20.1)', () => {
   });
 
   it('BASELINE_RULES are exactly the design\'s, frozen', () => {
-    assert.deepEqual({ ...BASELINE_RULES }, { minLiveMs: 2_700_000, minAudits: 3, minReadings: 2, sameHourDays: 7, keep: 168 });
+    assert.deepEqual({ ...BASELINE_RULES }, { minLiveMs: 2_700_000, minAudits: 3, minReadings: 2, sameHourDays: 7, keep: 168, coverageBps: 9_500, decodeShareBps: 9_000 });
     assert.ok(Object.isFrozen(BASELINE_RULES));
   });
 
@@ -78,8 +95,8 @@ describe('fomo/anchors.ts: the module (s.20.1)', () => {
         rateClearMs: 1_800_000,
         rateLiveBps: 7_500,
         ratioMovedBps: 2_000,
-        ratioApartMs: 600_000,
-        auditStaleMs: 3_600_000,
+        auditClearMs: 1_800_000,
+        auditHoleMs: 600_000,
         coverageLowBps: 8_000,
         coverageClearBps: 9_500,
         logsMissingMs: 30_000,
@@ -212,33 +229,53 @@ const NOTHING: Baselines = Object.freeze({ markerPerMin: null, decodeShareBps: n
 
 interface HourSpec {
   readonly live?: number;
+  /** 60 unless given: a rate of 1 a minute, the least that is a reading (P144). */
   readonly notes?: number;
   readonly legs?: number;
   readonly decoded?: number;
+  /** Three audits that saw everything unless given (P144). */
+  readonly audits?: readonly AuditResult[];
+  /** The minute in which a measured reason of FOMO_SIGNAL was open; none unless given. */
+  readonly openAt?: number;
 }
-const minuteOf = (markerNotes: number, liveMs = MIN, legs = 0, decoded = 0): MinuteCounts => ({ markerNotes, liveMs, decode: { legs, decoded } });
+const minuteOf = (markerNotes: number, liveMs = MIN, legs = 0, decoded = 0, signalOpen = false): MinuteCounts => ({ markerNotes, liveMs, decode: { legs, decoded }, signalOpen });
+/** An audit that expected and saw these many; `short`: a page of under 50 entries, which names no coverage. */
+const cover = (expected: number, seen: number, short = false): AuditResult => {
+  const a = audit(short ? null : Math.floor((seen * 10_000) / expected), null, null, T, short);
+  return Object.freeze({ ...a, stream: Object.freeze({ ...a.stream, expected, seen }) });
+};
 
-/** One UTC hour as 60 minute() calls: `live` ms a whole minute at a time, the counts all in the first minute. */
+/** One UTC hour as 60 minute() calls: `live` ms a whole minute at a time, the counts all in the first minute; its audits. */
 function fill(book: BaselineBook, hour: number, s: HourSpec = {}): void {
   let left = s.live ?? HOUR;
   for (let i = 0; i < 60; i += 1) {
     const liveMs = Math.min(MIN, left);
     left -= liveMs;
-    book.minute(hour + i * MIN, i === 0 ? minuteOf(s.notes ?? 0, liveMs, s.legs ?? 0, s.decoded ?? 0) : minuteOf(0, liveMs));
+    const open = i === s.openAt;
+    book.minute(hour + i * MIN, i === 0 ? minuteOf(s.notes ?? 60, liveMs, s.legs ?? 0, s.decoded ?? 0, open) : minuteOf(0, liveMs, 0, 0, open));
+    const a = (s.audits ?? [cover(1_000, 1_000), cover(1_000, 1_000), cover(1_000, 1_000)])[(i - 5) / 2];
+    if (a !== undefined) {
+      book.audit(hour + i * MIN + 1, a);
+    }
   }
 }
 const ratios = (signerRatioBps: number | null, feeRatioBps: number | null): AuditRatios => ({ signerRatioBps: signerRatioBps === null ? null : b(signerRatioBps), feeRatioBps: feeRatioBps === null ? null : b(feeRatioBps) });
 
-/** An hour reading: every metric 100 unless named. */
+/** The same as one whole audit that saw everything. */
+const ratioAudit = (signerRatioBps: number | null, feeRatioBps: number | null): AuditResult => Object.freeze({ ...cover(1_000, 1_000), ...ratios(signerRatioBps, feeRatioBps) });
+
+/** The decode share of a reading that names none (P144: under 9,000 none is learned or loaded). */
+const SHARE = 9_100;
+/** An hour reading: every metric 100 but the decode share, unless named. */
 function reading(hourUtcMs: number, o: { readonly marker?: number | null; readonly decode?: number | null; readonly signer?: number | null; readonly fee?: number | null } = {}): HourReading {
   const or = (v: number | null | undefined): number | null => (v === undefined ? 100 : v);
-  return { hourUtcMs, markerPerMin: or(o.marker), decodeShareBps: or(o.decode) as Bps | null, signerRatioBps: or(o.signer) as Bps | null, feeRatioBps: or(o.fee) as Bps | null };
+  return { hourUtcMs, markerPerMin: or(o.marker), decodeShareBps: (o.decode === undefined ? SHARE : o.decode) as Bps | null, signerRatioBps: or(o.signer) as Bps | null, feeRatioBps: or(o.fee) as Bps | null };
 }
 const hoursOf = (book: BaselineBook): number[] => book.readings().map((r: HourReading) => r.hourUtcMs);
 /** The one reading made by an hour filled this way (null: none), after a call an hour later. */
 function madeFrom(s: HourSpec, audits: readonly AuditRatios[] = []): HourReading | null {
   const book = createBaselines();
-  audits.forEach((a, i) => book.audit(H + i * 2 * MIN, a));
+  audits.forEach((a, i) => book.audit(H + i * 2 * MIN, ratioAudit(a.signerRatioBps, a.feeRatioBps)));
   fill(book, H, s);
   book.current(H + HOUR);
   const all: readonly HourReading[] = book.readings();
@@ -258,25 +295,25 @@ describe('createBaselines: how an hour reading is made (s.20.10)', () => {
     assert.equal(madeFrom({ live: 2_700_000, notes: 269 })?.markerPerMin, 5, '5.98');
     assert.equal(madeFrom({ live: 2_730_000, notes: 272 })?.markerPerMin, 5, '272 / 45.5 is 5.98; over 45 it would be 6');
     assert.equal(madeFrom({ live: HOUR, notes: 252 * 60 })?.markerPerMin, 252);
-    assert.equal(madeFrom({ live: HOUR, notes: 0 })?.markerPerMin, 0, 'a silent hour is a reading of 0');
+    assert.equal(madeFrom({ live: HOUR, notes: 0 }), null, 'a silent hour is no reading (P144)');
   });
 
   it('decodeShareBps is the hour\'s decoded over its legs, floor (P: the mean of the minutes\' shares); no leg: null', () => {
-    assert.equal(madeFrom({ legs: 3, decoded: 2 })?.decodeShareBps, 6_666);
+    assert.equal(madeFrom({ legs: 30, decoded: 28 })?.decodeShareBps, 9_333);
     assert.equal(madeFrom({ legs: 3, decoded: 3 })?.decodeShareBps, 10_000);
-    assert.equal(madeFrom({ legs: 3, decoded: 0 })?.decodeShareBps, 0);
     assert.equal(madeFrom({ legs: 0, decoded: 0 })?.decodeShareBps, null);
+    assert.notEqual(madeFrom({ legs: 0, decoded: 0 }), null, 'an hour with no leg is still a reading');
     const book = createBaselines();
     fill(book, H);
     book.minute(H + 1, minuteOf(0, 0, 1, 1));
-    book.minute(H + 2, minuteOf(0, 0, 99, 50));
+    book.minute(H + 2, minuteOf(0, 0, 99, 90));
     book.current(H + HOUR);
-    assert.equal(book.readings()[0]?.decodeShareBps, 5_100, '51 of 100; the mean of 10,000 and 5,050 would be 7,525');
+    assert.equal(book.readings()[0]?.decodeShareBps, 9_100, '91 of 100; the mean of 10,000 and 9,090 would be 9,545');
   });
 
   it('the ratios are the lower median of 3 or more audits: 2 give null (P: 2 accepted), 3 the middle one (P: the mean), 4 the lower of the middle two; sorted as numbers', () => {
     const two = [ratios(8_000, 9_900), ratios(8_100, 10_100)];
-    assert.deepEqual(madeFrom({}, two), { hourUtcMs: H, markerPerMin: 0, decodeShareBps: null, signerRatioBps: null, feeRatioBps: null });
+    assert.deepEqual(madeFrom({}, two), { hourUtcMs: H, markerPerMin: 1, decodeShareBps: null, signerRatioBps: null, feeRatioBps: null });
     const three = madeFrom({}, [...two, ratios(10_000, 800)]);
     assert.equal(three?.signerRatioBps, 8_100, 'the mean would be 8,700');
     assert.equal(three?.feeRatioBps, 9_900, 'sorted as text the middle one would be 800');
@@ -303,7 +340,7 @@ describe('createBaselines: how an hour reading is made (s.20.10)', () => {
   it('the hour ends at the first call with a time in a later hour, by minute(), audit(), current() and load(); not before (P116)', () => {
     const enders: readonly [string, (book: BaselineBook, t: number) => void][] = [
       ['minute', (book, t) => book.minute(t, minuteOf(0, 0))],
-      ['audit', (book, t) => book.audit(t, ratios(null, null))],
+      ['audit', (book, t) => book.audit(t, ratioAudit(null, null))],
       ['current', (book, t) => void book.current(t)],
       ['load', (book, t) => void book.load([], t)],
     ];
@@ -327,17 +364,17 @@ describe('createBaselines: how an hour reading is made (s.20.10)', () => {
     fill(book, H, { live: 2_640_000, notes: 100 });
     book.current(H + HOUR);
     book.minute(H + 44 * MIN, minuteOf(1_000)); // the 45th live minute, too late
-    book.audit(H + 50 * MIN, ratios(1, 1));
-    book.audit(H + 51 * MIN, ratios(1, 1));
-    book.audit(H + 52 * MIN, ratios(1, 1));
-    fill(book, H + HOUR, { notes: 120, legs: 4, decoded: 1 });
+    book.audit(H + 50 * MIN, ratioAudit(1, 1));
+    book.audit(H + 51 * MIN, ratioAudit(1, 1));
+    book.audit(H + 52 * MIN, ratioAudit(1, 1));
+    fill(book, H + HOUR, { notes: 120, legs: 40, decoded: 37 });
     book.minute(H + 45 * MIN, minuteOf(9_000, MIN, 100, 100)); // while the next hour runs
     book.current(H + 2 * HOUR);
-    assert.deepEqual(book.readings(), [{ hourUtcMs: H + HOUR, markerPerMin: 2, decodeShareBps: 2_500, signerRatioBps: null, feeRatioBps: null }]);
+    assert.deepEqual(book.readings(), [{ hourUtcMs: H + HOUR, markerPerMin: 2, decodeShareBps: 9_250, signerRatioBps: null, feeRatioBps: null }]);
     book.minute(H + HOUR + 59 * MIN, minuteOf(9_000));
     book.minute(H, minuteOf(9_000));
     book.current(H + 3 * HOUR);
-    assert.deepEqual(book.readings(), [{ hourUtcMs: H + HOUR, markerPerMin: 2, decodeShareBps: 2_500, signerRatioBps: null, feeRatioBps: null }], 'a reading made never changes');
+    assert.deepEqual(book.readings(), [{ hourUtcMs: H + HOUR, markerPerMin: 2, decodeShareBps: 9_250, signerRatioBps: null, feeRatioBps: null }], 'a reading made never changes');
   });
 
   it('a reading made from bad counts is not kept, and the next hour is made as usual (P116; one bad minute spoils its hour, reading R94)', () => {
@@ -352,12 +389,119 @@ describe('createBaselines: how an hour reading is made (s.20.10)', () => {
     ];
     for (const [name, m] of bad) {
       const book = createBaselines();
-      fill(book, H, { notes: 600, legs: 10, decoded: 5 });
+      fill(book, H, { notes: 600, legs: 10, decoded: 10 });
       assert.doesNotThrow(() => book.minute(H + 5, m), name);
       fill(book, H + HOUR, { notes: 600 });
       assert.equal(book.current(H + 2 * HOUR).hoursOfReadings, 1, name);
       assert.deepEqual(hoursOf(book), [H + HOUR], name);
     }
+  });
+});
+
+describe('createBaselines: an hour is learned only when it was proven good (P144)', () => {
+  const good: HourSpec = { notes: 600, legs: 100, decoded: 95 };
+  const made = (s: HourSpec): boolean => madeFrom({ ...good, ...s }) !== null;
+
+  it('all at their edges at once: a reading', () => {
+    assert.deepEqual(madeFrom({ live: 2_700_000, notes: 45, legs: 10_000, decoded: 9_000, audits: [cover(1_000, 1_000), cover(1_000, 900), cover(1_000, 950)] }), {
+      hourUtcMs: H,
+      markerPerMin: 1,
+      decodeShareBps: 9_000,
+      signerRatioBps: null,
+      feeRatioBps: null,
+    });
+  });
+
+  it('the rate alone: 1 a minute is one, 59 notes in 60 minutes are not (P: 0 learned)', () => {
+    assert.equal(made({ notes: 60 }), true);
+    assert.equal(made({ notes: 59 }), false);
+    assert.equal(made({ notes: 0 }), false);
+  });
+
+  it('the audits alone: 3 with a coverage, not 2 (P: 2 enough; short pages, skipped ones and those with ratios alone counted)', () => {
+    const [a, short] = [cover(1_000, 1_000), cover(49, 49, true)];
+    assert.equal(made({ audits: [a, a, a] }), true);
+    assert.equal(made({ audits: [a, a] }), false);
+    assert.equal(made({ audits: [] }), false);
+    assert.equal(made({ audits: [a, short, a, short, short] }), false);
+    assert.equal(made({ audits: [a, a, audit(null, 8_700, 10_300), audit(null)] }), false);
+    assert.equal(made({ audits: [a, short, a, audit(null), a] }), true);
+  });
+
+  it('their coverage alone: 95% of all they expected together, one of them under it or not; 1 entry less is not (P: the mean of the shares; each one asked; a short page\'s entries counted)', () => {
+    assert.equal(made({ audits: [cover(1_000, 1_000), cover(1_000, 850), cover(1_000, 1_000)] }), true, '2,850 of 3,000');
+    assert.equal(made({ audits: [cover(1_000, 1_000), cover(1_000, 849), cover(1_000, 1_000)] }), false, '2,849 of 3,000');
+    assert.equal(made({ audits: [cover(100, 100), cover(100, 100), cover(10_000, 9_000)] }), false, '9,200 of 10,200, though the mean share is 96%');
+    assert.equal(made({ audits: [cover(100, 80), cover(100, 80), cover(10_000, 10_000)] }), true, '10,160 of 10,200, though the mean share is 86%');
+    assert.equal(made({ audits: [cover(100, 95), cover(100, 95), cover(100, 95), cover(49, 0, true), cover(49, 0, true)] }), true);
+  });
+
+  it('one minute with a measured reason open, whichever minute, live or not: no reading (P: the last minute only; only live ones)', () => {
+    for (const openAt of [0, 1, 30, 59]) {
+      assert.equal(made({ openAt }), false, String(openAt));
+    }
+    assert.equal(made({ live: 2_700_000, openAt: 50 }), false, 'a minute the stream was down');
+    const book = createBaselines();
+    fill(book, H, { ...good, openAt: 59 });
+    fill(book, H + HOUR, good);
+    book.minute(H + 59 * MIN, minuteOf(0, 0, 0, 0, true)); // the hour before, over already
+    book.current(H + 2 * HOUR);
+    assert.deepEqual(hoursOf(book), [H + HOUR], 'the next hour starts clean');
+  });
+
+  it('the decode share alone: 9,000 is one, just under is not, and it is not rounded; an hour without a leg is one', () => {
+    assert.equal(made({ legs: 10_000, decoded: 9_000 }), true);
+    assert.equal(made({ legs: 10_000, decoded: 8_999 }), false);
+    assert.equal(made({ legs: 10_001, decoded: 9_000 }), false, '8,999.1 bps');
+    assert.equal(made({ legs: 1, decoded: 0 }), false);
+    assert.equal(made({ legs: 0, decoded: 0 }), true);
+  });
+
+  it('the live time alone stays as it was: 45 minutes', () => {
+    assert.equal(made({ live: 2_700_000 }), true);
+    assert.equal(made({ live: 2_699_999 }), false);
+  });
+
+  it('the reviewer\'s case: the first hour silent, the second normal: one reading, so no baseline and not ready (P: a baseline of 0, against which no rate is low)', () => {
+    const book = createBaselines();
+    const audits = [ratioAudit(8_700, 10_300), ratioAudit(8_700, 10_300), ratioAudit(8_700, 10_300)];
+    fill(book, H, { notes: 0, audits });
+    fill(book, H + HOUR, { ...good, audits });
+    assert.deepEqual(book.current(H + 2 * HOUR), { ...NOTHING, hoursOfReadings: 1 });
+    fill(book, H + 2 * HOUR, { ...good, audits });
+    assert.deepEqual(book.current(H + 3 * HOUR), { markerPerMin: 10, decodeShareBps: 9_500, signerRatioBps: 8_700, feeRatioBps: 10_300, hoursOfReadings: 2, ready: true });
+  });
+
+  it('a lasting change is learned only once the old readings are 7 days old: the reason stays open until then, and the hours meanwhile teach nothing (P: the new ratio learned while the signal says it is wrong)', () => {
+    const book = createBaselines();
+    const signal = createFomoSignal();
+    // a day of readings before C, one for each hour of the day; from C on the signer's ratio is 6,000 for good
+    const C = H + DAY;
+    assert.equal(book.load(Array.from({ length: 24 }, (_v, i) => reading(H + i * HOUR, { marker: 10, decode: 9_500, signer: 8_700, fee: 10_300 })), C), 0);
+    // the last hour of the day with an old reading: it is the only one left then, and one reading is no baseline (P115)
+    const END = C + 7 * DAY - HOUR;
+    let closedAt = 0;
+    let readyAt = 0;
+    for (let t = C; t < C + 8 * DAY && readyAt === 0; t += MIN) {
+      const m = (t - C) / MIN;
+      const baselines = book.current(t);
+      const a = m % 5 === 0 ? ratioAudit(6_000, 10_300) : null;
+      const s = signal.step({ monoMs: t - C, streamLive: true, markerNotes: 10, logsMissingSince: null, baselines, audit: a });
+      const open = s.reasons.some((r: FomoSignalReason) => r !== 'drops-unmeasured');
+      if (t < END) {
+        assert.deepEqual([open, baselines.signerRatioBps, book.readings().length], [true, 8_700, 24], `minute ${String(m)}`);
+      } else if (!open && closedAt === 0) {
+        closedAt = t;
+      }
+      readyAt = baselines.ready && closedAt > 0 ? t : 0;
+      book.minute(t, minuteOf(10, MIN, 10, 10, open));
+      if (a !== null) {
+        book.audit(t, a);
+      }
+    }
+    assert.equal(closedAt, END + 30 * MIN, 'no baseline left, so nothing to have moved from: 30 good minutes later');
+    assert.equal(readyAt, END + 3 * HOUR, 'the hour it closed in is not learned; the two after it are');
+    assert.equal(book.current(readyAt).signerRatioBps, 6_000);
   });
 });
 
@@ -379,7 +523,7 @@ describe('createBaselines: current (s.20.10, P115)', () => {
     assert.deepEqual(one.current(H), { ...NOTHING, hoursOfReadings: 1 });
     const two = loaded(H, reading(H - HOUR), reading(H - 2 * HOUR, { marker: 250, decode: 9_000, signer: 8_700, fee: 10_300 }));
     const c = two.current(H);
-    assert.deepEqual(c, { markerPerMin: 100, decodeShareBps: 100, signerRatioBps: 100, feeRatioBps: 100, hoursOfReadings: 2, ready: true });
+    assert.deepEqual(c, { markerPerMin: 100, decodeShareBps: 9_000, signerRatioBps: 100, feeRatioBps: 100, hoursOfReadings: 2, ready: true });
     plain(c);
   });
 
@@ -428,9 +572,9 @@ describe('createBaselines: current (s.20.10, P115)', () => {
       H,
       reading(H - DAY, { marker: 40, decode: 9_000, signer: null, fee: 10_200 }),
       reading(H - 2 * DAY, { marker: 60, decode: null, signer: null, fee: 10_400 }),
-      reading(H - HOUR, { marker: 1, decode: 1, signer: 8_600, fee: 1 }),
-      reading(H - 2 * HOUR, { marker: 1, decode: 1, signer: 8_800, fee: 1 }),
-      reading(H - 3 * HOUR, { marker: 1, decode: 1, signer: null, fee: 1 }),
+      reading(H - HOUR, { marker: 1, decode: 9_900, signer: 8_600, fee: 1 }),
+      reading(H - 2 * HOUR, { marker: 1, decode: 9_900, signer: 8_800, fee: 1 }),
+      reading(H - 3 * HOUR, { marker: 1, decode: 9_900, signer: null, fee: 1 }),
     );
     assert.deepEqual(book.current(H), { markerPerMin: 40, decodeShareBps: 9_000, signerRatioBps: 8_600, feeRatioBps: 10_200, hoursOfReadings: 5, ready: true });
   });
@@ -447,13 +591,13 @@ describe('createBaselines: current (s.20.10, P115)', () => {
       assert.equal(c.ready, false, missing);
       assert.equal(c.hoursOfReadings, 2);
       const values = { marker: c.markerPerMin, decode: c.decodeShareBps, signer: c.signerRatioBps, fee: c.feeRatioBps };
-      assert.deepEqual(values, { marker: 100, decode: 100, signer: 100, fee: 100, [missing]: null });
+      assert.deepEqual(values, { marker: 100, decode: SHARE, signer: 100, fee: 100, [missing]: null });
     }
   });
 
-  it('a baseline of 0 is a baseline', () => {
-    const book = loaded(H, reading(H - HOUR, { marker: 0 }), reading(H - 2 * HOUR, { marker: 0 }));
-    assert.deepEqual([book.current(H).markerPerMin, book.current(H).ready], [0, true]);
+  it('a ratio of 0 is a baseline (a rate of 0 is none any more: P144)', () => {
+    const book = loaded(H, reading(H - HOUR, { signer: 0 }), reading(H - 2 * HOUR, { signer: 0 }));
+    assert.deepEqual([book.current(H).signerRatioBps, book.current(H).ready], [0, true]);
   });
 
   it('asking twice gives the same; books are independent; an answer given does not change with later readings', () => {
@@ -478,7 +622,7 @@ describe('createBaselines: current (s.20.10, P115)', () => {
       const book = createBaselines();
       fill(book, H, { notes: 600 });
       book.minute(t, minuteOf(1_000_000));
-      book.audit(t, ratios(1, 1));
+      book.audit(t, ratioAudit(1, 1));
       assert.equal(book.load([reading(H - HOUR), reading(H - 2 * HOUR)], t), 2);
       assert.deepEqual(book.current(t), NOTHING);
       assert.deepEqual(book.readings(), []);
@@ -541,7 +685,7 @@ describe('createBaselines: load refuses, and counts what it refused (P116)', () 
 
   it('takes whole numbers in range and nulls, on a whole hour that is over', () => {
     assert.equal(refused(reading(H - HOUR)), 0);
-    assert.equal(refused(reading(H - HOUR, { marker: 0, decode: 0, signer: 0, fee: 0 })), 0);
+    assert.equal(refused(reading(H - HOUR, { marker: 1, decode: 9_000, signer: 0, fee: 0 })), 0);
     assert.equal(refused(reading(H - HOUR, { marker: 696, decode: 10_000, signer: 9_000, fee: 10_800 })), 0, 'a ratio may be over 10,000');
     assert.equal(refused(reading(H - HOUR, { marker: null, decode: null, signer: null, fee: null })), 0);
     assert.deepEqual(createBaselines().load([], at), 0);
@@ -555,6 +699,19 @@ describe('createBaselines: load refuses, and counts what it refused (P116)', () 
       }
     }
     assert.equal(refused(reading(H - HOUR, { decode: 10_001 })), 1);
+  });
+
+  it('P144: a rate of 0 and a decode share under 9,000 (P: taken; 9,000 refused); null for either is taken (reading R355); the rest of the list is kept', () => {
+    assert.equal(refused(reading(H - HOUR, { marker: 0 })), 1);
+    assert.equal(refused(reading(H - HOUR, { marker: 1 })), 0);
+    assert.equal(refused(reading(H - HOUR, { decode: 0 })), 1);
+    assert.equal(refused(reading(H - HOUR, { decode: 8_999 })), 1);
+    assert.equal(refused(reading(H - HOUR, { decode: 9_000 })), 0);
+    assert.equal(refused(reading(H - HOUR, { marker: null })), 0);
+    assert.equal(refused(reading(H - HOUR, { decode: null })), 0);
+    const book = createBaselines();
+    assert.equal(book.load([reading(H - HOUR, { marker: 0 }), reading(H - 2 * HOUR), reading(H - 3 * HOUR, { decode: 8_999 }), reading(H - 4 * HOUR)], H), 2);
+    assert.deepEqual(hoursOf(book), [H - 4 * HOUR, H - 2 * HOUR]);
   });
 
   it('an hour that is not a whole hour, or not a number', () => {
@@ -1046,41 +1203,34 @@ describe('createFomoSignal: rate-low, how it clears (P118)', () => {
   });
 });
 
-describe('createFomoSignal: ratio-moved (P117 (c), P118)', () => {
+const M10 = 10 * MIN;
+const M30 = 30 * MIN;
+
+describe('createFomoSignal: ratio-moved (P117 (c), P142)', () => {
   const BASE = based({ signerRatioBps: b(8_700), feeRatioBps: b(10_300) }); // 20%: 1,740 and 2,060
   const A = 1_000;
-  const M10 = 10 * MIN;
   const drive = (base = BASE): Drive => {
     const d = new Drive(base, 1);
     d.step(0);
     return d;
   };
-  /** Whether two audits with these ratios, 10 minutes apart, open it. */
-  const opens = (s: number | null, f: number | null, base = BASE): boolean => {
-    const d = drive(base);
-    assert.deepEqual(d.step(A, { audit: audit(null, s, f) }), [], 'one audit is never enough (P)');
-    return d.step(A + M10, { audit: audit(null, s, f) }).includes('ratio-moved');
-  };
+  /** Whether one audit with these ratios opens it. */
+  const opens = (s: number | null, f: number | null, base = BASE): boolean => drive(base).step(A, { audit: audit(null, s, f) }).includes('ratio-moved');
   const MOVED = [6_000, 10_300] as const;
-  /** A machine where it opened at A + 10 minutes. */
-  const opened = (): Drive => {
-    const d = drive();
-    d.step(A, { audit: audit(null, ...MOVED) });
-    assert.deepEqual(d.step(A + M10, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+  const OPEN: Others = ['ratio-moved'];
+  /** A machine where it opened at A. */
+  const opened = (base = BASE): Drive => {
+    const d = drive(base);
+    assert.deepEqual(d.step(A, { audit: audit(null, ...MOVED) }), OPEN);
     return d;
   };
+  const say = (d: Drive, at: number, s: number | null, f: number | null): Others => d.step(at, { audit: audit(null, s, f) });
+  const fine = (d: Drive, at: number): Others => say(d, at, 8_700, 10_300);
 
-  it('two moved audits 600,000 ms apart open it, 599,999 do not (P: one audit enough; > for >=)', () => {
+  it('one audit with a side away opens it, at once (RISK_POLICY s.8; P: two needed)', () => {
     const d = drive();
-    assert.deepEqual(d.step(A, { audit: audit(null, ...MOVED) }), []);
-    assert.deepEqual(d.step(A + M10 - 1, { audit: audit(null, ...MOVED) }), []);
-    assert.deepEqual(d.step(A + M10, { audit: audit(null, ...MOVED) }), ['ratio-moved'], 'measured from the first moved one, not the one before');
-  });
-
-  it('one moved audit alone never opens it, nor does time after it', () => {
-    const d = drive();
-    d.step(A, { audit: audit(null, ...MOVED) });
-    d.run(A, A + 59 * MIN, MIN, []);
+    assert.deepEqual(fine(d, A), []);
+    assert.deepEqual(say(d, A + MIN, ...MOVED), OPEN);
   });
 
   it('20% exactly is within, one more is away, on both sides and for each ratio (P: >= for >; one side only; one ratio only)', () => {
@@ -1110,7 +1260,7 @@ describe('createFomoSignal: ratio-moved (P117 (c), P118)', () => {
     assert.equal(opens(8_703 + 1_741, 10_300, base), true);
   });
 
-  it('one ratio away is moved though the other is unknown; one within and the other unknown is not', () => {
+  it('one side away opens it though the other page was not read (reading R353); one within and the other not read, or none read, does not', () => {
     assert.equal(opens(6_000, null), true);
     assert.equal(opens(null, 5_000), true);
     assert.equal(opens(8_700, null), false);
@@ -1118,170 +1268,239 @@ describe('createFomoSignal: ratio-moved (P117 (c), P118)', () => {
     assert.equal(opens(null, null), false);
   });
 
-  it('never opens without a baseline (P); a ratio is judged against its own baseline only', () => {
+  it('never opens without a baseline (P); a side is judged against its own baseline only', () => {
     assert.equal(opens(1, 1, based({ ready: true })), false);
     assert.equal(opens(1, 10_300, based({ feeRatioBps: b(10_300) })), false, 'the signer has no baseline');
     assert.equal(opens(8_700, 1, based({ signerRatioBps: b(8_700) })), false);
     assert.equal(opens(1, 1, based({ feeRatioBps: b(10_300) })), true);
   });
 
-  it('a normal audit between starts it again; one that says nothing, or a skipped one, does not', () => {
-    const d = drive();
-    d.step(A, { audit: audit(null, ...MOVED) });
-    d.step(A + 9 * MIN, { audit: audit(null, 8_700, 10_300) });
-    assert.deepEqual(d.step(A + M10, { audit: audit(null, ...MOVED) }), []);
-    assert.deepEqual(d.step(A + 2 * M10 - 1, { audit: audit(null, ...MOVED) }), []);
-    assert.deepEqual(d.step(A + 2 * M10, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
-
-    const quiet = drive();
-    quiet.step(A, { audit: audit(null, ...MOVED) });
-    quiet.step(A + 3 * MIN, { audit: audit(10_000, 8_700, null) });
-    quiet.step(A + 5 * MIN, { audit: audit(10_000, null, 10_300) });
-    quiet.step(A + 7 * MIN, { audit: audit(null) });
-    assert.deepEqual(quiet.step(A + M10, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
-  });
-
-  it('clears at once on a normal audit, both ratios known and within; not on one ratio within, a skipped audit, or a moved one (P: cleared by a skipped audit)', () => {
+  it('closes 1,800,000 ms after the first good audit of the row (reading R352) and not at 1,799,999 (P: cleared by one good audit; at once; from the last bad one)', () => {
     const d = opened();
-    const at = A + M10;
-    assert.deepEqual(d.step(at + 1 * MIN, { audit: audit(10_000, 8_700, null) }), ['ratio-moved']);
-    assert.deepEqual(d.step(at + 2 * MIN, { audit: audit(10_000, null, 10_300) }), ['ratio-moved']);
-    assert.deepEqual(d.step(at + 3 * MIN, { audit: audit(null) }), ['ratio-moved']);
-    assert.deepEqual(d.step(at + 4 * MIN, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
-    assert.deepEqual(d.step(at + 5 * MIN, { audit: audit(null, 6_960, 12_360) }), []);
-    assert.deepEqual(d.step(at + 20 * MIN, { audit: audit(null, ...MOVED) }), [], 'the count started again');
-    assert.deepEqual(d.step(at + 30 * MIN, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
-  });
-
-  it('clears after 60 minutes without an audit it can judge, at 3,600,000 ms and not 1 ms before; the coverage audits meanwhile do not count (P117)', () => {
-    const d = opened();
-    const last = A + M10;
-    for (let at = last + 10 * MIN; at < last + HOUR; at += 10 * MIN) {
-      assert.deepEqual(d.step(at, { audit: audit(10_000, 8_700, null) }), ['ratio-moved']); // coverage judged, ratios not
+    const g = A + 5 * MIN;
+    for (const at of [g, g + M10, g + 2 * M10, g + M30 - 1]) {
+      assert.deepEqual(fine(d, at), OPEN, `good for ${String(at - g)} ms`);
     }
-    assert.deepEqual(d.step(last + HOUR - 1), ['ratio-moved']);
-    assert.deepEqual(d.step(last + HOUR), []);
+    assert.deepEqual(fine(d, g + M30), []);
   });
 
-  it('a moved audit while open starts the 60 minutes again', () => {
+  it('two good audits 600,000 ms apart are one row; 600,001 start the 30 minutes again (P: > for >=; no hole at all)', () => {
+    const whole = opened();
+    const g = A + 5 * MIN;
+    [g, g + M10, g + 2 * M10].forEach((at) => assert.deepEqual(fine(whole, at), OPEN));
+    assert.deepEqual(fine(whole, g + 3 * M10), [], 'three holes of exactly 10 minutes');
+
+    const torn = opened();
+    [g, g + M10].forEach((at) => assert.deepEqual(fine(torn, at), OPEN));
+    const again = g + 2 * M10 + 1;
+    assert.deepEqual(fine(torn, again), OPEN);
+    assert.deepEqual(fine(torn, g + M30), OPEN, '30 minutes after the first, but the row began again after the hole');
+    [again + M10, again + 2 * M10, again + M30 - 1].forEach((at) => assert.deepEqual(fine(torn, at), OPEN));
+    assert.deepEqual(fine(torn, again + M30), []);
+  });
+
+  it('two good audits 30 minutes apart, with nothing between them, prove nothing (P: only the first and the last looked at)', () => {
     const d = opened();
-    const last = A + M10 + 50 * MIN;
-    d.step(last, { audit: audit(null, ...MOVED) });
-    d.run(last, last + 59 * MIN, MIN, ['ratio-moved']);
-    assert.deepEqual(d.step(last + HOUR), []);
+    fine(d, A + MIN);
+    assert.deepEqual(fine(d, A + MIN + M30), OPEN);
+    assert.deepEqual(fine(d, A + MIN + 2 * M30), OPEN);
   });
 
-  it('the 60 minutes also end the wait for a second moved audit: the next one is the first again (P118)', () => {
+  it('a moved audit starts the 30 minutes again', () => {
+    const d = opened();
+    const g = A + MIN;
+    [g, g + M10, g + 2 * M10].forEach((at) => fine(d, at));
+    assert.deepEqual(say(d, g + M30 - 1, ...MOVED), OPEN);
+    assert.deepEqual(fine(d, g + M30), OPEN);
+    [1, 2].forEach((k) => assert.deepEqual(fine(d, g + M30 + k * M10), OPEN));
+    assert.deepEqual(fine(d, g + 2 * M30), []);
+  });
+
+  it('an audit whose page was not read says nothing: it does not count as good, does not bridge a hole, and does not start the time again (P: each)', () => {
+    const none: readonly (readonly [number | null, number | null])[] = [[8_700, null], [null, 10_300], [null, null]];
+    for (const [s, f] of none) {
+      const kept = opened();
+      const g = A + MIN;
+      fine(kept, g);
+      assert.deepEqual(say(kept, g + 5 * MIN, s, f), OPEN);
+      [g + M10, g + 2 * M10, g + 25 * MIN].forEach((at) => fine(kept, at));
+      assert.deepEqual(say(kept, g + M30, s, f), OPEN, 'nor is it the good audit that closes');
+      assert.deepEqual(fine(kept, g + M30 + 1), [], 'the row went on over it');
+
+      const torn = opened();
+      fine(torn, g);
+      say(torn, g + 5 * MIN, s, f);
+      fine(torn, g + M10 + 1);
+      fine(torn, g + 2 * M10);
+      assert.deepEqual(fine(torn, g + M30), OPEN, 'the hole is measured between audits that say something');
+    }
+  });
+
+  it('no audit for hours closes nothing (C49 the other way round: the 60 minutes are gone; P: cleared by the clock), and the row starts at the next good one', () => {
+    const d = opened();
+    d.run(A, A + 6 * HOUR, 5 * MIN, OPEN);
+    const g = A + 6 * HOUR + MIN;
+    [g, g + M10, g + 2 * M10].forEach((at) => assert.deepEqual(fine(d, at), OPEN));
+    assert.deepEqual(fine(d, g + M30), []);
+    d.run(g + M30, g + M30 + 6 * HOUR, 5 * MIN, [], {}); // nor does it open anything
+  });
+
+  it('audits that say nothing for hours close nothing either', () => {
+    const d = opened();
+    for (let at = A + 2 * MIN; at <= A + 3 * HOUR; at += 2 * MIN) {
+      assert.deepEqual(d.step(at, { audit: audit(10_000, 8_700, null) }), OPEN);
+    }
+  });
+
+  it('a side without a baseline counts as within, once its page was read (reading R354): it neither blocks the close (P) nor stands for a page that did not come', () => {
+    const base = based({ feeRatioBps: b(10_300) });
+    const d = drive(base);
+    assert.deepEqual(say(d, A, 1, 5_000), OPEN, 'the fee account moved');
+    const g = A + MIN;
+    [g, g + M10, g + 2 * M10].forEach((at) => assert.deepEqual(say(d, at, 1, 10_300), OPEN));
+    assert.deepEqual(say(d, g + M30, 20_000, 10_300), []);
+    const unread = drive(base);
+    say(unread, A, 1, 5_000);
+    for (let at = g; at <= g + 2 * HOUR; at += M10) {
+      assert.deepEqual(say(unread, at, null, 10_300), OPEN);
+    }
+  });
+
+  it('with the baselines gone while it is open, 30 good minutes close it', () => {
+    const d = opened();
+    d.base = NOTHING;
+    const g = A + MIN;
+    [g, g + M10, g + 2 * M10].forEach((at) => assert.deepEqual(say(d, at, 6_000, 10_300), OPEN));
+    assert.deepEqual(say(d, g + M30, 6_000, 10_300), []);
+  });
+
+  it('good audits from before it opened do not count; closed, it opens again at the next moved one', () => {
     const d = drive();
-    d.step(A, { audit: audit(null, ...MOVED) });
-    d.step(A + HOUR); // ran out here
-    assert.deepEqual(d.step(A + HOUR + 250, { audit: audit(null, ...MOVED) }), []);
-    assert.deepEqual(d.step(A + HOUR + 250 + M10, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
-    const soon = drive();
-    soon.step(A, { audit: audit(null, ...MOVED) });
-    assert.deepEqual(soon.step(A + HOUR - 1, { audit: audit(null, ...MOVED) }), ['ratio-moved'], 'not run out yet');
-  });
-
-  it('an audit in the very step where the 60 minutes run out is judged first: no 60 minutes passed without one (reading R105)', () => {
-    const d = opened();
-    const last = A + M10;
-    assert.deepEqual(d.step(last + HOUR, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
-    assert.deepEqual(d.step(last + 2 * HOUR - 1), ['ratio-moved']);
-    assert.deepEqual(d.step(last + 2 * HOUR), []);
-    const waiting = drive();
-    waiting.step(A, { audit: audit(null, ...MOVED) });
-    assert.deepEqual(waiting.step(A + HOUR, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+    for (let at = A; at <= A + HOUR; at += 5 * MIN) {
+      assert.deepEqual(fine(d, at), []);
+    }
+    assert.deepEqual(say(d, A + HOUR + MIN, ...MOVED), OPEN);
+    assert.deepEqual(fine(d, A + HOUR + 2 * MIN), OPEN);
+    const g = A + HOUR + 2 * MIN;
+    [1, 2].forEach((k) => fine(d, g + k * M10));
+    assert.deepEqual(fine(d, g + M30), []);
+    assert.deepEqual(say(d, g + M30 + 1, ...MOVED), OPEN);
   });
 
   it('the time of an audit is the step\'s, not the one written in the audit (reading R105)', () => {
-    const d = drive();
-    d.step(A, { audit: audit(null, ...MOVED, Number.NaN) });
-    assert.deepEqual(d.step(A + M10 - 1, { audit: audit(null, ...MOVED, T + HOUR) }), []);
-    assert.deepEqual(d.step(A + M10, { audit: audit(null, ...MOVED, 0) }), ['ratio-moved']);
+    const d = opened();
+    const g = A + MIN;
+    d.step(g, { audit: audit(null, 8_700, 10_300, Number.NaN) });
+    d.step(g + M10, { audit: audit(null, 8_700, 10_300, T + 9 * HOUR) });
+    d.step(g + 2 * M10, { audit: audit(null, 8_700, 10_300, 0) });
+    assert.deepEqual(d.step(g + M30 - 1, { audit: audit(null, 8_700, 10_300, T + 9 * HOUR) }), OPEN);
+    assert.deepEqual(d.step(g + M30, { audit: audit(null, 8_700, 10_300, 0) }), []);
+  });
+
+  it('the coverage of the same audit has no say here, nor the ratios in coverage-low', () => {
+    const d = opened();
+    const g = A + MIN;
+    [g, g + M10, g + 2 * M10].forEach((at) => assert.deepEqual(d.step(at, { audit: audit(1_000, 8_700, 10_300) }), ['ratio-moved', 'coverage-low']));
+    assert.deepEqual(d.step(g + M30, { audit: audit(1_000, 8_700, 10_300) }), ['coverage-low'], 'the ratios were good for 30 minutes, the coverage was not');
+    const h = g + M30 + MIN;
+    [h, h + M10, h + 2 * M10].forEach((at) => assert.deepEqual(d.step(at, { audit: audit(10_000, ...MOVED) }), ['ratio-moved', 'coverage-low']));
+    assert.deepEqual(d.step(h + M30, { audit: audit(10_000, ...MOVED) }), ['ratio-moved']);
   });
 });
 
-describe('createFomoSignal: coverage-low and degraded (s.20.10, P117, P118)', () => {
+describe('createFomoSignal: coverage-low and degraded (s.20.10, P117, P142)', () => {
   const drive = (): Drive => {
     const d = new Drive(NOTHING, 1);
     d.step(0);
     return d;
   };
+  const OPEN: Others = ['coverage-low'];
   const cov = (d: Drive, at: number, c: number | null, short = false): Others => d.step(at, { audit: audit(c, null, null, T + at, short) });
-
-  it('two successful audits running under 8,000 open it; 7,999 is under, 8,000 is not (P: one enough; <= for <)', () => {
+  const opened = (): Drive => {
     const d = drive();
-    assert.deepEqual(cov(d, 2 * MIN, 7_999), []);
-    assert.deepEqual(cov(d, 4 * MIN, 7_999), ['coverage-low']);
+    assert.deepEqual(cov(d, MIN, 5_000), OPEN);
+    return d;
+  };
+  const G = 2 * MIN;
+
+  it('one audit under 8,000 opens it: 7,999 is under, 8,000 is not, and neither is any number of those (P: two needed; <= for <)', () => {
+    assert.deepEqual(cov(drive(), G, 7_999), OPEN);
+    assert.deepEqual(cov(drive(), G, 0), OPEN);
     const edge = drive();
-    cov(edge, 2 * MIN, 7_999);
-    assert.deepEqual(cov(edge, 4 * MIN, 8_000), []);
-    assert.deepEqual(cov(edge, 6 * MIN, 7_999), [], 'the 8,000 broke the run');
-    assert.deepEqual(cov(edge, 8 * MIN, 0), ['coverage-low']);
+    for (let k = 1; k <= 40; k += 1) {
+      assert.deepEqual(cov(edge, k * G, 8_000), []);
+    }
   });
 
-  it('skipped audits and short pages between them do not break the run, and count for nothing (P: a null read as 0; the run broken)', () => {
+  it('a skipped audit and a short page say nothing: they open nothing (P: a null read as 0)', () => {
     const d = drive();
-    cov(d, 2 * MIN, 5_000);
-    assert.deepEqual(cov(d, 4 * MIN, null), []);
-    assert.deepEqual(cov(d, 6 * MIN, null, true), []);
-    assert.deepEqual(d.step(8 * MIN), []);
-    assert.deepEqual(cov(d, 10 * MIN, 7_999), ['coverage-low']);
-    const nulls = drive();
-    cov(nulls, 2 * MIN, null);
-    assert.deepEqual(cov(nulls, 4 * MIN, null, true), []);
-    assert.equal(nulls.signal?.degraded, false);
+    assert.deepEqual(cov(d, G, null), []);
+    assert.deepEqual(cov(d, 2 * G, null, true), []);
+    assert.equal(d.signal?.degraded, false);
   });
 
-  it('clears at 9,500 and not at 9,499, nor by a skipped audit or a short page (P: cleared by a skipped audit; at 8,000)', () => {
-    const d = drive();
-    cov(d, 2 * MIN, 1_000);
-    cov(d, 4 * MIN, 1_000);
-    assert.deepEqual(cov(d, 6 * MIN, 9_499), ['coverage-low']);
-    assert.deepEqual(cov(d, 8 * MIN, null), ['coverage-low']);
-    assert.deepEqual(cov(d, 10 * MIN, null, true), ['coverage-low']);
-    assert.deepEqual(cov(d, 12 * MIN, 9_500), []);
-    assert.deepEqual(cov(d, 14 * MIN, 1_000), [], 'the run started again');
-    assert.deepEqual(cov(d, 16 * MIN, 1_000), ['coverage-low']);
+  it('closes 1,800,000 ms after the first of a row of audits at 9,500 or more, not at 1,799,999 (P: by one good audit; at 8,000)', () => {
+    const d = opened();
+    for (const at of [G, G + M10, G + 2 * M10, G + M30 - 1]) {
+      assert.deepEqual(cov(d, at, 9_500), OPEN);
+    }
+    assert.deepEqual(cov(d, G + M30, 9_500), []);
+    assert.deepEqual(cov(d, G + M30 + 1, 7_999), OPEN, 'and opens at the next bad one');
   });
 
-  it('clears after 60 minutes without a coverage, at 3,600,000 ms and not 1 ms before; ratio audits meanwhile do not count; degraded stays', () => {
+  it('an audit from 8,000 to 9,499 is not good: it starts the 30 minutes again, whether it opens or not (P: read as good; as saying nothing)', () => {
+    for (const poor of [8_000, 9_499]) {
+      const d = opened();
+      [G, G + M10, G + 2 * M10].forEach((at) => cov(d, at, 10_000));
+      assert.deepEqual(cov(d, G + M30 - 1, poor), OPEN);
+      const g = G + M30;
+      [g, g + M10, g + 2 * M10].forEach((at) => assert.deepEqual(cov(d, at, 10_000), OPEN));
+      assert.deepEqual(cov(d, g + M30, 10_000), []);
+    }
+  });
+
+  it('a hole of 600,000 ms between two good ones is allowed, 600,001 starts again', () => {
+    const d = opened();
+    [G, G + M10, G + 2 * M10].forEach((at) => cov(d, at, 9_500));
+    assert.deepEqual(cov(d, G + M30, 9_500), []);
+    const torn = opened();
+    cov(torn, G, 9_500);
+    const g = G + M10 + 1;
+    [g, g + M10, g + 2 * M10 - 1].forEach((at) => assert.deepEqual(cov(torn, at, 9_500), OPEN));
+    assert.deepEqual(cov(torn, G + M30, 9_500), OPEN);
+    assert.deepEqual(cov(torn, g + M30 - 1, 9_500), OPEN);
+    assert.deepEqual(cov(torn, g + M30, 9_500), []);
+  });
+
+  it('skipped ones and short pages between do not break the row, bridge no hole and close nothing', () => {
+    const d = opened();
+    cov(d, G, 9_500);
+    cov(d, G + 5 * MIN, null);
+    cov(d, G + M10, 9_500);
+    cov(d, G + 15 * MIN, null, true);
+    cov(d, G + 2 * M10, 9_500);
+    assert.deepEqual(cov(d, G + M30, null), OPEN);
+    assert.deepEqual(cov(d, G + M30, 9_500), []);
+    const torn = opened();
+    cov(torn, G, 9_500);
+    cov(torn, G + M10, null, true);
+    cov(torn, G + M10 + 1, 9_500);
+    cov(torn, G + 2 * M10, 9_500);
+    assert.deepEqual(cov(torn, G + M30, 9_500), OPEN);
+  });
+
+  it('no coverage for hours closes nothing, ratio audits meanwhile or none; degraded stays (P: cleared after 60 minutes)', () => {
     const d = new Drive(based({ signerRatioBps: b(8_700), feeRatioBps: b(10_300) }), 1);
     d.step(0);
-    cov(d, 2 * MIN, 7_000);
-    const last = 4 * MIN;
-    cov(d, last, 7_000);
-    for (let at = last + 10 * MIN; at < last + HOUR; at += 10 * MIN) {
-      assert.deepEqual(d.step(at, { audit: audit(null, 8_700, 10_300, T + at) }), ['coverage-low']);
+    cov(d, MIN, 7_000);
+    for (let at = 10 * MIN; at < 3 * HOUR; at += 10 * MIN) {
+      assert.deepEqual(d.step(at, { audit: audit(null, 8_700, 10_300, T + at) }), OPEN);
     }
-    assert.deepEqual(d.step(last + HOUR - 1), ['coverage-low']);
-    assert.deepEqual(d.step(last + HOUR), []);
-    assert.equal(d.signal?.degraded, true, 'the last successful audit is still that one');
+    d.run(3 * HOUR, 6 * HOUR, 5 * MIN, OPEN);
+    assert.equal(d.signal?.degraded, true);
   });
 
-  it('an audit between 8,000 and 9,499 while open starts the 60 minutes again and does not clear', () => {
-    const d = drive();
-    cov(d, 2 * MIN, 7_000);
-    cov(d, 4 * MIN, 7_000);
-    cov(d, 54 * MIN, 9_000);
-    d.run(54 * MIN, 113 * MIN, MIN, ['coverage-low']);
-    assert.deepEqual(d.step(114 * MIN), []);
-  });
-
-  it('the 60 minutes do not break the run of low ones: one more low audit opens it again (reading R106)', () => {
-    const d = drive();
-    cov(d, 2 * MIN, 7_000);
-    cov(d, 4 * MIN, 7_000);
-    d.step(4 * MIN + HOUR);
-    assert.deepEqual(d.step(4 * MIN + HOUR + 250), []);
-    assert.deepEqual(cov(d, 70 * MIN, 7_000), ['coverage-low'], 'the last two successful audits are both under 80%');
-    const apart = drive();
-    cov(apart, 2 * MIN, 7_000);
-    apart.step(70 * MIN);
-    assert.deepEqual(cov(apart, 80 * MIN, 7_000), ['coverage-low']);
-  });
-
-  it('degraded is the last successful audit under 9,500: false before any, unmoved by a skipped one (P)', () => {
+  it('degraded is the last successful audit under 9,500: false before any, unmoved by a skipped one (P); it goes with one good audit though the reason stays', () => {
     const d = drive();
     const after = (at: number, c: number | null): boolean | undefined => {
       cov(d, at, c);
@@ -1296,6 +1515,7 @@ describe('createFomoSignal: coverage-low and degraded (s.20.10, P117, P118)', ()
     assert.equal(after(8 * MIN, 9_500), false);
     assert.equal(after(10 * MIN, 0), true);
     assert.equal(after(12 * MIN, 10_000), false);
+    assert.ok(d.signal?.reasons.includes('coverage-low'));
   });
 });
 

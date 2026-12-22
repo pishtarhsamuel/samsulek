@@ -841,3 +841,6 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Dec 22, part 3h-5: the bot's eyes, put together. One part now does all the watching: it listens to the chain, asks the free
   data server its questions on time, checks what it missed, and says whether buying is safe. In tests it ran for two make-believe
   hours without breaking a limit. Nothing starts it yet.
+- Dec 22, the reviewers' fixes: the bot now notices trades the data server never sent, stops at the first strange event of a
+  trading program, learns what is normal only from good hours, ignores look-alike pools, and cannot be drowned by a flood of
+  messages (a flood used to be able to block it for 21 seconds; now for about a fifth of a second).

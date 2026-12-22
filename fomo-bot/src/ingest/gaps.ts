@@ -34,6 +34,7 @@ export type GapCode =
   | 'note-broken'
   | 'note-truncated'
   | 'note-undecoded'
+  | 'over-limit'
   | 'dedupe-overflow'
   | 'pool-unresolved'
   | 'mint-evicted';
@@ -160,15 +161,18 @@ interface Mark {
 
 function createMarks(): { add(m: Mark): void; at(monoMs: number): Mark | null } {
   const marks: Mark[] = [];
+  /** The oldest one kept. Those before it leave the list 256 at a time: moving all of it at every tick was most of a tick's work. */
+  let first = 0;
   return {
     add: (m) => {
       marks.push(m);
-      let drop = Math.max(0, marks.length - GAP_RULES.ringMax);
-      while (m.monoMs - (marks[drop]?.monoMs ?? m.monoMs) > GAP_RULES.ringMs) {
-        drop += 1;
+      first = Math.max(first, marks.length - GAP_RULES.ringMax);
+      while (m.monoMs - (marks[first]?.monoMs ?? m.monoMs) > GAP_RULES.ringMs) {
+        first += 1;
       }
-      if (drop > 0) {
-        marks.splice(0, drop);
+      if (first >= 256) {
+        marks.splice(0, first);
+        first = 0;
       }
     },
     at: (monoMs) => {
@@ -176,7 +180,7 @@ function createMarks(): { add(m: Mark): void; at(monoMs: number): Mark | null } 
       if (newest === undefined || typeof monoMs !== 'number' || !Number.isFinite(monoMs) || newest.monoMs - monoMs > GAP_RULES.ringMs) {
         return null;
       }
-      let lo = 0; // the count of drains at or before monoMs, by halves
+      let lo = first; // where the drains after monoMs begin, by halves
       let hi = marks.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
@@ -186,7 +190,7 @@ function createMarks(): { add(m: Mark): void; at(monoMs: number): Mark | null } 
           hi = mid;
         }
       }
-      return marks[lo - 1] ?? null;
+      return lo > first ? (marks[lo - 1] ?? null) : null;
     },
   };
 }

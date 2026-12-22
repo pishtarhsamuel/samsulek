@@ -15,6 +15,8 @@
 // - the ladder under 100, two steps for one page, a second try in the cycle, 'failed' counted as good or as a reset, the
 //   good pages at 1,000 counted, the signer's 'too-large' taken for the marker's: 'the ladder'
 // - a rent given out at 25 h, asked for again at 25 h, or one age for all three sizes: 'rent' and 'createRentBook'
+// - P150: `>` for `>=` at the tenth, one floor for all sizes, a refused value that ends or renews the one known, an answer
+//   that says yes to it, or a size nobody asked for that makes the formula throw: 'a tenth of the formula ...'
 //
 // Readings (R180 on) where the design is silent, for the main session:
 // - R180: a clock try that gave no reading because the read failed may come back as 'none' or as 'failed': both wait alike
@@ -45,6 +47,8 @@
 //   every job given, also when the read threw.
 // - R195: a rent book whose clock throws or gives no finite number gives null, and a size other than 0, 165, 170 (a cast) is
 //   never kept: after construction nothing here throws (s.21.2).
+// - R365 (s.21.20, P150): `learn` says false for a size other than 0, 165, 170 too. What it says while its clock cannot be
+//   read is not pinned (such a value is not given out either way); a value above the formula is kept, however high.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createP0Plan, createP3Plan, createRentBook } from '../../../src/app/data-jobs.ts';
@@ -658,11 +662,54 @@ describe('createRentBook', () => {
 
   it('a rent of 0 is no rent: not kept, and the one known stays (main session, after the planted bugs; P: a 0 kept, which would make every buy look cheaper than it is)', () => {
     const book = createRentBook({ mono: at() });
-    book.learn(165, lamports(0n));
+    assert.equal(book.learn(165, lamports(0n)), false);
     assert.equal(book.rent.wsolHelperRent(), null);
-    book.learn(165, RENT[165]);
-    book.learn(165, lamports(0n));
+    assert.equal(book.learn(165, RENT[165]), true);
+    assert.equal(book.learn(165, lamports(0n)), false);
     assert.equal(book.rent.wsolHelperRent(), RENT[165]);
+  });
+
+  it('a tenth of the formula of its own size is kept, one lamport less is not, and `learn` says which (P150)', () => {
+    // rentFormula: 754,475 for 165 bytes (a tenth is 75,447 and a half: that half lamport is left open), 767,350 for 170, 329,600 for 0
+    for (const [bytes, under, tenth] of [[165, 75_446n, 75_448n], [170, 76_734n, 76_735n], [0, 32_959n, 32_960n]] as const) {
+      for (const [v, kept] of [[1n, false], [under, false], [tenth, true], [tenth + 1n, true], [RENT[bytes], true], [RENT[bytes] * 100n, true], [2n ** 64n - 1n, true]] as const) {
+        const book = createRentBook({ mono: at() });
+        assert.equal(book.learn(bytes, lamports(v)), kept, `${String(v)} for ${String(bytes)} bytes`);
+        assert.equal(book.rent.rentFor(bytes), kept ? v : null, `${String(v)} for ${String(bytes)} bytes`);
+      }
+    }
+    for (const [v, kept] of [[50_000n, [true, false, false]], [76_000n, [true, true, false]], [80_000n, [true, true, true]]] as const) {
+      const book = createRentBook({ mono: at() });
+      const sizes = [0, 165, 170] as const;
+      assert.deepEqual(sizes.map((b) => book.learn(b, lamports(v))), kept, String(v));
+      assert.deepEqual(sizes.map((b) => book.rent.rentFor(b)), kept.map((k) => (k ? v : null)), String(v));
+    }
+  });
+
+  it('a refused rent leaves the known one as it was, its age too (P: it ends it, or makes it young again)', () => {
+    const mono = at();
+    const book = createRentBook({ mono });
+    const start = mono.now;
+    assert.equal(book.learn(165, RENT[165]), true);
+    for (const age of [15_000, DAY, 89_999_999]) {
+      mono.now = start + age;
+      assert.equal(book.learn(165, lamports(75_446n)), false);
+      assert.deepEqual([book.rent.wsolHelperRent(), book.rent.rentFor(170), book.rent.rentFor(0)], [RENT[165], null, null], String(age));
+    }
+    mono.now = start + 90_000_000;
+    assert.equal(book.rent.wsolHelperRent(), null, '25 h after the one kept');
+    assert.equal(book.learn(165, lamports(75_446n)), false);
+    assert.equal(book.rent.wsolHelperRent(), null);
+    assert.equal(book.learn(165, lamports(75_448n)), true);
+    assert.equal(book.rent.wsolHelperRent(), 75_448n);
+  });
+
+  it('a size nobody asks for: false and no throw, whatever it is (R365)', () => {
+    const book = createRentBook({ mono: at() });
+    for (const bytes of [166, 1, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 60, '165', null]) {
+      assert.equal(book.learn(bytes as 165, RENT[165]), false, String(bytes));
+    }
+    assert.deepEqual([book.rent.rentFor(165), book.rent.rentFor(170), book.rent.rentFor(0)], [null, null, null]);
   });
 
   it('given out under 90,000,000 ms old (25 h), so past the 24 h when it is asked again; then null, each size by its own age', () => {
@@ -730,7 +777,8 @@ describe('createRentBook', () => {
       book.learn(165, RENT[165]);
       clock.nowMs = bad;
       assert.deepEqual([book.rent.wsolHelperRent(), book.rent.rentFor(165)], [null, null]);
-      assert.doesNotThrow(() => book.learn(170, RENT[170]));
+      assert.equal(book.learn(170, RENT[170]), false, 'the plane asks again (P150)');
+      assert.equal(book.learn(165, RENT[165]), false, 'and what was known stays');
       clock.nowMs = good;
       assert.deepEqual([book.rent.rentFor(165), book.rent.rentFor(170)], [RENT[165], null]);
     }

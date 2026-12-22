@@ -30,7 +30,14 @@
 // - R31 legs are in frame (invoke) order, then line order.
 // - R32 a zero amount is an amount: 0n is a set size for DECODE, not a missing one.
 // - R33 a tagger's throw leaves tradeOf as it is (the reader counts the note unreadable): no leg without its tag.
-// - R34 `tradeOf` is the module's only run-time export.
+// - R34 `tradeOf` is the module's only run-time export (and TRADE_RULES since P147).
+//
+// Changed for review R4 part 1 (s.21.20, P147), before its code: a successful note with more than 32 decoded trades is
+// over the limit: no leg, 1 leg and 0 decoded for DECODE, no user looked at. Planted bugs: 32 already over (>= for >);
+// the limit on trade discriminators and not on decoded trades, or on the legs a failed note never hands out; the first
+// 32 legs handed out; the tags made before the legs are thrown away; decode {33, 33} or {33, 0}.
+// - R356: an over-limit note keeps its family, router, `truncated`, `undecodedLegs` and `venue` counts: they are health
+//   numbers and cost no curve check. A trade that did not decode is no decoded trade and does not count to the 32.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTagger } from '../../../src/app/tags.ts';
@@ -39,7 +46,7 @@ import { base58Exact, base58Of, base64Of, base64UrlOf, hexOf } from '../../../sr
 import type { Address, Slot } from '../../../src/core/solana.ts';
 import type { Tag, TagDomain, Tagger } from '../../../src/core/tags.ts';
 import type { Lamports, TokenUnits } from '../../../src/core/units.ts';
-import { tradeOf, type FomoLeg, type FomoTrade, type NoteMeta, type NoUser, type Router } from '../../../src/fomo/trades.ts';
+import { TRADE_RULES, tradeOf, type FomoLeg, type FomoTrade, type NoteMeta, type NoUser, type Router } from '../../../src/fomo/trades.ts';
 import * as tradesFile from '../../../src/fomo/trades.ts';
 import { parseLogs, type ParsedLogs } from '../../../src/ingest/logs.ts';
 import { WSOL } from '../../../src/venues/programs.ts';
@@ -119,6 +126,8 @@ interface ContractTrade {
   readonly family: 'pump' | 'other' | 'unknown';
   readonly router: 'dflow' | 'okx-router' | 'jupiter-v6' | 'direct' | 'other';
   readonly truncated: boolean;
+  /** P147 */
+  readonly overLimit: boolean;
   readonly legs: readonly ContractLeg[];
   readonly undecodedLegs: number;
   readonly venue: {
@@ -173,6 +182,7 @@ function expectTrade(s: NoteSpec, want: Partial<FomoTrade>, what = ''): FomoTrad
     family: 'other',
     router: 'other',
     truncated: false,
+    overLimit: false,
     legs: [],
     undecodedLegs: 0,
     venue: NO_VENUE,
@@ -236,8 +246,10 @@ const hops = (t: FomoTrade): readonly string[] => t.legs.map((l) => l.hop);
 // ---------------------------------------------------------------- the module and the note's own fields
 
 describe('fomo/trades.ts: the module (s.20.1)', () => {
-  it('R34: tradeOf and nothing else at run time; the types are s.20.1\'s (checked by tsc)', () => {
-    assert.deepEqual(Object.keys(tradesFile), ['tradeOf']);
+  it('R34: tradeOf and TRADE_RULES (P147), nothing else at run time; the types are s.20.1\'s (checked by tsc)', () => {
+    assert.deepEqual(Object.keys(tradesFile).sort(), ['TRADE_RULES', 'tradeOf']);
+    assert.deepEqual(TRADE_RULES, { maxLegs: 32 });
+    assert.ok(Object.isFrozen(TRADE_RULES));
     assert.equal(TYPES_PINNED.length, 10);
   });
 
@@ -255,7 +267,7 @@ describe('tradeOf: the note\'s own fields', () => {
       [false, 0],
     ] as const) {
       const t = readNote(note({ signature, slot: 42n, frames: [frame('system')] }), { late, monoMs });
-      assert.deepEqual(t, { sigTag: TAGGER.tag('sig', signature), slot: 42n, monoMs, late, failed: false, family: 'other', router: 'other', truncated: false, legs: [], undecodedLegs: 0, venue: NO_VENUE, decode: { legs: 0, decoded: 0 } });
+      assert.deepEqual(t, { sigTag: TAGGER.tag('sig', signature), slot: 42n, monoMs, late, failed: false, family: 'other', router: 'other', truncated: false, overLimit: false, legs: [], undecodedLegs: 0, venue: NO_VENUE, decode: { legs: 0, decoded: 0 } });
     }
   });
 
@@ -647,6 +659,63 @@ describe('tradeOf: L10 and DECODE (s.20.10)', () => {
     assert.deepEqual(read({ frames: [accInit('pump'), curveTrade(tradeEvent()), accClose('pump')] }).decode, { legs: 1, decoded: 1 });
     assert.deepEqual(read({ frames: [curveTrade(tradeEvent())], err: ERR_6001 }).decode, { legs: 0, decoded: 0 });
     assert.deepEqual(read({ frames: [curveTrade(tradeEvent({ ixName: MULTI_HOP }), tradeEvent({ fee: 0n, creatorFee: 0n }))] }).decode, { legs: 2, decoded: 2 });
+  });
+});
+
+// ---------------------------------------------------------------- P147: more trades in a note than a real one has
+
+describe('tradeOf: at most 32 decoded trades in a note (P147)', () => {
+  /** `n` single-hop curve trades, each in its own frame. */
+  const curves = (n: number, s: TradeSpec = {}): FrameSpec[] => Array.from({ length: n }, () => curveTrade(tradeEvent(s)));
+  const OVER = { overLimit: true, legs: [], decode: { legs: 1, decoded: 0 } } as const;
+
+  it('32 are handed out; 33 are over the limit: no leg, 1 leg and 0 decoded (P: >= for >; the first 32 handed out; decode {33, 33})', () => {
+    expectTrade({ frames: [frame('dflow', curves(32))] }, { family: 'pump', router: 'dflow', legs: Array.from({ length: 32 }, () => curveLeg()), decode: { legs: 32, decoded: 32 } });
+    expectTrade({ frames: [frame('dflow', curves(33))] }, { family: 'pump', router: 'dflow', ...OVER });
+    expectTrade({ frames: [frame('dflow', curves(120))] }, { family: 'pump', router: 'dflow', ...OVER });
+  });
+
+  it('both venues count together, whatever kind of leg each would be', () => {
+    const mixed = (n: number): FomoTrade => read({ frames: [frame('dflow', [...curves(n, { fee: 0n, creatorFee: 0n }), poolTrade(...Array.from({ length: 16 }, () => sellEvent()))])] });
+    assert.deepEqual([mixed(16).overLimit, mixed(16).legs.length], [false, 32]);
+    assert.deepEqual([mixed(17).overLimit, mixed(17).legs.length, mixed(17).decode], [true, 0, { legs: 1, decoded: 0 }]);
+    const completing = read({ frames: [curveTrade(...Array.from({ length: 33 }, () => tradeEvent()), knownEvent('pump', 'CompleteEvent'))] });
+    assert.deepEqual([completing.overLimit, completing.legs], [true, []], 'a leg without its size is a decoded trade too');
+  });
+
+  it('a trade that did not decode does not count to the 32, and stays counted beside an over-limit answer (reading R356)', () => {
+    const cuts = Array.from({ length: 5 }, () => curveTrade(cut35()));
+    const under = read({ frames: [frame('dflow', [...curves(32), ...cuts])] });
+    assert.deepEqual([under.overLimit, under.legs.length, under.undecodedLegs, under.decode], [false, 32, 5, { legs: 37, decoded: 32 }]);
+    expectTrade({ frames: [frame('dflow', [...curves(33), ...cuts, accInit('pump')])] }, { family: 'pump', router: 'dflow', ...OVER, undecodedLegs: 5, venue: { ...NO_VENUE, known: 1 } });
+    assert.equal(read({ frames: Array.from({ length: 40 }, () => curveTrade(cut35())) }).overLimit, false, '40 trades, none decoded');
+  });
+
+  it('a failed note with 33 is not over it: it hands out no leg anyway (P)', () => {
+    expectTrade({ frames: [frame('dflow', curves(33))], err: ERR_6001 }, { family: 'pump', router: 'dflow' });
+  });
+
+  it('a truncated note with 33 before the cut is over it', () => {
+    const frames = [frame('dflow', curves(33))];
+    const t = read({ frames, truncate: noteLines(frames).length });
+    assert.deepEqual([t.truncated, t.overLimit, t.legs, t.decode], [true, true, [], { legs: 1, decoded: 0 }]);
+  });
+
+  it('no user of it is looked at: a tagger that throws for every user is never asked (P: the legs built first, then thrown away)', () => {
+    const domains: TagDomain[] = [];
+    const tagger: Tagger = {
+      tag(d: TagDomain, bytes: Uint8Array): Tag {
+        domains.push(d);
+        if (d === 'user') {
+          throw new Error('a user was looked at');
+        }
+        return TAGGER.tag(d, bytes);
+      },
+    };
+    assert.throws(() => readNote(note({ frames: curves(32) }), {}, tagger), /a user was looked at/, 'the control: 32 are looked at');
+    domains.length = 0;
+    assert.equal(readNote(note({ frames: curves(33) }), {}, tagger).overLimit, true);
+    assert.deepEqual(domains, ['sig']);
   });
 });
 

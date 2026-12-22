@@ -6,6 +6,7 @@
 // Planted bugs and the tests that catch them:
 // - the same object counted at each hand-out (P): 'one verdict object counts once ...';
 // - a part left out, in another order, or taken as it is: 'the key ...', 'a part that is no short plain text ...';
+// - texts of 22 characters let through, or cut to 21 (P151): 'a tag ...'; 20 at most: 'every reject code ...';
 // - `:357` for any size, or whatever the token-program check said: 'tlv-malformed:header ...';
 // - 299 or 301 keys: '300 keys, then other';
 // - the losses of a refusal left out, or read from another check: 'lossBps and moveBps ...';
@@ -23,7 +24,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TALLY_RULES, createVetTally, type VetTally } from '../../../src/app/vet-tally.ts';
 import type { SafetyService } from '../../../src/safety/cache.ts';
-import { checkResult, type CheckResult, type SafetyCheck } from '../../../src/safety/policy.ts';
+import { checkResult, type CheckResult, type RejectCode, type SafetyCheck } from '../../../src/safety/policy.ts';
 import type { VetRequest, VetVerdict } from '../../../src/safety/vet.ts';
 import { PASS_SUMMARY, mintOf, passChecks, rejectOf, verdictOf } from '../safety/vet-fixtures.ts';
 import { M0, frozenDeep } from './health-fixtures.ts';
@@ -214,7 +215,7 @@ describe('the keys (s.21.8)', () => {
   });
 
   it('a part that is no short plain text and no whole number from 0 to 4,294,967,295 is `odd`', async () => {
-    const texts: readonly unknown[] = ['', 'Timeout', 'a b', 'a:b', 'a_b', 'a.b', 'time\n', '\u00e9', 'a'.repeat(41), {}, null, true, ['a']];
+    const texts: readonly unknown[] = ['', 'Timeout', 'a b', 'a:b', 'a_b', 'a.b', 'time\n', '\u00e9', 'a'.repeat(22), 'a'.repeat(41), {}, null, true, ['a']];
     const numbers: readonly unknown[] = [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 4_294_967_296, 14n];
     for (const v of [...texts, ...numbers]) {
       const { codes, give } = bench();
@@ -222,13 +223,48 @@ describe('the keys (s.21.8)', () => {
       assert.deepEqual(codes(), { 'read-failed:odd:timeout': 1 }, typeof v === 'bigint' ? 'a bigint' : JSON.stringify(v) ?? String(v));
     }
     const good = bench();
-    await good.give(one('read-failed', { read: 'a'.repeat(40) }), one('read-failed', { read: 0 }), one('read-failed', { read: 4_294_967_295 }), one('read-failed', { read: '0-9' }));
-    assert.deepEqual(good.codes(), { [`read-failed:${'a'.repeat(40)}`]: 1, 'read-failed:0': 1, 'read-failed:4294967295': 1, 'read-failed:0-9': 1 });
+    await good.give(one('read-failed', { read: 'a'.repeat(21) }), one('read-failed', { read: 0 }), one('read-failed', { read: 4_294_967_295 }), one('read-failed', { read: '0-9' }));
+    assert.deepEqual(good.codes(), { [`read-failed:${'a'.repeat(21)}`]: 1, 'read-failed:0': 1, 'read-failed:4294967295': 1, 'read-failed:0-9': 1 });
     for (const code of [null, undefined, 'Not A Code', 7.5, mintOf(3)]) {
       const { tally, give } = bench();
       await give(one(code));
       assert.deepEqual(tally.counts().codes, { odd: 1 }, `${String(code)} (R243)`);
     }
+  });
+
+  it('a tag, 22 characters, is `odd` wherever it stands, also one of small letters, digits and - only (P151)', async () => {
+    for (const tag of ['q7f-0c2v9d4k1m8x5b3zhw', '0123456789012345678901', '----------------------', 'abcdefghijklmnopqrstug']) {
+      assert.equal(tag.length, 22);
+      for (const part of ['program', 'source', 'read', 'why', 'refused', 'type', 'code', 'mayhem'] as const) {
+        const { codes, give } = bench();
+        await give(one('internal', { [part]: tag }));
+        assert.deepEqual(codes(), { 'internal:odd': 1 }, part);
+      }
+      const { tally, codes, give } = bench();
+      await give(one(tag), one(tag, { why: tag }));
+      await give(verdictOf({ verdict: 'reject', reason: 'busy', busy: tag as VetVerdict['busy'] }));
+      await give(refused(raw('sell-probe', 'error', 'probe-no-holder', { why: 'unfit', examined: 1, tried: 0, [tag]: 4 })));
+      assert.deepEqual(codes(), { odd: 1, 'odd:odd': 1, 'busy:odd': 1, 'probe-no-holder:unfit': 1, 'unfit:odd': 4 });
+      assert.ok(!JSON.stringify(tally.counts()).includes(tag.slice(0, 21)), 'no piece of it either');
+    }
+  });
+
+  it('every reject code there is fits by its own name; the longest has 21 characters', async () => {
+    const all = [
+      'venue-unsupported', 'venue-changed', 'layout-newer', 'quote-not-sol', 'fee-unexpected', 'curve-complete', 'curve-progress', 'token-program-unknown', 'mint-malformed', 'tlv-malformed',
+      'extension-unknown', 'extension-rejected', 'mint-authority', 'freeze-authority', 'metadata-mutable', 'metadata-unreadable', 'mayhem', 'too-young', 'liquidity-low', 'holders-sum-mismatch',
+      'holders-too-many', 'top10-high', 'creator-high', 'creator-unreadable', 'cost-rule', 'probe-honeypot', 'probe-mismatch', 'probe-loss-high', 'probe-no-holder', 'probe-inconclusive',
+      'probe-log-flood', 'probe-venue-disabled', 'read-failed', 'stale-read', 'busy', 'internal', 'venue-disabled',
+    ] as const satisfies readonly RejectCode[];
+    /** A code added to policy.ts and not here fails the typecheck. */
+    const missing: [Exclude<RejectCode, (typeof all)[number]>] extends [never] ? true : never = true;
+    assert.ok(missing);
+    assert.equal(Math.max(...all.map((c) => c.length)), 21);
+    const { codes, give } = bench();
+    for (const code of all) {
+      await give(one(code));
+    }
+    assert.deepEqual(codes(), Object.fromEntries(all.map((c) => [c, 1])));
   });
 
   it('two checks of one verdict: both keys; the same key twice adds 1 (R242)', async () => {

@@ -8,9 +8,14 @@
 // - Slot judgement, F the feed's slot and H the highest accepted slot of this generation: above F + 150 (F unknown:
 //   H + 150) is `ahead`, below the newer of F and H minus 150 is `stale`: both dropped, each a gap. Below the highest
 //   accepted slot minus 10 is `late`: kept.
-// - `counted` (what the stream audit reads as seen): parsed, unbroken, untruncated, its legs handed out.
+// - `counted` (what the stream audit reads as seen): parsed, unbroken, untruncated, every event known (P146), its legs
+//   handed out.
 // - A PumpSwap leg waits, at its own note's time, until its pool's mints are known (learnPools); after 60 s, or on a
-//   pool that cannot be read, it is dropped with a `pool-unresolved` gap.
+//   pool that cannot be read, it is dropped with a `pool-unresolved` gap. Only a coin's canonical pool counts: a leg of any
+//   other goes nowhere (P148; anyone can open a pool and trade with themselves in it).
+// - Work has a limit (P147): once a tick built 200 legs, or parsed 800,000 characters, its other notes are not parsed, and
+//   a note with more than 32 trades gives none: each an `over-limit` gap, uncounted. A leg no window may count is told to
+//   the flow book as left out (P149).
 // - A tick that throws (a bug, or a bad number in the stats) drops its notes; the next one counts them unreadable and
 //   opens their gap from the last good drain (P106).
 // D13: a signature lives inside one call; tags, pools and mints stay in memory; the counts are numbers only.
@@ -22,14 +27,19 @@ import type { Lamports } from '../core/units.ts';
 import type { FirstSeenBook } from '../fomo/first-seen.ts';
 import type { FlowSink } from '../fomo/flow.ts';
 import { tradeOf, type FomoLeg, type FomoTrade, type Router } from '../fomo/trades.ts';
-import { decodeSwapPool } from '../venues/pumpswap.ts';
+import { poolAuthorityPda } from '../venues/pda.ts';
+import { decodeSwapPool, type SwapPool } from '../venues/pumpswap.ts';
 import { WSOL } from '../venues/programs.ts';
 import { createGapLedger, type GapCode, type GapEvent, type GapLedger } from './gaps.ts';
-import { parseLogs } from './logs.ts';
+import { logChars, parseLogs } from './logs.ts';
 
 export const NOTE_RULES = Object.freeze({
-  /** What 3h drains per tick (drainLogs): more waiting is no loss. */
-  maxPerDrain: 500,
+  /** What 3h drains per tick (drainLogs), 400 a second (the most seen in one was 33): more waiting is no loss. */
+  maxPerDrain: 100,
+  /** Legs a tick may build before its other notes are left unread (P147). */
+  legsPerTick: 200,
+  /** Characters of log text a tick may parse before its other notes are left unread: 100 real notes have about 700,000. */
+  charsPerTick: 800_000,
   aheadSlots: 150,
   staleSlots: 150,
   lateSlots: 10,
@@ -58,6 +68,8 @@ export interface IngestCounts {
   readonly stale: number;
   readonly late: number;
   readonly unreadable: number;
+  /** Notes left unread by a limit (P147): too many trades in one, or in its tick. */
+  readonly overLimit: number;
   readonly broken: number;
   readonly truncated: number;
   readonly failed: number;
@@ -77,6 +89,8 @@ export interface IngestCounts {
     readonly resolved: number;
     readonly unresolved: number;
     readonly sizeIncomplete: number;
+    /** Of pools that are no coin's canonical one (P148). */
+    readonly foreign: number;
   };
   readonly decode: { readonly legs: number; readonly decoded: number };
   readonly venue: FomoTrade['venue'];
@@ -121,6 +135,7 @@ const newCounts = (): Counts => ({
   stale: 0,
   late: 0,
   unreadable: 0,
+  overLimit: 0,
   broken: 0,
   truncated: 0,
   failed: 0,
@@ -128,7 +143,7 @@ const newCounts = (): Counts => ({
   markerNotes: 0,
   family: { pump: 0, other: 0, unknown: 0 },
   router: { dflow: 0, 'okx-router': 0, 'jupiter-v6': 0, direct: 0, other: 0 },
-  legs: { total: 0, multi: 0, zeroFee: 0, noUserRouter: 0, noUserPda: 0, nonSol: 0, pending: 0, resolved: 0, unresolved: 0, sizeIncomplete: 0 },
+  legs: { total: 0, multi: 0, zeroFee: 0, noUserRouter: 0, noUserPda: 0, nonSol: 0, pending: 0, resolved: 0, unresolved: 0, sizeIncomplete: 0, foreign: 0 },
   decode: { legs: 0, decoded: 0 },
   venue: { unknown: { pump: 0, pumpswap: 0 }, newer: { pump: 0, pumpswap: 0 }, known: 0 },
   oddData: 0,
@@ -204,6 +219,10 @@ interface Pool {
   readonly quote: 'sol' | 'other';
 }
 
+/** The pool a finished curve moved to: number 0 of the coin's own authority account, which only pump.fun can sign for. WSOL is no coin. */
+const isCanonical = (p: SwapPool): boolean =>
+  p.baseMint !== WSOL && p.index === 0 && p.creator !== null && p.creator === poolAuthorityPda(p.baseMint);
+
 const AHEAD = BigInt(NOTE_RULES.aheadSlots);
 const STALE = BigInt(NOTE_RULES.staleSlots);
 const LATE = BigInt(NOTE_RULES.lateSlots);
@@ -225,7 +244,7 @@ export function createIngest(d: IngestDeps): Ingest {
   /** By tag, oldest receive time first (the ledger refuses a clock that goes back). */
   const seen = new Map<Tag, Entry>();
   /** Least recently used first. */
-  const pools = new Map<Address, Pool>();
+  const pools = new Map<Address, Pool | 'foreign'>();
   /** In receive order. */
   let waiting: Waiting[] = [];
   /** The highest accepted slot: overall, and of the current generation. */
@@ -264,7 +283,9 @@ export function createIngest(d: IngestDeps): Ingest {
     if (quote === 'other') {
       c.legs.nonSol += 1;
     }
-    if (leg.hop !== 'single' || leg.zeroFee || !leg.sizeComplete || leg.tokens === null) {
+    const unsized = !leg.sizeComplete || leg.tokens === null;
+    if (leg.tokens === null || unsized || leg.hop !== 'single' || leg.zeroFee) {
+      flow.leftOut(Object.freeze({ mint, monoMs: at.monoMs, why: unsized ? 'unsized' : 'other' }));
       return;
     }
     flow.add(
@@ -283,7 +304,7 @@ export function createIngest(d: IngestDeps): Ingest {
     );
   };
 
-  const poolOf = (pool: Address): Pool | null => {
+  const poolOf = (pool: Address): Pool | 'foreign' | null => {
     const known = pools.get(pool);
     if (known === undefined) {
       return null;
@@ -308,6 +329,10 @@ export function createIngest(d: IngestDeps): Ingest {
       return;
     }
     const known = poolOf(leg.pool);
+    if (known === 'foreign') {
+      c.legs.foreign += 1;
+      return;
+    }
     if (known !== null) {
       legOut(leg, known.mint, known.quote, at, c);
       return;
@@ -396,7 +421,8 @@ export function createIngest(d: IngestDeps): Ingest {
     return { tip: tip === null ? null : newer(tip, watermark), named };
   };
 
-  const readOne = ({ slot, rest, sig }: Read, feedSlot: Slot | null, since: number, monoMs: number, c: Counts): void => {
+  /** `work`: what the tick has done so far; with none left the note is not parsed (P147). */
+  const readOne = ({ slot, rest, sig }: Read, feedSlot: Slot | null, since: number, monoMs: number, c: Counts, work: { legs: number; chars: number }): void => {
     if (rest === null) {
       throw new TypeError('a foreign note');
     }
@@ -428,6 +454,12 @@ export function createIngest(d: IngestDeps): Ingest {
     watermark = newer(watermark, slot);
     const entry: Entry = { slot, monoMs, counted: false };
     remember(sig.tag, entry, feedSlot, since);
+    if (work.legs >= NOTE_RULES.legsPerTick || work.chars >= NOTE_RULES.charsPerTick) {
+      c.overLimit += 1;
+      lost('over-limit');
+      return;
+    }
+    work.chars += logChars(rest.logs);
     const parsed = parseLogs(rest.logs);
     const trade = tradeOf({ slot, monoMs, late, failed: rest.err !== null, signatureBytes: sig.bytes }, parsed, tagger);
     c.accepted += 1;
@@ -455,15 +487,21 @@ export function createIngest(d: IngestDeps): Ingest {
       c.truncated += 1;
       lost('note-truncated');
     }
-    // a trade was there and was not read (s.21.8 ii): a point gap, and the audit reads the note as unseen
-    const undecoded = !trade.failed && !parsed.broken && !parsed.truncated && (trade.undecodedLegs > 0 || trade.family === 'unknown');
+    if (trade.overLimit) {
+      c.overLimit += 1;
+      lost('over-limit');
+    }
+    // a trade was there and was not read, or may have been (P146): a point gap, and the audit reads the note as unseen
+    const unknown = trade.undecodedLegs + trade.venue.unknown.pump + trade.venue.unknown.pumpswap > 0;
+    const undecoded = unknown && !trade.failed && !parsed.broken && !parsed.truncated && !trade.overLimit;
     if (undecoded) {
       lost('note-undecoded');
     }
     for (const leg of trade.legs) {
       placeLeg(leg, { monoMs, slot, late }, c); // a failed note has none
     }
-    entry.counted = !parsed.broken && !parsed.truncated && !undecoded;
+    entry.counted = !parsed.broken && !parsed.truncated && !undecoded && !trade.overLimit;
+    work.legs += trade.legs.length;
   };
 
   const drain = (i: IngestTick): IngestCounts => {
@@ -491,10 +529,11 @@ export function createIngest(d: IngestDeps): Ingest {
       }
       seen.delete(tag);
     }
+    const work = { legs: 0, chars: 0 };
     for (const n of reads) {
       const one = newCounts();
       try {
-        readOne(n, feedSlot, since, monoMs, one);
+        readOne(n, feedSlot, since, monoMs, one, work);
         addCounts(c, one); // a note that throws half way counts as unreadable and as nothing else
       } catch {
         c.unreadable += 1;
@@ -536,7 +575,7 @@ export function createIngest(d: IngestDeps): Ingest {
         waiting = waiting.filter((w) => w.pool !== pool);
         continue;
       }
-      const known: Pool = Object.freeze({ mint: read.baseMint, quote: read.quoteMint === WSOL ? 'sol' : 'other' });
+      const known: Pool | 'foreign' = isCanonical(read) ? Object.freeze({ mint: read.baseMint, quote: read.quoteMint === WSOL ? 'sol' : 'other' }) : 'foreign';
       pools.delete(pool);
       pools.set(pool, known);
       for (const oldest of pools.keys()) {
@@ -546,9 +585,13 @@ export function createIngest(d: IngestDeps): Ingest {
         pools.delete(oldest);
       }
       for (const w of legs) {
-        legOut(w.leg, known.mint, known.quote, w, c); // at its own note's time
+        if (known === 'foreign') {
+          c.legs.foreign += 1;
+        } else {
+          legOut(w.leg, known.mint, known.quote, w, c); // at its own note's time
+          c.legs.resolved += 1;
+        }
         waiting.splice(waiting.indexOf(w), 1); // only once it is out: a throw leaves it waiting, never lost
-        c.legs.resolved += 1;
       }
     }
     flush();

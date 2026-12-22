@@ -6003,9 +6003,9 @@ No row blocks or delays an exit: exits never call ingest/, fomo/ or safety/ (A5)
 | a duplicate note | sigTag map | dropped, counted; an early eviction is `dedupe-overflow` (hard) |
 | a pool not cached | pool cache miss | leg pending; snapshots 'pending' until the next batch; after 60 s or an unreadable pool, `pool-unresolved` (hard) for 15 minutes |
 | a P3 read (pools, audit, anchors) shed or failed | 'failed', page null | nothing counted; legs stay pending, the audit ages, rule (b) cannot excuse; never a breaker (C49) |
-| an unknown discriminator in a venue frame | classifyEvent | counted per venue; 3h: five in 10 minutes is VENUE_CHANGED (b) |
+| an unknown discriminator in a venue frame | classifyEvent | counted per venue; its note is uncounted (P146); one opens VENUE_CHANGED (b) (P143, s.21.20) |
 | a longer event payload | known length | decoded by prefix, `newer` counted; 3h's info alert after five in 10 minutes |
-| the IDL lists change (a new event) | 'unknown' counts | VENUE_CHANGED (b) after five; C109's lists re-recorded by a reviewed change |
+| the IDL lists change (a new event) | 'unknown' counts | VENUE_CHANGED (b) at the first (P143); C109's lists re-recorded by a reviewed change |
 | the OKX router moves to a new id | L5 (off-curve user) | no tag for the shared account anyway; `router` reads 'other'; the label is re-verified |
 | a shared on-curve account appears | sharedSuspects | info alert (3h); tags unchanged (rejected tag-dropper, L5) |
 | non-SOL legs dominate a coin | solLegShareBps | lamport metrics cover few legs; the snapshot says so; Phase 4 decides (C114) |
@@ -6018,7 +6018,7 @@ No row blocks or delays an exit: exits never call ingest/, fomo/ or safety/ (A5)
 | a non-book wired into createSafety | `FirstSeenBook.isBook` | TypeError at construction: no safety service, the boot fails |
 | a throw inside a tick | the tick's own catch (3h) | DATA_STALE, `bug` alert; the stream and exits go on (s.8) |
 | a tagger refusal | the note's try/catch | note-unreadable |
-| memory: mints, tags, segments, the ring | caps (2,000 / 20,000 and 15 minutes / 20 minutes / 6,000) | eviction, with a gap where data is lost |
+| memory: mints, tags, segments, the ring | caps (2,000 and 20,000 legs / 20,000 and 15 minutes / 20 minutes / 6,000) | eviction, with a gap where data is lost (P147) |
 | another provider truncating at 10,000 B (about 3% of notes) | `note-truncated` | more gaps, excusable only by audit (C116) |
 | a third-party address or payload reaches a 3g output | C61's property; 3i's assertNoAddress and assertNoSecrets | the test fails; at run time 3i refuses the write and raises `bug` (C64) |
 
@@ -6751,6 +6751,7 @@ export interface DataPlaneReport {
     readonly lowestBps: number | null; readonly medianBps: number | null;      // over the last 720 done; null: none
     readonly markerLimit: number };
   readonly windows: Readonly<Record<1 | 5 | 15, Readonly<Record<CompletenessWhy, number>>>>;       // the minute sample
+  readonly signal: Readonly<Record<FomoSignalReason, { readonly opened: number; readonly openMs: number }>>;   // C115, s.21.20
   readonly sharedSuspectsHighest: number; readonly firstSeen: number;          // firstSeen: the book's size now
   readonly clockAheadOfFeed: number;                                           // chainTime's 'ahead-of-feed' (C16)
   readonly loops: Readonly<Record<LoopName, { readonly steps: number; readonly throws: number; readonly latestMs: number }>>;
@@ -7438,8 +7439,8 @@ Where this text and an older one differ, this one holds.
 **P141 A window without a known gap is judged by the audit too** (risk 1, HIGH). `seq` is our own client's number, so a trade
 the node never sent leaves no gap: only the audit can see it. `windowCompleteness`, in this order:
 1. `pending`; a touching gap that is never excused: `hard-gap`; an open touching gap: `open-gap`.
-2. The slot of the window's start or of its end unknown, or a touching gap without slots: `slot-unknown` (the end's slot is
-   new for a window without a gap).
+2. The slot of the window's start or of its end unknown, the end's below the start's (the feed went back: no entry could lie
+   between them), or a touching gap without slots: `slot-unknown` (the end's slot is new for a window without a gap).
 3. A touching gap not wholly inside fresh audited slots: `unaudited`.
 4. Count the fresh segments' entries between the two slots. Under 100: `too-few` with a touching gap, else complete,
    `gapFree` true, `gap-free`, coverage null.
@@ -7456,7 +7457,8 @@ asked for two audits and cleared on one. In `createFomoSignal`:
 - Each closes at an audit that is good when every audit that says anything was good for 1,800,000 ms before it, with at most
   600,000 ms between two of them (a longer hole starts the 30 minutes again). Good: coverage of at least 9,500; both sides
   read and within 20%. A side without a baseline has nothing to have moved from: it counts as within. A side whose page
-  was not read says nothing: such an audit neither opens, nor counts as good, nor starts the time again.
+  was not read says nothing: such an audit neither counts as good nor starts the time again, and opens only when the other
+  side is over 20% away (R353).
 - Audits that do not come open nothing (C49) and close nothing: the 60-minute rule goes. Crowd flow is out then anyway,
   by the audit's age. `ratioApartMs` and `auditStaleMs` leave FOMO_SIGNAL_RULES; `auditClearMs: 1_800_000` and
   `auditHoleMs: 600_000` come.
@@ -7490,27 +7492,34 @@ put about 120 trades in a message, 500 messages in a drain: 21 s in one piece, a
 - ingest/notes.ts: `maxPerDrain` 500 becomes 100 (400 notes a second; the busiest second seen had 33); more waiting is no loss.
   New `legsPerTick: 200`: once a tick has built that many legs, its other notes are not parsed: slot judgement and
   dedupe as ever, remembered as 'uncounted', not `accepted`.
-- Both cases: the new count `overLimit` (notes) and the new gap code `over-limit`, at the note's slot, never hard; no
+- Added while building (2026-12-22, measured): `charsPerTick: 800_000`. Once a tick has parsed notes with that many characters of
+  log text (ingest/logs.ts's new `logChars`, the note that crosses the line included), its other notes are not parsed either, with
+  the same count and gap. Without it 100 notes of 100 trades took 1.4 s, and 100 of 400 empty frames 0.7 s, though they build no
+  leg. 100 real notes have about 700,000 (median 6,943 bytes a note, VERIFIED_FACTS s.19), so a backlog is still read whole.
+- All three cases: the new count `overLimit` (notes) and the new gap code `over-limit`, at the note's slot, never hard; no
   `note-undecoded` beside it. ingest/gaps.ts and the plane's list of codes gain it.
 - fomo/flow.ts `maxLegs: 20_000` over all coins, P149's left-out ones too (live about 2,200). Over it the coin that holds the most
   leaves, with its hard `mint-evicted` gap. At most 500 such gaps are kept by coin: the next one turns them all into one with
   `mint: null`, which touches every coin. A leg finds its place by halving, not by walking.
 - app/health.ts sends `notes-over-limit` (warn, by the limiter) in the step after a tick with `overLimit` over 0.
-- The longest tick is then about 231 `isOnCurve`, 83 ms, against 21 s.
+- The longest tick is then about 231 `isOnCurve`, 83 ms, against 21 s. Measured on the built code: at most 0.2 s for every kind
+  of flood tried (trades, unknown events, log lines, empty frames).
 
 **P148 Only a coin's canonical pool counts** (security 2, risk's point on WSOL). Anyone can open a PumpSwap pool for any coin and
 trade with themselves in it for next to nothing. `learnPools` calls a pool canonical when `index` is 0 and `creator` is
 `poolAuthorityPda(baseMint)`. A leg of any other pool goes nowhere: no window, no first-seen stamp, no gap; it counts in the new
-`legs.foreign`. A pool with base WSOL can never be canonical, so WSOL is never a coin. The share of foreign legs is not known:
+`legs.foreign`. A pool with base WSOL is never canonical, by a check of its own (what a node sends could carry the PDA of WSOL as
+its creator), so WSOL is never a coin. The share of foreign legs is not known:
 C115 counts it.
 
 **P149 A window says what it left out** (security 6, risk's point on L6). `FlowSink` gains `leftOut(l: { mint, monoMs, why:
 'unsized' | 'other' })`: 'unsized' for a leg whose size is not known (a curve's completing buy), 'other' for one of several
 hops or without fees. `FlowWindow` and the minute record gain `unsizedLegs` and `leftOutLegs`, by the window's own bounds. A
-coin with left-out legs only has no snapshot and is not in `mints()`. Left-out entries expire as legs do.
+coin with left-out legs only has no snapshot and is not in `mints()`. Left-out entries expire as legs do. `leftOutLegs` counts all
+of them, `unsizedLegs` those of unknown size among them (R350).
 
 **P150 A rent far too low is not learned** (security 5). `learn` keeps a value only from a tenth of `rentFormula(bytes)` up, and says
-whether it kept it; the plane then ends the job as failed, and it is asked again. A value too high only refuses vets.
+whether it kept it (never when its clock cannot be read); the plane then ends the job as failed, and it is asked again. A value too high only refuses vets.
 
 **P151 No tag fits the vets' texts** (security 4, risk 6). A tag has 22 characters. The longest code has 21, so `PLAIN` takes 1 to 21
 and the rest reads 'odd'. (s.21.17 item 7 gave odds of 1 in a million for a tag in lower case; about 5 in a million is right: the last character has only four forms.)
@@ -7518,9 +7527,16 @@ and the rest reads 'odd'. (s.21.17 item 7 gave odds of 1 in a million for a tag 
 **Conditions changed**: C93 also: the vet counts get a cap of their own for keys with a program's error number. C112 also: every
 text of a stored row is one of a fixed list of codes, the row's own mint apart, with a test that plants a tag. C114 also:
 `auditCoverageBps` at least 9,500 on an audit at most 10 minutes old; the top buyer's share counts as unknown while `unsizedLegs`
-is over 0; the design says how it treats `leftOutLegs`. C115 also counts `overLimit`, `legs.foreign`, the left-out legs, and how
-often and how long each FOMO_SIGNAL reason was open. C117 also: `slot-one-channel` must not become a lasting message while a
+is over 0; the design says how it treats `leftOutLegs`. C115 also counts `overLimit`, `legs.foreign`, the left-out legs (the ingest
+counts `multi`, `zeroFee`, `sizeIncomplete`), and how often and how long each FOMO_SIGNAL reason was open (`report().signal`). C117 also: `slot-one-channel` must not become a lasting message while a
 position is open.
+
+12. **A failed read's word** (found by the full run of this round, not by the reviewers; since 3e-2 and 3f-3). The sell probe,
+    the vet and the deploy watch handed on whatever text stood in a failed answer's `kind` as `why` (the probe cut it at 31
+    characters). The client only ever gives its own 16 words, so nothing wrong was written so far; but C87 says that no text from
+    outside is kept, and nothing enforced it here. policy.ts's `failureWord` now gives the word only when it is one of
+    ChainFailure's kinds (complete by type), else 'unknown'. The probe's random test found it about once in a hundred runs,
+    because the first of up to nine hostile answers ends most probes; a new test tries each hostile answer alone, every time.
 
 **Accepted as they are** (both reviewers): P62, P123, P134, P136, P140, R166, R206, R211, R215, R216, R220, R225, 3h-4's three
 starvation points, s.20.18's points (i) to (iii) with the changes above, and the removal of health.ts's second `open` field.
@@ -7535,7 +7551,8 @@ A node that answers a P3 read with -32602 latches entries off until a restart: l
   silent, second normal: no baseline, not ready), the 7-day end of a lasting change, `load`.
 - health: one unknown event trips its venue only; P145 at its edges; `notes-over-limit` once by the limiter.
 - trades: 32 and 33 trades; a failed note with 33; users not looked at over the limit (a user that would make the tagger throw).
-- notes: P146; P147's tick limit with the notes after it (uncounted, not accepted, one gap a drain, the next tick reads on); P148 for
+- notes: P146; P147's two tick limits, legs and characters, each at its edge, with the notes after it (uncounted, not accepted,
+  one gap a drain, the next tick reads on); P148 for
   index, creator, WSOL base, a pool from the cache, a waiting leg; P149's three kinds; a hostile drain of 100 notes with 120
   trades each builds no leg, one of 100 notes with 32 each at most 231, and both end within 2 s.
 - flow: 20,000 and one more; the coin that leaves; the 501st gap by coin; left-out legs at a window's edges, their expiry, no
@@ -7543,3 +7560,32 @@ A node that answers a P3 read with -32602 latches entries off until a restart: l
 - data-jobs: a tenth of the formula and 1 less, the answer of `learn`. vet-tally: 21 and 22 characters, every reject code fits.
 - data-plane, after 3h-5: `drainLogs(100)`, `auditCoverageBps`, `signalOpen`, a refused rent asked again, the new code and count.
 - The C61 property and the replay run on with the new fields.
+
+**As built** (2026-12-22; UNREVIEWED, to review R4 part 2). All eleven points are built as written above, and point 12:
+1. **Changes**: fomo/audit.ts, fomo/anchors.ts, fomo/trades.ts, fomo/flow.ts, ingest/notes.ts, ingest/gaps.ts, ingest/logs.ts,
+   app/health.ts, app/health-alerts.ts, app/data-jobs.ts, app/vet-tally.ts, app/data-plane.ts; for point 12 safety/policy.ts,
+   safety/vet.ts, safety/deploy.ts and safety/probe.ts. app/data-jobs.ts may now take
+   `rentFormula`, and only that, from chain/decode.ts, and ingest/notes.ts `poolAuthorityPda`, and only that, from
+   venues/pda.ts (A12, with canaries). ops/mutate.py runs the tests once without a planted bug first and stops when they fail:
+   a failing test of our own had made every planted bug of one set look caught (that set was run again).
+2. **Beyond the text**: the characters a tick may parse (P147, measured); `report().signal` for C115; the gap ledger's ring
+   drops its old drains 256 at a time (moving the whole list at every tick was most of a quiet tick's work); the plane gives
+   the baselines the very AuditResult the signal gets.
+3. **Readings**: R350 to R366 (in the tests' headers) are all accepted. Those that decide something: R350 `leftOutLegs` counts every
+   leg left out, the unsized ones too; R352 the 30 good minutes run from the first good audit; R353 an audit with a side over 20%
+   away opens `ratio-moved` even when its other page was not read (P142's text can be read both ways: the stricter one holds);
+   R356 a note over the limit keeps its family, router and venue counts; R357 a note over 32 trades is accepted, one that a full
+   tick skipped is not; R359 the 200 legs include waiting, foreign and left-out ones; R363 marker notes count for P145 also in a
+   tick without a leg; R366 broken, cut, failed and over-32 notes add their text to the 800,000, copies and refused ones do not.
+4. **What the tests found**: in the first code: `leftOutLegs` missed the unsized legs, and WSOL needed a check of its own (P148). In this design:
+   a window whose end slot lies below its start slot (the feed went back) read gap-free although nothing could be judged, now
+   `slot-unknown` (P141); a rent read while the clock cannot be read was called learned, now asked again (P150).
+5. **Tests first**: by the test-engineer from the text above without the new code (D14); the data plane's by the main session.
+   New files: tests/unit/app/data-plane-limits.test.ts, tests/property/ingest/notes-limits.property.test.ts. The main session's own
+   tests beside them: the feed that went back, the one eviction gap's reach, an hour of the ring, both left-out numbers in the
+   minute record, the signal's times.
+6. **Planted bugs** (scratchpad mut-r4.py, on the real code): 112. 108 are caught (three of them by a test written for them). The other four change nothing that can be seen: the order of two
+   legs of the same millisecond, a search that starts earlier and finds the same drain, and two that only keep memory longer.
+
+**Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
+6,247 tests, 6,246 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.

@@ -14,6 +14,7 @@
 // the last one's end (the method leaves P3 one grant per 10 s), then the pools the reader asks for.
 // The marker's page is a ladder: one step down for the next cycle when an answer was too large, one up after ten good
 // pages. A smaller page reaches less far back, so windows stay incomplete: fail closed.
+import { rentFormula } from '../chain/decode.ts';
 import type { MonoClock } from '../core/clock.ts';
 import type { Lamports } from '../core/units.ts';
 import { AUDIT_RULES } from '../fomo/audit.ts';
@@ -42,6 +43,8 @@ export const P0_RULES = Object.freeze({
   rentMs: 15_000,
   rentAskMs: 86_400_000,
   rentKeepMs: 90_000_000,
+  /** A rent under one part in ten of what the recorded formula gives is not believed (P150): it would pass for no cost. */
+  rentFormulaParts: 10n,
   retryMaxMs: 60_000,
 });
 
@@ -197,7 +200,8 @@ export function createP3Plan(): P3Plan {
 }
 
 export interface RentBook {
-  learn(bytes: RentBytes, v: Lamports): void;
+  /** Whether it was kept: not for a size nobody asks for, nor for a rent that is far too low (P150). */
+  learn(bytes: RentBytes, v: Lamports): boolean;
   readonly rent: RentSource & AccountRent;
 }
 
@@ -225,10 +229,13 @@ export function createRentBook(o: { readonly mono: MonoClock }): RentBook {
     return age >= 0 && age < P0_RULES.rentKeepMs ? e.v : null;
   };
   return Object.freeze({
-    learn: (bytes: RentBytes, v: Lamports): void => {
-      if (RENT_SIZES.includes(bytes) && v > 0n) {
-        known.set(bytes, Object.freeze({ v, at: now() }));
+    learn: (bytes: RentBytes, v: Lamports): boolean => {
+      const at = now();
+      const kept = Number.isFinite(at) && RENT_SIZES.includes(bytes) && v * P0_RULES.rentFormulaParts >= rentFormula(bytes);
+      if (kept) {
+        known.set(bytes, Object.freeze({ v, at }));
       }
+      return kept;
     },
     rent: Object.freeze({ rentFor, wsolHelperRent: () => rentFor(165) }),
   });

@@ -22,7 +22,7 @@ import { decodeCurve, decodePumpGlobal, type CurveAccount, type PumpGlobal } fro
 import { decodeSwapGlobalConfig, decodeSwapPool, type SwapGlobalConfig, type SwapPool } from '../venues/pumpswap.ts';
 import { decodeTokenAccountBase, type TokenProgram } from '../venues/spl.ts';
 import type { Pricer } from './cost.ts';
-import { checkResult, type CheckResult, type RejectCode } from './policy.ts';
+import { checkResult, failureWord, type CheckResult, type RejectCode } from './policy.ts';
 import { buildSellTx, probeKeys, type CurveSell, type ProbeTx, type SellKind, type SwapSell } from './probe-tx.ts';
 import type { ProbeContext, ProbeOutcome, ProbeStep, ProbeSummary, RentSource } from './vet.ts';
 
@@ -264,7 +264,7 @@ function answerOf(r: unknown, read: 'pre' | 'sim'): Read<unknown> | Final {
     if (kind === 'stale') {
       return final('error', 'stale-read', { read, why: 'stale' }, 'read-failed');
     }
-    return final('error', 'read-failed', { read, why: typeof kind === 'string' ? kind.slice(0, 31) : 'unknown' }, 'read-failed');
+    return final('error', 'read-failed', { read, why: failureWord(kind) }, 'read-failed');
   }
   const { judged, contextSlot, value } = r as { readonly judged?: unknown; readonly contextSlot?: unknown; readonly value?: unknown };
   if (judged !== true) {

@@ -7,7 +7,8 @@
 // 3. breakers() never throws, and after bad evidence no answer within the breaker's clearMs + 300,000 ms lacks it, nor
 //    shows it quiet within its clearMs (P: evidence lost, a time counted from the wrong moment). An answer that shows a
 //    breaker open is evidence itself: RISK_POLICY s.7's five minutes run after it;
-// 4. DECODE equals a reference that looks back over every tick, at any mix of ticks, legs, baselines and outages.
+// 4. DECODE equals a reference that looks back over every tick, at any mix of ticks, legs, marker notes (P145), baselines
+//    and outages.
 // What a failed refresh answers (`{DATA_STALE, all, null}` and nothing of the others) refuses every entry, so 3 takes it
 // for that one call. Readings R210 to R213, R221 and R222 of the unit tests are used here, each where it is named.
 //
@@ -44,7 +45,7 @@ type Ev =
   | { readonly do: 'outcome'; readonly o: ReadOutcome; readonly n: number }
   | { readonly do: 'event'; readonly code: (typeof EVENT_CODES)[number]; readonly method: boolean }
   | { readonly do: 'clusterOk' }
-  | { readonly do: 'tick'; readonly live: boolean; readonly known: boolean; readonly pump: number; readonly pumpswap: number }
+  | { readonly do: 'tick'; readonly live: boolean; readonly known: boolean; readonly pump: number; readonly pumpswap: number; readonly over: number }
   | { readonly do: 'signal'; readonly open: boolean }
   | { readonly do: 'threw'; readonly loop: LoopName }
   | { readonly do: 'note'; readonly kind: 'deploy' | 'layout' | 'builder' | 'sell'; readonly venue: (typeof VENUES)[number] }
@@ -74,6 +75,8 @@ const worlds: fc.Arbitrary<Partial<World>> = fc.oneof(
   fc.record({ verdict: fc.oneof({ weight: 2, arbitrary: fc.constant<TimeVerdict>('trusted') }, { weight: 1, arbitrary: fc.constantFrom(...(Object.keys(VERDICT_ACTIONS) as TimeVerdict[])) }) }),
   fc.record({ positions: fc.constantFrom(null, 0, 3) }),
 );
+/** Unknown events of one tick: one opens VENUE_CHANGED (P143), so most ticks have none. */
+const events = fc.oneof({ weight: 5, arbitrary: fc.constant(0) }, { weight: 1, arbitrary: fc.integer({ min: 1, max: 3 }) });
 /** What the bot meets when its parts work: no source throws, no clock lies. */
 const plain: fc.Arbitrary<Ev> = fc.oneof(
   { weight: 8, arbitrary: passes },
@@ -81,7 +84,7 @@ const plain: fc.Arbitrary<Ev> = fc.oneof(
   { weight: 4, arbitrary: fronts },
   { weight: 3, arbitrary: fc.record({ do: fc.constant('event' as const), code: fc.oneof(fc.constantFrom(...EVENT_CODES), fc.constantFrom('chain-blocked' as const, 'chain-unblocked' as const, 'chain-our-bug' as const)), method: fc.boolean() }) },
   { weight: 3, arbitrary: fc.constant<Ev>({ do: 'clusterOk' }) },
-  { weight: 4, arbitrary: fc.record({ do: fc.constant('tick' as const), live: fc.oneof(fc.constant(true), fc.boolean()), known: fc.oneof(fc.constant(true), fc.boolean()), pump: fc.integer({ min: 0, max: 3 }), pumpswap: fc.integer({ min: 0, max: 3 }) }) },
+  { weight: 4, arbitrary: fc.record({ do: fc.constant('tick' as const), live: fc.oneof(fc.constant(true), fc.boolean()), known: fc.oneof(fc.constant(true), fc.boolean()), pump: events, pumpswap: events, over: fc.constantFrom(0, 1, 90) }) },
   { weight: 2, arbitrary: fc.record({ do: fc.constant('signal' as const), open: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ do: fc.constant('threw' as const), loop: fc.constantFrom<LoopName>('tick', 'health', 'p0', 'p3') }) },
   { weight: 1, arbitrary: fc.record({ do: fc.constant('note' as const), kind: fc.constantFrom('deploy' as const, 'layout' as const, 'builder' as const, 'sell' as const), venue: fc.constantFrom(...VENUES) }) },
@@ -138,7 +141,7 @@ function play(r: Run, e: Ev): readonly BreakerState[] | null {
       h.clusterOk();
       return null;
     case 'tick':
-      h.ingested(counts({ pump: e.pump, pumpswap: e.pumpswap }), e.live, e.known);
+      h.ingested(counts({ pump: e.pump, pumpswap: e.pumpswap, notes: e.over, over: e.over }), e.live, e.known);
       return null;
     case 'signal':
       h.signal(e.open ? OPEN : CLOSED);
@@ -417,7 +420,7 @@ function model(from: 'start' | 'calm'): {
     }
     for (const v of VENUES) {
       const key = `venue-changed:${v}` as const;
-      if (deployed.has(key) || unknown[v].filter((t) => t > now - 600_000 && t <= now).length >= 5 || (isOpen(key, now) && w.green[v] !== 'green')) {
+      if (deployed.has(key) || unknown[v].filter((t) => t > now - 600_000 && t <= now).length >= 1 || (isOpen(key, now) && w.green[v] !== 'green')) {
         put(w, key);
       }
     }
@@ -572,30 +575,34 @@ describe('3. bad evidence holds (RISK_POLICY s.7 and s.8)', () => {
 
 // ---------------------------------------------------------------- 4. DECODE
 
-describe('4. DECODE against a reference that looks back over every tick (s.21.4; R221, R222)', () => {
+describe('4. DECODE against a reference that looks back over every tick (s.21.4, P145; R221, R222)', () => {
   const TICK = 250;
-  type Block = { readonly len: number; readonly live: boolean; readonly legs: number; readonly missed: number; readonly base: number | null | undefined };
+  /** `notes`: the marker notes of a tick; 20 to a leg are just enough legs, 21 too few. */
+  type Block = { readonly len: number; readonly live: boolean; readonly legs: number; readonly missed: number; readonly notes: number; readonly base: number | null | undefined };
   const block = (max: number): fc.Arbitrary<Block> =>
-    fc.record({ len: fc.integer({ min: 1, max }), live: fc.oneof({ weight: 4, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }), legs: fc.constantFrom(0, 1, 3, 7), missed: fc.constantFrom(0, 0, 1, 2, 3), base: fc.constantFrom(undefined, undefined, undefined, null, 10_000, 9_000, 2_000, 1_000) });
+    fc.record({ len: fc.integer({ min: 1, max }), live: fc.oneof({ weight: 4, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }), legs: fc.constantFrom(0, 1, 3, 7), missed: fc.constantFrom(0, 0, 1, 2, 3), notes: fc.constantFrom(0, 0, 1, 5, 20, 21, 150), base: fc.constantFrom(undefined, undefined, undefined, null, 10_000, 9_000, 2_000, 1_000) });
   /** Looks of 10 s with every leg decoded: 1,800,000 ms of them end the open time, 300,000 more the quiet one. */
-  const good = (len: number): Block => ({ len, live: true, legs: 3, missed: 0, base: 10_000 });
-  const none = (len: number): Block => ({ len, live: true, legs: 3, missed: 3, base: 10_000 });
+  const good = (len: number): Block => ({ len, live: true, legs: 3, missed: 0, notes: 5, base: 10_000 });
+  const none = (len: number): Block => ({ len, live: true, legs: 3, missed: 3, notes: 5, base: 10_000 });
+  const silent = (len: number): Block => ({ len, live: true, legs: 0, missed: 0, notes: 5, base: 10_000 });
   /** Anything, a long good stretch (random blocks alone hardly ever reach the quiet time), then anything again. */
   const blocks = fc
     .tuple(fc.array(block(40), { minLength: 3, maxLength: 10 }), fc.integer({ min: 150, max: 300 }), fc.array(block(20), { minLength: 0, maxLength: 8 }))
     .map(([before, len, after]): readonly Block[] => [...before, good(len), ...after]);
   /** Open, quiet, open again from quiet, quiet, closed: whatever the seed. */
   const whole: readonly Block[] = [good(70), none(30), good(250), none(40), good(300)];
+  /** The same by trades that are no longer recognised (P145). */
+  const unseen: readonly Block[] = [good(70), silent(70), good(280), silent(80), good(320)];
 
   it('the same answer at every look, over up to 2.5 hours of ticks', () => {
-    const seen = { open: 0, quiet: 0, closed: 0 };
+    const seen = { open: 0, quiet: 0, closed: 0, byNotes: 0 };
     fc.assert(
       fc.property(blocks, (plan) => {
         const w = goodWorld();
         const h = createHealth(sourcesOf(w));
         h.decodeBaseline(bps(10_000));
         let base: number | null = 10_000;
-        let ticks: { readonly at: number; readonly live: number; readonly legs: number; readonly decoded: number }[] = [];
+        let ticks: { readonly at: number; readonly live: number; readonly legs: number; readonly decoded: number; readonly notes: number }[] = [];
         let first = true;
         let badAt: number | null = null;
         let was: 'open' | 'quiet' | 'closed' = 'closed';
@@ -611,16 +618,21 @@ describe('4. DECODE against a reference that looks back over every tick (s.21.4;
                 w.pass(TICK); // the first tick is at M0 itself: no time is behind it
               }
               const decoded = Math.max(0, b.legs - b.missed);
-              ticks.push({ at: w.mono, live: b.live && !first ? TICK : 0, legs: b.legs, decoded });
+              ticks.push({ at: w.mono, live: b.live && !first ? TICK : 0, legs: b.legs, decoded, notes: b.notes });
               first = false;
-              h.ingested(counts({ legs: b.legs, decoded }), b.live, true);
+              h.ingested(counts({ legs: b.legs, decoded, notes: b.notes }), b.live, true);
             }
             const now = w.mono;
             ticks = ticks.filter((t) => t.at > now - 600_000);
             const sum = (f: (t: (typeof ticks)[number]) => number): number => ticks.reduce((a, t) => a + f(t), 0);
             const legs = sum((t) => t.legs);
-            const judged = now - M0 >= 600_000 && sum((t) => t.live) * 10_000 >= 7_500 * 600_000 && legs >= 1 && base !== null;
-            const low = judged && base !== null && sum((t) => t.decoded) * 10_000 <= (base - 2_000) * legs;
+            const notes = sum((t) => t.notes);
+            const could = now - M0 >= 600_000 && sum((t) => t.live) * 10_000 >= 7_500 * 600_000 && base !== null;
+            const unread = could && legs >= 1 && base !== null && sum((t) => t.decoded) * 10_000 <= (base - 2_000) * legs;
+            const unrecognised = could && notes >= 100 && legs * 100 < 5 * notes;
+            const judged = could && (legs >= 1 || notes >= 100);
+            const low = unread || unrecognised;
+            seen.byNotes += unrecognised && !unread ? 1 : 0;
             if (low || (!judged && was === 'open')) {
               badAt = now;
             }
@@ -632,8 +644,8 @@ describe('4. DECODE against a reference that looks back over every tick (s.21.4;
           }
         }
       }),
-      { numRuns: 40, examples: [[whole]] },
+      { numRuns: 40, examples: [[whole], [unseen]] },
     );
-    assert.ok(seen.open > 0 && seen.quiet > 0 && seen.closed > 0, JSON.stringify(seen));
+    assert.ok(seen.open > 0 && seen.quiet > 0 && seen.closed > 0 && seen.byNotes > 0, JSON.stringify(seen));
   });
 });

@@ -4,10 +4,12 @@
 //
 // - Anchors: how fast the marker, the signer and the fee account are used, from one page of recent transactions each. Two
 //   ratios (marker over signer, fee account over marker) move when FOMO changes one of them.
-// - Baselines: one reading per UTC hour the stream was live for 45 minutes; a metric's baseline is the lower median of the
-//   same hour over 7 days, else of the last 24 hours. Fewer than 2 readings: no baseline, and crowd flow waits.
-// - FOMO_SIGNAL: a small state machine. An audit that never came (P3) opens nothing and keeps nothing open for more than
-//   an hour (C49): crowd flow waits through the audit's age instead.
+// - Baselines: one reading per UTC hour proven good (P144: live for 45 minutes, notes seen, audits that together saw 95%,
+//   no measured reason of FOMO_SIGNAL open, legs that decode), so that none learns the failure it should show. A metric's
+//   baseline is the lower median of the same hour over 7 days, else of the last 24 hours. Fewer than 2 readings: no
+//   baseline, and crowd flow waits.
+// - FOMO_SIGNAL: a small state machine. The first bad audit opens it, 30 minutes of good ones close it (P142). An audit
+//   that never came (P3) opens nothing (C49) and closes nothing.
 import type { SigEntry } from '../chain/decode.ts';
 import type { Bps } from '../core/units.ts';
 import type { StreamAudit } from './audit.ts';
@@ -50,6 +52,9 @@ export const BASELINE_RULES = Object.freeze({
   /** The stream's live time an hour needs to be read. */
   minLiveMs: 2_700_000,
   minAudits: 3,
+  /** What the hour's audits together must have seen of what they expected, and its legs' decoded share (P144). */
+  coverageBps: 9_500,
+  decodeShareBps: 9_000,
   /** Under it there is no baseline at all. */
   minReadings: 2,
   sameHourDays: 7,
@@ -82,13 +87,15 @@ export interface MinuteCounts {
   readonly markerNotes: number;
   readonly liveMs: number;
   readonly decode: { readonly legs: number; readonly decoded: number };
+  /** A reason of FOMO_SIGNAL other than `drops-unmeasured` was open in it: the hour gives no reading. */
+  readonly signalOpen: boolean;
 }
 
 export interface BaselineBook {
   /** One wall minute, by the time it began. */
   minute(utcMs: number, m: MinuteCounts): void;
-  /** One successful audit. */
-  audit(utcMs: number, r: AuditRatios): void;
+  /** One audit, as FOMO_SIGNAL gets it. */
+  audit(utcMs: number, r: AuditResult): void;
   current(utcMs: number): Baselines;
   /** Oldest first. */
   readings(): readonly HourReading[];
@@ -121,23 +128,46 @@ function readingOf(v: unknown): HourReading | null {
   if (!whole(hourUtcMs, Number.MAX_SAFE_INTEGER) || (hourUtcMs as number) % HOUR !== 0 || !METRICS.every((k) => m[k] === null || whole(m[k], MOST[k]))) {
     return null;
   }
+  if (markerPerMin === 0 || (decodeShareBps !== null && (decodeShareBps as number) < BASELINE_RULES.decodeShareBps)) {
+    return null; // a silent hour, or one whose legs did not decode, is no measure of a good one
+  }
   return Object.freeze({ hourUtcMs, ...m } as HourReading);
 }
 
+/** The hour now being counted. */
+interface Hour {
+  readonly at: number;
+  notes: number;
+  liveMs: number;
+  legs: number;
+  decoded: number;
+  readonly signer: number[];
+  readonly fee: number[];
+  /** Its audits with a coverage. */
+  audits: number;
+  expected: number;
+  seen: number;
+  signalOpen: boolean;
+}
+
+/** P144: only such an hour may teach what is normal. */
+const provenGood = (h: Hour): boolean =>
+  h.liveMs >= BASELINE_RULES.minLiveMs && !h.signalOpen && h.audits >= BASELINE_RULES.minAudits && h.seen * 10_000 >= BASELINE_RULES.coverageBps * h.expected;
+
 export function createBaselines(): BaselineBook {
   let kept: HourReading[] = [];
-  let hour: { readonly at: number; notes: number; liveMs: number; legs: number; decoded: number; readonly signer: number[]; readonly fee: number[] } | null = null;
+  let hour: Hour | null = null;
 
   const keep = (r: HourReading): void => {
     kept = [...kept, r].sort((a, b) => a.hourUtcMs - b.hourUtcMs).slice(-BASELINE_RULES.keep);
   };
   /** The hour now being counted; a later one ends it. null: `utcMs` lies in an hour already ended, or is no time. */
-  const hourAt = (utcMs: number): typeof hour => {
+  const hourAt = (utcMs: number): Hour | null => {
     const at = hourOf(utcMs);
     if (!Number.isFinite(at)) {
       return null;
     }
-    if (hour !== null && at > hour.at && hour.liveMs >= BASELINE_RULES.minLiveMs) {
+    if (hour !== null && at > hour.at && provenGood(hour)) {
       const { notes, liveMs, legs, decoded, signer, fee } = hour;
       const r = readingOf({
         hourUtcMs: hour.at,
@@ -151,7 +181,7 @@ export function createBaselines(): BaselineBook {
       }
     }
     if (hour === null || at > hour.at) {
-      hour = { at, notes: 0, liveMs: 0, legs: 0, decoded: 0, signer: [], fee: [] };
+      hour = { at, notes: 0, liveMs: 0, legs: 0, decoded: 0, signer: [], fee: [], audits: 0, expected: 0, seen: 0, signalOpen: false };
     }
     return at === hour.at ? hour : null;
   };
@@ -164,10 +194,16 @@ export function createBaselines(): BaselineBook {
         h.liveMs += m.liveMs;
         h.legs += m.decode.legs;
         h.decoded += m.decode.decoded;
+        h.signalOpen ||= m.signalOpen;
       }
     },
-    audit: (utcMs: number, r: AuditRatios) => {
+    audit: (utcMs: number, r: AuditResult) => {
       const h = hourAt(utcMs);
+      if (h !== null && r.stream.coverageBps !== null) {
+        h.audits += 1;
+        h.expected += r.stream.expected;
+        h.seen += r.stream.seen;
+      }
       if (h !== null && r.signerRatioBps !== null) {
         h.signer.push(r.signerRatioBps);
       }
@@ -224,8 +260,10 @@ export const FOMO_SIGNAL_RULES = Object.freeze({
   /** The share of those 10 minutes the stream must have been live for the rate to be judged (P117). */
   rateLiveBps: 7_500,
   ratioMovedBps: 2_000,
-  ratioApartMs: 600_000,
-  auditStaleMs: 3_600_000,
+  /** What the audits opened closes after this long of good ones (P142)... */
+  auditClearMs: 1_800_000,
+  /** ...with no more than this between two of them. */
+  auditHoleMs: 600_000,
   coverageLowBps: 8_000,
   coverageClearBps: 9_500,
   logsMissingMs: 30_000,
@@ -258,6 +296,26 @@ export interface FomoSignal {
   readonly since: number | null;
 }
 
+/** One of the two reasons the audits speak for (P142): open at the first bad one, closed after 30 good minutes. */
+function createAuditReason(): { hear(good: boolean, bad: boolean, monoMs: number): void; readonly open: () => boolean } {
+  const R = FOMO_SIGNAL_RULES;
+  let open = false;
+  /** The first and the newest of the good audits since the last one that was not. */
+  let run: { readonly from: number; readonly to: number } | null = null;
+  return {
+    hear: (good, bad, monoMs) => {
+      open ||= bad;
+      if (!good) {
+        run = null;
+        return;
+      }
+      run = { from: run !== null && monoMs - run.to <= R.auditHoleMs ? run.from : monoMs, to: monoMs };
+      open &&= monoMs - run.from < R.auditClearMs;
+    },
+    open: () => open,
+  };
+}
+
 export function createFomoSignal(): { step(i: SignalInput): FomoSignal } {
   const R = FOMO_SIGNAL_RULES;
   let first: number | null = null;
@@ -268,11 +326,10 @@ export function createFomoSignal(): { step(i: SignalInput): FomoSignal } {
   let goodSince: number | null = null;
   let silent = false;
   let rateLow = false;
-  let coverage: { readonly monoMs: number; readonly bps: number } | null = null;
-  let low = false;
-  let ratioAt: number | null = null; // the last audit whose ratios say moved or normal
-  let movedSince: number | null = null;
-  let moved = false;
+  /** Of the last audit that had one. */
+  let coverageBps: number | null = null;
+  const low = createAuditReason();
+  const moved = createAuditReason();
   let since: number | null = null;
 
   /** The 10-minute rate against the baseline; null: not judged (P117). */
@@ -303,30 +360,22 @@ export function createFomoSignal(): { step(i: SignalInput): FomoSignal } {
     rateLow = (rate !== null && base !== null && !atLeast(rate, base, R.rateLowBps)) || (rateLow && !recovered);
   };
 
-  const audits = (i: SignalInput): void => {
-    const { monoMs, audit, baselines } = i;
-    if (audit !== null && audit.stream.coverageBps !== null) {
-      const bps = audit.stream.coverageBps;
-      const again = coverage !== null && coverage.bps < R.coverageLowBps; // the last one with a coverage, however old
-      coverage = { monoMs, bps };
-      low = bps < R.coverageLowBps ? low || again : low && bps < R.coverageClearBps;
-    } else if (coverage !== null && monoMs - coverage.monoMs >= R.auditStaleMs) {
-      low = false;
+  const audits = ({ monoMs, audit, baselines }: SignalInput): void => {
+    if (audit === null) {
+      return; // P142: no audit opens nothing and closes nothing
     }
+    const bps = audit.stream.coverageBps;
+    if (bps !== null) {
+      coverageBps = bps;
+      low.hear(bps >= R.coverageClearBps, bps < R.coverageLowBps, monoMs);
+    }
+    /** null: its page was not read. Without a baseline there is nothing it could have moved from. */
     const away = (r: number | null, base: number | null): boolean | null =>
-      r === null || base === null ? null : Math.abs(r - base) * 10_000 > R.ratioMovedBps * base;
-    const sides = audit === null ? [] : [away(audit.signerRatioBps, baselines.signerRatioBps), away(audit.feeRatioBps, baselines.feeRatioBps)];
-    if (sides.includes(true)) {
-      ratioAt = monoMs;
-      movedSince ??= monoMs;
-      moved ||= monoMs - movedSince >= R.ratioApartMs;
-    } else if (audit !== null && sides.every((s) => s === false)) {
-      ratioAt = monoMs;
-      movedSince = null;
-      moved = false;
-    } else if (ratioAt !== null && monoMs - ratioAt >= R.auditStaleMs) {
-      movedSince = null;
-      moved = false;
+      r === null ? null : base !== null && Math.abs(r - base) * 10_000 > R.ratioMovedBps * base;
+    const sides = [away(audit.signerRatioBps, baselines.signerRatioBps), away(audit.feeRatioBps, baselines.feeRatioBps)];
+    const bad = sides.includes(true);
+    if (bad || !sides.includes(null)) {
+      moved.hear(!bad, bad, monoMs);
     }
   };
 
@@ -340,14 +389,14 @@ export function createFomoSignal(): { step(i: SignalInput): FomoSignal } {
       const on: Readonly<Record<FomoSignalReason, boolean>> = {
         'marker-silent': silent,
         'rate-low': rateLow,
-        'ratio-moved': moved,
-        'coverage-low': low,
+        'ratio-moved': moved.open(),
+        'coverage-low': low.open(),
         'logs-missing': i.logsMissingSince !== null && !(Number.isFinite(i.logsMissingSince) && i.monoMs - i.logsMissingSince < R.logsMissingMs),
         'drops-unmeasured': !R.dropRateMeasured,
       };
       const reasons = (Object.keys(on) as FomoSignalReason[]).filter((r) => on[r]);
       since = reasons.length === 0 ? null : (since ?? i.monoMs);
-      return Object.freeze({ open: reasons.length > 0, reasons: Object.freeze(reasons), degraded: coverage !== null && coverage.bps < R.coverageClearBps, since });
+      return Object.freeze({ open: reasons.length > 0, reasons: Object.freeze(reasons), degraded: coverageBps !== null && coverageBps < R.coverageClearBps, since });
     },
   });
 }

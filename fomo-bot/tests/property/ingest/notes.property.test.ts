@@ -12,13 +12,17 @@
 // (5) Drains whose stats, notes list, clock, feed slot or `asked` are any other value: a TypeError each time with nothing
 //     handed out; their notes come back as unreadable with the next good drain, none forgotten.
 // (6) Pool legs with random answers: each goes out once at its own receive time, or still waits, or lies in a gap.
+// Changed for review R4 part 1 (s.21.20), before its code: the streams hold notes of 33 trades (P147), unknown events beside
+// decoded trades (P146) and legs without fees; every leg left out is told once (P149); in (6) each pool is its coin's
+// canonical one or not, for good (P148). Drains past the limits of a tick (P147) are in notes-limits.property.test.ts.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import type { Address, Signature, Slot } from '../../../src/core/solana.ts';
-import type { FlowLeg } from '../../../src/fomo/flow.ts';
+import type { FlowLeg, LeftOut } from '../../../src/fomo/flow.ts';
 import type { GapCode, GapEvent } from '../../../src/ingest/gaps.ts';
 import type { IngestCounts } from '../../../src/ingest/notes.ts';
+import type { LogsNote } from '../../../src/chain/ws.ts';
 import { ERR_6001, curveTrade, dataLine, foreignEvent, frame, knownEvent, poolTrade, synthSig, venueFrame, type NoteItem, type NoteSpec } from '../../unit/fomo/flow-fixtures.ts';
 import { buildSwapPool } from '../../unit/venues/layouts.ts';
 import {
@@ -34,7 +38,9 @@ import {
   curveLeg,
   feedAt,
   foreign,
+  gap,
   liveRig,
+  manyTrades,
   mintKey,
   mintOf,
   poolAnswer,
@@ -44,6 +50,7 @@ import {
   poolSell,
   poolSellLeg,
   sameGaps,
+  tagOf,
   type Did,
   type Item,
   type PoolAnswer,
@@ -59,9 +66,10 @@ const often = <T>(likely: T, weight: number, rare: fc.Arbitrary<T>): fc.Arbitrar
 /**
  * Step 3h-1 (s.21.8 (ii)) added four: 'undecoded' (good legs and one trade event cut short) and 'unknown' (an event outside
  * the lists and no trade) are uncounted with a note-undecoded gap; 'completing' (its legs have no size, L6) and
- * 'failed-undecoded' are counted, with none.
+ * 'failed-undecoded' are counted, with none. s.21.20 added three: 'beside' (good legs and an unknown event, P146) and 'over'
+ * (33 trades, P147) are uncounted with a gap of their own code; 'free' (legs without fees) is counted, its legs left out.
  */
-type Kind = 'curve' | 'failed' | 'broken' | 'other' | 'unreadable' | 'undecoded' | 'unknown' | 'completing' | 'failed-undecoded';
+type Kind = 'curve' | 'failed' | 'broken' | 'other' | 'unreadable' | 'undecoded' | 'unknown' | 'completing' | 'failed-undecoded' | 'beside' | 'over' | 'free';
 interface Send {
   readonly jitter: number;
   readonly lost: boolean;
@@ -128,19 +136,23 @@ const routed = (...inside: readonly NoteItem[]): readonly NoteItem[] => [frame('
 /** The number of leg `k` of transaction `tx`: its coin, and token and lamport amounts no other leg has. */
 const legNo = (tx: number, k: number): number => 4 * tx + k;
 const sigOf = (tx: number): Uint8Array => synthSig('notes-prop', tx);
+const UNKNOWN = foreignEvent('0102030405060708', 40);
 function specOf(txs: readonly Tx[], a: Arrival, seq: number): Item {
   const t = txs[a.tx] as Tx;
   const own = { slot: a.slot, signature: sigOf(a.tx), seq };
-  const trades = Array.from({ length: t.legs }, (_v, k) => curveTrade(curveBuy(legNo(a.tx, k)), ...(t.kind === 'completing' ? [knownEvent('pump', 'CompleteEvent')] : [])));
+  if (t.kind === 'over') {
+    return manyTrades(33, own); // one trade more than a note may have
+  }
+  const trades = Array.from({ length: t.legs }, (_v, k) => curveTrade(curveBuy(legNo(a.tx, k), t.kind === 'free' ? { fee: 0n, creatorFee: 0n } : {}), ...(t.kind === 'completing' ? [knownEvent('pump', 'CompleteEvent')] : [])));
   const cutShort = t.kind === 'undecoded' || t.kind === 'failed-undecoded' ? [curveTrade(curveBuy(legNo(a.tx, 3)).slice(0, 100))] : [];
-  const legs = t.kind === 'unknown' ? routed(venueFrame('pump', [foreignEvent('0102030405060708', 40)])) : routed(...trades, ...cutShort);
+  const legs = t.kind === 'unknown' ? routed(venueFrame('pump', [UNKNOWN])) : routed(...trades, ...cutShort, ...(t.kind === 'beside' ? [venueFrame('pump', [UNKNOWN])] : []));
   const failed = t.kind === 'failed' || t.kind === 'failed-undecoded';
   const spec: NoteSpec = t.kind === 'other' ? { ...own, frames: [frame('spl-token')] } : { ...own, frames: legs, err: failed ? ERR_6001 : null, broken: t.kind === 'broken' };
   return t.kind === 'unreadable' ? foreign((n) => ({ ...n, signature: 'x' as Signature }), spec) : spec;
 }
 
 /** The gap of an accepted note that is not counted, by its kind: one a note, count 1, holding its slot. */
-const LOST_IN: Partial<Record<Kind, GapCode>> = { broken: 'note-broken', undecoded: 'note-undecoded', unknown: 'note-undecoded' };
+const LOST_IN: Partial<Record<Kind, GapCode>> = { broken: 'note-broken', undecoded: 'note-undecoded', unknown: 'note-undecoded', beside: 'note-undecoded', over: 'over-limit' };
 
 type Fate = 'accepted' | 'duplicates' | 'ahead' | 'stale' | 'unreadable';
 /** The slot judgement and the dedupe in one line each (s.20.2 steps 5 and 6), for one generation and less than 15 minutes. */
@@ -183,6 +195,12 @@ function countsOf(t: Tx, late: boolean): IngestCounts {
       return counts({ ...one, family: { pump: 1 }, router: { 'okx-router': 1 }, legs: { total: t.legs, noUserRouter: t.legs }, decode: { legs: t.legs, decoded: t.legs } });
     case 'undecoded':
       return counts({ ...one, family: { pump: 1 }, router: { 'okx-router': 1 }, legs: { total: t.legs, noUserRouter: t.legs }, decode: { legs: t.legs + 1, decoded: t.legs } });
+    case 'beside':
+      return counts({ ...one, family: { pump: 1 }, router: { 'okx-router': 1 }, legs: { total: t.legs, noUserRouter: t.legs }, decode: { legs: t.legs, decoded: t.legs }, venue: { unknown: { pump: 1 } } });
+    case 'free':
+      return counts({ ...one, family: { pump: 1 }, router: { 'okx-router': 1 }, legs: { total: t.legs, noUserRouter: t.legs, zeroFee: t.legs }, decode: { legs: t.legs, decoded: t.legs } });
+    case 'over':
+      return counts({ ...one, overLimit: 1, family: { pump: 1 }, router: { 'okx-router': 1 }, decode: { legs: 1 } });
     case 'unknown':
       return counts({ ...one, family: { unknown: 1 }, router: { 'okx-router': 1 }, decode: { legs: 1 }, venue: { unknown: { pump: 1 } } });
     case 'completing':
@@ -214,7 +232,7 @@ function run(txs: readonly Tx[], drains: readonly Drain[], near: boolean): void 
     let good = false;
     let named: bigint | null = null;
     const items: Item[] = [];
-    const want: { adds: FlowLeg[]; seen: Address[]; counts: IngestCounts[] } = { adds: [], seen: [], counts: [] };
+    const want: { adds: FlowLeg[]; outs: LeftOut[]; seen: Address[]; counts: IngestCounts[] } = { adds: [], outs: [], seen: [], counts: [] };
     const codes = new Map<GapCode, number>();
     const raise = (code: GapCode, n = 1): Map<GapCode, number> => (n > 0 ? codes.set(code, (codes.get(code) ?? 0) + n) : codes);
     const held: (readonly [GapCode, bigint])[] = [];
@@ -248,9 +266,12 @@ function run(txs: readonly Tx[], drains: readonly Drain[], near: boolean): void 
         raise(lostIn);
         held.push([lostIn, a.slot]);
       }
-      if (t.kind === 'curve' || t.kind === 'undecoded' || t.kind === 'completing') {
+      const why = t.kind === 'completing' ? 'unsized' : t.kind === 'free' ? 'other' : null;
+      if (why !== null || t.kind === 'curve' || t.kind === 'undecoded' || t.kind === 'beside') {
         for (let k = 0; k < t.legs; k += 1) {
-          if (t.kind !== 'completing') {
+          if (why !== null) {
+            want.outs.push({ mint: mintOf(legNo(a.tx, k)), monoMs: d.m, why });
+          } else {
             want.adds.push(curveLeg(legNo(a.tx, k), d.m, { slot: a.slot as Slot, late, userTag: null }));
           }
           want.seen.push(mintOf(legNo(a.tx, k)));
@@ -260,7 +281,7 @@ function run(txs: readonly Tx[], drains: readonly Drain[], near: boolean): void 
     const did = r.tick(d.m, items, { feed: F, stats: { 'logs.dropped': dropped } });
     assert.deepEqual(did.counts, sum(want.counts));
     assert.equal(did.counts.accepted + did.counts.duplicates + did.counts.ahead + did.counts.stale + did.counts.unreadable, items.length, 'each note in exactly one of them (R121)');
-    assert.deepEqual([did.adds, did.seen], [want.adds, want.seen]);
+    assert.deepEqual([did.adds, did.outs, did.seen], [want.adds, want.outs, want.seen]);
     // P103, P120, P121: the tip is the feed, W and the good notes; the end also holds what any note names; both tips are held
     const tip = F === null ? (good ? model.top : null) : max(F, model.top);
     const from = before === null ? null : (tip === null || tip > before ? before : tip) - 150n;
@@ -292,7 +313,7 @@ function run(txs: readonly Tx[], drains: readonly Drain[], near: boolean): void 
 }
 
 /** Every kind of note the reader can read. */
-const LEGAL: readonly Kind[] = ['curve', 'failed', 'broken', 'other', 'undecoded', 'unknown', 'completing', 'failed-undecoded'];
+const LEGAL: readonly Kind[] = ['curve', 'failed', 'broken', 'other', 'undecoded', 'unknown', 'completing', 'failed-undecoded', 'beside', 'over', 'free'];
 
 describe('(1) random streams with lost, repeated and reordered notes', () => {
   const KINDS: readonly Kind[] = [...LEGAL, 'unreadable'];
@@ -340,7 +361,7 @@ describe('(2) the same notes twice', () => {
         };
         const once = go(parts.map((p) => p.part));
         const both = go(twice);
-        const out = (x: readonly Did[]): unknown => x.map((v) => [v.adds, v.seen, v.gaps]);
+        const out = (x: readonly Did[]): unknown => x.map((v) => [v.adds, v.outs, v.seen, v.gaps]);
         assert.deepEqual(out(both), out(once));
         assert.deepEqual(sum(both.map((v) => v.counts)), sum([...once.map((v) => v.counts), counts({ notes: t.length, duplicates: t.length })]));
       }),
@@ -359,7 +380,7 @@ describe('(3) one drain in another order', () => {
           const r = liveRig(T0);
           const d = r.tick(T0 + 250, ids.map((tx, i) => specOf(txs, { tx, slot: BASE + BigInt(l[tx]?.at ?? 0), lost: false }, i + 1)), { feed: known ? BASE + 20n : null });
           const legs = d.adds.map((x) => ({ ...x, late: null })).sort((a, b) => Number((a.tokens ?? 0n) - (b.tokens ?? 0n)));
-          return [legs, [...d.seen].sort(), { ...d.counts, late: null }, times(d.gaps)];
+          return [legs, d.outs.map((x) => `${x.mint} ${x.why} ${String(x.monoMs)}`).sort(), [...d.seen].sort(), { ...d.counts, late: null }, times(d.gaps)];
         };
         assert.deepEqual(go(order), go(l.map((_v, i) => i)));
       }),
@@ -401,6 +422,7 @@ describe('(4) hostile notes', () => {
           }
           const count = (code: GapCode): number => did.gaps.filter((g) => g.code === code).reduce((a, g) => a + g.count, 0);
           assert.deepEqual([count('ahead-note'), count('stale-note'), count('note-unreadable'), count('note-broken'), count('note-truncated')], [c.ahead, c.stale, c.unreadable, c.broken, c.truncated]);
+          assert.deepEqual([count('over-limit'), c.overLimit], [0, 0], 'one event a note');
           // 3h-1: at most one a note that was read and is neither broken, truncated nor failed; at least one for each trade
           // event of such a note that no leg stands for (a note here has one event at most)
           const read = c.accepted - c.broken - c.truncated - c.failed;
@@ -472,8 +494,9 @@ describe('(6) pool legs and random answers (s.20.7, P108)', () => {
     { weight: 3, arbitrary: fc.record({ dt: fc.oneof(fc.constantFrom(250, 1_000, 60_000), fc.integer({ min: 0, max: 40_000 })), legs: fc.array(fc.record({ pool: fc.constantFrom(...POOLS), buy: fc.boolean() }), { maxLength: 3 }) }) },
     { weight: 2, arbitrary: fc.record({ dt: fc.integer({ min: 0, max: 2_000 }), answer: fc.oneof({ weight: 1, arbitrary: fc.constant('failed' as const) }, { weight: 5, arbitrary: fc.array(often<Reply | null>('good', 2, fc.constantFrom('no data', 'no owner', 'newer', 'wrong owner', null)), { minLength: POOLS.length, maxLength: POOLS.length }) }) }) },
   );
-  const reply = (i: number, sol: boolean, what: Reply): PoolAnswer => {
-    const good = poolAnswer(i, sol ? {} : { quote: mintKey(90) });
+  /** `own`: the pool is its coin's canonical one; else pool 1 or 3 has another index and the others another creator. */
+  const reply = (i: number, sol: boolean, own: boolean, what: Reply): PoolAnswer => {
+    const good = poolAnswer(i, { ...(sol ? {} : { quote: mintKey(90) }), ...(own ? {} : i % 2 === 1 ? { index: 1 } : { creator: mintKey(92) }) });
     switch (what) {
       case 'no data':
         return { ...good, data: null };
@@ -488,9 +511,10 @@ describe('(6) pool legs and random answers (s.20.7, P108)', () => {
     }
   };
 
-  it('each leg goes out once at its own receive time, or still waits, or lies in a hard gap from then to its drop', () => {
+  it('each leg goes out once at its own receive time, or still waits, or lies in a hard gap from then to its drop, or is of a foreign pool: only counted', () => {
     fc.assert(
-      fc.property(fc.array(opArb, { minLength: 1, maxLength: 10 }), fc.array(fc.boolean(), { minLength: POOLS.length, maxLength: POOLS.length }), (ops, sols) => {
+      fc.property(fc.array(opArb, { minLength: 1, maxLength: 10 }), fc.array(fc.boolean(), { minLength: POOLS.length, maxLength: POOLS.length }), fc.array(often(true, 2, fc.constant(false)), { minLength: POOLS.length, maxLength: POOLS.length }), (ops, sols, own) => {
+        const canonical = (w: Wait): boolean => own[w.pool] === true;
         const r = liveRig(T0);
         let waiting: Wait[] = [];
         const known = new Set<number>();
@@ -501,9 +525,14 @@ describe('(6) pool legs and random answers (s.20.7, P108)', () => {
           return w.buy ? poolBuyLeg(w.pool, w.m, own) : poolSellLeg(w.pool, w.m, own);
         };
         const check = (d: Did, now: number, legs: { readonly total: number; readonly out: readonly Wait[]; readonly released: number; readonly began: number; readonly dropped: readonly Wait[] }, label: string): void => {
-          assert.deepEqual([d.adds, d.seen], [legs.out.map(legOf), legs.out.map((w) => mintOf(w.pool))], label);
+          const out = legs.out.filter(canonical);
+          const foreign = legs.out.length - out.length;
+          assert.deepEqual([d.adds, d.outs, d.seen], [out.map(legOf), [], out.map((w) => mintOf(w.pool))], label);
           const c = d.counts.legs;
-          assert.deepEqual([c.total, c.pending, c.resolved, c.unresolved, c.nonSol], [legs.total, legs.began, legs.released, legs.dropped.length, legs.out.filter((w) => sols[w.pool] !== true).length], label);
+          assert.deepEqual([c.total, c.pending, c.unresolved, c.foreign], [legs.total, legs.began, legs.dropped.length, foreign], label);
+          // whether a foreign leg that waited is 'resolved', and is one of a non-SOL pool's, is not pinned (R358)
+          const between = (n: number, low: number): boolean => n >= low && n <= low + foreign;
+          assert.ok(between(c.resolved, legs.released === 0 ? 0 : legs.released - foreign) && between(c.nonSol, out.filter((w) => sols[w.pool] !== true).length), label);
           const gaps = d.gaps.filter((g) => g.code === 'pool-unresolved');
           assert.equal(d.gaps.length, gaps.length, 'no other gap');
           assert.equal(gaps.reduce((a, g) => a + g.count, 0), legs.dropped.length);
@@ -548,7 +577,7 @@ describe('(6) pool legs and random answers (s.20.7, P108)', () => {
           for (const i of good) {
             known.add(i);
           }
-          const d = r.learn(asked.map(([i, what]) => reply(i, sols[i] === true, what)), m);
+          const d = r.learn(asked.map(([i, what]) => reply(i, sols[i] === true, own[i] === true, what)), m);
           check(d, m, { total: 0, out, released: out.length, began: 0, dropped }, 'an answer');
         }
       }),

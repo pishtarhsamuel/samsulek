@@ -38,7 +38,8 @@ export interface VetTally {
 const CAUSES = Object.freeze(['program', 'source', 'read', 'why', 'refused', 'type', 'code', 'mayhem'] as const);
 /** The numbers of 'probe-no-holder' that are no unfit why. */
 const NOT_UNFIT: ReadonlySet<string> = new Set(['why', 'examined', 'tried', 'attempts']);
-const PLAIN = /^[a-z0-9-]{1,40}$/;
+/** A code has at most 21 characters, a tag has 22: none fits (P151). */
+const PLAIN = /^[a-z0-9-]{1,21}$/;
 const MAX_NUMBER = 4_294_967_295;
 
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_NUMBER;

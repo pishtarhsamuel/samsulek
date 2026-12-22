@@ -78,7 +78,7 @@ const PULSE: Readonly<Record<Exclude<BreakerKey, 'decode'>, (w: World, h: Health
 const PULSED = Object.keys(PULSE) as (keyof typeof PULSE)[];
 
 describe('HEALTH_RULES and construction', () => {
-  it('the numbers of s.21.2, frozen', () => {
+  it('the numbers of s.21.2 and s.21.20 (P143, P145), frozen', () => {
     assert.deepEqual(HEALTH_RULES, {
       quietMs: 300_000,
       staleSlotMs: 5_000,
@@ -90,8 +90,10 @@ describe('HEALTH_RULES and construction', () => {
       decodeWindowMs: 600_000,
       decodeLiveBps: 7_500,
       decodeBelowBps: 2_000,
+      decodeNotesMin: 100, // P145
+      decodeLegsBps: 500,
       clusterOverdueMs: 600_000,
-      venueEvents: 5,
+      venueEvents: 1, // P143: RISK_POLICY s.8 says one; ALERT_RULES.newerEvents keeps the info message's five
       venueWindowMs: 600_000,
     });
     assert.ok(Object.isFrozen(HEALTH_RULES));
@@ -531,7 +533,7 @@ describe('a source that fails (s.21.4: breakers() never throws)', () => {
     ['a redeployed program', 'venue-changed:pumpswap', (h) => h.notes.deployChanged('pumpswap', 'pumpswap')],
     ['a newer layout', 'venue-changed:pump-curve', (h) => h.notes.layoutNewer('pump-curve')],
     ['our builder wrong', 'venue-changed:pumpswap', (h) => h.notes.builderSuspect('pumpswap')],
-    ['five unknown events', 'venue-changed:pump-curve', (h) => h.ingested(counts({ pump: 5 }), true, true)],
+    ['one unknown event', 'venue-changed:pump-curve', (h) => h.ingested(counts({ pump: 1 }), true, true)],
     ['an open signal', 'fomo-signal', (h) => h.signal(OPEN)],
   ];
 
@@ -702,7 +704,7 @@ describe('what tells health nothing about entries', () => {
     h.notes.sellDisabled('pumpswap');
     h.clusterOk();
     h.signal({ open: false, reasons: [], degraded: true, since: null });
-    h.ingested(counts({ legs: 10, decoded: 0, newer: 50 }), true, true); // DECODE has no baseline; a newer event is an alert's (s.21.7)
+    h.ingested(counts({ legs: 10, decoded: 0, newer: 50, notes: 1_000, over: 1_000 }), true, true); // DECODE has no baseline; a newer event is an alert's (s.21.7), and so is a note over the limit (P147)
     for (const code of EVENT_CODES) {
       if (code !== 'chain-blocked' && code !== 'chain-unblocked' && code !== 'chain-wrong-cluster' && code !== 'chain-our-bug') {
         h.event(event(code));

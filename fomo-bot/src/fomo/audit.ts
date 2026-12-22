@@ -8,6 +8,8 @@
 // - A window is complete by the strict rule (`gapFree`: no gap touches it) or by rule (b): loss gaps only, each wholly
 //   inside audited slots, and at least 95% of at least 100 audited transactions of the window counted by the reader.
 //   Anything unknown (a slot, an audit, an open gap, a waiting leg) makes it incomplete.
+// - A window without a gap answers to the audit too (P141): a note the node never sent leaves no gap, so under 95% of at
+//   least 100 audited transactions it is incomplete as well. With fewer audited, only the reader speaks for it.
 import type { SigEntry } from '../chain/decode.ts';
 import { base58Exact } from '../core/encode.ts';
 import type { Address, Slot } from '../core/solana.ts';
@@ -189,15 +191,12 @@ export function windowCompleteness(w: Span, gaps: readonly GapEvent[], pending: 
   if (touching.some((g) => NEVER_EXCUSED.includes(g.code))) {
     return no('hard-gap');
   }
-  const from = ring.watermarkAt(w.fromMono);
-  if (touching.length === 0) {
-    return from === null ? no('slot-unknown') : Object.freeze({ complete: true, gapFree: true, coverageBps: null, why: 'gap-free' }); // P105
-  }
   if (touching.some((g) => g.toMono === null)) {
     return no('open-gap');
   }
+  const from = ring.watermarkAt(w.fromMono); // P105, P141: unknown slots, or a feed that went back, make no window complete, gaps or not
   const to = ring.watermarkAt(w.toMono);
-  if (from === null || to === null || touching.some((g) => g.fromSlot === null || g.toSlot === null)) {
+  if (from === null || to === null || to < from || touching.some((g) => g.fromSlot === null || g.toSlot === null)) {
     return no('slot-unknown');
   }
   const fresh = segments.filter((s) => w.toMono - s.monoMs <= AUDIT_RULES.keepMs); // P113: aged against the window's end
@@ -218,12 +217,13 @@ export function windowCompleteness(w: Span, gaps: readonly GapEvent[], pending: 
       }
     }
   }
+  const gapFree = touching.length === 0;
   if (expected < COMPLETENESS_RULES.minAuditedEntries) {
-    return no('too-few');
+    return gapFree ? Object.freeze({ complete: true, gapFree, coverageBps: null, why: 'gap-free' }) : no('too-few');
   }
   const coverageBps = shareFloor(seen, expected);
   if (seen * 10_000 < COMPLETENESS_RULES.coverageBps * expected) {
     return no('coverage-low', coverageBps);
   }
-  return Object.freeze({ complete: true, gapFree: false, coverageBps, why: 'audited' });
+  return Object.freeze({ complete: true, gapFree, coverageBps, why: gapFree ? 'gap-free' : 'audited' });
 }

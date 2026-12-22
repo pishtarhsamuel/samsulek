@@ -416,9 +416,10 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     why: 'the anchors take pages and times and import nothing at run time (s.20.1, A12)',
   },
   // step 3h-4 (PHASE3_DESIGN s.21.12, A12): the read plans are handed every time and the rents' clock; of fomo/audit.ts
-  // they take AUDIT_RULES only (NAMED_IMPORTS_ONLY), for the marker page's first limit
+  // they take AUDIT_RULES only (NAMED_IMPORTS_ONLY), for the marker page's first limit; of chain/decode.ts rentFormula only
+  // (s.21.20, P150: a rent far below it is not learned)
   'app/data-jobs.ts': {
-    files: ['fomo/audit.ts'],
+    files: ['chain/decode.ts', 'fomo/audit.ts'],
     why: 'the read plans say what to ask next and read nothing: no client, no governor, no clock (s.21.12, A12)',
   },
   // step 3h-2 (PHASE3_DESIGN s.21.12, A12): a loop is handed its timers, its clock and its step. The count of the reads
@@ -452,14 +453,15 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
 /**
  * Where A12 allows a file but only some of its values (step 3g-3, PHASE3_DESIGN s.20.1's import table: fomo/trades.ts
  * takes "isOnCurve only" from venues/pda.ts; step 3h-4, s.21.12: app/data-jobs.ts takes AUDIT_RULES only from
- * fomo/audit.ts; step 3h-2: app/chain-health.ts classifyFailure only from chain/client.ts, app/health.ts isMillis only
+ * fomo/audit.ts, and since s.21.20 rentFormula only from chain/decode.ts; step 3h-2: app/chain-health.ts classifyFailure only from chain/client.ts, app/health.ts isMillis only
  * from core/time.ts and BREAKER_NAMES only from risk/blocks.ts). By a static named import: no default, namespace, bare or
  * dynamic import, no other value and no re-export (an alias of a listed name and types are fine). Keys and targets are
  * lower case (a look-alike name in another case is held to the same list).
  */
 const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   'fomo/trades.ts': { 'venues/pda.ts': ['isOnCurve'] },
-  'app/data-jobs.ts': { 'fomo/audit.ts': ['AUDIT_RULES'] },
+  'ingest/notes.ts': { 'venues/pda.ts': ['poolAuthorityPda'] },
+  'app/data-jobs.ts': { 'chain/decode.ts': ['rentFormula'], 'fomo/audit.ts': ['AUDIT_RULES'] },
   'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
   'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
 };
@@ -6730,11 +6732,12 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
       NAMED_IMPORTS_ONLY,
       {
         'fomo/trades.ts': { 'venues/pda.ts': ['isOnCurve'] },
-        'app/data-jobs.ts': { 'fomo/audit.ts': ['AUDIT_RULES'] },
+        'ingest/notes.ts': { 'venues/pda.ts': ['poolAuthorityPda'] },
+        'app/data-jobs.ts': { 'chain/decode.ts': ['rentFormula'], 'fomo/audit.ts': ['AUDIT_RULES'] },
         'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
         'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
       },
-      'four files, six targets (the second: step 3h-4, the last two: steps 3h-2 and 3h-3, their canaries below)',
+      'five files, eight targets (the second: P148, the third: step 3h-4 and P150, the last two: steps 3h-2 and 3h-3, their canaries below)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
@@ -6881,9 +6884,25 @@ describe('architecture: step 3h-4 (PHASE3_DESIGN s.21.2 and s.21.12: the read pl
     ]);
   });
 
-  it('CANARY: A12, app/data-jobs.ts imports at run time AUDIT_RULES from fomo/audit.ts, by name, and nothing else (types are free); no clock of its own', () => {
-    const runs = 'may import at runtime only fomo/audit.ts';
+  it('CANARY: of venues/pda.ts ingest/notes.ts takes poolAuthorityPda only, by a static named import (s.21.20, P148)', () => {
+    const only = 'takes only poolAuthorityPda from venues/pda.ts';
+    const reader = 'ingest/notes.ts';
+    flaggedFor([
+      [reader, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;", only],
+      [reader, "import { poolAuthorityPda, findPda } from '../venues/pda.ts';\nexport const f = [poolAuthorityPda, findPda];", only],
+      [reader, "import { curvePda as poolAuthorityPda } from '../venues/pda.ts';\nexport const f = poolAuthorityPda;", only],
+      [reader, "import * as pda from '../venues/pda.ts';\nexport const f = pda.poolAuthorityPda;", only],
+      [reader, "export { poolAuthorityPda } from '../venues/pda.ts';", only],
+      [reader, "export const load = async (): Promise<unknown> => import('../venues/pda.ts');", only],
+      ['ingest/Notes.ts', "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;", only], // a look-alike name
+    ]);
+    allows([[reader, "import { poolAuthorityPda } from '../venues/pda.ts';\nexport const f = poolAuthorityPda;"]]);
+  });
+
+  it('CANARY: A12, app/data-jobs.ts imports at run time AUDIT_RULES from fomo/audit.ts and rentFormula from chain/decode.ts, by name, and nothing else (types are free); no clock of its own', () => {
+    const runs = 'may import at runtime only chain/decode.ts, fomo/audit.ts';
     const named = 'takes only AUDIT_RULES from fomo/audit.ts';
+    const rent = 'takes only rentFormula from chain/decode.ts';
     flaggedFor([
       // what the plans may be tempted by: the client, the governor and its table, the clock, the audit's neighbours, app/
       [rel, "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs],
@@ -6910,21 +6929,25 @@ describe('architecture: step 3h-4 (PHASE3_DESIGN s.21.2 and s.21.12: the read pl
       [rel, "export { AUDIT_RULES } from '../fomo/audit.ts';", named],
       [rel, "export const load = async (): Promise<unknown> => import('../fomo/audit.ts');", named],
       ['app/Data-jobs.ts', "import { auditOf } from '../fomo/audit.ts';\nexport const f = auditOf;", named],
+      [rel, "import { decodeAccounts } from '../chain/decode.ts';\nexport const f = decodeAccounts;", rent],
+      [rel, "import * as decode from '../chain/decode.ts';\nexport const f = decode.rentFormula;", rent],
+      [rel, "export { rentFormula } from '../chain/decode.ts';", rent],
       // every call takes the time (s.21.2): the clocks are refused here as everywhere
       [rel, 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
       [rel, 'export const n = performance.now();', 'performance'],
     ]);
-    assert.deepEqual(RUNTIME_IMPORTS_ONLY[rel]?.files, ['fomo/audit.ts'], "s.21.12's list, no more");
+    assert.deepEqual(RUNTIME_IMPORTS_ONLY[rel]?.files, ['chain/decode.ts', 'fomo/audit.ts'], "s.21.12's list and s.21.20's one more");
     allows([
       [
         rel,
         [
+          "import { rentFormula } from '../chain/decode.ts';",
           "import { AUDIT_RULES } from '../fomo/audit.ts';",
           "import type { MonoClock } from '../core/clock.ts';",
           "import type { Lamports } from '../core/units.ts';",
           "import type { RentSource } from './approve-tx.ts';",
           "import type { AccountRent } from './entry-step.ts';",
-          'export const f = AUDIT_RULES.markerLimit;',
+          'export const f = AUDIT_RULES.markerLimit + Number(rentFormula(165));',
           'export type T = [MonoClock, Lamports, RentSource, AccountRent];',
         ].join('\n'),
       ],

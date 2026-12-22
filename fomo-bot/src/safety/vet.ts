@@ -25,7 +25,7 @@ import { poolCost, type Pricer } from './cost.ts';
 import type { DeployWatch } from './deploy.ts';
 import { holderQueries, holdersOf, type HolderAccount, type HolderStats } from './holders.ts';
 import { parseMint, type MintFacts } from './mint.ts';
-import { accountBytesFor, checkResult, holderChecks, mayhemCheck, metadataCheck, mintChecks, type CheckResult, type RejectCode, type SafetyCheck } from './policy.ts';
+import { accountBytesFor, checkResult, failureWord, holderChecks, mayhemCheck, metadataCheck, mintChecks, type CheckResult, type RejectCode, type SafetyCheck } from './policy.ts';
 
 export interface VetRequest {
   readonly mint: Address;
@@ -244,7 +244,7 @@ function entriesOf(name: 'venue', read: 'pool' | 'batch', r: unknown, keys: numb
     if (kind === 'stale') {
       return checkResult(name, 'error', 'stale-read', { read, why: 'stale' });
     }
-    return checkResult(name, 'error', 'read-failed', { read, why: typeof kind === 'string' ? kind : 'unknown' });
+    return checkResult(name, 'error', 'read-failed', { read, why: failureWord(kind) });
   }
   const { judged, contextSlot, value } = r as { readonly judged?: unknown; readonly contextSlot?: unknown; readonly value?: unknown };
   if (judged !== true) {

@@ -5,8 +5,7 @@
 // 2. for any history the breaker messages are the change log's trips, told once each: an open for the first line of a trip,
 //    a clear for its end, never one of the start's five that closed before 900,000 ms (P: a re-opening told again);
 // 3. a verdict with addresses, signatures or tags in every text there is leaves none of them in counts() (P: a part taken
-//    as it is). A tag is made with a capital or an underscore: one of 22 small letters and digits would pass s.21.8's own
-//    rule, by chance about once in a million tags, and says nothing about the code.
+//    as it is). Since P151 a text of 22 characters never fits, so a tag of small letters and digits only is one of them.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -122,6 +121,8 @@ describe('2. each trip of the change log is told once: its open, then its clear'
     ['feed unknown', (_w, h) => h.ingested(counts(), true, false)],
     ['no leg read', (_w, h) => h.ingested(counts({ legs: 10 }), true, true)],
     ['legs read', (_w, h) => h.ingested(counts({ legs: 10, decoded: 10 }), true, true)],
+    ['unknown event', (_w, h) => h.ingested(counts({ pump: 1 }), true, true)], // one opens VENUE_CHANGED (P143)
+    ['over the limit', (_w, h) => h.ingested(counts({ notes: 100, legs: 10, decoded: 10, over: 1 }), true, true)], // the limiter's (P147), no breaker's
     ['p0 denied', (_w, h) => h.outcomes.outcome(outcome(DENIED, 'P0'))],
     ['stale answer', (_w, h) => h.outcomes.outcome(outcome(STALE))],
     ['answers', (_w, h) => { for (let i = 0; i < 20; i += 1) { h.outcomes.outcome(outcome(null)); } }],
@@ -282,7 +283,8 @@ describe('3. counts() holds no address, signature or tag, whatever the verdicts 
     index.map((i) => creatorOf(i) as string),
     index.map((i) => holderOwnerOf(i) as string),
     fc.uint8Array({ minLength: 64, maxLength: 64 }).map((b) => base58Of(Uint8Array.from(b, (x) => (x === 0 ? 1 : x)))), // a signature's form
-    fc.uint8Array({ minLength: 16, maxLength: 16 }).map((b) => Buffer.from(b).toString('base64url')).filter((t) => /[A-Z_]/.test(t)), // a tag's
+    fc.uint8Array({ minLength: 16, maxLength: 16 }).map((b) => Buffer.from(b).toString('base64url')), // a tag's
+    fc.tuple(fc.string({ unit: fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz0123456789-'), minLength: 21, maxLength: 21 }), fc.constantFrom('g', 'w')).map(([t, end]) => `${t}${end}`), // about 5 tags in a million
   );
   const mixed = fc.oneof({ weight: 3, arbitrary: secretly }, { weight: 1, arbitrary: fc.constantFrom('batch', 'timeout', 'none-fit', 'header') });
   const numbers = fc.record({
@@ -300,7 +302,7 @@ describe('3. counts() holds no address, signature or tag, whatever the verdicts 
     checks: fc.array(check, { maxLength: 5 }),
     busy: fc.oneof({ weight: 5, arbitrary: fc.constant(null) }, { weight: 1, arbitrary: secretly }),
   });
-  const KEY = /^(odd|[a-z0-9-]{1,40})(:(odd|[a-z0-9-]{1,40}))*$/;
+  const KEY = /^[a-z0-9-]{1,21}(:[a-z0-9-]{1,21})*$/;
 
   it('addresses, signatures and tags as texts, codes, busy words and the names of numbers', async () => {
     let keys = 0;

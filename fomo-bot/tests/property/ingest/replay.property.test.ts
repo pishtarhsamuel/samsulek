@@ -7,6 +7,8 @@
 // - Every note twice, and notes shuffled, give deep-equal snapshots.
 // - The snapshots are also the right ones: the slow reference of s.20.8 (flow-window-fixtures.ts) over legs worked out
 //   from the recording's parts, not by the code. Without this two wrong replays could agree.
+// Changed for review R4 part 1 (s.21.20): the recordings hold trades of foreign pools (P148), and what a window left out is
+// compared too (P149).
 // Planted bugs (s.20.19): dedupe off; a median that depends on the order; and, beside them, windows cut on the slot in
 // place of the receive time, a pool leg released at the read's time, `late` judged against the slot before the drain.
 //
@@ -93,7 +95,8 @@ function right(r: Replay, rec: Recording, tick: number, when: readonly number[])
       continue;
     }
     const legs = m.legs.filter((l) => l.mint === mint && l.monoMs <= Number(moment));
-    const want = refSnapshot(legs, [], mint as Address, Number(moment), context({ ring: m.ring, firstSeenMono: m.firstSeen.get(mint as Address) ?? null }));
+    const outs = m.outs.filter((l) => l.mint === mint && l.monoMs <= Number(moment));
+    const want = refSnapshot(legs, [], mint as Address, Number(moment), context({ ring: m.ring, firstSeenMono: m.firstSeen.get(mint as Address) ?? null }), outs);
     assert.deepEqual(inOrder(s), want, `the reference at ${k}`);
     checked += 1;
   }
@@ -105,7 +108,7 @@ const RUNS = { numRuns: 3, endOnFailure: true } as const;
 
 describe('replay at 1x and 10x (s.2.3 item 3, R152)', () => {
   it('the same receive times and moments give deep-equal snapshots, and the right ones: a 10x replay is, field for field, the 1x replay of the notes arriving at their 10x drains', () => {
-    const seen = { complete: 0, moving: 0, median: 0, late: 0 };
+    const seen = { complete: 0, moving: 0, median: 0, late: 0, unsized: 0, left: 0, foreign: 0 };
     fc.assert(
       fc.property(seedArb, (seed: number) => {
         const free = record(seed, { late: 0.03 });
@@ -121,6 +124,9 @@ describe('replay at 1x and 10x (s.2.3 item 3, R152)', () => {
         seen.moving += [...slow.snaps.values()].filter((s: CrowdFlowSnapshot) => s.accelerationBps !== null).length;
         seen.median += ws.filter((w: FlowWindow) => w.medianBuyLamports !== null && w.buys > 2).length;
         seen.late += ws.filter((w: FlowWindow) => w.lateTrades > 0).length;
+        seen.unsized += ws.filter((w: FlowWindow) => w.unsizedLegs > 0).length;
+        seen.left += ws.filter((w: FlowWindow) => w.leftOutLegs > 0).length;
+        seen.foreign += totalOf(slow, (c) => c.legs.foreign);
       }),
       RUNS,
     );
@@ -261,7 +267,7 @@ describe('replay with every note twice, and shuffled (s.2.3 item 3)', () => {
 
   it('the comparison sees one leg: a recording without one of its trades gives other snapshots (a control)', () => {
     const rec = record(11, {});
-    const i = rec.received.findIndex((r) => r.at > rec.to - 3 * MIN && r.legs.some((l) => l.window && l.pool === null));
+    const i = rec.received.findIndex((r) => r.at > rec.to - 3 * MIN && r.legs.some((l) => l.out === null && l.pool === null));
     const less: Recording = { ...rec, received: rec.received.map((r, k: number) => (k === i ? { ...r, note: { ...r.note, err: 'AccountInUse' } } : r)) as Recording['received'] };
     assert.throws(() => same(at(less, TICK).snaps, at(rec, TICK).snaps, 'one trade less'), assert.AssertionError);
     assert.equal(drainOf(T0 + 1, TICK), T0 + TICK);

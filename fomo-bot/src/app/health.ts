@@ -43,8 +43,12 @@ export const HEALTH_RULES = Object.freeze({
   /** The share of the window the stream must have been live for the decode rate to be judged. */
   decodeLiveBps: 7_500,
   decodeBelowBps: 2_000,
+  /** With this many marker notes in the window, fewer legs than this share of them is low too (P145; live 57%). */
+  decodeNotesMin: 100,
+  decodeLegsBps: 500,
   clusterOverdueMs: 600_000,
-  venueEvents: 5,
+  /** Unknown events in the window: the first one opens VENUE_CHANGED (P143, RISK_POLICY s.8). */
+  venueEvents: 1,
   venueWindowMs: 600_000,
 });
 
@@ -170,6 +174,8 @@ interface Tick {
   readonly at: number;
   /** The time since the tick before it, when this one says the stream is live. */
   readonly liveMs: number;
+  /** Accepted notes of the marker. */
+  readonly notes: number;
   readonly legs: number;
   readonly decoded: number;
 }
@@ -325,9 +331,9 @@ export function createHealth(s: HealthSources): Health {
   let baseline: Bps | null = null;
   /** The ticks of the last 600,000 ms, and their sums: a look must not add up 2,400 of them. */
   const ticks: Tick[] = [];
-  const held = { liveMs: 0, legs: 0, decoded: 0 };
+  const held = { liveMs: 0, notes: 0, legs: 0, decoded: 0 };
   /** Told while no clock could say when: counted as told at the next look that can. */
-  const untimed = { legs: 0, decoded: 0 };
+  const untimed = { notes: 0, legs: 0, decoded: 0 };
   let lastTickAt = born;
   const deployed = new Set<ProbeVenue>();
   const voids = new Set<ProbeVenue>();
@@ -339,6 +345,7 @@ export function createHealth(s: HealthSources): Health {
   let shareRecycles: number | null = null;
   let shares: Seen[] = [];
   let slotNullSince: number | null = null;
+  let overLimit = false;
   const reportedAt = new Map<SlotChannel, number>();
 
   /** The latch first of all: approve-tx.ts and the steps read it before they ask breakers(). A failed try is made again. */
@@ -421,24 +428,29 @@ export function createHealth(s: HealthSources): Health {
     }
   };
   const addTick = (t: Tick): void => {
-    if (t.liveMs === 0 && t.legs === 0) {
+    if (t.liveMs === 0 && t.notes === 0 && t.legs === 0) {
       return; // nothing to keep
     }
     ticks.push(t);
     held.liveMs += t.liveMs;
+    held.notes += t.notes;
     held.legs += t.legs;
     held.decoded += t.decoded;
   };
-  /** Low, fine, or not judged (null): too little time, a stream mostly down, no leg or no baseline. */
+  /**
+   * Low, fine, or not judged (null): too little time, a stream mostly down, no baseline, or too few notes to miss a leg.
+   * P145: many notes with next to no leg are low as well, for then the trades are no longer recognised.
+   */
   const decodeLow = (at: number): boolean | null => {
     addTick({ at, liveMs: 0, ...untimed });
-    Object.assign(untimed, { legs: 0, decoded: 0 });
+    Object.assign(untimed, { notes: 0, legs: 0, decoded: 0 });
     let gone = 0;
     for (const t of ticks) {
       if (at - t.at < R.decodeWindowMs) {
         break;
       }
       held.liveMs -= t.liveMs;
+      held.notes -= t.notes;
       held.legs -= t.legs;
       held.decoded -= t.decoded;
       gone += 1;
@@ -449,7 +461,13 @@ export function createHealth(s: HealthSources): Health {
     }
     const [first] = ticks;
     const before = first === undefined ? 0 : Math.max(0, first.liveMs - (first.at - (at - R.decodeWindowMs))); // from before the window
-    if (held.legs < 1 || (held.liveMs - before) * 10_000 < R.decodeLiveBps * R.decodeWindowMs) {
+    if ((held.liveMs - before) * 10_000 < R.decodeLiveBps * R.decodeWindowMs) {
+      return null;
+    }
+    if (held.notes >= R.decodeNotesMin && held.legs * 10_000 < R.decodeLegsBps * held.notes) {
+      return true;
+    }
+    if (held.legs < 1) {
       return null;
     }
     return held.decoded * 10_000 <= (baseline - R.decodeBelowBps) * held.legs;
@@ -570,9 +588,13 @@ export function createHealth(s: HealthSources): Health {
     }
     for (const v of PROBE_VENUES) {
       newer[v] = within(newer[v], at, R.venueWindowMs);
-      if (sum(newer[v]) >= R.venueEvents) {
+      if (sum(newer[v]) >= A.newerEvents) {
         send(`venue-events-newer:${v}`, 'info');
       }
+    }
+    if (overLimit) {
+      overLimit = false;
+      send('notes-over-limit', 'warn');
     }
     slotNullSince = s.slots.currentSlot() === null ? (slotNullSince ?? at) : null;
     if (!holding()) {
@@ -704,11 +726,14 @@ export function createHealth(s: HealthSources): Health {
         trip(cells.data, at, streamLive ? 'slot-unknown' : 'stream-down');
       }
       const { legs, decoded } = c.decode;
+      const notes = c.markerNotes;
+      overLimit ||= c.overLimit > 0;
       if (Number.isNaN(at)) {
+        untimed.notes += notes;
         untimed.legs += legs;
         untimed.decoded += decoded;
       } else {
-        addTick({ at, liveMs: streamLive ? Math.max(0, at - lastTickAt) : 0, legs, decoded });
+        addTick({ at, liveMs: streamLive ? Math.max(0, at - lastTickAt) : 0, notes, legs, decoded });
         lastTickAt = at;
       }
       if (c.venue.unknown.pump > 0) {

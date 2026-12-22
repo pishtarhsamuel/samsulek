@@ -10,7 +10,10 @@
 // - VENUE_CHANGED on both venues: 'each of the four reasons, for its own venue only'; one not-green refresh forgiven:
 //   'one not-green refresh starts the 30 minutes again'; a deploy change that clears: 'a deploy change stays';
 // - P3 and P4 outcomes: 'no P3 or P4 outcome opens or keeps anything' (and the property);
-// - DECODE judged by a rounded share, or closed when it is not judged: the DECODE tests.
+// - DECODE judged by a rounded share, or closed when it is not judged: the DECODE tests;
+// - VENUE_CHANGED still at five unknown events, or a newer event taken for an unknown one (P143): 'one unknown event ...';
+// - P145's rule judged on legs decoded, with `<=`, without a baseline or by a stream mostly down, in place of the old rule,
+//   notes of a tick without legs or live time dropped, or notes that never leave: 'marker notes without their legs'.
 //
 // Readings (numbers go on from health.test.ts's; each keeps entries off longer):
 // - R220: a verdict VERDICT_ACTIONS does not have is not 'none': CLOCK. (health.ts may not import app/time-guard.ts at
@@ -21,6 +24,8 @@
 //   it (the first: since createHealth), counted when that tick says the stream is live.
 // - R223: a note for a venue that has no cell ('raydium-cpmm') opens neither and throws nothing: no entry exists there.
 // - R224: the clusterDue time runs from the first refresh that saw it true, and starts again after one that saw it false.
+// - R363 (s.21.20): a marker note counts in the tick that told it, live or not, with a leg or not, as legs do. An unknown
+//   event that no look saw for 600,000 ms is not pinned: every entry looks first, and the health loop looks each second.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHealth, type Health } from '../../../src/app/health.ts';
@@ -396,7 +401,7 @@ describe('VENUE_CHANGED', () => {
     ['a redeployed program', (h, v) => h.notes.deployChanged(v, v === 'pumpswap' ? 'pumpswap' : 'pump')],
     ['a newer layout', (h, v) => h.notes.layoutNewer(v)],
     ['our builder wrong', (h, v) => h.notes.builderSuspect(v)],
-    ['five unknown events', (h, v) => h.ingested(counts(v === 'pumpswap' ? { pumpswap: 5 } : { pump: 5 }), true, true)],
+    ['one unknown event', (h, v) => h.ingested(counts(v === 'pumpswap' ? { pumpswap: 1 } : { pump: 1 }), true, true)],
   ];
 
   it('each of the four reasons, for its own venue only (P: both); voidVenue once, for that venue', () => {
@@ -444,48 +449,66 @@ describe('VENUE_CHANGED', () => {
     assert.deepEqual([...w.voided].sort(), ['pump-curve', 'pumpswap']);
   });
 
-  it('4 unknown events no, 5 yes, in one tick or in five; a venue\'s own only; newer and known ones never', () => {
+  it('one unknown event is enough (P143; P: five), for its venue only; newer and known ones never', () => {
     const { w, h } = calm();
-    h.ingested(counts({ pump: 4, pumpswap: 4, newer: 40, legs: 40, decoded: 40 }), true, true);
+    h.ingested(counts({ newer: 40, legs: 40, decoded: 40, notes: 40 }), true, true);
     assert.deepEqual(h.breakers(), []);
     w.pass(1_000);
     h.ingested(counts({ pumpswap: 1 }), true, true);
+    assert.deepEqual(h.breakers(), [bad('venue-changed:pumpswap')], 'at the very next look');
+    assert.deepEqual(w.voided, ['pumpswap']);
+    run(w, h, 60_000);
     assert.deepEqual(h.breakers(), [bad('venue-changed:pumpswap')]);
-    const each = calm();
-    for (let i = 0; i < 5; i += 1) {
-      assert.deepEqual(each.h.breakers(), []);
-      each.w.pass(250);
-      each.h.ingested(counts({ pump: 1 }), true, true);
-    }
-    assert.deepEqual(each.h.breakers(), [bad('venue-changed:pump-curve')]);
+    h.ingested(counts({ pump: 1 }), true, true);
+    assert.deepEqual(h.breakers(), [bad('venue-changed:pump-curve'), bad('venue-changed:pumpswap')]);
+    assert.deepEqual(w.voided, ['pumpswap', 'pump-curve']);
+    const many = calm();
+    many.h.ingested(counts({ pump: 500 }), true, true);
+    assert.deepEqual(many.h.breakers(), [bad('venue-changed:pump-curve')]);
   });
 
-  it('the fifth 599,999 ms after the first yes, 600,000 ms no; never a shorter window, wherever the first one fell (R221)', () => {
-    const five = (offset: number, gap: number): readonly unknown[] => {
+  it('it counts until it is 600,000 ms old, never a shorter time, wherever it fell (R221); the 30 minutes run from the last look that saw it', () => {
+    /** Told, seen, and looked at again `gap` ms on: did that second look see it still? */
+    const saw = (offset: number, gap: number): boolean => {
       const { w, h } = calm();
       w.pass(offset);
       h.ingested(counts({ pump: 1 }), true, true);
+      assert.deepEqual(h.breakers(), [bad('venue-changed:pump-curve')]);
       w.pass(gap);
-      h.ingested(counts({ pump: 4 }), true, true);
-      return h.breakers();
+      assert.equal(look(h, 'venue-changed:pump-curve'), null);
+      w.pass(MIN30 - gap); // 30 minutes from the first look
+      const until = look(h, 'venue-changed:pump-curve');
+      if (until !== null) {
+        assert.equal(until, w.wall + QUIET);
+        return false;
+      }
+      w.pass(gap - 1);
+      assert.equal(look(h, 'venue-changed:pump-curve'), null);
+      w.pass(1);
+      assert.equal(look(h, 'venue-changed:pump-curve'), w.wall + QUIET, '30 minutes from the second look');
+      return true;
     };
-    const open = [bad('venue-changed:pump-curve')];
-    assert.deepEqual(five(0, 599_999), open);
-    assert.deepEqual(five(0, 600_000), [], 'the first one left');
+    assert.equal(saw(0, 599_999), true);
+    assert.equal(saw(0, 600_000), false);
     for (const offset of [1, 4_321, 5_000, 9_999, 10_000]) {
-      assert.deepEqual(five(offset, 599_999), open, `the first one ${offset} ms on`);
-      assert.deepEqual(five(offset, 611_000), [], `the first one ${offset} ms on, long gone`);
+      assert.equal(saw(offset, 599_999), true, `${offset} ms on`);
+      assert.equal(saw(offset, 611_000), false, `${offset} ms on, long gone`);
     }
   });
 
-  it('while five are in the window it stays open; the 30 minutes run from the last such refresh', () => {
+  it('looked at each second it does end, and one more event before the end begins the time anew', () => {
     const { w, h } = calm();
-    h.ingested(counts({ pump: 5 }), true, true);
+    h.ingested(counts({ pump: 1 }), true, true);
+    run(w, h, 599_000);
+    w.pass(MIN30 - 1);
+    assert.equal(look(h, 'venue-changed:pump-curve'), null);
+    h.ingested(counts({ pump: 1 }), true, true);
     run(w, h, 599_000);
     w.pass(MIN30 - 1);
     assert.equal(look(h, 'venue-changed:pump-curve'), null);
     run(w, h, 12_000 + QUIET);
     assert.equal(look(h, 'venue-changed:pump-curve'), 'closed', 'and it does end');
+    assert.deepEqual(w.voided, ['pump-curve'], 'one opening');
   });
 
   it('green for 30 minutes clears a newer layout, a wrong builder and unknown events; one not-green refresh starts the 30 minutes again (P)', () => {
@@ -588,9 +611,10 @@ describe('FOMO_SIGNAL', () => {
 
 describe('DECODE', () => {
   const TICK = 250;
+  type Tick = { readonly legs?: number; readonly decoded?: number; readonly notes?: number; readonly live?: boolean };
 
   /** A health of its own, every source good, ticking from M0: `at` names what one tick carries, by the time it ends. */
-  function ticking(baseline: Bps | null): { readonly w: World; readonly h: Health; ticks(until: number, at?: (ms: number) => { readonly legs?: number; readonly decoded?: number; readonly live?: boolean }): void } {
+  function ticking(baseline: Bps | null): { readonly w: World; readonly h: Health; ticks(until: number, at?: (ms: number) => Tick): void } {
     const w = goodWorld();
     const h = createHealth(sourcesOf(w));
     h.clusterOk();
@@ -738,13 +762,15 @@ describe('DECODE', () => {
     assert.equal(decode(h), 'closed');
   });
 
-  it('not judged keeps an open one open, by no baseline, by no legs and by a stream too often down; and opens nothing while quiet', () => {
+  it('not judged keeps an open one open, by no baseline, by no legs (with too few notes to tell, P145) and by a stream too often down; and opens nothing while quiet', () => {
     const low = (ms: number): { readonly legs?: number; readonly decoded?: number } => once(100, 0)(ms);
-    for (const how of ['baseline', 'legs', 'live'] as const) {
+    for (const how of ['baseline', 'legs', 'few-notes', 'live'] as const) {
       const { w, h, ticks } = ticking(bps(10_000));
       ticks(600_000, low);
       assert.equal(decode(h), null, how);
-      const idle = (ms: number): { readonly legs: number; readonly decoded: number; readonly live: boolean } => ({ legs: how === 'legs' ? 0 : 1, decoded: how === 'legs' ? 0 : 1, live: how !== 'live' || ms % 1_000 < 500 });
+      const none = how === 'legs' || how === 'few-notes';
+      const notes = (ms: number): number => (how === 'few-notes' && ms % 10_000 === 0 ? 1 : 0); // 60 in the window
+      const idle = (ms: number): Tick => ({ legs: none ? 0 : 1, decoded: none ? 0 : 1, notes: notes(ms), live: how !== 'live' || ms % 1_000 < 500 });
       if (how === 'baseline') {
         h.decodeBaseline(null);
       }
@@ -775,6 +801,120 @@ describe('DECODE', () => {
       w.pass(MIN30);
       assert.equal(decode(h), 'closed', how);
     }
+  });
+
+  describe('marker notes without their legs (P145)', () => {
+    /** The notes in one tick, their legs in another, all in the window. */
+    const parts = (notes: number, legs: number, decoded = legs) => (ms: number): Tick => (ms === 200_000 ? { notes } : ms === 400_000 ? { legs, decoded } : {});
+
+    it('from 100 notes on, fewer than 5 legs per 100 is low, every leg read or not; in whole numbers, never a rounded share', () => {
+      for (const [notes, legs, low] of [
+        [100, 4, true],
+        [100, 5, false],
+        [100, 0, true],
+        [99, 4, false],
+        [99, 0, false],
+        [101, 5, true], // 50,000 < 50,500, though 495 bps rounds to 5 of 100
+        [119, 5, true],
+        [120, 6, false],
+        [10_000, 499, true],
+        [10_000, 500, false],
+        [10_000, 5_700, false], // the live share
+        [10_000, 0, true],
+      ] as const) {
+        const { h, ticks } = ticking(bps(10_000));
+        ticks(600_000, parts(notes, legs));
+        assert.equal(decode(h), low ? null : 'closed', `${legs} legs of ${notes} notes`);
+        assert.deepEqual(h.breakers(), low ? [bad('decode')] : [], 'crowd flow only');
+      }
+    });
+
+    it('any baseline will do, also one too low for the old rule; none at all judges nothing, and the call that brings it does', () => {
+      for (const base of [0, 1_999, 9_000]) {
+        const { h, ticks } = ticking(bps(base));
+        ticks(600_000, parts(100, 4));
+        assert.equal(decode(h), null, String(base));
+      }
+      const none = ticking(null);
+      none.ticks(700_000, (ms) => (ms % 1_000 === 0 ? { notes: 5 } : {}));
+      assert.equal(decode(none.h), 'closed');
+      none.h.decodeBaseline(bps(10_000));
+      assert.equal(decode(none.h), null);
+    });
+
+    it('the old rule goes on beside it: enough legs and too few of them read, and too few notes to tell with a leg unread', () => {
+      for (const [notes, legs, decoded, low] of [[100, 100, 80, true], [100, 100, 81, false], [100, 5, 4, true], [99, 4, 3, true], [99, 1, 0, true], [0, 1, 0, true], [100, 5, 5, false]] as const) {
+        const { h, ticks } = ticking(bps(10_000));
+        ticks(600_000, parts(notes, legs, decoded));
+        assert.equal(decode(h), low ? null : 'closed', `${decoded} read of ${legs} legs of ${notes} notes`);
+      }
+    });
+
+    it('not before the plane has run 600,000 ms, and not with the stream live for under 75% of the last 600,000', () => {
+      const { w, h, ticks } = ticking(bps(10_000));
+      ticks(599_999, parts(1_000, 0));
+      assert.equal(decode(h), 'closed');
+      w.pass(1);
+      assert.equal(decode(h), null);
+      // 609,750 as in the DECODE tests: where a bucket of 10 s ends
+      for (const [down, judged] of [[0, true], [600, true], [601, false], [2_000, false]] as const) {
+        const b = ticking(bps(10_000));
+        b.ticks(609_750, (ms) => ({ ...parts(1_000, 0)(ms), live: ms <= 200_000 || ms > 200_000 + down * TICK }));
+        assert.equal(decode(b.h), judged ? null : 'closed', `${down} ticks down`);
+      }
+    });
+
+    it('only the last 600,000 ms: notes that left the window are gone, and so are legs', () => {
+      const { h, ticks } = ticking(bps(10_000));
+      ticks(1_000_000, (ms) => (ms === 200_000 ? { notes: 10_000 } : ms > 900_000 ? { notes: 1, legs: 1, decoded: 1 } : {}));
+      assert.equal(decode(h), 'closed', 'the silent ones are 800 s old');
+      const late = ticking(bps(10_000));
+      late.ticks(1_000_000, (ms) => (ms === 200_000 ? { legs: 100_000, decoded: 100_000 } : ms > 900_000 ? { notes: 1 } : {}));
+      assert.equal(decode(late.h), null, 'the old legs hide nothing');
+      const edge = ticking(bps(10_000));
+      edge.ticks(1_199_750, (ms) => (ms === 600_000 ? { notes: 1 } : ms === 610_000 ? { notes: 99 } : {}));
+      assert.equal(decode(edge.h), null, '599,750 ms old, all 100 of them');
+      edge.ticks(1_209_750);
+      assert.equal(decode(edge.h), null, 'not judged now, so still open');
+      const gone = ticking(bps(10_000));
+      gone.ticks(1_209_750, (ms) => (ms === 600_000 ? { notes: 1 } : ms === 610_000 ? { notes: 99 } : {}));
+      assert.equal(decode(gone.h), 'closed', 'the first of them left before any look');
+    });
+
+    it('a tick with notes and nothing else counts, also one told as the stream went down (R363; P: a tick without legs and live time is dropped)', () => {
+      const { h, ticks } = ticking(bps(10_000));
+      ticks(600_000, (ms) => (ms === 300_000 ? { notes: 100, live: false } : {}));
+      assert.equal(decode(h), null);
+    });
+
+    it('notes told while the monotonic clock is unreadable count from the first readable look, and once', () => {
+      for (const [first, untimed, low] of [[50, 50, true], [50, 49, false]] as const) {
+        const { w, h, ticks } = ticking(bps(10_000));
+        ticks(600_000, parts(first, 0));
+        assert.equal(decode(h), 'closed');
+        w.failing.add('mono');
+        h.ingested(counts({ notes: untimed }), true, true);
+        w.failing.clear();
+        for (let i = 0; i < 20; i += 1) {
+          assert.equal(decode(h), low ? null : 'closed', `${first} and ${untimed}, look ${i + 1}`);
+        }
+      }
+    });
+
+    it('it ends as the old rule does: 30 minutes judged and normal, then quiet, then gone', () => {
+      const { w, h, ticks } = ticking(bps(10_000));
+      const at = (ms: number): Tick => (ms === 300_000 ? { notes: 100 } : ms === 600_250 ? { legs: 5, decoded: 5 } : ms > 600_250 && ms % 1_000 === 0 ? { notes: 10, legs: 6, decoded: 6 } : {});
+      ticks(600_000, at);
+      assert.equal(decode(h), null, 'low at 600,000: the last time');
+      ticks(600_250, at);
+      assert.equal(decode(h), null);
+      ticks(600_000 + MIN30 - 1, at);
+      assert.equal(decode(h), null);
+      ticks(600_000 + MIN30, at);
+      assert.equal(decode(h), w.wall + QUIET);
+      ticks(600_000 + MIN30 + QUIET, at);
+      assert.equal(decode(h), 'closed');
+    });
   });
 });
 

@@ -9,6 +9,9 @@
 // - doubled, shuffled, onDrainsOf, lossy: the same recording changed as s.2.3 item 3 and the tests ask.
 // - model(...): the legs, first looks and tips the design gives for a recording at a cadence, for the slow reference of
 //   tests/unit/fomo/flow-window-fixtures.ts.
+// Changed for review R4 part 1 (s.21.20), before its code: a leg says why it is left out (P149) and the model lists those;
+// the pools are their coins' canonical ones, and one pool trade in ten goes through another pool of the same coin, which
+// must leave no trace (P148).
 // Written before the code (D14). Every mint, pool, user, signature and "other" program is synthetic (D13).
 import assert from 'node:assert/strict';
 import { createTagger } from '../../../src/app/tags.ts';
@@ -20,7 +23,7 @@ import type { Tag, Tagger } from '../../../src/core/tags.ts';
 import type { Lamports, TokenUnits } from '../../../src/core/units.ts';
 import { auditOf, type AuditSegment, type StreamAudit } from '../../../src/fomo/audit.ts';
 import { FirstSeenBook } from '../../../src/fomo/first-seen.ts';
-import { createFlowBook, type CrowdFlowSnapshot, type FlowBook, type FlowLeg } from '../../../src/fomo/flow.ts';
+import { createFlowBook, type CrowdFlowSnapshot, type FlowBook, type FlowLeg, type LeftOut } from '../../../src/fomo/flow.ts';
 import type { GapEvent, SlotRing } from '../../../src/ingest/gaps.ts';
 import { createIngest, type Ingest, type IngestCounts } from '../../../src/ingest/notes.ts';
 import { PROGRAMS, WSOL } from '../../../src/venues/programs.ts';
@@ -47,6 +50,7 @@ import {
   type NoteItem,
 } from '../fomo/flow-fixtures.ts';
 import { buildSwapPool } from '../venues/layouts.ts';
+import { canonicalCreator } from './notes-fixtures.ts';
 import { LIVE_STATS, stats } from './stream-fixtures.ts';
 
 // ---------------------------------------------------------------- time
@@ -110,7 +114,9 @@ const otherQuote = (i: number): boolean => (inPool(i) ? i % 9 === 0 : i % 5 < 2)
 
 // ---------------------------------------------------------------- recordings
 
-/** One leg as its event says it: what a window should get, or only the first-seen book (`window` false). */
+/** The number of coin i's other pool, which anyone could have opened (P148). */
+const FOREIGN = 100_000;
+/** One leg as its event says it: what a window should get, or why it is left out (`out`), or a foreign pool's: nothing at all. */
 export interface ModelLeg {
   readonly mint: Address;
   readonly pool: Address | null;
@@ -119,7 +125,8 @@ export interface ModelLeg {
   readonly tokens: TokenUnits;
   readonly lamports: Lamports | null;
   readonly quote: 'sol' | 'other';
-  readonly window: boolean;
+  readonly out: LeftOut['why'] | null;
+  readonly foreign: boolean;
 }
 export interface Received {
   /** When it arrives; the tick that drains it gives it its receive time (LogsNote carries none). */
@@ -199,7 +206,8 @@ function maker(rnd: () => number, coins: number, users: number) {
       tokens: got as TokenUnits,
       lamports: other ? null : (amount as Lamports),
       quote: other ? 'other' : 'sol',
-      window: o.multi !== true && o.free !== true,
+      out: o.multi === true || o.free === true ? 'other' : null,
+      foreign: false,
     };
     return { event, leg };
   };
@@ -208,19 +216,22 @@ function maker(rnd: () => number, coins: number, users: number) {
     const buy = o.buy ?? rnd() < 0.55;
     const amount = size();
     const got = tokens();
+    const foreign = rnd() < 0.1;
+    const key = poolKey(foreign ? FOREIGN + i : i);
     const event = buy
-      ? buyEvent({ pool: poolKey(i), user: u, baseAmountOut: got, quoteAmountIn: amount, ixName: o.multi === true ? MULTI_HOP : 'buy_v2' })
-      : sellEvent({ pool: poolKey(i), user: u, baseAmountIn: got, userQuoteAmountOut: amount });
+      ? buyEvent({ pool: key, user: u, baseAmountOut: got, quoteAmountIn: amount, ixName: o.multi === true ? MULTI_HOP : 'buy_v2' })
+      : sellEvent({ pool: key, user: u, baseAmountIn: got, userQuoteAmountOut: amount });
     const other = otherQuote(i);
     const leg: ModelLeg = {
       mint: addr(mintKey(i)),
-      pool: addr(poolKey(i)),
+      pool: addr(key),
       side: buy ? 'buy' : 'sell',
       userTag: TAGGER.tag('user', u),
       tokens: got as TokenUnits,
       lamports: other ? null : (amount as Lamports),
       quote: other ? 'other' : 'sol',
-      window: o.multi !== true,
+      out: o.multi === true ? 'other' : null,
+      foreign,
     };
     return { event, leg };
   };
@@ -272,7 +283,7 @@ function maker(rnd: () => number, coins: number, users: number) {
     }
     if (r < 0.97) {
       const one = curve(curveCoin(), { buy: true });
-      return [{ frames: topLevel(curveTrade(one.event, knownEvent('pump', 'CompleteEvent'))), legs: [{ ...one.leg, window: false }] }];
+      return [{ frames: topLevel(curveTrade(one.event, knownEvent('pump', 'CompleteEvent'))), legs: [{ ...one.leg, out: 'unsized' }] }];
     }
     const i = curveCoin();
     const amount = size();
@@ -324,8 +335,13 @@ export function record(seed: number, s: RecordSpec = {}): Recording {
   }
   const pools = new Map<Address, PoolAnswer>();
   for (let i = 0; i <= coins; i += 3) {
-    const at = addr(poolKey(i));
-    pools.set(at, { pool: at, owner: PROGRAMS.pumpswap, data: buildSwapPool(301, { baseMint: mintKey(i), quoteMint: otherQuote(i) ? QUOTE_MINT : WSOL_KEY }) });
+    // coin i's canonical pool, and another of the same coin: its creator is anyone, or its index is not 0
+    for (const [key, foreign] of [[poolKey(i), false], [poolKey(FOREIGN + i), true]] as const) {
+      const at = addr(key);
+      const odd = i % 2 === 1;
+      const own = { index: foreign && odd ? 1 : 0, creator: foreign && !odd ? userKey(i) : canonicalCreator(mintKey(i)) };
+      pools.set(at, { pool: at, owner: PROGRAMS.pumpswap, data: buildSwapPool(301, { baseMint: mintKey(i), quoteMint: otherQuote(i) ? QUOTE_MINT : WSOL_KEY, ...own }) });
+    }
   }
   return Object.freeze({ from: T0, to, received: numbered(received), pools, statsAt: (): StreamStats => LIVE_STATS });
 }
@@ -416,6 +432,7 @@ export class Reader {
           this.gaps.push(g);
           this.flow.gap(g);
         },
+        leftOut: (l: LeftOut): void => this.flow.leftOut(l),
         expire: (m: number): void => this.flow.expire(m),
       },
     });
@@ -453,7 +470,7 @@ export class Reader {
       segments: this.segments,
       pendingSince: this.ingest.oldestPendingMono(),
       firstSeenMono: this.firstSeen.firstSeenMono(mint),
-      evidence: { fomoSignalOpen: true, baselineReady: false, auditAgeMs: null },
+      evidence: { fomoSignalOpen: true, baselineReady: false, auditAgeMs: null, auditCoverageBps: null },
     });
   }
 }
@@ -524,6 +541,8 @@ export const totalOf = (r: Replay, of: (c: IngestCounts) => number): number => r
 export interface Model {
   /** Every leg a window should get, in the order the notes came (copies and lost notes left out). */
   readonly legs: readonly FlowLeg[];
+  /** Every leg the windows leave out (P149). */
+  readonly outs: readonly LeftOut[];
   readonly firstSeen: ReadonlyMap<Address, number>;
   readonly ring: SlotRing;
 }
@@ -534,6 +553,7 @@ export interface Model {
  */
 export function model(rec: Recording, tick: number): Model {
   const legs: FlowLeg[] = [];
+  const outs: LeftOut[] = [];
   const firstSeen = new Map<Address, number>();
   const learnt = new Map<Address, number>();
   const tips = new Map<number, Slot>();
@@ -553,12 +573,17 @@ export function model(rec: Recording, tick: number): Model {
       const late = r.note.slot < top - 10n;
       top = r.note.slot > top ? r.note.slot : top;
       for (const l of r.legs) {
+        if (l.foreign) {
+          continue; // no window, no first look, nothing left out (P148)
+        }
         const read = l.pool === null ? m : (learnt.get(l.pool) ?? drainOf(m, SPAN));
         if (l.pool !== null) {
           learnt.set(l.pool, Math.min(learnt.get(l.pool) ?? read, read));
         }
         look(l.mint, Math.max(m, read));
-        if (l.window) {
+        if (l.out !== null) {
+          outs.push({ mint: l.mint, monoMs: m, why: l.out });
+        } else {
           legs.push({ mint: l.mint, monoMs: m, slot: r.note.slot, late, venue: l.pool === null ? 'pump-curve' : 'pumpswap', side: l.side, userTag: l.userTag, tokens: l.tokens, lamports: l.lamports, quote: l.quote });
         }
       }
@@ -566,5 +591,5 @@ export function model(rec: Recording, tick: number): Model {
     const feed = slotAt(m);
     tips.set(m, top > feed ? (top as Slot) : feed);
   }
-  return { legs, firstSeen, ring: { watermarkAt: (m: number): Slot | null => tips.get(Math.floor(m / tick) * tick) ?? null } };
+  return { legs, outs, firstSeen, ring: { watermarkAt: (m: number): Slot | null => tips.get(Math.floor(m / tick) * tick) ?? null } };
 }

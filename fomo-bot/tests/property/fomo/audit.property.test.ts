@@ -8,6 +8,9 @@
 // - the audit's numbers are its segment's, its coverage the floor of seen over expected from 50 entries on.
 // windowCompleteness, over random windows, rings, gaps and segments in a small slot space:
 // - the answer is the slow reference's (flow-window-fixtures.ts: every slot looked up one by one);
+// - (P141, s.21.20) the same entries judge a window with and without a gap alike: one without a gap is never complete where
+//   one with a gap the audit excuses is not for its coverage, and it is gap-free exactly when it is complete;
+// - (P141) an entry that turns unseen never makes the answer better;
 // - gapFree implies complete; complete without gapFree implies at least 100 audited entries, 9,500 bps or more, and every
 //   touching gap closed, soft and inside the audited slots;
 // - a hard gap more, or a gap more of any kind, never turns incomplete into complete; a gap less never turns complete into
@@ -16,6 +19,10 @@
 // Reading R77, a correction to s.20.9's list: "adding an unseen entry never turns incomplete into complete" does not hold
 // at the minimum: 99 entries all seen are 'too-few', and one unseen more makes 100 at 9,900 bps, which is complete by
 // steps 7 and 8 as written. The property below holds it from 100 entries on, and pins the exception as the design's.
+//
+// Changed for P141, before its code: "the strict answer reads no segment" was a property here, and is what review R4 found
+// wrong: a trade the node never sent leaves no gap. Now a segment less can make a window gap-free (nothing audited, step 4),
+// so what is held for a segment taken away is that no window becomes gap-free by it that a coverage did not refuse.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -252,7 +259,11 @@ describe('windowCompleteness: properties (s.20.9)', () => {
           }
         }
         assert.equal(a.complete, a.why === 'gap-free' || a.why === 'audited');
-        assert.equal(a.coverageBps !== null, a.why === 'audited' || a.why === 'coverage-low');
+        const judged = !c.pending && counted(c).expected >= 100;
+        assert.equal(a.coverageBps !== null, a.why === 'audited' || a.why === 'coverage-low' || (a.why === 'gap-free' && judged));
+        if (a.complete && a.coverageBps !== null) {
+          assert.ok(a.coverageBps >= 9_500, 'gap or no gap (P141)');
+        }
       }),
       { numRuns: 4_000 },
     );
@@ -260,8 +271,7 @@ describe('windowCompleteness: properties (s.20.9)', () => {
 
   it('one gap more, of any kind, or a leg pending, never turns incomplete into complete, nor not gap-free into gap-free; one gap less never turns complete into incomplete', () => {
     fc.assert(
-      fc.property(caseArb, gapArb, fc.constantFrom(...HARD_CODES), fc.nat(), (c: Case, extra: GapEvent, hard: GapCode, pick: number) => {
-        const before = ask(c);
+      fc.property(caseArb, gapArb, fc.constantFrom(...HARD_CODES), fc.nat(), (c: Case, extra: GapEvent, hard: GapCode, pick: number) => {        const before = ask(c);
         for (const more of [extra, gapOf({ code: hard, from: FROM, to: TO, slots: [30, 31], mint: hard === 'mint-evicted' ? MINT : null })]) {
           const after = ask({ ...c, gaps: [...c.gaps, more] });
           assert.ok(before.complete || !after.complete);
@@ -278,7 +288,59 @@ describe('windowCompleteness: properties (s.20.9)', () => {
     );
   });
 
-  it('one unseen entry more, once the window has its 100, never turns incomplete into complete, and a segment less never makes a window gap-free or complete without its slots (reading R77)', () => {
+  it('P141: a window with no gap is never complete where the same entries refuse one with an excusable gap for its coverage, and names the same coverage', () => {
+    const kinds = new Set<string>();
+    fc.assert(
+      fc.property(caseArb, (c: Case) => {
+        const a = c.ring.watermarkAt(FROM);
+        const b = c.ring.watermarkAt(TO);
+        const clean = ask({ ...c, pending: false, gaps: [] });
+        assert.equal(clean.gapFree, clean.complete, 'no gap: gap-free is all there is');
+        if (a === null || b === null) {
+          assert.deepEqual(clean, { complete: false, gapFree: false, coverageBps: null, why: 'slot-unknown' });
+          return;
+        }
+        // a loss gap at any slot the audits hold is excused by them, so only the entries are left to judge
+        const held = freshOf(c)[0];
+        const gapped = held === undefined ? null : ask({ ...c, pending: false, gaps: [gapOf({ from: FROM, to: FROM + 1, slots: [held.lowerSlot, held.lowerSlot] })] });
+        kinds.add(`${clean.why} ${String(clean.coverageBps !== null)} ${String(gapped?.why)}`);
+        if (gapped?.why === 'coverage-low') {
+          assert.deepEqual(clean, gapped);
+        }
+        if (gapped?.why === 'audited') {
+          assert.deepEqual(clean, { ...gapped, gapFree: true, why: 'gap-free' });
+        }
+        if (gapped === null || gapped.why === 'too-few') {
+          assert.deepEqual(clean, { complete: true, gapFree: true, coverageBps: null, why: 'gap-free' });
+        }
+      }),
+      { numRuns: 3_000 },
+    );
+    assert.deepEqual([...kinds].filter((k: string) => !k.endsWith('undefined') && !k.endsWith('null')).sort(), ['coverage-low true coverage-low', 'gap-free false too-few', 'gap-free true audited'], 'each answer was seen');
+  });
+
+  it('P141: the answer never gets better when an entry turns unseen, with or without a gap', () => {
+    fc.assert(
+      fc.property(caseArb, fc.boolean(), fc.nat(), fc.nat(), (c: Case, gaps: boolean, pick: number, at: number) => {
+        const one = gaps ? c : { ...c, gaps: [] };
+        const full = c.segments.filter((s: AuditSegment) => s.entries.some((e: AuditSegment['entries'][number]) => e.seen));
+        fc.pre(full.length > 0);
+        const target = full[pick % full.length] as AuditSegment;
+        const seen = target.entries.flatMap((e: AuditSegment['entries'][number], i: number) => (e.seen ? [i] : []));
+        const k = seen[at % seen.length] as number;
+        const worse: AuditSegment = { ...target, entries: target.entries.map((e: AuditSegment['entries'][number], i: number) => (i === k ? { ...e, seen: false } : e)) };
+        const before = ask(one);
+        const after = ask({ ...one, segments: c.segments.map((s: AuditSegment) => (s === target ? worse : s)) });
+        assert.ok(before.complete || !after.complete);
+        assert.ok(before.gapFree || !after.gapFree);
+        assert.ok((after.coverageBps ?? 0) <= (before.coverageBps ?? 0), 'nor the coverage it names');
+        assert.equal(after.coverageBps === null, before.coverageBps === null);
+      }),
+      { numRuns: 3_000 },
+    );
+  });
+
+  it('one unseen entry more, once the window has its 100, never turns incomplete into complete, nor not gap-free into gap-free; a segment less makes no window gap-free that has a gap, a waiting leg or an unknown slot (reading R77; P141)', () => {
     fc.assert(
       fc.property(caseArb, fc.nat(), fc.nat({ max: 39 }), (c: Case, pick: number, at: number) => {
         fc.pre(c.segments.length > 0);
@@ -291,9 +353,10 @@ describe('windowCompleteness: properties (s.20.9)', () => {
         if (before.why !== 'too-few') {
           assert.ok(before.complete || !after.complete);
         }
-        assert.equal(after.gapFree, before.gapFree, 'the strict answer reads no segment');
+        assert.ok(before.gapFree || !after.gapFree);
         const without = ask({ ...c, segments: c.segments.filter((_: AuditSegment, i: number) => i !== k) });
-        assert.equal(without.gapFree, before.gapFree);
+        assert.ok(!without.gapFree || before.gapFree || before.why === 'coverage-low', 'only what a coverage refused can be gap-free with less audited (step 4)');
+        assert.ok(!without.gapFree || (touchingOf(c).length === 0 && !c.pending));
       }),
       { numRuns: 2_000 },
     );

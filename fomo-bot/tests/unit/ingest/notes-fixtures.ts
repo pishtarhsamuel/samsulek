@@ -5,6 +5,10 @@
 // every gap and leg handed out is frozen and exactly its fields; `expire` is the last call of each tick, once, with the
 // tick's time (P110). Written from the design before any code (D14).
 //
+// Changed for review R4 part 1 (s.21.20): the counts have `overLimit` (P147) and `legs.foreign` (P148), the rig records
+// `leftOut` (P149) and checks each entry's fields, and `poolAnswer` gives a coin's canonical pool (index 0, its creator the
+// pump program's pool-authority of the base mint) unless a test says otherwise, as only such a pool counts now (P148).
+//
 // Notes come from flow-fixtures.ts (real LogsNotes), stats from stream-fixtures.ts, pool accounts from layouts.ts. Every
 // mint, user, pool, signature and "other" program is synthetic (D13); programs come from venues/programs.ts.
 import assert from 'node:assert/strict';
@@ -14,11 +18,12 @@ import { base58Exact } from '../../../src/core/encode.ts';
 import { slot, type Address, type Slot } from '../../../src/core/solana.ts';
 import type { Tag, Tagger } from '../../../src/core/tags.ts';
 import type { Lamports, TokenUnits } from '../../../src/core/units.ts';
-import type { FlowLeg } from '../../../src/fomo/flow.ts';
+import type { FlowLeg, LeftOut } from '../../../src/fomo/flow.ts';
 import type { GapCode, GapEvent } from '../../../src/ingest/gaps.ts';
 import { createIngest, type Ingest, type IngestCounts } from '../../../src/ingest/notes.ts';
+import { poolAuthorityPda } from '../../../src/venues/pda.ts';
 import { PROGRAMS, WSOL } from '../../../src/venues/programs.ts';
-import { addr, buyEvent, note, sellEvent, synth, synthOnCurve, tradeEvent, type BuySpec, type NoteSpec, type SellSpec, type TradeSpec } from '../fomo/flow-fixtures.ts';
+import { addr, buyEvent, curveTrade, frame, note, sellEvent, synth, synthOnCurve, tradeEvent, type BuySpec, type NoteSpec, type SellSpec, type TradeSpec } from '../fomo/flow-fixtures.ts';
 import { buildSwapPool, isDeepFrozen } from '../venues/layouts.ts';
 import { LIVE_STATS, stats, type StatsOver } from './stream-fixtures.ts';
 
@@ -83,12 +88,26 @@ export interface PoolAnswer {
   readonly owner: Address | null;
   readonly data: Uint8Array | null;
 }
-/** What 3h's read gives for pool i: coin i against WSOL (301 B, as live) unless changed. */
-export const poolAnswer = (i: number, o: { readonly base?: Uint8Array; readonly quote?: Uint8Array; readonly owner?: Address | null; readonly data?: Uint8Array | null } = {}): PoolAnswer => ({
-  pool: poolOf(i),
-  owner: o.owner === undefined ? PROGRAMS.pumpswap : o.owner,
-  data: o.data === undefined ? buildSwapPool(301, { baseMint: o.base ?? mintKey(i), quoteMint: o.quote ?? WSOL_KEY }) : o.data,
-});
+const creators = new Map<Address, Uint8Array>();
+/** The `creator` of a coin's canonical pool: the pump program's pool-authority PDA of the coin (P148). */
+export function canonicalCreator(base: Uint8Array): Uint8Array {
+  const mint = addr(base);
+  const known = creators.get(mint) ?? (base58Exact(poolAuthorityPda(mint), 32) as Uint8Array);
+  creators.set(mint, known);
+  return known;
+}
+/** What 3h's read gives for pool i: coin i's canonical pool against WSOL (301 B, as live) unless changed. */
+export const poolAnswer = (
+  i: number,
+  o: { readonly base?: Uint8Array; readonly quote?: Uint8Array; readonly owner?: Address | null; readonly data?: Uint8Array | null; readonly index?: number; readonly creator?: Uint8Array } = {},
+): PoolAnswer => {
+  const baseMint = o.base ?? mintKey(i);
+  return {
+    pool: poolOf(i),
+    owner: o.owner === undefined ? PROGRAMS.pumpswap : o.owner,
+    data: o.data === undefined ? buildSwapPool(301, { baseMint, quoteMint: o.quote ?? WSOL_KEY, index: o.index ?? 0, creator: o.creator ?? canonicalCreator(baseMint) }) : o.data,
+  };
+};
 
 // ---------------------------------------------------------------- the counts
 
@@ -107,9 +126,10 @@ export const NO_COUNTS: IngestCounts = Object.freeze({
   failed: 0,
   failedWithEvents: 0,
   markerNotes: 0,
+  overLimit: 0,
   family: { pump: 0, other: 0, unknown: 0 },
   router: { dflow: 0, 'okx-router': 0, 'jupiter-v6': 0, direct: 0, other: 0 },
-  legs: { total: 0, multi: 0, zeroFee: 0, noUserRouter: 0, noUserPda: 0, nonSol: 0, pending: 0, resolved: 0, unresolved: 0, sizeIncomplete: 0 },
+  legs: { total: 0, multi: 0, zeroFee: 0, noUserRouter: 0, noUserPda: 0, nonSol: 0, pending: 0, resolved: 0, unresolved: 0, sizeIncomplete: 0, foreign: 0 },
   decode: { legs: 0, decoded: 0 },
   venue: { unknown: { pump: 0, pumpswap: 0 }, newer: { pump: 0, pumpswap: 0 }, known: 0 },
   oddData: 0,
@@ -187,7 +207,18 @@ export const foreign = (make: (real: LogsNote) => unknown, spec: NoteSpec = {}):
 /** What a drain is made of: a note to build, one built before (used as it is), or one that is changed. */
 export type Item = NoteSpec | LogsNote | Foreign;
 
-export type SinkCall = { readonly add: FlowLeg } | { readonly gap: GapEvent } | { readonly expire: number };
+const manyLines = new Map<number, LogsNote['logs']>();
+/**
+ * A note of `n` alike trades of coin n under the OKX-labelled router (no user, so no curve check, L4). P147 asked for notes
+ * of 33 trades and more: their lines are written once, which is most of such a note's time.
+ */
+export function manyTrades(n: number, own: NoteSpec = {}): Foreign {
+  const logs = manyLines.get(n) ?? note({ frames: [frame('okx-router', Array.from({ length: n }, () => curveTrade(curveBuy(n))))] }).logs;
+  manyLines.set(n, logs);
+  return foreign((x) => ({ ...x, logs }), own);
+}
+
+export type SinkCall = { readonly add: FlowLeg } | { readonly gap: GapEvent } | { readonly leftOut: LeftOut } | { readonly expire: number };
 
 export interface Given {
   /** The feed's slot: feedAt(m) unless given; null: unknown. */
@@ -202,6 +233,8 @@ export interface Did {
   readonly notes: readonly LogsNote[];
   readonly adds: readonly FlowLeg[];
   readonly gaps: readonly GapEvent[];
+  /** The legs kept out of the windows, in order (P149). */
+  readonly outs: readonly LeftOut[];
   /** The mints given to `see`, in order. */
   readonly seen: readonly Address[];
 }
@@ -215,7 +248,7 @@ export class Rig {
   calls: SinkCall[] = [];
   seen: Address[] = [];
   /** Called before each call is recorded: a test's own throw. */
-  before: (what: 'add' | 'gap' | 'expire' | 'see', value: unknown) => void = () => undefined;
+  before: (what: 'add' | 'gap' | 'leftOut' | 'expire' | 'see', value: unknown) => void = () => undefined;
 
   constructor(tagger: Tagger = TAGGER) {
     this.ingest = createIngest({
@@ -241,6 +274,12 @@ export class Rig {
           assert.ok(Number.isSafeInteger(g.count) && g.count >= 1 && (g.toMono === null || g.toMono >= g.fromMono));
           assert.ok(g.fromSlot === null || (g.fromSlot >= 0n && (g.toSlot === null || g.fromSlot <= g.toSlot)), 'its slots never run backwards (P121)');
           this.calls.push({ gap: g });
+        },
+        leftOut: (l: LeftOut): void => {
+          this.before('leftOut', l);
+          assert.ok(Object.isFrozen(l), 'a left-out leg handed out is frozen');
+          assert.deepEqual(Object.keys(l).sort(), ['mint', 'monoMs', 'why'], 'exactly the three fields of a LeftOut (P149)');
+          this.calls.push({ leftOut: l });
         },
         expire: (m: number): void => {
           this.before('expire', m);
@@ -279,7 +318,7 @@ export class Rig {
     const c = checkCounts(this.ingest.tick({ notes: given, stats: this.stats, asked: o.asked ?? 1, feedSlot: (o.feed === undefined ? feedAt(m) : o.feed) as Slot | null, monoMs: m }));
     assert.deepEqual(this.calls.at(-1), { expire: m }, "expire(now) is the tick's last call, notes or none (P110)");
     const did = this.did(c, real);
-    assert.equal(this.calls.length, did.adds.length + did.gaps.length + 1, 'expire once');
+    assert.equal(this.calls.length, did.adds.length + did.gaps.length + did.outs.length + 1, 'expire once');
     assert.equal(c.notes, given.length, 'every note of the drain is in `notes`');
     return did;
   }
@@ -299,7 +338,7 @@ export class Rig {
   quiet(from: number, to: number, step = 1_000): this {
     for (let m = from; m <= to; m += step) {
       const d = this.tick(m);
-      assert.deepEqual([d.counts, d.gaps, d.adds, d.seen], [NO_COUNTS, [], [], []], `a quiet drain at ${String(m)}`);
+      assert.deepEqual([d.counts, d.gaps, d.adds, d.outs, d.seen], [NO_COUNTS, [], [], [], []], `a quiet drain at ${String(m)}`);
     }
     return this;
   }
@@ -317,6 +356,7 @@ export class Rig {
       notes,
       adds: this.calls.flatMap((x) => ('add' in x ? [x.add] : [])),
       gaps: this.calls.flatMap((x) => ('gap' in x ? [x.gap] : [])),
+      outs: this.calls.flatMap((x) => ('leftOut' in x ? [x.leftOut] : [])),
       seen: this.seen,
     };
   }

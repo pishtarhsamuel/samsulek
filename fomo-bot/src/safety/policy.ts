@@ -2,6 +2,7 @@
 // numbers and short fixed words only (every result passes core/redact.ts's assertNoAddress). Pure; no read, no clock.
 // Step 3d-2 builds the holder checks; 3d-3 adds the mint, metadata and mayhem checks. This file is the one place the
 // s.3 types SafetyCheck, RejectCode and CheckResult are defined (3e's vet imports them).
+import type { ChainFailure } from '../chain/rpc.ts';
 import type { Tunables } from '../config/tunables.ts';
 import type { HoldersOutcome } from './holders.ts';
 import type { MetaplexRead } from '../venues/metaplex.ts';
@@ -470,6 +471,33 @@ export function checkResult(name: SafetyCheck, result: CheckResult['result'], co
   } catch {
     return check(name, 'error', 'internal'); // a proxy that throws
   }
+}
+
+/** The client's failure kinds, complete by type: a kind added to ChainFailure does not compile until it stands here. */
+const FAILURE_WORDS: ReadonlySet<unknown> = new Set(
+  Object.keys({
+    unverified: 1,
+    'wrong-cluster': 1,
+    blocked: 1,
+    shutdown: 1,
+    timeout: 1,
+    transport: 1,
+    'too-large': 1,
+    denied: 1,
+    'rate-limited': 1,
+    http: 1,
+    'bad-response': 1,
+    'our-bug': 1,
+    'node-behind': 1,
+    'not-readable': 1,
+    stale: 1,
+    rpc: 1,
+  } satisfies Record<ChainFailure['kind'], 1>),
+);
+
+/** A failed read's `why`: its kind when it is one of the client's own, else 'unknown'. No other text is handed on (C87). */
+export function failureWord(kind: unknown): string {
+  return typeof kind === 'string' && FAILURE_WORDS.has(kind) ? kind : 'unknown';
 }
 
 const METAPLEX_WHY: ReadonlySet<unknown> = new Set(['owner', 'layout', 'mint-differs']);

@@ -660,6 +660,7 @@ describe('a failed read: the error of s.18.2, nothing latched, nothing cached as
       (kind) =>
         [`a failure of kind ${kind}`, () => Promise.resolve({ ok: false, failure: FAILURES[kind] } as Answer), kind === 'stale' ? readError('stale-read', 'stale') : readError('read-failed', kind)] as const,
     ),
+    ['a failure of a kind the client does not have', () => Promise.resolve({ ok: false, failure: { kind: 'svc-gone' } } as unknown as Answer), readError('read-failed', 'unknown')],
     ['judged false', () => Promise.resolve(okAnswer(ORDER.map((p) => pdAccount(p)), { judged: false })), readError('stale-read', 'unjudged')],
     ['R4: judged 1', () => Promise.resolve(okAnswer(ORDER.map((p) => pdAccount(p)), { judged: 1 })), readError('stale-read', 'unjudged')],
     ['R4: judged absent', () => Promise.resolve(okAnswer(ORDER.map((p) => pdAccount(p)), { judged: null })), readError('stale-read', 'unjudged')],

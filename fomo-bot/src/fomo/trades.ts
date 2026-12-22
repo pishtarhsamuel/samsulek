@@ -17,6 +17,8 @@
 //   frame that also holds CompleteEvent or PostCompleteBuyEvent makes its legs size-incomplete. L7: a curve leg quoted
 //   in another token has no lamports; a PumpSwap leg's quote is 'pending' until its pool is known. L8: a single-hop
 //   curve leg with no fee and no creator fee is zero-fee. L11: the user is tagged at once and never kept.
+// - Limit (P147): a note with more than 32 decoded trades hands out no leg and none of its users is looked at (one curve
+//   test takes 0.36 ms, and a node could send a hundred trades a message).
 // D13: the user's address lives only inside this call; the answer holds tags, the legs' mint and pool, and numbers.
 import { base58Exact } from '../core/encode.ts';
 import type { Address, Slot } from '../core/solana.ts';
@@ -25,6 +27,11 @@ import type { Lamports, TokenUnits } from '../core/units.ts';
 import type { Frame, ParsedLogs, RouterLabel } from '../ingest/logs.ts';
 import { FLOW_EVENT_RULES, classifyEvent, type CurveTradeLeg, type SwapBuyLeg, type SwapSellLeg } from '../venues/events.ts';
 import { isOnCurve } from '../venues/pda.ts';
+
+export const TRADE_RULES = Object.freeze({
+  /** Decoded trades a note may hold. */
+  maxLegs: 32,
+});
 
 export type Router = RouterLabel | 'jupiter-v6' | 'direct' | 'other';
 /** Why a leg carries no user tag: an OKX-routed note (L4) or a program-owned trader (L5). */
@@ -64,6 +71,8 @@ export interface FomoTrade {
   readonly legs: readonly FomoLeg[];
   /** Trade discriminators in venue frames that did not decode. */
   readonly undecodedLegs: number;
+  /** A successful note with more trades than TRADE_RULES.maxLegs: it has no legs. */
+  readonly overLimit: boolean;
   readonly venue: {
     readonly unknown: { readonly pump: number; readonly pumpswap: number };
     readonly newer: { readonly pump: number; readonly pumpswap: number };
@@ -196,7 +205,7 @@ export function tradeOf(note: NoteMeta, parsed: ParsedLogs, tagger: Tagger): Fom
   const venue = { unknown: { pump: 0, pumpswap: 0 }, newer: { pump: 0, pumpswap: 0 }, known: 0 };
   if (parsed.broken) {
     // C63: read first; its frames were never kept
-    return freezeTrade({ ...base, family: 'unknown', router: 'other', legs: [], undecodedLegs: 0, venue, decode: { legs: note.failed ? 0 : 1, decoded: 0 } });
+    return freezeTrade({ ...base, family: 'unknown', router: 'other', legs: [], undecodedLegs: 0, overLimit: false, venue, decode: { legs: note.failed ? 0 : 1, decoded: 0 } });
   }
   const frames = parsed.frames;
   const router = routerOf(frames);
@@ -255,15 +264,16 @@ export function tradeOf(note: NoteMeta, parsed: ParsedLogs, tagger: Tagger): Fom
   }
   const unknowns = venue.unknown.pump + venue.unknown.pumpswap;
   const family = tradeDiscs > 0 ? 'pump' : unknowns > 0 || parsed.truncated ? 'unknown' : 'other';
-  const legs = note.failed ? [] : raws.map((r) => legOf(r, multi, incomplete, router, tagger));
+  const overLimit = !note.failed && raws.length > TRADE_RULES.maxLegs;
+  const legs = note.failed || overLimit ? [] : raws.map((r) => legOf(r, multi, incomplete, router, tagger));
   const decode = note.failed
     ? { legs: 0, decoded: 0 }
-    : family === 'pump'
+    : family === 'pump' && !overLimit
       ? { legs: legs.length + undecodedLegs, decoded: legs.filter(decodedLeg).length }
-      : family === 'unknown'
+      : family === 'unknown' || overLimit
         ? { legs: 1, decoded: 0 }
         : { legs: 0, decoded: 0 };
-  return freezeTrade({ ...base, family, router, legs, undecodedLegs, venue, decode });
+  return freezeTrade({ ...base, family, router, legs, undecodedLegs, overLimit, venue, decode });
 }
 
 function freezeTrade(t: Omit<FomoTrade, 'legs' | 'venue' | 'decode'> & {

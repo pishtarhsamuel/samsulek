@@ -6,13 +6,20 @@
 //
 // Every mint, user and signature is synthetic (flow-fixtures.ts synth, D13); a user's tag comes from the real tagger
 // (app/tags.ts) under a synthetic key.
+//
+// Changed for review R4 part 1 (s.21.20), before its code: the reference judges a window without a gap by the audit too
+// (P141, the six steps in their order); the code `over-limit` (P147); the evidence's `auditCoverageBps` (P141); what a
+// window left out (P149: `outOf`, and refSnapshot's last argument).
+// - R350: `leftOutLegs` holds every left-out leg, the unsized ones too, and `unsizedLegs` those without a size: s.21.20
+//   says "left-out" of both kinds ("a coin with left-out legs only", "P149's left-out ones too"). If `leftOutLegs` is meant
+//   to be the 'other' ones alone, `leftOutCount` below is the one line to change; every test asks it.
 import assert from 'node:assert/strict';
 import { createTagger } from '../../../src/app/tags.ts';
 import type { Address, Slot } from '../../../src/core/solana.ts';
 import type { Tag, Tagger } from '../../../src/core/tags.ts';
 import type { Bps, Lamports, SignedLamports, TokenUnits } from '../../../src/core/units.ts';
 import type { AuditSegment, CompletenessWhy } from '../../../src/fomo/audit.ts';
-import type { CrowdFlowSnapshot, FlowLeg, FlowWindow, SnapshotContext } from '../../../src/fomo/flow.ts';
+import type { CrowdFlowSnapshot, FlowLeg, FlowWindow, LeftOut, SnapshotContext } from '../../../src/fomo/flow.ts';
 import type { GapCode, GapEvent, SlotRing } from '../../../src/ingest/gaps.ts';
 import { addr, concat, synth } from './flow-fixtures.ts';
 
@@ -48,7 +55,7 @@ export const MIN = 60_000;
 export const MINUTES = Object.freeze([1, 5, 15] as const);
 export const AUDIT_KEEP = 1_200_000;
 
-/** Every gap code of s.20.1 and s.21.8 (3h-1: `note-undecoded`), and whether an audit may excuse it (s.20.9 step 2). */
+/** Every gap code of s.20.1, s.21.8 (3h-1: `note-undecoded`) and s.21.20 (P147: `over-limit`), and whether an audit may excuse it (s.20.9 step 2). */
 export const GAP_HARD: Readonly<Record<GapCode, boolean>> = Object.freeze({
   'seq-jump': false,
   'new-round': false,
@@ -66,6 +73,7 @@ export const GAP_HARD: Readonly<Record<GapCode, boolean>> = Object.freeze({
   'note-broken': false,
   'note-truncated': false,
   'note-undecoded': false,
+  'over-limit': false,
   'dedupe-overflow': true,
   'pool-unresolved': true,
   'mint-evicted': true,
@@ -111,6 +119,11 @@ export function leg(s: LegSpec): FlowLeg {
     quote,
   });
 }
+
+/** A leg the reader left out of the windows (P149): coin 0, without a size, unless given. */
+export const outOf = (at: number, why: LeftOut['why'] = 'unsized', mint = 0): LeftOut => Object.freeze({ mint: mintOf(mint), monoMs: at, why });
+/** What `leftOutLegs` says of these (reading R350). */
+export const leftOutCount = (unsized: number, other: number): number => unsized + other;
 
 export interface GapSpec {
   readonly code?: GapCode;
@@ -169,7 +182,7 @@ export function segOf(s: { readonly at: number; readonly lower: number | bigint;
   return Object.freeze({ monoMs: s.at, lowerSlot: SL(s.lower), upperSlot: SL(s.upper), holeBefore: s.hole ?? false, entries: Object.freeze(entries) });
 }
 
-export const EVIDENCE: CrowdFlowSnapshot['evidence'] = Object.freeze({ fomoSignalOpen: true, baselineReady: false, auditAgeMs: null });
+export const EVIDENCE: CrowdFlowSnapshot['evidence'] = Object.freeze({ fomoSignalOpen: true, baselineReady: false, auditAgeMs: null, auditCoverageBps: null });
 export function context(c: Partial<SnapshotContext> = {}): SnapshotContext {
   return { ring: STEADY, segments: [], pendingSince: null, firstSeenMono: null, evidence: EVIDENCE, ...c };
 }
@@ -215,7 +228,7 @@ export function refTouches(g: GapEvent, w: Span): boolean {
   const endsAtOrAfterItsStart = g.toMono === null || g.toMono >= w.fromMono;
   return startsBeforeItsEnd && endsAtOrAfterItsStart;
 }
-/** s.20.9, step by step, each audited slot looked up one by one. */
+/** s.20.9 as s.21.20 (P141) changed it, step by step, each audited slot looked up one by one. */
 export function refCompleteness(w: Span, gaps: readonly GapEvent[], pending: boolean, ring: SlotRing, segments: readonly AuditSegment[]): Answer {
   const no = (why: CompletenessWhy, coverageBps: number | null = null): Answer => ({ complete: false, gapFree: false, coverageBps, why });
   if (pending) {
@@ -225,14 +238,11 @@ export function refCompleteness(w: Span, gaps: readonly GapEvent[], pending: boo
   if (touching.some((g: GapEvent) => GAP_HARD[g.code])) {
     return no('hard-gap');
   }
-  const first = ring.watermarkAt(w.fromMono);
-  const last = ring.watermarkAt(w.toMono);
-  if (touching.length === 0) {
-    return first === null ? no('slot-unknown') : { complete: true, gapFree: true, coverageBps: null, why: 'gap-free' };
-  }
   if (touching.some((g: GapEvent) => g.toMono === null)) {
     return no('open-gap');
   }
+  const first = ring.watermarkAt(w.fromMono);
+  const last = ring.watermarkAt(w.toMono);
   if (first === null || last === null) {
     return no('slot-unknown');
   }
@@ -262,11 +272,15 @@ export function refCompleteness(w: Span, gaps: readonly GapEvent[], pending: boo
       }
     }
   }
+  const clean = touching.length === 0;
   if (expected < 100) {
-    return no('too-few');
+    return clean ? { complete: true, gapFree: true, coverageBps: null, why: 'gap-free' } : no('too-few');
   }
   const coverageBps = Math.floor((seen * 10_000) / expected);
-  return seen * 10_000 >= 9_500 * expected ? { complete: true, gapFree: false, coverageBps, why: 'audited' } : no('coverage-low', coverageBps);
+  if (seen * 10_000 < 9_500 * expected) {
+    return no('coverage-low', coverageBps);
+  }
+  return { complete: true, gapFree: clean, coverageBps, why: clean ? 'gap-free' : 'audited' };
 }
 
 const floorBps = (part: bigint, whole: bigint): Bps => Number((part * 10_000n) / whole) as Bps;
@@ -278,8 +292,8 @@ const tagsOf = (xs: readonly FlowLeg[]): Set<Tag> => new Set(xs.map((l: FlowLeg)
 const isSol = (l: FlowLeg): boolean => l.quote === 'sol' && l.lamports !== null;
 const lam = (l: FlowLeg): bigint => l.lamports ?? 0n;
 
-/** s.20.8 over every leg ever added (none evicted) and every gap as it stands, the plain way. */
-export function refSnapshot(all: readonly FlowLeg[], gaps: readonly GapEvent[], mint: Address, now: number, c: SnapshotContext): CrowdFlowSnapshot | null {
+/** s.20.8 over every leg ever added (none evicted), every gap as it stands and every leg left out (P149), the plain way. */
+export function refSnapshot(all: readonly FlowLeg[], gaps: readonly GapEvent[], mint: Address, now: number, c: SnapshotContext, outs: readonly LeftOut[] = []): CrowdFlowSnapshot | null {
   const held = all.filter((l: FlowLeg) => l.mint === mint && now - l.monoMs <= LIFE);
   if (held.length === 0) {
     return null;
@@ -303,6 +317,7 @@ export function refSnapshot(all: readonly FlowLeg[], gaps: readonly GapEvent[], 
     const same = solBuys.filter((l: FlowLeg) => solBuys.some((o: FlowLeg) => o !== l && o.lamports === l.lamports)).length;
     const solLegs = legs.filter(isSol).length;
     const answer = judge(from, end);
+    const left = (why: LeftOut['why']): number => outs.filter((o: LeftOut) => o.mint === mint && o.why === why && o.monoMs >= from && o.monoMs < end).length;
     return {
       minutes,
       fromMono: from,
@@ -329,6 +344,8 @@ export function refSnapshot(all: readonly FlowLeg[], gaps: readonly GapEvent[], 
       topBuyerShareBps: knownTotal === 0n ? null : ceilBps(top, knownTotal),
       sameSlotBuyShareBps: buys.length === 0 ? null : ceilBps(BigInt(shared), BigInt(buys.length)),
       identicalSizeShareBps: solBuys.length === 0 ? null : ceilBps(BigInt(same), BigInt(solBuys.length)),
+      unsizedLegs: left('unsized'),
+      leftOutLegs: leftOutCount(left('unsized'), left('other')),
     };
   });
   const onTime = held.filter((l: FlowLeg) => l.side === 'buy' && !l.late);

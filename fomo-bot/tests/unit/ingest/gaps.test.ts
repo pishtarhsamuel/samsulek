@@ -60,7 +60,7 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type WantCode =
   | 'seq-jump' | 'new-round' | 'new-generation' | 'shed' | 'malformed' | 'late-id' | 'queue-dropped' | 'oversize' | 'logs-missing'
   | 'stream-down' | 'note-unreadable' | 'stale-note' | 'ahead-note' | 'note-broken' | 'note-truncated' | 'dedupe-overflow'
-  | 'pool-unresolved' | 'mint-evicted' | 'note-undecoded'; // the last one: step 3h-1 (s.21.8), soft: HARD_GAPS stays as it was
+  | 'pool-unresolved' | 'mint-evicted' | 'note-undecoded' | 'over-limit'; // the last two: step 3h-1 (s.21.8) and s.21.20 (P147), soft: HARD_GAPS stays as it was
 const TYPES_PINNED: readonly true[] = [
   true satisfies Same<GapCode, WantCode>,
   true satisfies Same<
@@ -71,7 +71,7 @@ const TYPES_PINNED: readonly true[] = [
 ];
 const CODES: readonly GapCode[] = [
   'seq-jump', 'new-round', 'new-generation', 'shed', 'malformed', 'late-id', 'queue-dropped', 'oversize', 'logs-missing', 'stream-down', 'note-unreadable',
-  'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'dedupe-overflow', 'pool-unresolved', 'mint-evicted',
+  'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'over-limit', 'dedupe-overflow', 'pool-unresolved', 'mint-evicted',
 ];
 
 // ---------------------------------------------------------------- the rig: a ledger whose every answer is checked
@@ -881,6 +881,16 @@ describe('the slot ring: watermarkAt (s.20.3, P103)', () => {
     assert.deepEqual([r.at(b), r.at(a + 20 * MIN - 1), r.at(a + 20 * MIN)], [null, null, 5_000n]);
   });
 
+  it('an hour of drains, 5 s apart: at each one the last 20 minutes are known and nothing older (old drains leave the list many at a time: none twice)', () => {
+    const r = new Rig();
+    const tip = (i: number): Slot => slot(1_000n + BigInt(i));
+    for (let i = 0; i <= 720; i += 1) {
+      r.drain(T0 + i * 5_000, {}, { tip: tip(i) });
+      const oldest = Math.max(0, i - 240);
+      assert.deepEqual([r.at(r.m), r.at(T0 + oldest * 5_000), r.at(T0 + oldest * 5_000 - 1)], [tip(i), tip(oldest), null], String(i));
+    }
+  });
+
   it('6,000 drains are kept, and the 6,001st ends the first', () => {
     const r = new Rig();
     const tip = (i: number): Slot => slot(1_000n + BigInt(i));
@@ -954,7 +964,7 @@ describe('point: a gap the reader or the flow book makes (s.20.1, P104)', () => 
   it('a stale note below the interval widens it down to its slot, an ahead note above it up to its slot (P each: not widened)', () => {
     const r = liveRig();
     const [lo, hi] = [tipAt(A) - 150n, tipAt(B) + 150n];
-    for (const code of ['stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'note-unreadable'] as const) {
+    for (const code of ['stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'over-limit', 'note-unreadable'] as const) {
       assert.deepEqual(point(r, code, 1, A, B, slot(lo - 1n)), gap(code, A, B, 1, { from: lo - 1n }), 'one below');
       assert.deepEqual(point(r, code, 1, A, B, slot(3n)), gap(code, A, B, 1, { from: 3n }), 'far below');
       assert.deepEqual(point(r, code, 1, A, B, slot(hi + 1n)), gap(code, A, B, 1, { to: hi + 1n }), 'one above');

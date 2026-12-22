@@ -26,13 +26,25 @@
 //   never leave).
 // - R75: sums are exact past the u64 range and never throw (flow.ts imports no unit maker, A12).
 // - R76: minuteRecordOf takes the named fields only: anything else on the object it is handed stays behind.
+//
+// Changed for review R4 part 1 (s.21.20), before its code. P147: at most 20,000 legs over all coins, left-out ones too, and at
+// most 500 eviction gaps by coin; P149: what a window left out; P141: the evidence's audit coverage, and a window without a
+// gap that the audit refuses. Planted bugs for it: >= for > at 20,000; the coin with the newest or the oldest leg evicted;
+// left-out legs not counted in "the most", or in the 20,000; the count not lowered at an expiry or an eviction; no gap for
+// it; the 501st gap dropping the oldest, or marking its own coin only; old gaps counted for ever; a left-out leg that makes a
+// snapshot, a mint or a tag, or that changes another number; its window's edges the other way; a walk to a leg's place.
+// - R361: "the coin that holds the most" counts its legs and its left-out ones together, as the 20,000 do; it may be the
+//   coin of the new leg itself, which then leaves with it. Which of two coins that hold the same leaves is not pinned.
+// - R362: a left-out leg without a finite time, or older than 910,000 ms, is not taken, as a leg is not (R74, P114).
+// Not pinned: whether a coin with left-out legs only counts to the 2,000 coins; how often a coin evicted twice counts to the
+// 500; what becomes of later evictions once one gap stands for all, but that no coin is called complete.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertNoAddress } from '../../../src/core/redact.ts';
 import type { Address, Slot } from '../../../src/core/solana.ts';
 import * as flowFile from '../../../src/fomo/flow.ts';
 import { FLOW_RULES, createFlowBook, minuteRecordOf } from '../../../src/fomo/flow.ts';
-import type { CrowdFlowSnapshot, FlowBook, FlowWindow, SnapshotContext } from '../../../src/fomo/flow.ts';
+import type { CrowdFlowSnapshot, FlowBook, FlowLeg, FlowWindow, LeftOut, SnapshotContext } from '../../../src/fomo/flow.ts';
 import type { GapEvent } from '../../../src/ingest/gaps.ts';
 import {
   EVIDENCE,
@@ -45,8 +57,10 @@ import {
   codes,
   context,
   gapOf,
+  leftOutCount,
   leg,
   mintOf,
+  outOf,
   ringOf,
   segOf,
   steadyFrom,
@@ -92,7 +106,7 @@ const lossAt = (from: number, to: number, code: GapEvent['code'] = 'seq-jump'): 
 describe('fomo/flow.ts: the module (s.20.1)', () => {
   it('exports FLOW_RULES, createFlowBook and minuteRecordOf, nothing else; the rules are the design\'s, frozen', () => {
     assert.deepEqual(Object.keys(flowFile).sort(), ['FLOW_RULES', 'createFlowBook', 'minuteRecordOf']);
-    assert.deepEqual({ ...FLOW_RULES }, { settleMs: 10_000, everyMs: 5_000, maxMints: 2_000, tagTtlMs: 910_000, sharedLegs: 100 });
+    assert.deepEqual({ ...FLOW_RULES }, { settleMs: 10_000, everyMs: 5_000, maxMints: 2_000, tagTtlMs: 910_000, sharedLegs: 100, maxLegs: 20_000, maxEvictedGaps: 500 });
     assert.ok(Object.isFrozen(FLOW_RULES));
   });
 
@@ -167,6 +181,8 @@ describe('the windows (s.20.8, P85)', () => {
       topBuyerShareBps: null,
       sameSlotBuyShareBps: null,
       identicalSizeShareBps: null,
+      unsizedLegs: 0,
+      leftOutLegs: 0,
     });
   });
 });
@@ -283,6 +299,8 @@ describe('the counts and the lamport metrics (s.20.8, P90)', () => {
       topBuyerShareBps: 3_637, // 400 of the 1,100 with a user: 3,636.4
       sameSlotBuyShareBps: 6_667, // 4 of 6 buys: slots 10 and 13
       identicalSizeShareBps: 4_000, // 2 of 5 SOL buys
+      unsizedLegs: 0,
+      leftOutLegs: 0,
     });
   });
 
@@ -525,6 +543,15 @@ describe('gaps in a window (s.20.3, s.20.8, s.20.9)', () => {
     assert.deepEqual(whys(snap(book)), ['open-gap', 'open-gap', 'open-gap']);
   });
 
+  it('P141: a window that no gap touches, of which the audit saw 94 of 100, is not complete and gives no acceleration (P: gap-free); at 95 it is, with the coverage; the windows that hold none of its entries stay as they were', () => {
+    const legs: readonly LegSpec[] = [{ at: E - 1, user: 1 }, { at: E - 200_000, user: 2 }];
+    const at = (seen: number): CrowdFlowSnapshot => snap(bookOf(legs), NOW, { segments: [segOf({ at: NOW, lower: steadySlot(E - 700_000), upper: steadySlot(E + 1_000), seen, unseen: 100 - seen, slot: steadySlot(E - 200_000) })] });
+    const [low, good] = [at(94), at(95)];
+    assert.deepEqual(low.windows.map((w: FlowWindow) => [w.why, w.complete, w.gapFree, w.coverageBps]), [['gap-free', true, true, null], ['coverage-low', false, false, 9_400], ['coverage-low', false, false, 9_400]]);
+    assert.deepEqual(good.windows.map((w: FlowWindow) => [w.why, w.complete, w.gapFree, w.coverageBps]), [['gap-free', true, true, null], ['gap-free', true, true, 9_500], ['gap-free', true, true, 9_500]]);
+    assert.deepEqual([low.accelerationBps, good.accelerationBps], [null, 50_000]);
+  });
+
   it('two gaps are judged apart: slots that lie between two excused gaps need no audit', () => {
     const gaps = [lossAt(E - 50_000, E - 49_000), lossAt(E - 800_000, E - 799_000)];
     const segments = [
@@ -560,12 +587,14 @@ describe('what the context brings (P105, P108, P111)', () => {
 
   it('firstSeenMono and the evidence are handed through as they are, copied; watermarkSlot is the ring\'s slot at atMono (reading R69)', () => {
     const book = bookOf([{ at: E - 1 }]);
-    const evidence = { fomoSignalOpen: false, baselineReady: true, auditAgeMs: 90_000 as number | null };
+    const evidence = { fomoSignalOpen: false, baselineReady: true, auditAgeMs: 90_000 as number | null, auditCoverageBps: 9_700 as CrowdFlowSnapshot['evidence']['auditCoverageBps'] };
+    const given = { fomoSignalOpen: false, baselineReady: true, auditAgeMs: 90_000, auditCoverageBps: 9_700 };
     const s = snap(book, NOW, { firstSeenMono: 123.5, evidence, ring: ringOf([[0, 5], [E, 6], [NOW, 7], [NOW + 1, 8]]) });
-    assert.deepEqual([s.firstSeenMono, s.evidence, s.watermarkSlot], [123.5, { fomoSignalOpen: false, baselineReady: true, auditAgeMs: 90_000 }, 7n]);
+    assert.deepEqual([s.firstSeenMono, s.evidence, s.watermarkSlot], [123.5, given, 7n]);
     evidence.auditAgeMs = null;
+    evidence.auditCoverageBps = null;
     evidence.fomoSignalOpen = true;
-    assert.deepEqual(s.evidence, { fomoSignalOpen: false, baselineReady: true, auditAgeMs: 90_000 }, 'the caller\'s object changing later changes no snapshot');
+    assert.deepEqual(s.evidence, given, 'the caller\'s object changing later changes no snapshot');
     const none = snap(book, NOW, { ring: NO_RING });
     assert.deepEqual([none.firstSeenMono, none.evidence, none.watermarkSlot], [null, EVIDENCE, null]);
   });
@@ -697,6 +726,273 @@ describe('the mint cap (s.20.8)', () => {
     book.add(leg({ mint: 0, at: T + 1, user: 0 }));
     assert.deepEqual(whys(snap(book, T + SETTLE + MIN, {}, mintOf(0))), ['hard-gap', 'hard-gap', 'hard-gap']);
     assert.equal(win(snap(book, T + SETTLE + MIN + 1, {}, mintOf(0)), 1).why, 'gap-free');
+  });
+});
+
+describe('what a window left out (P149)', () => {
+  const counted = (s: CrowdFlowSnapshot): (readonly [number, number])[] => s.windows.map((w: FlowWindow) => [w.unsizedLegs, w.leftOutLegs] as const);
+  const withOuts = (legs: readonly LegSpec[], outs: readonly LeftOut[]): FlowBook => {
+    const book = bookOf(legs);
+    outs.forEach((l: LeftOut) => book.leftOut(l));
+    return book;
+  };
+
+  it('by the window\'s own bounds, a closed start and an open end, each kind (P: a closed end; ending at now)', () => {
+    for (const why of ['unsized', 'other'] as const) {
+      for (const [at, inside] of [
+        [E - 1, [1, 1, 1]],
+        [E, [0, 0, 0]],
+        [NOW, [0, 0, 0]],
+        [E - 60_000, [1, 1, 1]],
+        [E - 60_001, [0, 1, 1]],
+        [E - 300_000, [0, 1, 1]],
+        [E - 300_001, [0, 0, 1]],
+        [E - 900_000, [0, 0, 1]],
+      ] as const) {
+        const [u, o] = why === 'unsized' ? [1, 0] : [0, 1];
+        assert.deepEqual(counted(snap(withOuts([{ at: E - 1 }], [outOf(at, why)]))), inside.map((n) => [n * u, n * leftOutCount(u, o)]), `${why} at E ${String(at - E)}`);
+      }
+    }
+  });
+
+  it('two unsized and three others: unsizedLegs 2, and leftOutLegs what R350 says; another coin\'s are its own', () => {
+    const outs = [outOf(E - 5), outOf(E - 4, 'other'), outOf(E - 3), outOf(E - 2, 'other'), outOf(E - 1, 'other'), outOf(E - 1, 'unsized', 1)];
+    const book = withOuts([{ at: E - 1 }, { at: E - 1, mint: 1 }], outs);
+    assert.deepEqual(counted(snap(book)), Array.from({ length: 3 }, () => [2, leftOutCount(2, 3)]));
+    assert.deepEqual(counted(snap(book, NOW, {}, mintOf(1))), Array.from({ length: 3 }, () => [1, leftOutCount(1, 0)]));
+  });
+
+  it('they change no other number, no completeness, no tag and no mint (P: counted as a leg, or as a sale of size 0)', () => {
+    const legs: readonly LegSpec[] = [{ at: E - 5, user: 1, lamports: 70 }, { at: E - 100_000, user: 2, lamports: 30 }, { at: E - 4, user: null, side: 'sell' }];
+    const [plain, book] = [bookOf(legs), withOuts(legs, [outOf(E - 5), outOf(E - 90_000, 'other'), outOf(E - 1)])];
+    const bare = (s: CrowdFlowSnapshot): unknown => ({ ...s, windows: s.windows.map(({ unsizedLegs: _u, leftOutLegs: _l, ...w }: FlowWindow) => w) });
+    // the legs' slots are numbered as they are built: only whether two share one counts, and none do
+    assert.deepEqual(bare(snap(book)), bare(snap(plain)));
+    assert.deepEqual([book.tagCount(), book.mints(), book.sharedSuspects(NOW)], [plain.tagCount(), plain.mints(), 0]);
+    assert.notDeepEqual(counted(snap(book)), counted(snap(plain)));
+  });
+
+  it('a coin with left-out legs only has no snapshot and is not in mints() (P: a snapshot of empty windows); its first leg brings both, the left-out ones told before it counted', () => {
+    const book = withOuts([{ at: E - 1, mint: 1 }], [outOf(E - 50), outOf(E - 40, 'other')]);
+    assert.equal(book.snapshot(mintOf(0), NOW, context()), null);
+    assert.deepEqual([book.mints(), book.tagCount()], [[mintOf(1)], 1]);
+    book.add(leg({ at: E - 30 }));
+    assert.deepEqual([...book.mints()].sort(), [mintOf(0), mintOf(1)].sort());
+    assert.deepEqual(counted(snap(book))[0], [1, leftOutCount(1, 1)]);
+  });
+
+  it('and so again when its last leg has expired and a left-out one is still young', () => {
+    const T = 1_000;
+    const book = withOuts([{ at: T, user: 1 }], [outOf(T + 500_000)]);
+    book.expire(T + LIFE);
+    assert.deepEqual(counted(snap(book, T + LIFE)), [[0, 0], [0, 0], [1, leftOutCount(1, 0)]]);
+    for (const expired of [false, true]) {
+      if (expired) {
+        book.expire(T + LIFE + 1);
+        assert.deepEqual([book.mints(), book.tagCount()], [[], 0]);
+      }
+      assert.equal(book.snapshot(mintOf(0), T + LIFE + 1, context()), null, `expire ran: ${String(expired)}`);
+    }
+  });
+
+  it('one that comes late counts at its own time; one without a finite time, or already past 910,000 ms, is not taken and throws nothing (reading R362)', () => {
+    const book = withOuts([{ at: E - 1 }], [outOf(E - 1), outOf(E - 400_000), outOf(E - 70_000)]);
+    assert.deepEqual(counted(snap(book)), [1, 2, 3].map((n) => [n, leftOutCount(n, 0)]));
+    for (const at of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, E - 1 - LIFE - 1]) {
+      assert.doesNotThrow(() => book.leftOut(outOf(at)));
+    }
+    assert.deepEqual(counted(snap(book)), [1, 2, 3].map((n) => [n, leftOutCount(n, 0)]));
+  });
+
+  it('what it is handed stays the caller\'s, and the minute record has both counts', () => {
+    const mine = { ...outOf(E - 5) };
+    const book = withOuts([{ at: E - 1 }], [mine, outOf(E - 5, 'other')]);
+    const s = snap(book);
+    assert.ok(counted(s).every(([unsized, all]) => unsized !== all), 'told apart');
+    assert.ok(!Object.isFrozen(mine));
+    assert.deepEqual(minuteRecordOf(s).windows.map((w) => [w.unsizedLegs, w.leftOutLegs]), counted(s));
+  });
+});
+
+describe('at most 20,000 legs over all coins (P147)', () => {
+  const MAX = 20_000;
+  const T = 3_000_000;
+  /** `n` legs of coin `mint`, one every 10 ms up to T, all the same but for the time: built cheaply. */
+  const fill = (book: FlowBook, mint: number, n: number, at = T): void => {
+    const one = leg({ mint, at, user: mint });
+    for (let i = n - 1; i >= 0; i -= 1) {
+      book.add(Object.freeze({ ...one, monoMs: at - 10 * i }));
+    }
+  };
+  const fillOut = (book: FlowBook, mint: number, n: number, at = T): void => {
+    for (let i = n - 1; i >= 0; i -= 1) {
+      book.leftOut(outOf(at - 10 * i, i % 2 === 0 ? 'unsized' : 'other', mint));
+    }
+  };
+  const held = (book: FlowBook): number[] => [0, 1, 2, 3].filter((i) => book.mints().includes(mintOf(i)));
+  const later = T + SETTLE + 1;
+  /** The answers of coin i's windows, once it has a leg again. */
+  const after = (book: FlowBook, i: number): readonly string[] => {
+    book.add(leg({ mint: i, at: T, user: 50 + i }));
+    return whys(snap(book, later, {}, mintOf(i)));
+  };
+  const HARD = ['hard-gap', 'hard-gap', 'hard-gap'];
+  const FREE = ['gap-free', 'gap-free', 'gap-free'];
+
+  it('20,000 are held; one more and the coin that holds the most leaves, with its tag and a hard gap of its own; no other coin does (P: >=; the one just traded, or the least recently traded; no gap)', () => {
+    const book = createFlowBook();
+    fill(book, 1, 7_000, T - 500);
+    fill(book, 0, 8_000);
+    fill(book, 2, 5_000, T - 1_000);
+    assert.deepEqual([held(book), book.tagCount()], [[0, 1, 2], 3]);
+    book.add(leg({ mint: 3, at: T, user: 3 }));
+    assert.deepEqual([held(book), book.tagCount()], [[1, 2, 3], 3], 'coin 0 held 8,000');
+    assert.equal(book.snapshot(mintOf(0), later, context()), null);
+    assert.deepEqual([after(book, 1), after(book, 2), after(book, 3)], [FREE, FREE, FREE]);
+    assert.deepEqual([after(book, 0), codes(win(snap(book, later), 15))], [HARD, ['mint-evicted']]);
+  });
+
+  it('left-out legs count, in the 20,000 and in "the most" (reading R361; P: only legs)', () => {
+    const book = createFlowBook();
+    fill(book, 0, 9_000);
+    fill(book, 1, 2_000);
+    fillOut(book, 1, 9_000);
+    assert.deepEqual(held(book), [0, 1]);
+    book.leftOut(outOf(T, 'other', 0)); // the 20,001st is itself a left-out one
+    assert.deepEqual(held(book), [0], 'coin 1 held 11,000');
+    assert.deepEqual([after(book, 0), after(book, 1)], [FREE, HARD]);
+  });
+
+  it('the coin of the new leg leaves with it when it holds the most itself; the next legs of it are held again, under its gap', () => {
+    const book = createFlowBook();
+    fill(book, 0, 100);
+    fill(book, 1, MAX - 100);
+    assert.deepEqual(held(book), [0, 1]);
+    book.add(leg({ mint: 1, at: T, user: 1 }));
+    assert.deepEqual(held(book), [0]);
+    assert.deepEqual([after(book, 1), legsIn(snap(book, later, {}, mintOf(1)))], [HARD, [1, 1, 1]]);
+    assert.deepEqual(after(book, 0), FREE);
+  });
+
+  it('what left is counted no more: after an eviction there is room for as many as it held, and not one more (P: the count never lowered)', () => {
+    const book = createFlowBook();
+    fill(book, 0, 12_000);
+    fill(book, 1, 8_000);
+    book.add(leg({ mint: 2, at: T })); // coin 0 leaves: 8,001 are held
+    fill(book, 3, 11_999);
+    assert.deepEqual(held(book), [1, 2, 3]);
+    book.add(leg({ mint: 2, at: T }));
+    assert.deepEqual(held(book), [1, 2], 'coin 3 held 11,999');
+  });
+
+  it('legs and left-out ones past 910,000 ms are counted no more, from 1 ms after it (P149 "expire as legs do"; P: left-out ones kept for ever)', () => {
+    for (const [now, evicted] of [
+      [T + LIFE, true],
+      [T + LIFE + 1, false],
+    ] as const) {
+      for (const kind of ['legs', 'left out'] as const) {
+        const book = createFlowBook();
+        for (let i = 0; i < MAX; i += 1) {
+          if (kind === 'legs') {
+            book.add(leg({ mint: 1, at: T, user: 1, slot: 5 }));
+          } else {
+            book.leftOut(outOf(T, 'unsized', 1));
+          }
+        }
+        book.expire(now);
+        book.add(leg({ mint: 0, at: now }));
+        book.add(leg({ mint: 1, at: now }));
+        const own = snap(book, now + SETTLE + 1, {}, mintOf(1));
+        assert.equal(win(own, 1).why, evicted ? 'hard-gap' : 'gap-free', `${kind} at ${String(now - T)} ms`);
+      }
+    }
+  });
+});
+
+describe('at most 500 eviction gaps by coin (P147)', () => {
+  const CAP = 2_000;
+  const T = 3_000_000;
+  /** A full book, then `n` coins more, each of which evicts the oldest: coins 0 to n - 1. */
+  const evicting = (n: number, at = T): FlowBook => {
+    const book = createFlowBook();
+    for (let i = 0; i < CAP + n; i += 1) {
+      book.add(leg({ mint: i, at: at - 5_000 + i, user: i % 7 }));
+    }
+    return book;
+  };
+  const whyOf = (book: FlowBook, mint: number, now = T + 20_000): readonly string[] => whys(snap(book, now, {}, mintOf(mint)));
+  const [HARD, FREE] = [['hard-gap', 'hard-gap', 'hard-gap'], ['gap-free', 'gap-free', 'gap-free']];
+
+  it('500 mark their own coins only; the 501st makes them one gap that touches every coin, held, evicted or new (P: the oldest dropped; its own coin only)', () => {
+    const book = evicting(500);
+    book.add(leg({ mint: 2_499, at: T, user: 1 }));
+    assert.deepEqual([whyOf(book, 501), whyOf(book, 2_000), whyOf(book, 2_499)], [FREE, FREE, FREE]);
+
+    const more = evicting(501);
+    for (const i of [501, 1_999, 2_000, 2_500]) {
+      assert.deepEqual([whyOf(more, i), snap(more, T + 20_000, {}, mintOf(i)).windows.map(codes)], [HARD, [['mint-evicted'], ['mint-evicted'], ['mint-evicted']]], `coin ${String(i)}`);
+    }
+    more.add(leg({ mint: 0, at: T, user: 1 })); // evicted first of all, back again (another coin leaves for it)
+    more.add(leg({ mint: 9_999, at: T, user: 1 })); // a coin nobody traded before
+    assert.deepEqual([whyOf(more, 0), whyOf(more, 9_999)], [HARD, HARD], 'and no later eviction makes a coin complete');
+  });
+
+  it('the one gap reaches back as far as the first of those it stands for: a window that ends before the last eviction is not complete either', () => {
+    const [last, now] = [T - 5_000 + CAP + 500, T - 2_000];
+    assert.ok(now - SETTLE < last, 'the windows end before the 501st eviction');
+    assert.deepEqual([whyOf(evicting(500), 501, now), whyOf(evicting(501), 501, now)], [FREE, HARD]);
+  });
+
+  it('the one gap leaves the windows as the others do: 15 minutes later a coin is gap-free, and evictions mark their own coin again', () => {
+    const book = evicting(501);
+    const next = T + 1_000_000;
+    book.expire(next);
+    for (let i = 0; i < CAP; i += 1) {
+      book.add(leg({ mint: i, at: next + i, user: 1 }));
+    }
+    const now = next + CAP + SETTLE + 1;
+    assert.deepEqual([whyOf(book, 0, now), whyOf(book, 1_999, now)], [FREE, FREE]);
+    book.add(leg({ mint: 5_000, at: next + CAP, user: 1 })); // coin 0 leaves
+    assert.deepEqual([whyOf(book, 1, now), whyOf(book, 5_000, now)], [FREE, FREE]);
+    book.add(leg({ mint: 0, at: next + CAP, user: 1 })); // coin 1 leaves
+    assert.deepEqual([whyOf(book, 0, now), whyOf(book, 2, now)], [HARD, FREE]);
+  });
+
+  it('gaps that have left the windows are not counted: 500 old ones and 500 new ones stay apart (P: counted for ever)', () => {
+    const book = evicting(500);
+    const next = T + 1_000_000;
+    book.expire(next);
+    for (let i = 0; i < CAP + 500; i += 1) {
+      book.add(leg({ mint: i, at: next + i, user: 1 }));
+    }
+    assert.deepEqual(whyOf(book, 1_000, next + 20_000), FREE);
+  });
+});
+
+describe('a leg finds its place by halving (P147)', () => {
+  it('10,000 legs of one coin, then legs older than all, in the middle and newest: a few reads of the held ones\' times each, never a walk (P)', () => {
+    let reads = 0;
+    const watched = (at: number): FlowLeg => {
+      const { monoMs: _at, ...rest } = leg({ at, user: 1, slot: 9 });
+      return Object.freeze(Object.defineProperty(rest, 'monoMs', { enumerable: true, get: () => ((reads += 1), at) })) as unknown as FlowLeg;
+    };
+    const book = createFlowBook();
+    for (let i = 0; i < 10_000; i += 1) {
+      book.add(watched(E - 500_000 + 2 * i));
+    }
+    for (const at of [E - 600_000, E - 490_001, E - 400_000]) {
+      reads = 0;
+      book.add(leg({ at, user: 2 }));
+      assert.ok(reads <= 200, `${String(reads)} reads for one leg`);
+    }
+    assert.deepEqual(legsIn(snap(book)), [0, 0, 10_003]);
+  });
+
+  it('many legs of one time, and late ones among them, give the windows of the legs in order', () => {
+    const specs = Array.from({ length: 300 }, (_v: unknown, i: number): LegSpec => ({ at: E - 1_000 * (i % 60) - (i % 3), user: i % 5, lamports: 1 + (i % 11), slot: i % 40 }));
+    const inTime = [...specs].sort((a, b) => a.at - b.at);
+    const mixed = specs.map((_v, i) => specs[(i * 77) % 300] as LegSpec);
+    assert.deepEqual(snap(bookOf(mixed)), snap(bookOf(inTime)));
   });
 });
 

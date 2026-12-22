@@ -44,21 +44,40 @@
 // Step 3h-1 (s.21.8 (ii), P131) adds the gap `note-undecoded`. Three assertions here changed with it, no count did: the
 // shapes 'an event outside the lists' and 'a trade event cut short' have that gap where they had none, and so do those
 // two notes of the mixed drain. The rule's own tests are note-undecoded.test.ts's.
-// Not pinned: more than 500 notes in one tick; whether a note that throws after step 5 moves H and W; whether a note the
+// Changed for review R4 part 1 (s.21.20), before its code. P146: note-undecoded.test.ts. P147: at most 100 notes a drain and
+// 200 legs a tick; the 5,000 waiting legs come in many drains now. P148: only a coin's canonical pool counts. P149: a leg kept
+// out of the windows is told to the flow book. Planted bugs for it: the limit looked at after the note is parsed; > for >=
+// at 200; the legs counted over the reader's life, or only those handed out; a skipped note 'counted', forgotten, or its
+// slot not judged; a gap a note; `note-undecoded` beside it; canonical by the index alone, by the creator alone, by the
+// PDA of the quote mint, or only judged at the answer and not from the cache; a foreign leg stamped as first seen, or
+// left out by name; WSOL as a coin; a left-out leg told at the time of its release; 'other' for one that is unsized too.
+// - R357: a note over the 32 trades was read: it is `accepted` with its family, router and DECODE (1 and 0). One a full tick
+//   did not parse is in `notes` and `overLimit` only (R121's list has a sixth place), its slot is good as any (R134).
+// - R358: a foreign leg is in `total` and `foreign`; its note is 'counted': nothing of it was lost. Whether `resolved` counts
+//   a foreign leg that waited is not said, and not pinned.
+// - R359: the legs of a tick are all that were built, in a window or not: curve, waiting, foreign and left-out ones.
+// - R360: a throw of `flow.leftOut` is as one of `flow.add` (R121).
+// - R366 (P147, "Added while building", charsPerTick): every note handed to the parser adds its whole text, a broken, cut,
+//   failed one or one over the 32 trades too; one that is a copy, ahead, stale, without a signature or skipped adds none.
+//   What a note adds that the parser refuses with a throw is not pinned. Planted bugs: > for >=; the crossing note skipped;
+//   the text summed before the judgement or the dedupe; summed over the reader's life; only of notes with a trade.
+// Not pinned: more than 100 notes in one tick; whether a skipped note counts as `late`; whether a note that throws after step 5 moves H and W; whether a note the
 // ledger drops for its old seq raises the tip (its slot passes the judgement, so at most by 150); the order of `see` against
 // `add` and of different gap codes; whether learnPools merges two pools' gaps of one interval.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { untrustedText } from '../../../src/chain/decode.ts';
 import type { LogsNote, StreamStats } from '../../../src/chain/ws.ts';
 import { base58Of } from '../../../src/core/encode.ts';
 import type { Address, Signature, Slot } from '../../../src/core/solana.ts';
 import type { Tag, TagDomain, Tagger } from '../../../src/core/tags.ts';
 import { FirstSeenBook } from '../../../src/fomo/first-seen.ts';
-import type { FlowLeg, FlowSink } from '../../../src/fomo/flow.ts';
+import type { FlowLeg, FlowSink, LeftOut } from '../../../src/fomo/flow.ts';
 import { HARD_GAPS, type GapEvent, type GapLedger } from '../../../src/ingest/gaps.ts';
 import { NOTE_RULES, createIngest, type Ingest, type IngestCounts, type IngestDeps } from '../../../src/ingest/notes.ts';
 import * as notesFile from '../../../src/ingest/notes.ts';
-import { PROGRAMS } from '../../../src/venues/programs.ts';
+import { poolAuthorityPda } from '../../../src/venues/pda.ts';
+import { PROGRAMS, WSOL } from '../../../src/venues/programs.ts';
 import {
   CPMM_SWAP,
   DFLOW_LINE,
@@ -77,6 +96,7 @@ import {
   hopMint,
   hopPool,
   knownEvent,
+  logLine,
   note,
   noteLines,
   otherProgram,
@@ -100,6 +120,8 @@ import {
   TAGGER,
   TOK,
   USER,
+  WSOL_KEY,
+  canonicalCreator,
   counts,
   countsOver,
   curveBuy,
@@ -143,9 +165,10 @@ interface ContractCounts {
   readonly failed: number;
   readonly failedWithEvents: number;
   readonly markerNotes: number;
+  readonly overLimit: number;
   readonly family: Readonly<Record<'pump' | 'other' | 'unknown', number>>;
   readonly router: Readonly<Record<'dflow' | 'okx-router' | 'jupiter-v6' | 'direct' | 'other', number>>;
-  readonly legs: Readonly<Record<'total' | 'multi' | 'zeroFee' | 'noUserRouter' | 'noUserPda' | 'nonSol' | 'pending' | 'resolved' | 'unresolved' | 'sizeIncomplete', number>>;
+  readonly legs: Readonly<Record<'total' | 'multi' | 'zeroFee' | 'noUserRouter' | 'noUserPda' | 'nonSol' | 'pending' | 'resolved' | 'unresolved' | 'sizeIncomplete' | 'foreign', number>>;
   readonly decode: { readonly legs: number; readonly decoded: number };
   readonly venue: {
     readonly unknown: { readonly pump: number; readonly pumpswap: number };
@@ -178,7 +201,8 @@ const TYPES_PINNED: readonly true[] = [
   true satisfies Same<IngestCounts, ContractCounts>,
   true satisfies Same<Ingest, ContractIngest>,
   true satisfies Same<FlowLeg, ContractLeg>,
-  true satisfies Same<FlowSink, { add(l: FlowLeg): void; gap(g: GapEvent): void; expire(monoMs: number): void }>,
+  true satisfies Same<FlowSink, { add(l: FlowLeg): void; gap(g: GapEvent): void; leftOut(l: LeftOut): void; expire(monoMs: number): void }>,
+  true satisfies Same<LeftOut, { readonly mint: Address; readonly monoMs: number; readonly why: 'unsized' | 'other' }>,
   true satisfies Same<IngestDeps, { readonly tagger: Tagger; readonly firstSeen: Pick<FirstSeenBook, 'see'>; readonly flow: FlowSink }>,
   true satisfies Same<ReturnType<typeof createIngest>, Ingest>,
 ];
@@ -190,7 +214,9 @@ const MIN = 60_000;
 const buyNote = (i: number, o: NoteSpec = {}): NoteSpec => ({ frames: [curveTrade(curveBuy(i))], ...o });
 /** A successful note of these frames under Jupiter. */
 const via = (...frames: readonly NoteItem[]): readonly NoteItem[] => [frame('jupiter-v6', frames)];
-const nothing = (d: Did): void => assert.deepEqual([d.adds, d.seen], [[], []], 'no leg, no first-seen');
+const nothing = (d: Did): void => assert.deepEqual([d.adds, d.outs, d.seen], [[], [], []], 'no leg in a window or left out, no first-seen');
+/** The entry of a leg of coin i kept out of the windows, received at `m` (P149). */
+const out = (i: number, m: number, why: LeftOut['why'] = 'other'): LeftOut => ({ mint: mintOf(i), monoMs: m, why });
 const SHARED = synthOffCurve('okx-shared', 1);
 const QUOTE = synth('notes-quote', 1);
 /** A good second note after a bad one: its leg must still arrive. */
@@ -202,12 +228,14 @@ const at = (m: number, spec: NoteSpec | Foreign): Did => liveRig().tick(m, [spec
 describe('ingest/notes.ts: the module (s.20.1)', () => {
   it('exports createIngest and NOTE_RULES and nothing else at run time; the types are the design\'s (checked by tsc)', () => {
     assert.deepEqual(Object.keys(notesFile).sort(), ['NOTE_RULES', 'createIngest']);
-    assert.equal(TYPES_PINNED.length, 6);
+    assert.equal(TYPES_PINNED.length, 7);
   });
 
-  it('NOTE_RULES is exactly the ten numbers of s.20.1, frozen', () => {
+  it('NOTE_RULES is exactly the ten numbers of s.20.1 and P147\'s legsPerTick and charsPerTick, frozen', () => {
     assert.deepEqual({ ...NOTE_RULES }, {
-      maxPerDrain: 500,
+      maxPerDrain: 100,
+      legsPerTick: 200,
+      charsPerTick: 800_000,
       aheadSlots: 150,
       staleSlots: 150,
       lateSlots: 10,
@@ -822,6 +850,8 @@ interface Shape {
   readonly spec: NoteSpec;
   readonly seen: readonly Address[];
   readonly adds: readonly FlowLeg[];
+  /** None unless given (P149). */
+  readonly outs?: readonly LeftOut[];
   readonly counts: IngestCounts;
   /** None unless given. */
   readonly gaps?: readonly GapEvent[];
@@ -846,10 +876,11 @@ const SHAPES: readonly Shape[] = [
     counts: countsOver(ONE, { router: { direct: 0, 'jupiter-v6': 1 }, legs: { total: 2 }, decode: { legs: 2, decoded: 2 } }),
   },
   { name: 'L7, a non-SOL curve leg: in the window without lamports', spec: { frames: [curveTrade(nonSol(1))] }, seen: [mintOf(1)], adds: [curveLeg(1, M1, { quote: 'other', lamports: null })], counts: countsOver(ONE, { legs: { nonSol: 1 } }) },
-  { name: 'L8, a zero-fee curve leg: first-seen only (P)', spec: { frames: [curveTrade(curveBuy(1, { fee: 0n, creatorFee: 0n }))] }, seen: [mintOf(1)], adds: [], counts: countsOver(ONE, { legs: { zeroFee: 1 } }) },
+  { name: 'L8, a zero-fee curve leg: first-seen, and left out as other (P149; P)', outs: [out(1, M1)], spec: { frames: [curveTrade(curveBuy(1, { fee: 0n, creatorFee: 0n }))] }, seen: [mintOf(1)], adds: [], counts: countsOver(ONE, { legs: { zeroFee: 1 } }) },
   { name: 'L8, no protocol fee but a creator fee: in the window', spec: { frames: [curveTrade(curveBuy(1, { fee: 0n, creatorFee: 30n }))] }, seen: [mintOf(1)], adds: [curveLeg(1, M1)], counts: ONE },
   {
-    name: 'L6, a completing buy has no size: first-seen only (P); the note\'s other frame is a leg as any',
+    name: 'L6, a completing buy has no size: first-seen, and left out as unsized (P149; P); the note\'s other frame is a leg as any',
+    outs: [out(1, M1, 'unsized')],
     spec: { frames: [curveTrade(curveBuy(1), knownEvent('pump', 'CompleteEvent')), curveTrade(curveBuy(2))] },
     seen: [mintOf(1), mintOf(2)],
     adds: [curveLeg(2, M1)],
@@ -863,7 +894,23 @@ const SHAPES: readonly Shape[] = [
     counts: countsOver(ONE, { router: { direct: 0, 'okx-router': 1 }, legs: { noUserRouter: 1 } }),
   },
   { name: 'L5, a user off the curve: in the window with no user', spec: { frames: [curveTrade(curveBuy(1, { user: SHARED }))] }, seen: [mintOf(1)], adds: [curveLeg(1, M1, { userTag: null })], counts: countsOver(ONE, { legs: { noUserPda: 1 } }) },
-  { name: 'L2, a multi-hop curve leg: first-seen only (P)', spec: { frames: [curveTrade(curveBuy(1, { ixName: MULTI_HOP }))] }, seen: [mintOf(1)], adds: [], counts: countsOver(ONE, { legs: { multi: 1 } }) },
+  { name: 'L2, a multi-hop curve leg: first-seen, and left out as other (P149; P)', outs: [out(1, M1)], spec: { frames: [curveTrade(curveBuy(1, { ixName: MULTI_HOP }))] }, seen: [mintOf(1)], adds: [], counts: countsOver(ONE, { legs: { multi: 1 } }) },
+  {
+    name: 'P149: a completing buy of several hops is unsized: that says more than its hops (P: other)',
+    spec: { frames: [curveTrade(curveBuy(1, { ixName: MULTI_HOP }), knownEvent('pump', 'CompleteEvent')), curveTrade(curveBuy(2))] },
+    seen: [mintOf(1), mintOf(2)],
+    adds: [],
+    outs: [out(1, M1, 'unsized'), out(2, M1)],
+    counts: countsOver(ONE, { legs: { total: 2, multi: 2, sizeIncomplete: 1 }, decode: { legs: 2, decoded: 1 }, venue: { known: 1 } }),
+  },
+  {
+    name: 'P149: a completing buy without fees is unsized too',
+    spec: { frames: [curveTrade(curveBuy(1, { fee: 0n, creatorFee: 0n }), knownEvent('pump', 'CompleteEvent'))] },
+    seen: [mintOf(1)],
+    adds: [],
+    outs: [out(1, M1, 'unsized')],
+    counts: countsOver(ONE, { legs: { zeroFee: 1, sizeIncomplete: 1 }, decode: { decoded: 0 }, venue: { known: 1 } }),
+  },
   { name: 'a longer event: decoded, counted as newer', spec: { frames: [curveTrade(curveBuy(1, { extra: new Uint8Array(8) }))] }, seen: [mintOf(1)], adds: [curveLeg(1, M1)], counts: countsOver(ONE, { venue: { newer: { pump: 1 } } }) },
   {
     name: 'L3, a failed note with a TradeEvent and a BuyEvent: neither window nor first-seen (P), nothing waits',
@@ -887,6 +934,7 @@ describe('which legs reach the first-seen book and the flow book (s.20.2 step 10
       const d = at(M1, s.spec);
       assert.deepEqual(d.seen, s.seen, 'see');
       assert.deepEqual(d.adds, s.adds, 'add: the exact FlowLeg, no other');
+      assert.deepEqual(d.outs, s.outs ?? [], 'leftOut: which leg, when and why, no other');
       assert.deepEqual(d.counts, s.counts);
       assert.deepEqual(d.gaps, s.gaps ?? []);
     });
@@ -919,7 +967,7 @@ describe('which legs reach the first-seen book and the flow book (s.20.2 step 10
   it('the real FirstSeenBook: stamped with its own clock at the call, for a waiting pool leg at its release (P91); never for a failed note', () => {
     let clock = 7_000_000;
     const book = new FirstSeenBook({ nowMs: () => clock });
-    const ingest = createIngest({ tagger: TAGGER, firstSeen: book, flow: { add: () => undefined, gap: () => undefined, expire: () => undefined } });
+    const ingest = createIngest({ tagger: TAGGER, firstSeen: book, flow: { add: () => undefined, gap: () => undefined, leftOut: () => undefined, expire: () => undefined } });
     const r = new Rig();
     const { given } = r.build(T0, [buyNote(1), buyNote(2, { err: ERR_6001 }), { frames: via(poolTrade(poolBuy(3))) }, { frames: [curveTrade(curveBuy(4, { ixName: MULTI_HOP }))] }]);
     ingest.tick({ notes: given, stats: r.stats, asked: 1, feedSlot: feedAt(T0), monoMs: T0 });
@@ -928,6 +976,294 @@ describe('which legs reach the first-seen book and the flow book (s.20.2 step 10
     ingest.learnPools([poolAnswer(3)], T0 + 5_000);
     assert.deepEqual([1, 3].map((i) => book.firstSeenMono(mintOf(i))), [7_000_000, 7_004_000], 'stamped now, not back-dated to its note (s.20.11)');
     assert.equal(book.size(), 3);
+  });
+});
+
+// ---------------------------------------------------------------- P147: work has limits
+
+/** A note of `n` single-hop curve buys of coin i under Jupiter, all by the same on-curve user. */
+const trades = (n: number, i: number, o: NoteSpec = {}): NoteSpec => ({ frames: via(...Array.from({ length: n }, () => curveTrade(curveBuy(i)))), ...o });
+const deliveredOf = (r: Rig, d: Did): readonly unknown[] => d.notes.map((n) => r.ingest.delivered(tagOf(n)));
+
+describe('P147: a note of more than 32 trades', () => {
+  const FROM = T0 + 1_000;
+
+  it('33 trades: no leg, no first-seen, nothing left out; accepted, uncounted, one over-limit gap that is not hard, no note-undecoded; 32 are read (P: >= for >)', () => {
+    const r = liveRig();
+    const d = r.tick(M1, [trades(33, 1), buyNote(NEXT)]);
+    assert.deepEqual(d.counts, counts({ notes: 2, accepted: 2, overLimit: 1, markerNotes: 2, family: { pump: 2 }, router: { 'jupiter-v6': 1, direct: 1 }, legs: { total: 1 }, decode: { legs: 2, decoded: 1 } }), 'reading R357');
+    assert.deepEqual([d.adds, d.outs, d.seen], [[curveLeg(NEXT, M1)], [], [mintOf(NEXT)]]);
+    sameGaps(d.gaps, [gap('over-limit', FROM, M1)]);
+    assert.ok(!HARD_GAPS.includes('over-limit'));
+    assert.deepEqual(deliveredOf(r, d), ['uncounted', 'counted']);
+    const under = liveRig().tick(M1, [trades(32, 1)]);
+    assert.deepEqual([under.adds.length, under.counts.overLimit, under.gaps], [32, 0, []]);
+  });
+
+  it('beside trades that did not decode and an unknown event there is still the one gap; its slot is held (P104)', () => {
+    // the feed fell by 200 slots and a newer good note raised the tip by 150: the interval starts at F, the note is lower
+    const F = feedAt(FROM) - 200n;
+    const own = F - 149n;
+    const spec = { frames: via(...Array.from({ length: 33 }, () => curveTrade(curveBuy(1))), curveTrade(curveBuy(1).slice(0, 100)), venueFrame('pump', [foreignEvent('0102030405060708', 40)])), slot: own };
+    const d = liveRig().tick(M1, [spec, buyNote(NEXT, { slot: F + 150n })], { feed: F });
+    sameGaps(d.gaps, [gap('over-limit', FROM, M1, 1, { from: own, to: feedAt(FROM) + 150n })]);
+    assert.deepEqual([d.counts.overLimit, d.counts.venue.unknown.pump, d.counts.accepted], [1, 1, 2]);
+  });
+
+  it('a failed note with 33 is no loss: counted, no gap', () => {
+    const r = liveRig();
+    const d = r.tick(M1, [trades(33, 1, { err: ERR_6001 })]);
+    assert.deepEqual([d.counts.overLimit, d.counts.failedWithEvents, d.gaps, deliveredOf(r, d)], [0, 1, [], ['counted']]);
+    nothing(d);
+  });
+});
+
+describe('P147: once a tick has built 200 legs its other notes are not parsed', () => {
+  const FROM = T0 + 1_000;
+  const six = (i = 1): readonly NoteSpec[] => Array.from({ length: 6 }, () => trades(32, i));
+
+  it('at 200 the next note is not read, at 199 it still is, with up to 32 more (P: > for >=; looked at after the parse)', () => {
+    const full = liveRig().tick(M1, [...six(), trades(8, 2), buyNote(NEXT)]);
+    assert.deepEqual([full.adds.length, full.counts.legs.total, full.counts.overLimit, full.counts.accepted], [200, 200, 1, 7]);
+    assert.ok(!full.seen.includes(mintOf(NEXT)));
+    const near = liveRig().tick(M1, [...six(), trades(7, 2), trades(32, 3), buyNote(NEXT)]);
+    assert.deepEqual([near.adds.length, near.counts.overLimit, near.counts.accepted], [231, 1, 8], 'the most a tick builds');
+    const under = liveRig().tick(M1, [...six(), trades(7, 2), buyNote(NEXT)]);
+    assert.deepEqual([under.adds.length, under.counts.overLimit, under.gaps], [200, 0, []]);
+  });
+
+  it('the notes after it: in `notes` and `overLimit` only (reading R357), uncounted, one gap a drain with their count and slots; the next tick reads on (P: a gap a note; the limit for good)', () => {
+    const r = liveRig();
+    const F = feedAt(M1);
+    const d = r.tick(M1, [...six(), trades(8, 2), buyNote(3, { slot: F - 150n }), { frames: [frame('system')] }, buyNote(4, { broken: true }), buyNote(5, { err: ERR_6001, sub: 1 })]);
+    assert.deepEqual(d.counts, counts({ notes: 11, accepted: 7, overLimit: 4, markerNotes: 7, family: { pump: 7 }, router: { 'jupiter-v6': 7 }, legs: { total: 200 }, decode: { legs: 200, decoded: 200 } }));
+    sameGaps(d.gaps, [gap('over-limit', FROM, M1, 4)], 'the lowest slot of the four is within the interval');
+    assert.deepEqual(deliveredOf(r, d), [...Array.from({ length: 7 }, () => 'counted'), 'uncounted', 'uncounted', 'uncounted', 'uncounted']);
+    const e = r.tick(M2, [...six(6), trades(7, 6), buyNote(NEXT)]);
+    assert.deepEqual([e.adds.length, e.counts.overLimit, e.gaps], [200, 0, []], 'a new tick, a new count of legs');
+  });
+
+  it('a note of 33 trades and the notes a full tick did not read are one gap', () => {
+    const d = liveRig().tick(M1, [trades(33, 1), ...six(), trades(8, 2), buyNote(NEXT)]);
+    assert.equal(d.counts.overLimit, 2);
+    sameGaps(d.gaps, [gap('over-limit', FROM, M1, 2)]);
+  });
+
+  it('they are judged and remembered as ever: ahead, stale, a copy and one without a signature keep their own count and gap; a skipped one raises the tip, and its own copy is a duplicate later, still uncounted', () => {
+    const r = liveRig();
+    const F = feedAt(M1);
+    const [first, skipped] = [synthSig('notes-limit', 1), synthSig('notes-limit', 2)];
+    const d = r.tick(M1, [
+      trades(8, 2, { signature: first }),
+      ...six(),
+      buyNote(3, { slot: F + 151n }),
+      buyNote(4, { slot: F - 151n }),
+      buyNote(5, { signature: first }),
+      foreign((n) => ({ ...n, signature: 'x' })),
+      buyNote(6, { slot: F + 60n, signature: skipped }),
+    ]);
+    assert.deepEqual([d.counts.ahead, d.counts.stale, d.counts.duplicates, d.counts.unreadable, d.counts.overLimit, d.counts.accepted], [1, 1, 1, 1, 1, 7]);
+    assert.deepEqual([...d.gaps].map((g) => `${g.code} ${String(g.count)}`).sort(), ['ahead-note 1', 'note-unreadable 1', 'over-limit 1', 'stale-note 1']);
+    assert.equal(r.tipAt(M1), F + 60n, 'its slot is good (R134)');
+    const again = r.tick(M2, [buyNote(6, { slot: F + 60n, signature: skipped })]);
+    assert.deepEqual([again.counts.duplicates, again.adds], [1, []]);
+    assert.equal(r.ingest.delivered(TAGGER.tag('sig', skipped)), 'uncounted');
+  });
+
+  it('every leg built counts, not only those in a window (reading R359): waiting, foreign and left-out ones (P)', () => {
+    const okx = (n: number, event: Uint8Array): NoteSpec => ({ frames: [frame('okx-router', Array.from({ length: n }, () => frame('pumpswap', [event])))] });
+    const r = liveRig();
+    r.learn([poolAnswer(3, { index: 1 })], M1 - 1);
+    const free = { frames: via(...Array.from({ length: 32 }, () => curveTrade(curveBuy(1, { fee: 0n, creatorFee: 0n })))) };
+    const d = r.tick(M1, [okx(32, poolBuy(2)), okx(32, poolBuy(2)), okx(32, poolBuy(3)), okx(32, poolBuy(3)), free, free, okx(8, poolBuy(2)), buyNote(NEXT)]);
+    assert.deepEqual([d.counts.legs.pending, d.counts.legs.foreign, d.counts.legs.zeroFee, d.outs.length, d.counts.overLimit], [72, 64, 64, 64, 1]);
+    assert.deepEqual(d.adds, []);
+  });
+});
+
+/** The characters of a note's lines, by this file's own sum. */
+const charsOf = (n: LogsNote): number => n.logs.reduce((a, l) => a + untrustedText(l).length, 0);
+/** A note of exactly `total` characters: these frames, then a system frame with one long log line; no trade of its own. */
+function wordy(total: number, o: NoteSpec = {}): NoteSpec {
+  const make = (pad: number): NoteSpec => ({ ...o, frames: [...(o.frames ?? []), frame('system', [logLine('x'.repeat(pad))])] });
+  const spec = make(total - charsOf(note(make(0))));
+  assert.equal(charsOf(note(spec)), total);
+  return spec;
+}
+
+describe('P147: once a tick has parsed 800,000 characters of log text its other notes are not parsed', () => {
+  const FROM = T0 + 1_000;
+  const long = (n: number, total = 50_000, o: NoteSpec = {}): readonly NoteSpec[] => Array.from({ length: n }, () => wordy(total, o));
+
+  it('at 800,000 the next note is not read; one character under it still is, whole, though it crosses the line (P: > for >=; the crossing note skipped); the notes before hold no trade', () => {
+    const r = liveRig();
+    const full = r.tick(M1, [...long(16), buyNote(NEXT), buyNote(NEXT + 1)]);
+    assert.deepEqual(full.counts, counts({ notes: 18, accepted: 16, overLimit: 2, markerNotes: 16, family: { other: 16 }, router: { other: 16 } }));
+    nothing(full);
+    sameGaps(full.gaps, [gap('over-limit', FROM, M1, 2)], 'one gap a drain');
+    assert.deepEqual(deliveredOf(r, full), [...Array.from({ length: 16 }, () => 'counted'), 'uncounted', 'uncounted']);
+    const s = liveRig();
+    const near = s.tick(M1, [...long(15), wordy(49_999), wordy(60_000, { frames: [curveTrade(curveBuy(NEXT))] }), buyNote(1)]);
+    assert.deepEqual([near.adds, near.counts.accepted, near.counts.overLimit], [[curveLeg(NEXT, M1)], 17, 1]);
+    assert.deepEqual(deliveredOf(s, near).slice(-2), ['counted', 'uncounted']);
+    sameGaps(near.gaps, [gap('over-limit', FROM, M1)]);
+  });
+
+  it('the next tick starts at 0 again (P: the sum over the reader\'s life)', () => {
+    const r = liveRig();
+    assert.equal(r.tick(M1, [...long(16), buyNote(1)]).counts.overLimit, 1);
+    for (const m of [M2, M2 + 250, M2 + 500]) {
+      const d = r.tick(m, [...long(15), buyNote(NEXT)]);
+      assert.deepEqual([d.adds, d.counts.accepted, d.counts.overLimit, d.gaps], [[curveLeg(NEXT, m)], 16, 0, []]);
+    }
+  });
+
+  it('copies, notes ahead or stale and one without a signature add nothing (P: summed before the judgement or the dedupe)', () => {
+    const r = liveRig();
+    const F = feedAt(M1);
+    const signature = synthSig('notes-chars', 1);
+    const d = r.tick(M1, [
+      wordy(400_000, { signature }),
+      ...long(3, 400_000, { signature }),
+      ...long(3, 400_000, { slot: F + 151n }),
+      ...long(3, 400_000, { slot: F - 151n }),
+      foreign((n) => ({ ...n, signature: 'x' }), wordy(400_000)),
+      wordy(399_999),
+      buyNote(NEXT),
+      buyNote(1),
+    ]);
+    assert.deepEqual([d.counts.accepted, d.counts.duplicates, d.counts.ahead, d.counts.stale, d.counts.unreadable, d.counts.overLimit], [3, 3, 3, 3, 1, 1]);
+    assert.deepEqual(d.adds, [curveLeg(NEXT, M1)], 'the first two notes and nothing else: 799,999');
+  });
+
+  it('they are judged and remembered as ever while the text is full: ahead, stale and a copy keep their own count and gap; the skipped one is a duplicate later, still uncounted', () => {
+    const r = liveRig();
+    const F = feedAt(M1);
+    const [first, skipped] = [synthSig('notes-chars', 2), synthSig('notes-chars', 3)];
+    const d = r.tick(M1, [wordy(50_000, { signature: first }), ...long(15), buyNote(3, { slot: F + 151n }), buyNote(4, { slot: F - 151n }), buyNote(5, { signature: first }), buyNote(6, { slot: F + 60n, signature: skipped })]);
+    assert.deepEqual([d.counts.ahead, d.counts.stale, d.counts.duplicates, d.counts.overLimit, d.counts.accepted], [1, 1, 1, 1, 16]);
+    assert.deepEqual([...d.gaps].map((g) => `${g.code} ${String(g.count)}`).sort(), ['ahead-note 1', 'over-limit 1', 'stale-note 1']);
+    assert.equal(r.tipAt(M1), F + 60n, 'its slot is good (R134)');
+    const again = r.tick(M2, [buyNote(6, { slot: F + 60n, signature: skipped })]);
+    assert.deepEqual([again.counts.duplicates, again.adds], [1, []]);
+    assert.equal(r.ingest.delivered(TAGGER.tag('sig', skipped)), 'uncounted');
+  });
+
+  it('a broken, a cut, a failed note and one of 33 trades add their whole text (R366)', () => {
+    const cut = noteLines(wordy(1_000).frames ?? []).length;
+    const kinds: readonly (readonly [string, NoteSpec])[] = [
+      ['broken', wordy(400_000, { broken: true })],
+      ['cut', { ...wordy(1_000), truncate: cut - 1, tail: [`Program log: ${'x'.repeat(400_000)}`] }],
+      ['failed', wordy(400_000, { err: ERR_6001 })],
+      ['33 trades', { frames: [...(trades(33, 1).frames ?? []), ...(wordy(400_000).frames ?? [])] }],
+    ];
+    for (const [what, spec] of kinds) {
+      const d = liveRig().tick(M1, [spec, spec, buyNote(NEXT)]);
+      assert.equal(d.counts.accepted, 2, what);
+      assert.deepEqual([d.adds, d.counts.overLimit], [[], what === '33 trades' ? 3 : 1], what);
+      assert.equal(ofCode(d.gaps, 'over-limit').length, 1, `${what}: one gap`);
+    }
+  });
+
+  it('100 ordinary notes of about 7,000 characters are read whole, and so are 100 of 8,000: the last one reaches the line', () => {
+    for (const size of [6_943, 7_000, 8_000]) {
+      const r = liveRig();
+      const d = r.tick(M1, Array.from({ length: 100 }, (_v, i) => wordy(size, { frames: via(curveTrade(curveBuy(i))) })));
+      assert.deepEqual([d.counts.accepted, d.counts.overLimit, d.adds.length, d.gaps], [100, 0, 100, []], String(size));
+      assert.ok(deliveredOf(r, d).every((x) => x === 'counted'));
+    }
+  });
+
+  it('either limit ends the reading of a tick: 200 legs with little text, much text with few legs; all of it one gap', () => {
+    const legs = liveRig().tick(M1, [...Array.from({ length: 6 }, () => trades(32, 1)), trades(8, 2), wordy(1_000), buyNote(NEXT)]);
+    assert.deepEqual([legs.adds.length, legs.counts.accepted, legs.counts.overLimit], [200, 7, 2]);
+    const text = liveRig().tick(M1, [trades(33, 1), trades(32, 1), ...long(16), buyNote(NEXT)]);
+    // the two notes with trades hold about 69,000 characters: 15 of the 16 long ones are read
+    assert.deepEqual([text.adds.length, text.counts.accepted, text.counts.overLimit], [32, 17, 3]);
+    sameGaps(text.gaps, [gap('over-limit', FROM, M1, 3)]);
+  });
+});
+
+describe('P147: a hostile drain ends (one curve check takes 0.36 ms: 12,000 would take over 4 s)', () => {
+  /** 100 notes of these frames, each its own signature; the characters of one. */
+  const hostile = (r: Rig, spec: NoteSpec): { readonly list: readonly LogsNote[]; readonly chars: number } => {
+    const base = note({ ...spec, slot: feedAt(M1), generation: r.stats.generation, seq: 1 });
+    return { list: Array.from({ length: 100 }, (_v, i) => Object.freeze({ ...base, seq: i + 1, signature: base58Of(synthSig('notes-hostile', i)) as Signature })), chars: charsOf(base) };
+  };
+  const timed = (r: Rig, list: readonly LogsNote[]): Did => {
+    const start = performance.now();
+    const d = r.tick(M1, list);
+    const ms = performance.now() - start;
+    assert.ok(ms < 2_000, `took ${String(Math.round(ms))} ms`);
+    return d;
+  };
+
+  it('100 notes with 120 trades each build no leg, and within 2 s (P: the users looked at first); so do 100 with 60, the most that fits in one message', () => {
+    for (const n of [120, 60]) {
+      const r = liveRig();
+      const { list, chars } = hostile(r, trades(n, 1));
+      const read = Math.ceil(800_000 / chars);
+      assert.ok(n === 120 || chars < 65_536);
+      const d = timed(r, list);
+      assert.deepEqual([d.counts.accepted, d.counts.overLimit, d.counts.legs.total, d.counts.decode], [read, 100, 0, { legs: read, decoded: 0 }]);
+      nothing(d);
+      sameGaps(d.gaps, [gap('over-limit', T0 + 1_000, M1, 100)]);
+    }
+  });
+
+  it('100 notes with 32 each build 224 legs, at most 231, and within 2 s; the 93 others are not read', () => {
+    const r = liveRig();
+    const d = timed(r, hostile(r, trades(32, 1)).list);
+    assert.deepEqual([d.adds.length, d.counts.accepted, d.counts.overLimit], [224, 7, 93]);
+  });
+
+  it('100 notes of 400 empty frames, of unknown events and of log lines: what fits in 800,000 characters is read, within 2 s', () => {
+    const floods: readonly (readonly [string, readonly NoteItem[]])[] = [
+      ['empty frames', Array.from({ length: 400 }, () => frame('system'))],
+      ['unknown events', [venueFrame('pump', Array.from({ length: 400 }, () => foreignEvent('0102030405060708', 40)))]],
+      ['log lines', [frame('system', Array.from({ length: 2_000 }, () => logLine('0123456789')))]],
+    ];
+    for (const [what, frames] of floods) {
+      const r = liveRig();
+      const { list, chars } = hostile(r, { frames });
+      const read = Math.ceil(800_000 / chars);
+      assert.ok(read < 100 && chars < 65_536, `${what}: ${String(chars)} characters`);
+      const d = timed(r, list);
+      assert.deepEqual([d.counts.accepted, d.counts.overLimit], [read, 100 - read], what);
+      nothing(d);
+    }
+  });
+});
+
+// ---------------------------------------------------------------- P149: what a window left out is told
+
+describe('P149: flow.leftOut', () => {
+  it('nothing of a failed or a broken note is told; a truncated one tells what came before the cut', () => {
+    const free = curveTrade(curveBuy(1, { fee: 0n, creatorFee: 0n }));
+    assert.deepEqual(at(M1, { frames: [free], err: ERR_6001 }).outs, []);
+    assert.deepEqual(at(M1, { frames: [free], broken: true }).outs, []);
+    assert.deepEqual(at(M1, { frames: [free, frame('system')], truncate: noteLines([free]).length }).outs, [out(1, M1)]);
+  });
+
+  it('a pool\'s leg of several hops, its pool known already: told at once, at its note\'s time', () => {
+    const r = liveRig();
+    r.learn([poolAnswer(2)], M1 - 1);
+    const d = r.tick(M1, [{ frames: via(poolTrade(poolSell(2), curveTrade(curveBuy(1)))) }]);
+    assert.deepEqual([d.adds, new Set(d.outs.map((x) => `${x.mint} ${String(x.monoMs)} ${x.why}`))], [[], new Set([`${mintOf(1)} ${String(M1)} other`, `${mintOf(2)} ${String(M1)} other`])]);
+  });
+
+  it('reading R360: a throw of flow.leftOut makes its note unreadable, never "counted", and the next note goes on', () => {
+    const r = liveRig();
+    let left = 1;
+    r.before = (what) => {
+      if (what === 'leftOut' && left > 0) {
+        left -= 1;
+        throw new Error('the book is broken');
+      }
+    };
+    const d = r.tick(M1, [{ frames: [curveTrade(curveBuy(1, { fee: 0n, creatorFee: 0n }))] }, buyNote(NEXT)]);
+    assert.deepEqual([d.counts.unreadable, d.counts.accepted, d.adds, d.outs], [1, 1, [curveLeg(NEXT, M1)], []]);
+    assert.equal(r.ingest.delivered(tagOf(d.notes[0] as LogsNote)), 'uncounted');
   });
 });
 
@@ -1011,10 +1347,79 @@ describe('a pool leg waits for its pool (s.20.7, P108)', () => {
       assert.deepEqual([d.adds, d.seen], [[], curves.map((i) => addr(hopMint(i)))], name);
       assert.deepEqual(d.counts.legs, counts({ legs: { total: legs.length, multi: legs.length, pending: pools.length } }).legs, name);
       assert.deepEqual(r.pools(), pools.map((i) => addr(hopPool(i))), name);
+      const left = (hops: readonly number[]): readonly LeftOut[] => hops.map((i) => ({ mint: addr(hopMint(i)), monoMs: M1, why: 'other' }));
+      const byMint = (list: readonly LeftOut[]): readonly LeftOut[] => [...list].sort((a, b) => (a.mint < b.mint ? -1 : 1));
+      assert.deepEqual(d.outs, left(curves), name);
       const l = r.learn(pools.map((i): PoolAnswer => ({ ...poolAnswer(0, { base: hopMint(i) }), pool: addr(hopPool(i)) })), M1 + 500);
       assert.deepEqual([l.adds, new Set(l.seen)], [[], new Set(pools.map((i) => addr(hopMint(i))))], name);
+      assert.deepEqual(byMint(l.outs), byMint(left(pools)), `${name}: left out at the note's own time, not at the release (P149; P)`);
       assert.equal(l.counts.legs.resolved, pools.length, name);
     }
+  });
+});
+
+describe('P148: only a coin\'s canonical pool counts: index 0 and the pump program\'s pool authority of the base mint as its creator', () => {
+  const [other, zero] = [synth('notes-creator', 1), ZERO32];
+  /** Each is a pool of coin 2 that anyone could open; WSOL as the base is no coin whatever its creator. */
+  const FOREIGN: readonly (readonly [string, () => PoolAnswer])[] = [
+    ['index 1 with the right creator (P: the creator alone)', () => poolAnswer(2, { index: 1 })],
+    ['index 65,535 with the right creator', () => poolAnswer(2, { index: 65_535 })],
+    ['index 0 with another creator (P: the index alone)', () => poolAnswer(2, { creator: other })],
+    ['index 0 without a creator', () => poolAnswer(2, { creator: zero })],
+    ['the pool authority of the quote mint', () => poolAnswer(2, { creator: canonicalCreator(WSOL_KEY) })],
+    ['the pool authority of another coin', () => poolAnswer(2, { creator: canonicalCreator(mintKey(3)) })],
+    ['the base mint itself as its creator', () => poolAnswer(2, { creator: mintKey(2) })],
+    ['WSOL as the base, a coin as the quote', () => poolAnswer(2, { base: WSOL_KEY, quote: mintKey(2), creator: other })],
+    ['WSOL as the base, with the pool authority of WSOL', () => poolAnswer(2, { base: WSOL_KEY, quote: mintKey(2) })],
+  ];
+
+  it('the fixture\'s default is canonical, and the control: its waiting leg and its next one are in the window; another quote changes nothing', () => {
+    assert.deepEqual(canonicalCreator(mintKey(2)), (() => { const b = poolAnswer(2).data; assert.ok(b); return b.slice(11, 43); })(), 'the creator\'s bytes (offset 11)');
+    assert.equal(poolAuthorityPda(mintOf(2)), addr(canonicalCreator(mintKey(2))));
+    for (const quote of [WSOL_KEY, QUOTE]) {
+      const r = liveRig();
+      r.tick(M1, [poolNote(poolBuy(2))]);
+      const l = r.learn([poolAnswer(2, { quote })], M1 + 500);
+      const d = r.tick(M2, [poolNote(poolSell(2))]);
+      assert.deepEqual([l.adds.length, l.counts.legs.foreign, l.seen.length, d.adds.length, d.counts.legs.foreign], [1, 0, 1, 1, 0]);
+    }
+  });
+
+  for (const [label, answer] of FOREIGN) {
+    it(`${label}: a waiting leg and the ones that follow go nowhere: no window, no first-seen, no gap; each counts in legs.foreign`, () => {
+      const r = liveRig();
+      const first = r.tick(M1, [poolNote(poolBuy(2)), poolNote(poolSell(2)), poolNote(poolBuy(5))]);
+      const l = r.learn([answer()], M1 + 500);
+      nothing(l);
+      assert.deepEqual([l.gaps, l.counts.legs.foreign, l.counts.legs.unresolved, l.counts.legs.nonSol], [[], 2, 0, 0]);
+      assert.deepEqual([r.pools(), r.ingest.oldestPendingMono()], [[poolOf(5)], M1], 'they do not wait any more; the other pool does');
+      const d = r.tick(M2, [poolNote(poolBuy(2)), poolNote(poolSell(2))]);
+      nothing(d);
+      assert.deepEqual(d.counts, counts({ notes: 2, accepted: 2, markerNotes: 2, family: { pump: 2 }, router: { 'jupiter-v6': 2 }, legs: { total: 2, foreign: 2 }, decode: { legs: 2, decoded: 2 } }), 'from the cache (P: only judged at the answer)');
+      assert.deepEqual([d.gaps, r.pools()], [[], [poolOf(5)]]);
+      assert.deepEqual([...deliveredOf(r, first), ...deliveredOf(r, d)], ['counted', 'counted', 'counted', 'counted', 'counted'], 'reading R358');
+      assert.deepEqual(r.tick(M2 + 61_000).gaps.map((g) => [g.code, g.count]), [['pool-unresolved', 1]], 'pool 5 alone');
+    });
+  }
+
+  it('a hop through a foreign pool: no first-seen and nothing left out, waiting or from the cache (P: left out as other); the curve hop beside it as ever', () => {
+    const r = liveRig();
+    const spec = (i: number): NoteSpec => ({ frames: via(poolTrade(poolSell(2), curveTrade(curveBuy(i)))) });
+    const d = r.tick(M1, [spec(1)]);
+    assert.deepEqual([d.outs, d.seen, d.counts.legs.pending], [[out(1, M1)], [mintOf(1)], 1]);
+    const l = r.learn([poolAnswer(2, { creator: other })], M1 + 500);
+    nothing(l);
+    assert.equal(l.counts.legs.foreign, 1);
+    const e = r.tick(M2, [spec(3)]);
+    assert.deepEqual([e.adds, e.outs, e.seen, e.counts.legs.foreign], [[], [out(3, M2)], [mintOf(3)], 1]);
+  });
+
+  it('two pools of one coin in one answer: only the canonical one\'s legs are the coin\'s', () => {
+    const r = liveRig();
+    r.tick(M1, [poolNote(poolBuy(2)), poolNote(poolBuy(3)), poolNote(poolSell(2))]);
+    const l = r.learn([poolAnswer(3, { base: mintKey(2), index: 1 }), poolAnswer(2)], M1 + 500);
+    assert.deepEqual([l.adds, l.seen, l.counts.legs.foreign], [[poolBuyLeg(2, M1), poolSellLeg(2, M1)], [mintOf(2), mintOf(2)], 1]);
+    assert.ok(![...l.adds.map((x) => x.mint), ...l.seen].includes(WSOL));
   });
 });
 
@@ -1173,8 +1578,14 @@ describe('waiting ends (s.20.7, P108, P109)', () => {
     const legs = (n: number, pool: number): NoteSpec => ({ frames: [frame('okx-router', Array.from({ length: n }, () => frame('pumpswap', [poolBuy(pool)])))] });
     const [a, b, c, e] = [M1, M1 + 250, M1 + 500, M1 + 750];
     r.tick(a, [legs(1, 1)]);
-    const full = r.tick(b, [...Array.from({ length: 49 }, () => legs(100, 2)), legs(99, 2)]);
-    assert.deepEqual([full.gaps, full.counts.legs.pending, full.counts.legs.unresolved], [[], 4_999, 0], '5,000 wait');
+    // under P147's limits: 25 drains of 6 notes of 32 legs, and one of 199
+    let waiting = 0;
+    for (let k = 0; k < 26; k += 1) {
+      const d = r.tick(b + k, [...Array.from({ length: 6 }, () => legs(32, 2)), ...(k === 25 ? [legs(7, 2)] : [])]);
+      assert.deepEqual([d.gaps, d.counts.legs.unresolved, d.counts.overLimit], [[], 0, 0]);
+      waiting += d.counts.legs.pending;
+    }
+    assert.equal(waiting, 4_999, '5,000 wait');
     const over = r.tick(c, [legs(1, 3)]);
     sameGaps(over.gaps, [gap('pool-unresolved', a, c)]);
     assert.deepEqual([over.counts.legs.pending, over.counts.legs.unresolved], [1, 1]);
@@ -1413,11 +1824,11 @@ describe('a gap is never lost to a throw of the flow book (P106; R129)', () => {
 // ---------------------------------------------------------------- the whole counts of a mixed drain
 
 describe('IngestCounts of a mixed drain, whole (s.20.1, s.20.2)', () => {
-  it('23 notes of every kind: every number, by hand; then the answer for its pools', () => {
+  it('24 notes of every kind: every number, by hand; then the answer for its pools', () => {
     const r = liveRig();
     const dup = synthSig('notes-mixed-dup', 1);
     r.tick(M1, [buyNote(30, { signature: dup })]);
-    r.learn([poolAnswer(31, { quote: QUOTE }), poolAnswer(32)], M1 + 100);
+    r.learn([poolAnswer(31, { quote: QUOTE }), poolAnswer(32), poolAnswer(33, { index: 1 })], M1 + 100);
     const F = feedAt(M2);
     const W = feedAt(M1);
     const two = [curveTrade(curveBuy(12)), frame('system')];
@@ -1445,10 +1856,11 @@ describe('IngestCounts of a mixed drain, whole (s.20.1, s.20.2)', () => {
       { ...poolNote(poolBuy(31)), slot: W },
       { ...poolNote(poolBuy(32)), slot: W },
       { frames: [curveTrade(curveBuy(22).slice(0, 100))], slot: W },
+      { ...poolNote(poolBuy(33)), slot: W },
     ]);
     assert.deepEqual(d.counts, {
-      notes: 23,
-      accepted: 18,
+      notes: 24,
+      accepted: 19,
       duplicates: 1,
       ahead: 1,
       stale: 1,
@@ -1458,11 +1870,12 @@ describe('IngestCounts of a mixed drain, whole (s.20.1, s.20.2)', () => {
       truncated: 1,
       failed: 2,
       failedWithEvents: 1,
-      markerNotes: 17,
-      family: { pump: 14, other: 2, unknown: 2 },
-      router: { dflow: 2, 'okx-router': 1, 'jupiter-v6': 6, direct: 7, other: 2 },
-      legs: { total: 13, multi: 2, zeroFee: 1, noUserRouter: 1, noUserPda: 1, nonSol: 2, pending: 2, resolved: 0, unresolved: 0, sizeIncomplete: 1 },
-      decode: { legs: 16, decoded: 12 },
+      markerNotes: 18,
+      overLimit: 0,
+      family: { pump: 15, other: 2, unknown: 2 },
+      router: { dflow: 2, 'okx-router': 1, 'jupiter-v6': 7, direct: 7, other: 2 },
+      legs: { total: 14, multi: 2, zeroFee: 1, noUserRouter: 1, noUserPda: 1, nonSol: 2, pending: 2, resolved: 0, unresolved: 0, sizeIncomplete: 1, foreign: 1 },
+      decode: { legs: 17, decoded: 13 },
       venue: { unknown: { pump: 0, pumpswap: 1 }, newer: { pump: 0, pumpswap: 1 }, known: 6 },
       oddData: 1,
     });
@@ -1478,6 +1891,7 @@ describe('IngestCounts of a mixed drain, whole (s.20.1, s.20.2)', () => {
       poolBuyLeg(32, M2, own),
     ]);
     assert.deepEqual(d.seen, [1, 3, 4, 5, 6, 7, 9, 12, 16, 31, 32].map(mintOf));
+    assert.deepEqual(d.outs, [out(6, M2), out(7, M2, 'unsized'), out(9, M2)]);
     assert.deepEqual(r.pools(), [poolOf(2), poolOf(8)]);
     assert.deepEqual([...d.gaps].map((g) => `${g.code} ${String(g.count)}`).sort(), ['ahead-note 1', 'note-broken 1', 'note-truncated 1', 'note-undecoded 2', 'note-unreadable 1', 'seq-jump 1', 'stale-note 1']);
     assert.ok(d.gaps.every((g) => g.fromMono === M1 && g.toMono === M2));

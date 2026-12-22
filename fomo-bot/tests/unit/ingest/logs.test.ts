@@ -5,13 +5,15 @@
 // any other program is 'other' and its id is not kept. No text leaves it. Lines are read only through untrustedText,
 // so two lines that are deep-equal objects (every line is) are still told apart. Synthetic ids built from bytes; the
 // known program ids come from venues/programs.ts (the fixture scan). Written before src/ingest/logs.ts.
+// logChars (P147, "Added while building"): the lines' characters together. Planted bugs: bytes for characters, a line end
+// counted for each line, what comes after `Log truncated` left out, a line of another maker read as nothing or as NaN.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { base58Of, base64Of } from '../../../src/core/encode.ts';
 import { parseLossless } from '../../../src/core/json.ts';
 import { decodeLogsResult, MAX_LOG_LINES, type UntrustedText } from '../../../src/chain/decode.ts';
 import { PROGRAMS } from '../../../src/venues/programs.ts';
-import { parseLogs, type ParsedLogs } from '../../../src/ingest/logs.ts';
+import { logChars, parseLogs, type ParsedLogs } from '../../../src/ingest/logs.ts';
 
 const SIG = base58Of(new Uint8Array(64).fill(9));
 /** Lines as chain/decode.ts makes them from a logsNotification (the only way to get one). */
@@ -314,5 +316,35 @@ describe('parseLogs: what leaves it', () => {
     assert.ok(first !== undefined);
     first[0] = 99;
     assert.equal(parse([invoke(PUMP, 1), data(bytes(1, 2, 3)), ok(PUMP)]).frames[0]?.data[0]?.[0], 1);
+  });
+});
+
+describe('logChars (P147)', () => {
+  it('the characters of all lines together, no line ends, whatever the parser makes of them', () => {
+    const sum = (texts: readonly string[]): number => logChars(linesOf(texts));
+    assert.equal(sum([]), 0);
+    assert.equal(sum(['']), 0);
+    assert.equal(sum(['', 'a', '']), 1);
+    assert.equal(sum([log('x'), log('')]), 14 + 13);
+    assert.equal(sum([log('\u00e9')]), 14, 'characters, not bytes');
+    assert.equal(sum([invoke(X, 1), ok(X)]), invoke(X, 1).length + ok(X).length);
+    const broken = [ok(X), log('after the break'), 'nothing it knows'];
+    assert.equal(sum(broken), broken.join('').length);
+    const cut = [invoke(X, 1), 'Log truncated', log('later')];
+    assert.equal(sum(cut), cut.join('').length);
+    assert.equal(sum([log('x'.repeat(60_000)), log('y'.repeat(5_000))]), 65_026);
+    assert.equal(sum(new Array<string>(MAX_LOG_LINES).fill('abc')), MAX_LOG_LINES * 3);
+  });
+
+  it('a line chain/decode.ts did not make is a TypeError wherever it stands, never a number', () => {
+    const real = linesOf([log('a'), log('b')]);
+    for (const forged of [Object.freeze({}), 'Program log: a', null, undefined, 5, { length: 3 }]) {
+      const line = forged as unknown as UntrustedText;
+      for (const lines of [[line], [line, ...real], [...real, line]]) {
+        assert.throws(() => logChars(lines), TypeError, String(forged));
+      }
+    }
+    assert.throws(() => logChars(structuredClone(real) as readonly UntrustedText[]), TypeError);
+    assert.equal(logChars(real), 28, 'the list itself is left as it was');
   });
 });

@@ -7,7 +7,11 @@
 // - Every leg counts in the counts; the lamport metrics cover legs quoted in SOL only, and `solLegShareBps` says how many
 //   that is (P90). Users are counted over legs with a tag. Shares that look like a sybil pump round up, acceleration
 //   (which invites an entry) rounds down.
-// - At most 2,000 coins: the one traded longest ago leaves with a hard `mint-evicted` gap of its own.
+// - At most 2,000 coins: the one traded longest ago leaves with a hard `mint-evicted` gap of its own. At most 20,000 legs over
+//   all of them: the coin that holds the most leaves the same way. Past 500 such gaps they become one that touches every
+//   coin (P147: a flood must fill neither the memory nor the list of its own gaps).
+// - A window also says how many of its coin's legs it could not count (P149): those without a size, and those of several
+//   hops or without fees. A top buyer may hide in them.
 // D13: tags live here for 910 s at most and leave with their legs (expire, every tick); a minute record holds numbers,
 // codes and its own mint.
 import type { Address, Slot } from '../core/solana.ts';
@@ -21,6 +25,10 @@ export const FLOW_RULES = Object.freeze({
   /** How often 3h takes the snapshots. */
   everyMs: 5_000,
   maxMints: 2_000,
+  /** Over all coins, the left-out ones too (live about 2,200 in 15 minutes). */
+  maxLegs: 20_000,
+  /** `mint-evicted` gaps kept by coin. */
+  maxEvictedGaps: 500,
   /** 15 minutes and the settle: a leg this old is the first one of the longest window; one older is gone. */
   tagTtlMs: 910_000,
   /** A tag with this many legs in 15 minutes may be a shared account: an alert only (P102). */
@@ -43,9 +51,18 @@ export interface FlowLeg {
   readonly quote: 'sol' | 'other';
 }
 
-/** What the reader writes to: every leg that may enter a window, and every gap once per change. */
+/** A trade of a coin that no window may count, at its note's receive time. */
+export interface LeftOut {
+  readonly mint: Address;
+  readonly monoMs: number;
+  /** 'unsized': its size is not known; 'other': one of several hops, or without fees. */
+  readonly why: 'unsized' | 'other';
+}
+
+/** What the reader writes to: every leg that may enter a window, every one that may not, and every gap once per change. */
 export interface FlowSink {
   add(l: FlowLeg): void;
+  leftOut(l: LeftOut): void;
   /** An open gap (`toMono` null) comes again, closed, with the same code and fromMono. */
   gap(g: GapEvent): void;
   /** Every tick: what is over 910 s old leaves, tags and all (P110). */
@@ -71,6 +88,10 @@ export interface FlowWindow {
   readonly noUserLegs: number;
   readonly distinctBuyers: number;
   readonly distinctSellers: number;
+  /** Of the legs left out, those of unknown size. */
+  readonly unsizedLegs: number;
+  /** Every leg left out of this window's numbers, the unsized ones too (P149, R350). */
+  readonly leftOutLegs: number;
   readonly solLegs: number;
   readonly solLegShareBps: Bps;
   readonly buyLamports: Lamports;
@@ -86,6 +107,8 @@ export interface FlowEvidence {
   readonly fomoSignalOpen: boolean;
   readonly baselineReady: boolean;
   readonly auditAgeMs: number | null;
+  /** Of the newest audit that has one (C114 asks for 95%). */
+  readonly auditCoverageBps: Bps | null;
 }
 
 export interface CrowdFlowSnapshot {
@@ -154,7 +177,7 @@ function sharing<K>(keys: readonly K[]): number {
 const tagsOf = (legs: readonly FlowLeg[]): number => new Set(legs.flatMap((l) => (l.userTag === null ? [] : [l.userTag]))).size;
 
 /** The numbers of one window (its legs in any order give the same). */
-function metrics(legs: readonly FlowLeg[]): Omit<FlowWindow, 'minutes' | 'fromMono' | 'toMono' | 'gaps' | keyof Completeness> {
+function metrics(legs: readonly FlowLeg[]): Omit<FlowWindow, 'minutes' | 'fromMono' | 'toMono' | 'gaps' | 'unsizedLegs' | 'leftOutLegs' | keyof Completeness> {
   const buys = legs.filter((l) => l.side === 'buy');
   const sells = legs.filter((l) => l.side === 'sell');
   const withUser = legs.filter((l) => l.userTag !== null).length;
@@ -198,6 +221,27 @@ function metrics(legs: readonly FlowLeg[]): Omit<FlowWindow, 'minutes' | 'fromMo
 interface Coin {
   /** By receive time. */
   legs: FlowLeg[];
+  /** By receive time. */
+  out: LeftOut[];
+}
+
+const held = (c: Coin): number => c.legs.length + c.out.length;
+const NEVER = Number.NEGATIVE_INFINITY;
+const lastOf = (c: Coin): number => Math.max(c.legs.at(-1)?.monoMs ?? NEVER, c.out.at(-1)?.monoMs ?? NEVER);
+
+/** After every one that is not newer, found by halves: one that waited for its pool goes where its note was. */
+function place<T extends { readonly monoMs: number }>(list: T[], item: T): void {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((list[mid]?.monoMs ?? 0) <= item.monoMs) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  list.splice(lo, 0, item);
 }
 
 /** Two closed gaps of one code (and mint) that touch or overlap are one: nothing between them was good. */
@@ -208,6 +252,8 @@ const higher = (a: Slot | null, b: Slot | null): Slot | null => (a === null || b
 
 export function createFlowBook(): FlowBook {
   const coins = new Map<Address, Coin>();
+  /** Legs and left-out ones over all coins. */
+  let total = 0;
   let gaps: GapEvent[] = [];
   /** The newest time a leg or a tick brought. */
   let latest = Number.NEGATIVE_INFINITY;
@@ -241,11 +287,14 @@ export function createFlowBook(): FlowBook {
     latest = Math.max(latest, monoMs);
     const first = latest - FLOW_RULES.tagTtlMs;
     for (const [mint, coin] of coins) {
-      if ((coin.legs[0]?.monoMs ?? first) >= first) {
+      if ((coin.legs[0]?.monoMs ?? first) >= first && (coin.out[0]?.monoMs ?? first) >= first) {
         continue;
       }
+      total -= held(coin);
       coin.legs = coin.legs.filter((l) => l.monoMs >= first);
-      if (coin.legs.length === 0) {
+      coin.out = coin.out.filter((l) => l.monoMs >= first);
+      total += held(coin);
+      if (held(coin) === 0) {
         coins.delete(mint);
       }
     }
@@ -255,36 +304,63 @@ export function createFlowBook(): FlowBook {
     }
   };
 
-  const add = (l: FlowLeg): void => {
-    if (!Number.isFinite(l.monoMs)) {
-      return; // in no window, and its tag would never leave
+  /** The coin with the highest rank leaves, the first of equals; its history then has a hole no audit excuses. */
+  const evict = (rank: (c: Coin) => number): void => {
+    let most: { readonly mint: Address; readonly coin: Coin; readonly rank: number } | null = null;
+    for (const [mint, coin] of coins) {
+      const r = rank(coin);
+      if (most === null || r > most.rank) {
+        most = { mint, coin, rank: r };
+      }
     }
-    latest = Math.max(latest, l.monoMs);
-    if (l.monoMs < latest - FLOW_RULES.tagTtlMs) {
-      return; // older than any window
+    if (most === null) {
+      return;
     }
-    let coin = coins.get(l.mint);
-    if (coin === undefined) {
-      coin = { legs: [] };
-      coins.set(l.mint, coin);
+    coins.delete(most.mint);
+    total -= held(most.coin);
+    gap(Object.freeze({ code: 'mint-evicted', fromMono: latest - FLOW_RULES.tagTtlMs, toMono: latest, count: 1, fromSlot: null, toSlot: null, mint: most.mint }));
+    const named = gaps.filter((g) => g.code === 'mint-evicted' && g.mint !== null);
+    if (named.length > FLOW_RULES.maxEvictedGaps) {
+      gaps = gaps.filter((g) => !named.includes(g));
+      gap(Object.freeze({ code: 'mint-evicted', fromMono: named.reduce((a, g) => Math.min(a, g.fromMono), latest), toMono: latest, count: named.reduce((a, g) => a + g.count, 0), fromSlot: null, toSlot: null, mint: null }));
     }
-    let at = coin.legs.length;
-    while (at > 0 && (coin.legs[at - 1]?.monoMs ?? 0) > l.monoMs) {
-      at -= 1; // a leg that waited for its pool goes where its note was
+  };
+
+  /** The coin a leg or a left-out one of this moment goes to; null: it is in no window. */
+  const coinAt = (mint: Address, monoMs: number): Coin | null => {
+    if (!Number.isFinite(monoMs)) {
+      return null; // its tag would never leave
     }
-    coin.legs.splice(at, 0, l);
+    latest = Math.max(latest, monoMs);
+    if (monoMs < latest - FLOW_RULES.tagTtlMs) {
+      return null; // older than any window
+    }
+    const coin = coins.get(mint) ?? { legs: [], out: [] };
+    coins.set(mint, coin);
+    return coin;
+  };
+  /** One more is in. */
+  const bound = (): void => {
+    total += 1;
     if (coins.size > FLOW_RULES.maxMints) {
-      let idle: { readonly mint: Address; readonly last: number } | null = null;
-      for (const [mint, c] of coins) {
-        const last = c.legs.at(-1)?.monoMs ?? 0;
-        if (idle === null || last < idle.last) {
-          idle = { mint, last };
-        }
-      }
-      if (idle !== null) {
-        coins.delete(idle.mint);
-        gap(Object.freeze({ code: 'mint-evicted', fromMono: latest - FLOW_RULES.tagTtlMs, toMono: latest, count: 1, fromSlot: null, toSlot: null, mint: idle.mint }));
-      }
+      evict((c) => -lastOf(c));
+    }
+    if (total > FLOW_RULES.maxLegs) {
+      evict(held);
+    }
+  };
+  const add = (l: FlowLeg): void => {
+    const coin = coinAt(l.mint, l.monoMs);
+    if (coin !== null) {
+      place(coin.legs, l);
+      bound();
+    }
+  };
+  const leftOut = (l: LeftOut): void => {
+    const coin = coinAt(l.mint, l.monoMs);
+    if (coin !== null) {
+      place(coin.out, l);
+      bound();
     }
   };
 
@@ -314,6 +390,7 @@ export function createFlowBook(): FlowBook {
       const fromMono = end - minutes * MINUTE;
       const span = { fromMono, toMono: end, mint };
       const codes = new Set(gaps.filter((g) => touches(g, span)).map((g) => g.code));
+      const out = coin.out.filter((l) => l.monoMs >= fromMono && l.monoMs < end);
       return Object.freeze({
         minutes,
         fromMono,
@@ -321,6 +398,8 @@ export function createFlowBook(): FlowBook {
         ...judge(mint, nowMono, fromMono, end, c),
         gaps: Object.freeze([...codes].sort()),
         ...metrics(between(fromMono, end)),
+        unsizedLegs: out.filter((l) => l.why === 'unsized').length,
+        leftOutLegs: out.length,
       });
     });
     const onTime = (fromMono: number, toMono: number): number => tagsOf(between(fromMono, toMono).filter((l) => l.side === 'buy' && !l.late));
@@ -341,10 +420,11 @@ export function createFlowBook(): FlowBook {
 
   return Object.freeze({
     add,
+    leftOut,
     gap,
     expire,
     snapshot,
-    mints: () => Object.freeze([...coins.keys()]),
+    mints: () => Object.freeze([...coins].flatMap(([mint, c]) => (c.legs.length === 0 ? [] : [mint]))),
     sharedSuspects: (nowMono: number) => {
       const legs = new Map<Tag, number>();
       for (const coin of coins.values()) {
@@ -384,6 +464,8 @@ export function minuteRecordOf(s: CrowdFlowSnapshot): FlowMinuteRecord {
             noUserLegs: w.noUserLegs,
             distinctBuyers: w.distinctBuyers,
             distinctSellers: w.distinctSellers,
+            unsizedLegs: w.unsizedLegs,
+            leftOutLegs: w.leftOutLegs,
             solLegs: w.solLegs,
             solLegShareBps: w.solLegShareBps,
             buyLamports: w.buyLamports,

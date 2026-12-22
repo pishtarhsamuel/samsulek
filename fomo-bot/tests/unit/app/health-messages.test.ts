@@ -11,7 +11,9 @@
 // - a recycle while shedding (P), or a second one too soon: 'logs missing';
 // - openPositions null read as none open (P): 'with positions open';
 // - a condition looked at in breakers(): 'what needs time is looked at in step() only';
-// - a sink that throws and leaves no latch, or leaves health as a throw: 'a message that cannot be sent'.
+// - a sink that throws and leaves no latch, or leaves health as a throw: 'a message that cannot be sent';
+// - the newer events' message at the breaker's one (P143), or both told by one window: 'venue-events-newer ...';
+// - a note over the limit told each step, from breakers(), past the limiter, or opening something (P147): 'notes-over-limit'.
 //
 // Readings (numbers go on from health-alerts.test.ts's):
 // - R233: a breaker's message goes at the latest at the next look (step or breakers()) after its change; a chain event's,
@@ -26,6 +28,8 @@
 //   often health sends while it lasts is open (the limiter answers for that): at least once.
 // - R239: "rose by 2 in 900,000 ms" and "5 in 600,000 ms" are windows open at their old end, as those of s.21.4.
 // - R240: only a plain 0 means no position is open: null, a throw, NaN and a negative number read as "some are open".
+// - R364 (s.21.20): 'in the step after a tick with `overLimit` over 0' is one send for however many such ticks came before
+//   that step, none for a step without a new one; a step that fails loses none (sent by it or by the next good one).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createChainHealth } from '../../../src/app/chain-health.ts';
@@ -672,7 +676,16 @@ describe('share recycles (C56) and newer events', () => {
     return { ...c, venue: { ...c.venue, newer: { pump, pumpswap } } };
   };
 
-  it('`venue-events-newer:<venue>` at 5 in 600,000 ms: 4 no, 5 yes; the fifth at 599,999 yes, at 600,000 no; its own venue; an info and no breaker', () => {
+  it('one unknown event is the breaker\'s message and no info; four newer ones beside it are still four (P143, P: one window for both)', () => {
+    const { w, h } = calm();
+    const c = counts({ pump: 1 });
+    h.ingested({ ...c, venue: { ...c.venue, newer: { pump: 4, pumpswap: 4 } } }, true, true);
+    run(w, h, 10_000);
+    assert.deepEqual(said(w), []);
+    assert.deepEqual(direct(w).map((a) => [a.code, a.severity]), [['breaker-open:venue-changed:pump-curve', 'warn']]);
+  });
+
+  it('`venue-events-newer:<venue>` at 5 in 600,000 ms (ALERT_RULES.newerEvents since P143): 4 no, 5 yes; the fifth at 599,999 yes, at 600,000 no; its own venue; an info and no breaker', () => {
     for (const [venue, tell] of [['pump-curve', (n: number) => newer(n, 0)], ['pumpswap', (n: number) => newer(0, n)]] as const) {
       const { w, h } = calm();
       h.ingested(tell(4), true, true);
@@ -693,6 +706,61 @@ describe('share recycles (C56) and newer events', () => {
         b.h.step();
         assert.equal(has(b.w, `venue-events-newer:${venue}`), yes, `${venue}: ${apart}`);
       }
+    }
+  });
+});
+
+describe('`notes-over-limit` (P147)', () => {
+  const KEY = 'notes-over-limit';
+
+  it('a warn in the step after a tick with one, not from breakers(), and not again without a new one; no breaker', () => {
+    const { w, h } = calm();
+    h.ingested(counts({ notes: 100 }), true, true);
+    run(w, h, 5_000);
+    assert.deepEqual(said(w), [], 'many notes are not too many trades');
+    h.ingested(counts({ notes: 1, over: 1 }), true, true);
+    assert.deepEqual(h.breakers(), []);
+    assert.deepEqual(said(w), [], 'not from breakers()');
+    h.step();
+    assert.deepEqual(under(w, KEY), [{ code: KEY, severity: 'warn', codes: [] }]);
+    run(w, h, 60_000);
+    assert.deepEqual(said(w), [KEY], 'told once');
+    for (const over of [3, 1, 70]) {
+      h.ingested(counts({ notes: 100, over }), true, true);
+      w.pass(250);
+    }
+    h.ingested(counts({ notes: 100 }), true, true); // a good tick after them hides nothing
+    h.step();
+    assert.deepEqual(said(w), [KEY, KEY], 'three ticks, one step');
+    assert.deepEqual([h.breakers(), direct(w), w.log, w.voided], [[], [], [], []], 'and it opens nothing');
+  });
+
+  it('by the limiter: over in every tick for 20 minutes reaches the owner at 0, 600,000 and 1,200,000 ms', () => {
+    const { w, h } = calm({}, real);
+    const at: number[] = [];
+    const from = w.mono;
+    for (let i = 0; i <= 1_200; i += 1) {
+      h.ingested(counts({ notes: 1, over: 1 }), true, true);
+      const before = w.alerts.length;
+      h.step();
+      if (w.alerts.length > before) {
+        at.push(w.mono - from);
+      }
+      w.pass(1_000);
+    }
+    assert.deepEqual(at, [0, 600_000, 1_200_000]);
+    assert.ok(w.alerts.every((a) => a.code === KEY && a.severity === 'warn'));
+  });
+
+  it('a step that fails loses none, nor a tick told under a clock that cannot be read (R364)', () => {
+    for (const source of ['mono', 'stats', 'beats', 'selfTest'] as const) {
+      const { w, h } = calm();
+      w.failing.add(source);
+      h.ingested(counts({ notes: 1, over: 1 }), true, true);
+      h.step();
+      w.failing.clear();
+      h.step();
+      assert.equal(under(w, KEY).length, 1, source);
     }
   });
 });
@@ -849,14 +917,14 @@ describe('told by a call: sell-disabled, and the entry refusals', () => {
 });
 
 describe('what needs time is looked at in step() only', () => {
-  it('breakers() alone, each second for 20 minutes: none of the five, no recycle; and no time has run for the first step', () => {
+  it('breakers() alone, each second for 20 minutes: none of the six, no recycle; and no time has run for the first step', () => {
     const { w, h } = calm();
     Object.assign(w, { logs: 0, positions: 1 });
     for (let i = 0; i < 1_200; i += 1) {
       w.pass(1_000);
       w.shareRecycles += 1;
       h.reported('stream');
-      const c = counts();
+      const c = counts({ notes: 1, over: 1 });
       h.ingested({ ...c, venue: { ...c.venue, newer: { pump: 1, pumpswap: 1 } } }, true, true);
       h.breakers();
     }
@@ -882,6 +950,10 @@ describe('a message that cannot be sent is our bug (RISK_POLICY s.8)', () => {
     ['sellDisabled', (_w, h) => h.notes.sellDisabled('pumpswap')],
     ['a refusal', (_w, h) => h.entryRefusal('token-expired')],
     ['the other refusal', (_w, h) => h.entryRefusal('money-check-stale')],
+    ['a note over the limit', (_w, h) => {
+      h.ingested(counts({ notes: 1, over: 1 }), true, true);
+      h.step();
+    }],
     ['a refresh that failed', (w, h) => {
       w.failing.add('beats');
       h.breakers();

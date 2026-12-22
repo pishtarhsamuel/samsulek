@@ -8,15 +8,18 @@
 // - an open gap that closes counts as the closed one alone;
 // - time only ever takes tags away once legs stop: at 910,000 ms and 1 ms after the last leg none is left (D13);
 // - every output is frozen through, and neither a snapshot nor its minute record holds a tag.
-// The mint cap (2,000) is not reached here: tests/unit/fomo/flow.test.ts fills a book.
+// Changed for review R4 part 1 (s.21.20), before its code: random left-out legs beside the others, at any time and in any
+// order (P149), the evidence's audit coverage, and P141's answers through the reference.
+// The mint cap (2,000) and the leg cap (20,000) are not reached here: tests/unit/fomo/flow.test.ts fills a book.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { assertNoAddress } from '../../../src/core/redact.ts';
 import type { Tag } from '../../../src/core/tags.ts';
+import type { Bps } from '../../../src/core/units.ts';
 import type { AuditSegment } from '../../../src/fomo/audit.ts';
 import { createFlowBook, minuteRecordOf } from '../../../src/fomo/flow.ts';
-import type { FlowBook, FlowLeg, FlowWindow, SnapshotContext } from '../../../src/fomo/flow.ts';
+import type { FlowBook, FlowLeg, FlowWindow, LeftOut, SnapshotContext } from '../../../src/fomo/flow.ts';
 import type { GapCode, GapEvent, SlotRing } from '../../../src/ingest/gaps.ts';
 import {
   GAP_CODES,
@@ -31,6 +34,7 @@ import {
   inOrder,
   leg,
   mintOf,
+  outOf,
   refSnapshot,
   steadySlot,
   textOf,
@@ -64,6 +68,9 @@ const legArb: fc.Arbitrary<FlowLeg> = fc
     venue: fc.constantFrom<('pump-curve' | 'pumpswap')[]>('pump-curve', 'pumpswap'),
   })
   .map((s): FlowLeg => leg({ ...s, lamports: s.quote === 'sol' ? s.lamports : null }));
+
+const outArb: fc.Arbitrary<LeftOut> = fc.record({ mint: fc.constantFrom(0, 0, 0, 1, 2, 3), at: timeArb, why: fc.constantFrom<LeftOut['why'][]>('unsized', 'other') }).map((o) => outOf(o.at, o.why, o.mint));
+const outsArb = fc.array(outArb, { maxLength: 12 });
 
 const RING_START = fc.constantFrom(0, 0, 0, 0, 0, E - 15 * MIN, E - 15 * MIN + 1, E - 6 * MIN, E - 6 * MIN + 1, E - 30_000);
 /** One slot per 400 ms, unknown before its start and (sometimes) for one stretch. */
@@ -126,17 +133,20 @@ const contextArb: fc.Arbitrary<SnapshotContext> = fc
     segments: auditsArb,
     pendingSince: fc.oneof({ weight: 8, arbitrary: fc.constant(null) }, { weight: 1, arbitrary: fc.constantFrom(E - 1, E, E - MIN) }, { weight: 1, arbitrary: timeArb }),
     firstSeenMono: fc.option(timeArb),
-    evidence: fc.record({ fomoSignalOpen: fc.boolean(), baselineReady: fc.boolean(), auditAgeMs: fc.option(fc.nat({ max: 900_000 })) }),
+    evidence: fc.record({ fomoSignalOpen: fc.boolean(), baselineReady: fc.boolean(), auditAgeMs: fc.option(fc.nat({ max: 900_000 })), auditCoverageBps: fc.option(fc.integer({ min: 0, max: 10_000 }).map((n) => n as Bps)) }),
   })
   .map((c) => context(c));
 const legsArb = fc.array(legArb, { maxLength: 40 });
 const gapsArb = fc.array(gapArb, { maxLength: 3 });
 const shuffled = <T>(xs: readonly T[]): fc.Arbitrary<T[]> => fc.shuffledSubarray([...xs], { minLength: xs.length });
 
-function bookOf(legs: readonly FlowLeg[], gaps: readonly GapEvent[] = []): FlowBook {
+function bookOf(legs: readonly FlowLeg[], gaps: readonly GapEvent[] = [], outs: readonly LeftOut[] = []): FlowBook {
   const book = createFlowBook();
   for (const l of legs) {
     book.add(l);
+  }
+  for (const l of outs) {
+    book.leftOut(l);
   }
   for (const g of gaps) {
     book.gap(g);
@@ -144,15 +154,15 @@ function bookOf(legs: readonly FlowLeg[], gaps: readonly GapEvent[] = []): FlowB
   return book;
 }
 const all = (book: FlowBook, now: number, c: SnapshotContext): unknown[] => Array.from({ length: MINTS }, (_: unknown, m: number) => inOrder(book.snapshot(mintOf(m), now, c)));
-const refAll = (legs: readonly FlowLeg[], gaps: readonly GapEvent[], now: number, c: SnapshotContext): unknown[] => Array.from({ length: MINTS }, (_: unknown, m: number) => refSnapshot(legs, gaps, mintOf(m), now, c));
+const refAll = (legs: readonly FlowLeg[], gaps: readonly GapEvent[], now: number, c: SnapshotContext, outs: readonly LeftOut[] = []): unknown[] => Array.from({ length: MINTS }, (_: unknown, m: number) => refSnapshot(legs, gaps, mintOf(m), now, c, outs));
 const held = (legs: readonly FlowLeg[], now: number): FlowLeg[] => legs.filter((l: FlowLeg) => now - l.monoMs <= LIFE);
 
 describe('the flow book: properties (s.20.8, s.20.9)', () => {
   it('every snapshot is the slow reference\'s, before the first expire and after it; mints() and tagCount() count the legs held', () => {
     fc.assert(
-      fc.property(legsArb, gapsArb, contextArb, (legs: readonly FlowLeg[], gaps: readonly GapEvent[], c: SnapshotContext) => {
-        const book = bookOf(legs, gaps);
-        const expected = refAll(legs, gaps, NOW, c);
+      fc.property(legsArb, gapsArb, contextArb, outsArb, (legs: readonly FlowLeg[], gaps: readonly GapEvent[], c: SnapshotContext, outs: readonly LeftOut[]) => {
+        const book = bookOf(legs, gaps, outs);
+        const expected = refAll(legs, gaps, NOW, c, outs);
         assert.deepEqual(all(book, NOW, c), expected, 'expire never called: a leg past its life is not held (P114)');
         book.expire(NOW);
         assert.deepEqual(all(book, NOW, c), expected);
@@ -176,21 +186,21 @@ describe('the flow book: properties (s.20.8, s.20.9)', () => {
   });
 
   it('the order of add, of the gaps, of the segments and of the two together changes nothing', () => {
-    const worldArb = fc.tuple(legsArb, gapsArb, contextArb).chain(([legs, gaps, c]: [FlowLeg[], GapEvent[], SnapshotContext]) =>
-      fc.tuple(fc.constant({ legs, gaps, c }), shuffled(legs), shuffled(gaps), shuffled(c.segments), fc.boolean()),
+    const worldArb = fc.tuple(legsArb, gapsArb, contextArb, outsArb).chain(([legs, gaps, c, outs]: [FlowLeg[], GapEvent[], SnapshotContext, LeftOut[]]) =>
+      fc.tuple(fc.constant({ legs, gaps, c, outs }), shuffled<FlowLeg | LeftOut>([...legs, ...outs]), shuffled(gaps), shuffled(c.segments), fc.boolean()),
     );
     fc.assert(
-      fc.property(worldArb, ([w, legs, gaps, segments, gapsFirst]) => {
-        const inTime = [...w.legs].sort((a: FlowLeg, b: FlowLeg) => a.monoMs - b.monoMs);
+      fc.property(worldArb, ([w, mixed, gaps, segments, gapsFirst]) => {
+        const byTime = (a: { readonly monoMs: number }, b: { readonly monoMs: number }): number => a.monoMs - b.monoMs;
         const book = createFlowBook();
         if (gapsFirst) {
           gaps.forEach((g: GapEvent) => book.gap(g));
         }
-        legs.forEach((l: FlowLeg) => book.add(l));
+        mixed.forEach((l: FlowLeg | LeftOut) => ('why' in l ? book.leftOut(l) : book.add(l)));
         if (!gapsFirst) {
           gaps.forEach((g: GapEvent) => book.gap(g));
         }
-        assert.deepEqual(all(book, NOW, { ...w.c, segments }), all(bookOf(inTime, w.gaps), NOW, w.c));
+        assert.deepEqual(all(book, NOW, { ...w.c, segments }), all(bookOf([...w.legs].sort(byTime), w.gaps, [...w.outs].sort(byTime)), NOW, w.c));
       }),
       { numRuns: 400 },
     );
@@ -199,13 +209,17 @@ describe('the flow book: properties (s.20.8, s.20.9)', () => {
   it('legs released up to 60 s late, gaps told as they end and a tick every few seconds: at every tick the snapshots are the reference\'s over the legs and gaps come so far', () => {
     const lateLegs = fc.array(fc.tuple(legArb, fc.oneof(fc.constant(0), fc.integer({ min: 0, max: 60_000 }))), { maxLength: 30 });
     fc.assert(
-      fc.property(lateLegs, gapsArb, contextArb, fc.integer({ min: 40_000, max: 200_000 }), (pairs, gaps, c, every: number) => {
+      fc.property(lateLegs, gapsArb, contextArb, fc.integer({ min: 40_000, max: 200_000 }), outsArb, fc.integer({ min: 0, max: 60_000 }), (pairs, gaps, c, every: number, outs, wait: number) => {
+        const outsBy = outs.map((l: LeftOut, i: number) => ({ l, at: l.monoMs + (i % 2 === 0 ? 0 : wait) }));
         const legsBy = pairs.map(([l, delay]: [FlowLeg, number]) => ({ l, at: l.monoMs + delay }));
         const book = createFlowBook();
         let done = Number.NEGATIVE_INFINITY;
         for (let now = NOW - LIFE - 20_000; now <= NOW + 200_000; now += every) {
           for (const x of legsBy.filter((y) => y.at > done && y.at <= now).sort((a, b) => a.at - b.at)) {
             book.add(x.l);
+          }
+          for (const x of outsBy.filter((y) => y.at > done && y.at <= now)) {
+            book.leftOut(x.l);
           }
           for (const g of gaps.filter((y: GapEvent) => (y.toMono ?? 0) > done && (y.toMono ?? 0) <= now)) {
             book.gap(g);
@@ -214,7 +228,7 @@ describe('the flow book: properties (s.20.8, s.20.9)', () => {
           done = now;
           const come = legsBy.filter((y) => y.at <= now).map((y) => y.l);
           const told = gaps.filter((y: GapEvent) => (y.toMono ?? 0) <= now);
-          assert.deepEqual(all(book, now, c), refAll(come, told, now, c));
+          assert.deepEqual(all(book, now, c), refAll(come, told, now, c, outsBy.filter((y) => y.at <= now).map((y) => y.l)));
           assert.equal(book.tagCount(), new Set(held(come, now).map((l: FlowLeg) => l.userTag).filter((t: Tag | null) => t !== null)).size);
         }
       }),
@@ -264,8 +278,8 @@ describe('the flow book: properties (s.20.8, s.20.9)', () => {
 
   it('D13: with no new leg, tags only leave, and 910,000 ms and 1 ms after the last one none is left; no snapshot and no minute record holds one; every output is frozen through', () => {
     fc.assert(
-      fc.property(legsArb, gapsArb, contextArb, fc.array(fc.integer({ min: 1, max: 200_000 }), { minLength: 1, maxLength: 8 }), (legs, gaps, c, steps: readonly number[]) => {
-        const book = bookOf(legs, gaps);
+      fc.property(legsArb, gapsArb, contextArb, fc.array(fc.integer({ min: 1, max: 200_000 }), { minLength: 1, maxLength: 8 }), outsArb, (legs, gaps, c, steps: readonly number[], outs) => {
+        const book = bookOf(legs, gaps, outs);
         const tags = Array.from({ length: USERS }, (_: unknown, u: number) => userTag(u));
         let now = NOW;
         let last = Number.POSITIVE_INFINITY;

@@ -515,6 +515,7 @@ describe('the pre-read (s.19.4)', () => {
     ['rpc', fail({ kind: 'rpc', code: -32000 }), 'read-failed', { read: 'pre', why: 'rpc' }],
     ['shutdown', fail({ kind: 'shutdown' }), 'read-failed', { read: 'pre', why: 'shutdown' }],
     ['too-large', fail({ kind: 'too-large' }), 'read-failed', { read: 'pre', why: 'too-large' }],
+    ['a kind the client does not have', fail({ kind: 'svc-gone-marker' }), 'read-failed', { read: 'pre', why: 'unknown' }],
   ];
   for (const [name, answer, code, numbers] of rows) {
     it(`${name}: ${code} ${show(numbers)}, the probe ends (P: next holder instead)`, async () => {

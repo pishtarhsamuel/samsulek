@@ -52,6 +52,7 @@ export type AlertKey =
   | 'stream-share-recycles'
   | `token-refusals:${ReadMethod}`
   | `venue-events-newer:${ProbeVenue}`
+  | 'notes-over-limit'
   | 'vet-stuck'
   | 'sell-disabled'
   | 'flow-shared-suspects'
@@ -73,6 +74,8 @@ export const ALERT_RULES = Object.freeze({
   /** C56. */
   shareRecycles: 2,
   shareWindowMs: 900_000,
+  /** Longer forms of known events in HEALTH_RULES.venueWindowMs: worth a look, no breaker. */
+  newerEvents: 5,
   /** C52: the slot unknown, or known from one channel only, with a position open. */
   slotMs: 30_000,
 });

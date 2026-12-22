@@ -1,5 +1,6 @@
 """Planted-bug runner (TEST_PLAN.md; D14): applies one mutation at a time to a source file, runs the given
-tests, restores the file and checks its hash. A mutant is caught when the tests fail.
+tests, restores the file and checks its hash. A mutant is caught when the tests fail. The tests run once without any
+mutation first: if they fail then, nothing is measured and the run stops.
 
 Usage, from fomo-bot/:  python3 ops/mutate.py <set.py>
 A set file (kept in the session's scratchpad, not in git) defines:
@@ -40,6 +41,8 @@ def main():
     if version != 'v26.13.0':
         sys.exit(f'Node 26.13.0 is needed, found {version or "none"}')
     cmd = ['node', '--frozen-intrinsics', '--disallow-code-generation-from-strings', '--import', './tests/setup/no-secrets.ts', '--test', *tests]
+    if subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600).returncode != 0:
+        sys.exit('the tests fail without a planted bug: nothing would be measured')
     caught, survived, skipped = [], [], []
     for i, (path, old, new, label) in enumerate(mutants, 1):
         with open(path, encoding='utf-8') as f:

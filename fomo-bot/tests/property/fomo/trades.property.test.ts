@@ -11,6 +11,8 @@
 //   and indexes that lie; frames beside `broken`) and hostile payloads (proxies, detached views, what is no byte array):
 //   tradeOf never throws but for a tagger's own error, always ends, and answers in the same shape.
 // Every answer: exactly s.20.1's fields, frozen through, no string that is an address but a leg's mint or pool, no bytes.
+// Changed for review R4 part 1 (s.21.20, P147), before its code: `overLimit` is a field of every answer, and notes of 0 to
+// 80 trades on both venues, decoded or not, are over the limit exactly from the 33rd decoded one of a successful note.
 // The expectations are counted here from the C109 tables of tests/unit/fomo/flow-fixtures.ts, not with classifyEvent.
 // Synthetic keys only (D13).
 import { describe, it } from 'node:test';
@@ -187,7 +189,7 @@ function countOf(frames: readonly Frame[]): Count {
 }
 const ROUTERS: Readonly<Partial<Record<FrameProgram, FomoTrade['router']>>> = { dflow: 'dflow', 'okx-router': 'okx-router', 'jupiter-v6': 'jupiter-v6', pump: 'direct', pumpswap: 'direct' };
 
-const TRADE_KEYS = ['decode', 'failed', 'family', 'late', 'legs', 'monoMs', 'router', 'sigTag', 'slot', 'truncated', 'undecodedLegs', 'venue'];
+const TRADE_KEYS = ['decode', 'failed', 'family', 'late', 'legs', 'monoMs', 'overLimit', 'router', 'sigTag', 'slot', 'truncated', 'undecodedLegs', 'venue'];
 const LEG_KEYS = ['hop', 'lamports', 'mint', 'newer', 'noUser', 'pool', 'quote', 'quoteAmount', 'side', 'sizeComplete', 'tokens', 'userTag', 'venue', 'zeroFee'];
 
 /** What holds of every answer, whatever the input: the fields, the freeze, D13, and each leg's fields agreeing. */
@@ -200,6 +202,9 @@ function checkShape(t: FomoTrade): void {
   assert.ok(t.decode.decoded <= t.decode.legs && t.decode.decoded <= t.legs.length, 'decoded <= legs');
   assert.ok(t.venue.newer.pump + t.venue.newer.pumpswap >= t.legs.filter((l) => l.newer).length);
   assert.ok(new Set(t.legs.map((l) => l.hop)).size <= 1, 'one hop for the whole note');
+  assert.equal(typeof t.overLimit, 'boolean');
+  assert.ok(t.legs.length <= 32, 'P147');
+  assert.ok(!t.overLimit || (t.legs.length === 0 && t.decode.legs === 1 && t.decode.decoded === 0 && !t.failed && t.family === 'pump'));
   for (const l of t.legs) {
     assert.deepEqual(Object.keys(l).sort(), LEG_KEYS);
     const pool = l.venue === 'pumpswap';
@@ -276,6 +281,35 @@ describe('tradeOf over random frame trees, through the real decoder and parser',
         }
       }),
     );
+  });
+
+  it('P147: over the limit exactly from the 33rd decoded trade of a successful note on, whatever did not decode beside them; then no user is tagged', () => {
+    const seen = new Set<string>();
+    fc.assert(
+      fc.property(
+        fc.array(fc.oneof({ weight: 6, arbitrary: curveEv }, { weight: 4, arbitrary: poolEv }), { minLength: 0, maxLength: 60, size: 'max' }),
+        fc.constantFrom(false, false, false, true),
+        fc.constantFrom(null, 'top', 'okx-router' as const),
+        (events, failed, under) => {
+          const frames = events.map((e) => frame(e.venue ?? 'pump', [e.bytes]));
+          const n = note({ frames: under === 'okx-router' ? [frame(under, frames)] : frames, err: failed ? ERR_6001 : null });
+          const { tagger, calls } = recorder();
+          const t = tradeOf(metaOf(n), parseLogs(n.logs), tagger);
+          checkShape(t);
+          const decoded = events.filter((e) => e.ok).length;
+          const over = !failed && decoded > 32;
+          assert.equal(t.overLimit, over);
+          assert.equal(t.undecodedLegs, events.length - decoded);
+          assert.equal(t.legs.length, failed || over ? 0 : decoded);
+          if (over) {
+            assert.deepEqual(calls, [`sig ${hexOf(metaOf(n).signatureBytes)}`]);
+          }
+          seen.add(over ? 'over' : failed && decoded > 32 ? 'failed over' : decoded >= 28 ? 'near' : 'under');
+        },
+      ),
+      { numRuns: 300 },
+    );
+    assert.equal(seen.size, 4, `all four kinds came up: ${[...seen].join(', ')}`);
   });
 
   it('cut at any line: the same rules over the frames and events before the cut', () => {

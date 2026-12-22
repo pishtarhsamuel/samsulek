@@ -19,6 +19,15 @@
 // - R65: a segment made after the window's end is used (the age is w.toMono - monoMs, at most 20 minutes; P113).
 // - R78: a touching gap whose fromSlot is above its toSlot (the ledger gives none any more, P121) is 'unaudited', whatever
 //   the segments hold: no slot of it can be shown to be covered.
+//
+// Changed for review R4 part 1 (s.21.20, P141), before its code: a window without a known gap is judged by the audit too.
+// What turned round: the pinned case "no gap, 500 of 500 unseen is gap-free" is 'coverage-low'; the end's slot matters
+// without a gap; a gap-free window names its coverage once 100 entries lie in it. Planted bugs for it: the segments not
+// read without a gap; 'too-few' without a gap; 'audited' or `gapFree` false without a gap; `gapFree` left true at a low
+// coverage; the end's slot not asked; `>` for `>=` at 9,500 on one of the two paths only; an old segment read; the open
+// gap asked after the slots.
+// - R351: where `why` says nothing new, R62 now reads: coverageBps is null for every `why` but 'audited', 'coverage-low'
+//   and a 'gap-free' of 100 entries or more.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SigEntry } from '../../../src/chain/decode.ts';
@@ -379,13 +388,20 @@ function judge(i: JudgeIn = {}): Judged {
 }
 const audited = (coverageBps: number): object => ({ complete: true, gapFree: false, coverageBps, why: 'audited' });
 const GAP_FREE = { complete: true, gapFree: true, coverageBps: null, why: 'gap-free' };
+/** Gap-free, and the audit saw this much of it (P141 step 6). */
+const gapFree = (coverageBps: number): object => ({ complete: true, gapFree: true, coverageBps, why: 'gap-free' });
+/** No gap touches the window; one segment over all its slots, its entries at slot 550. */
+const clean = (seen: number, unseen: number, o: JudgeIn = {}): Judged => judge({ gaps: [], segments: [segOf({ at: TO, lower: 420, upper: 680, seen, unseen, slot: 550 })], ...o });
 const no = (why: string, coverageBps: number | null = null): object => ({ complete: false, gapFree: false, coverageBps, why });
 
 describe('windowCompleteness: the base case and the two complete answers (s.20.9)', () => {
-  it('no gap: gap-free, complete, no coverage (reading R62), whatever the segments say', () => {
-    assert.deepEqual(judge({ gaps: [] }), GAP_FREE);
+  it('no gap and no audit: gap-free, complete, no coverage; with an audit it names its coverage (P141 steps 4 and 6)', () => {
     assert.deepEqual(judge({ gaps: [], segments: [] }), GAP_FREE);
-    assert.deepEqual(judge({ gaps: [], segments: [segOf({ at: TO, lower: 420, upper: 680, unseen: 500, slot: 550 })] }), GAP_FREE);
+    assert.deepEqual(judge({ gaps: [] }), gapFree(9_500), 'the base segment: 95 of 100');
+  });
+
+  it('P141, the pinned case turned round: no gap and 500 of 500 unseen is coverage-low, neither complete nor gap-free (the node never sent them, and no `seq` jumped)', () => {
+    assert.deepEqual(clean(0, 500), no('coverage-low', 0));
   });
 
   it('a loss gap inside the audited slots, 100 entries, 9,500 bps: audited, complete, not gap-free', () => {
@@ -398,7 +414,7 @@ describe('windowCompleteness: the base case and the two complete answers (s.20.9
       assert.deepEqual(judge({ gaps: [g] }), GAP_HARD[code] ? no('hard-gap') : audited(9_500), code);
       assert.equal((NEVER_EXCUSED as readonly GapCode[]).includes(code), GAP_HARD[code], code);
     }
-    assert.deepEqual([LOSS_CODES.length, HARD_CODES.length], [16, 3], '15 loss codes of s.20.1 and note-undecoded (3h-1)');
+    assert.deepEqual([LOSS_CODES.length, HARD_CODES.length], [17, 3], '15 loss codes of s.20.1, note-undecoded (3h-1) and over-limit (P147)');
   });
 });
 
@@ -418,7 +434,7 @@ describe('windowCompleteness: which gaps touch a window (s.20.3 "Intervals")', (
     ] as const) {
       // slots unknown: a gap that touches is never excused
       const g = gapOf({ from, to });
-      assert.deepEqual(judge({ gaps: [g] }), touched ? no('slot-unknown') : GAP_FREE, `[${String(from)}, ${String(to)}]`);
+      assert.deepEqual(judge({ gaps: [g] }), touched ? no('slot-unknown') : gapFree(9_500), `[${String(from)}, ${String(to)}]`);
     }
     assert.deepEqual(judge({ gaps: [gapOf({ from: TO - 1, to: null })] }), no('open-gap'));
     assert.deepEqual(judge({ gaps: [gapOf({ from: 5, to: null })] }), no('open-gap'), 'an open gap from long before the window');
@@ -431,15 +447,16 @@ describe('windowCompleteness: which gaps touch a window (s.20.3 "Intervals")', (
       gapOf({ from: TO, to: null }),
       gapOf({ from: FROM - 9_000, to: FROM - 8_000, slots: [1, 2] }),
     ];
-    assert.deepEqual(judge({ gaps: outside }), GAP_FREE);
+    assert.deepEqual(judge({ gaps: outside }), gapFree(9_500));
+    assert.deepEqual(judge({ gaps: outside, segments: [] }), GAP_FREE);
     assert.deepEqual(judge({ gaps: [...outside, LOSS] }), audited(9_500));
   });
 
   it('mint-evicted touches its own mint\'s windows only; with no mint it counts for every mint (reading R63)', () => {
     const evicted = (mint: Address | null, to: number | null = FROM + 5): GapEvent => gapOf({ code: 'mint-evicted', from: FROM, to, mint });
-    assert.deepEqual(judge({ gaps: [evicted(mintOf(1))] }), GAP_FREE, 'another mint\'s');
+    assert.deepEqual(judge({ gaps: [evicted(mintOf(1))] }), gapFree(9_500), 'another mint\'s');
     assert.deepEqual(judge({ gaps: [evicted(mintOf(1)), LOSS] }), audited(9_500), 'it asks for no audited slots either');
-    assert.deepEqual(judge({ gaps: [evicted(mintOf(1), null)] }), GAP_FREE);
+    assert.deepEqual(judge({ gaps: [evicted(mintOf(1), null)] }), gapFree(9_500));
     assert.deepEqual(judge({ gaps: [evicted(MINT)] }), no('hard-gap'));
     assert.deepEqual(judge({ gaps: [evicted(mintOf(1))], mint: mintOf(1) }), no('hard-gap'));
     assert.deepEqual(judge({ gaps: [evicted(null)] }), no('hard-gap'));
@@ -468,13 +485,23 @@ describe('windowCompleteness: each step alone, and before every later one (P eac
     }
   });
 
-  it('3, P105: no gap in sight but the ring does not know the window\'s start: \'slot-unknown\', not gap-free (P: \'gap-free\'); its end alone does not matter here', () => {
+  it('2, P105 and P141: no gap in sight but the ring does not know the window\'s start, or its end: \'slot-unknown\', not gap-free (P: \'gap-free\'; the end not asked)', () => {
     assert.deepEqual(judge({ gaps: [], ring: NO_RING }), no('slot-unknown'));
     const late = (start: number): SlotRing => ringOf([[start, 500], [TO, 600]]);
     assert.deepEqual(judge({ gaps: [], ring: late(FROM + 1) }), no('slot-unknown'), 'a ring that starts one moment after the window');
-    assert.deepEqual(judge({ gaps: [], ring: late(FROM) }), GAP_FREE);
+    assert.deepEqual(judge({ gaps: [], ring: late(FROM) }), gapFree(9_500));
     assert.deepEqual(judge({ gaps: [], ring: ringOf([[FROM - 5, null], [FROM + 5, 500]]) }), no('slot-unknown'), 'the last drain before the start had no tip (P103)');
-    assert.deepEqual(judge({ gaps: [], ring: ringOf([[FROM, 500], [TO, null]]) }), GAP_FREE);
+    const noEnd = ringOf([[FROM, 500], [TO, null]]);
+    assert.deepEqual(judge({ gaps: [], ring: noEnd }), no('slot-unknown'), 'which slots the window holds is not known, so what the audit saw of it is not either');
+    assert.deepEqual(judge({ gaps: [], ring: noEnd, segments: [] }), no('slot-unknown'), 'with no audit at all too');
+    assert.deepEqual(clean(0, 500, { ring: noEnd }), no('slot-unknown'), 'before the coverage is asked');
+  });
+
+  it('2, the feed went back: an end below the start holds no entry the audit could judge, so \'slot-unknown\', gap or not; one slot is a window (P: \'gap-free\')', () => {
+    const back = ringOf([[FROM, 550], [TO, 549]]);
+    assert.deepEqual(clean(0, 500, { ring: back }), no('slot-unknown'));
+    assert.deepEqual(judge({ ring: back }), no('slot-unknown'), 'an audited gap');
+    assert.deepEqual(clean(0, 500, { ring: ringOf([[FROM, 550], [TO, 550]]) }), no('coverage-low', 0), 'the one slot is judged');
   });
 
   it('4, an open gap: \'open-gap\', even one that carries slots inside the audited ones (P: an open gap excused)', () => {
@@ -516,7 +543,7 @@ describe('windowCompleteness: each step alone, and before every later one (P eac
       assert.deepEqual(judge({ gaps: [g(a, b)], segments: [] }), no('unaudited'));
     }
     assert.deepEqual(judge({ gaps: [g(550, 550)] }), audited(9_500), 'one slot is an interval');
-    assert.deepEqual(judge({ gaps: [gapOf({ from: FROM - 9_000, to: FROM - 8_000, slots: [551, 550] })] }), GAP_FREE, 'one that touches no window asks for nothing');
+    assert.deepEqual(judge({ gaps: [gapOf({ from: FROM - 9_000, to: FROM - 8_000, slots: [551, 550] })] }), gapFree(9_500), 'one that touches no window asks for nothing');
   });
 
   it('6, the union: two adjacent segments hold a gap across them; one slot between them is a hole, but only for a gap that crosses it (P: a hole excused)', () => {
@@ -578,6 +605,57 @@ describe('windowCompleteness: each step alone, and before every later one (P eac
     assert.deepEqual(judge({ segments: segs(1_899, 100) }), no('coverage-low', 9_499), '1,899 of 1,999 is 9,499.7 bps: 9,500 only when rounded');
     assert.deepEqual(judge({ segments: segs(96, 5) }), audited(9_504), '96 of 101 is 9,504.95 bps: reported rounded down');
     assert.deepEqual(judge({ segments: segs(0, 100) }), no('coverage-low', 0));
+  });
+
+  it('without a gap, step 4: 99 entries in the window\'s slots are no judgement, whatever they say: gap-free with no coverage (P: \'too-few\'; 99 judged); 100 are judged', () => {
+    assert.deepEqual(clean(99, 0), GAP_FREE);
+    assert.deepEqual(clean(0, 99), GAP_FREE, 'the newest two minutes are not audited yet: s.21.20 asks auditCoverageBps for them');
+    assert.deepEqual(clean(0, 0), GAP_FREE);
+    assert.deepEqual(clean(100, 0), gapFree(10_000));
+    assert.deepEqual(clean(0, 100), no('coverage-low', 0));
+  });
+
+  it('without a gap, steps 5 and 6: 9,500 bps exactly is complete and gap-free, just under is coverage-low with its floor (P: `>`; the rounded bps compared; gapFree left true)', () => {
+    assert.deepEqual(clean(95, 5), gapFree(9_500));
+    assert.deepEqual(clean(94, 6), no('coverage-low', 9_400));
+    assert.deepEqual(clean(778, 41), no('coverage-low', 9_499));
+    assert.deepEqual(clean(1_899, 100), no('coverage-low', 9_499), '9,499.7 bps: 9,500 only when rounded');
+    assert.deepEqual(clean(96, 5), gapFree(9_504));
+  });
+
+  it('without a gap the entries counted are those of the window\'s own slots, both ends included, and of fresh segments only (P: every entry of the segments; an old segment read)', () => {
+    const at550 = (slot: number, n: number): AuditSegment => segOf({ at: TO, lower: 420, upper: 680, unseen: n, slot });
+    assert.deepEqual(judge({ gaps: [], segments: [at550(499, 500)] }), GAP_FREE, 'one slot before the window');
+    assert.deepEqual(judge({ gaps: [], segments: [at550(601, 500)] }), GAP_FREE, 'one after it');
+    assert.deepEqual(judge({ gaps: [], segments: [at550(500, 100)] }), no('coverage-low', 0), 'its first slot');
+    assert.deepEqual(judge({ gaps: [], segments: [at550(600, 100)] }), no('coverage-low', 0), 'its last slot');
+    const aged = (monoMs: number): AuditSegment => segOf({ at: monoMs, lower: 420, upper: 680, unseen: 500, slot: 550 });
+    assert.deepEqual(judge({ gaps: [], segments: [aged(TO - AUDIT_KEEP)] }), no('coverage-low', 0));
+    assert.deepEqual(judge({ gaps: [], segments: [aged(TO - AUDIT_KEEP - 1)] }), GAP_FREE);
+    assert.deepEqual(judge({ gaps: [], segments: [aged(TO + 9_999)] }), no('coverage-low', 0), 'one made after the end is used (R65)');
+  });
+
+  it('without a gap no slot has to be audited: holes between the segments, or a window the audits only touch, take nothing away (P: \'unaudited\')', () => {
+    const a = segOf({ at: TO, lower: 420, upper: 520, seen: 60, slot: 510 });
+    const b = segOf({ at: TO, lower: 590, upper: 680, seen: 40, slot: 595, hole: true });
+    assert.deepEqual(judge({ gaps: [], segments: [a, b] }), gapFree(10_000), 'the entries of both, over the hole');
+    assert.deepEqual(judge({ gaps: [], segments: [a] }), GAP_FREE);
+  });
+
+  it('the same entries judge a window with an excused gap and one without alike: only `gapFree` and `why` tell them apart (P141 steps 5 and 6)', () => {
+    for (const [seen, unseen] of [[95, 5], [94, 6], [100, 0], [0, 100], [1_899, 100], [2_000, 105]] as const) {
+      const without = clean(seen, unseen);
+      const withGap = clean(seen, unseen, { gaps: [LOSS] });
+      assert.deepEqual([without.complete, without.coverageBps], [withGap.complete, withGap.coverageBps], `${String(seen)} and ${String(unseen)}`);
+      assert.equal(without.gapFree, without.complete);
+      assert.equal(withGap.gapFree, false);
+    }
+  });
+
+  it('the order without a gap: a pending leg, then the slots, then the coverage', () => {
+    assert.deepEqual(clean(0, 500, { pending: true, ring: NO_RING }), no('pending'));
+    assert.deepEqual(clean(0, 500, { ring: NO_RING }), no('slot-unknown'));
+    assert.deepEqual(clean(0, 500), no('coverage-low', 0));
   });
 
   it('the order: with every step from k on failing at once, `why` is step k\'s', () => {

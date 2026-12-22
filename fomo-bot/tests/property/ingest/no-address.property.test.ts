@@ -16,7 +16,9 @@
 // - R156 (leak-scan.ts) windows that read as a number under 39 digits are not searched as decimals.
 // - R157 "numbers, codes and program-name labels only" (s.20.12) is taken at its word: every string value is one of the
 //   codes and names s.20.1 lists, so a new code must be added here too, in the same reviewed change (3h-1 added
-//   `note-undecoded`, made here by the shapes 'unknown-event' and 'cut-event').
+//   `note-undecoded`, made here by the shapes 'unknown-event' and 'cut-event'; s.21.20's P147 `over-limit`, made by 'many').
+// Changed for review R4 part 1 (s.21.20), before its code: a note of 33 trades, a pool that is not its coin's canonical one,
+// the windows' left-out counts, and good audits in the second hour, without which it gives no reading (P144).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -57,6 +59,7 @@ import {
   type NoteItem,
 } from '../../unit/fomo/flow-fixtures.ts';
 import { leaksIn, stringsIn, written, type LeakForm, type Secret } from '../../unit/ingest/leak-scan.ts';
+import { canonicalCreator } from '../../unit/ingest/notes-fixtures.ts';
 import { Reader, SPAN, T0, TAGGER, slotAt, type PoolAnswer } from '../../unit/ingest/replay-fixtures.ts';
 import { stats } from '../../unit/ingest/stream-fixtures.ts';
 import { buildSwapPool } from '../../unit/venues/layouts.ts';
@@ -66,11 +69,11 @@ import { buildSwapPool } from '../../unit/venues/layouts.ts';
 const ROUTERS = ['dflow', 'okx-router', 'jupiter-v6', 'direct', 'other'] as const;
 const SHAPES = [
   'curve', 'curve-other-quote', 'curve-multi', 'curve-no-fee', 'curve-complete', 'curve-shared', 'curve-newer',
-  'pool-buy', 'pool-sell', 'pool-multi', 'route', 'two-legs', 'unknown-event', 'cut-event', 'foreign', 'odd-data', 'no-venue',
+  'pool-buy', 'pool-sell', 'pool-multi', 'route', 'two-legs', 'unknown-event', 'cut-event', 'foreign', 'odd-data', 'no-venue', 'many',
 ] as const;
 const FATES = ['ok', 'ok', 'ok', 'failed', 'truncated', 'broken', 'copy', 'ahead', 'stale', 'bad-signature', 'bad-lines'] as const;
-/** What a pool's read answers: the pool, one quoted in another token, or what cannot be used. */
-const POOLS = ['sol', 'other-quote', 'none', 'wrong-owner', 'newer', 'short'] as const;
+/** What a pool's read answers: the pool, one quoted in another token, one that is not canonical, or what cannot be used. */
+const POOLS = ['sol', 'other-quote', 'not-canonical', 'none', 'wrong-owner', 'newer', 'short'] as const;
 
 interface Spec {
   readonly router: (typeof ROUTERS)[number];
@@ -88,7 +91,7 @@ const specArb: fc.Arbitrary<Spec> = fc.record({
   user: fc.integer({ min: 0, max: 30 }),
   bytes: fc.uint8Array({ minLength: 40, maxLength: 120 }),
 });
-/** Every router with every shape, then every fate: 117 notes, the same in every run. */
+/** Every router with every shape, then every fate: 122 notes, the same in every run. */
 const EVERY: readonly Spec[] = [
   ...ROUTERS.flatMap((router, r) => SHAPES.map((shape, s): Spec => ({ router, shape, fate: 'ok', coin: (r + s) % 12, user: (3 * r + s) % 31, bytes: concat(synth('bytes', 40 * r + s), synth('bytes', 1_000 + s)) }))),
   ...FATES.slice(3).flatMap((fate, f) => (['curve', 'pool-buy', 'unknown-event', 'route'] as const).map((shape, s): Spec => ({ router: ROUTERS[(f + s) % 5] ?? 'direct', shape, fate, coin: f + s, user: f, bytes: synth('bytes', 2_000 + 10 * f + s) }))),
@@ -122,7 +125,7 @@ class Maker {
     const key = this.#keep('pool', synth(`c61-${this.#name}-pool`, i));
     const kind = POOLS[i % POOLS.length] ?? 'none';
     const quoteMint = kind === 'other-quote' ? this.#keep('mint', synth('c61-quote', i)) : undefined;
-    const data = kind === 'none' ? null : buildSwapPool(kind === 'newer' ? 330 : kind === 'short' ? 100 : 301, { baseMint: this.#mint(i), ...(quoteMint === undefined ? {} : { quoteMint }) });
+    const data = kind === 'none' ? null : buildSwapPool(kind === 'newer' ? 330 : kind === 'short' ? 100 : 301, { baseMint: this.#mint(i), index: kind === 'not-canonical' ? 1 : 0, creator: canonicalCreator(this.#mint(i)), ...(quoteMint === undefined ? {} : { quoteMint }) });
     this.pools.set(addr(key), { pool: addr(key), owner: kind === 'none' ? null : kind === 'wrong-owner' ? addr(synth('c61-owner', i)) : PROGRAMS.pumpswap, data });
     return key;
   }
@@ -169,6 +172,10 @@ class Maker {
         return [frame('dflow', [DFLOW_LINE, DFLOW_TWO_PART, { data: [this.#event(bytes), user] }]), curveTrade(curve())];
       case 'no-venue':
         return [frame(otherProgram(coin), [this.#event(bytes)])];
+      case 'many': {
+        const event = curve();
+        return Array.from({ length: 33 }, () => curveTrade(event)); // one more than is read (P147)
+      }
     }
   }
 
@@ -223,6 +230,12 @@ const HOUR = 3_600_000;
 /** A whole UTC hour. */
 const UTC0 = 497_300 * HOUR;
 const noMint = ({ mint: _mint, ...rest }: GapEvent): unknown => rest;
+/** An audit that saw all of 200 (P144: an hour is learned with three of them). */
+const GOOD: AuditResult = Object.freeze({
+  stream: Object.freeze({ monoMs: T0, fromSlot: slotAt(T0), toSlot: slotAt(T0 + SPAN), expected: 200, seen: 200, coverageBps: 10_000 as never, skipped: null }),
+  signerRatioBps: 8_700 as never,
+  feeRatioBps: 10_300 as never,
+});
 
 function run(name: string, specs: readonly Spec[]): Run {
   const maker = new Maker(name);
@@ -254,7 +267,7 @@ function run(name: string, specs: readonly Spec[]): Run {
       records.push({ mint, x: record });
     }
     const minute = UTC0 + i * 60_000;
-    baselines.minute(minute, { markerNotes: c.markerNotes, liveMs: 60_000, decode: c.decode });
+    baselines.minute(minute, { markerNotes: c.markerNotes, liveMs: 60_000, decode: c.decode, signalOpen: false });
     let audit: AuditResult | null = null;
     if (i % 4 === 3) {
       reader.audit(m, maker.page);
@@ -270,7 +283,10 @@ function run(name: string, specs: readonly Spec[]): Run {
     put('fomo signal', signal.step({ monoMs: m, streamLive: !down, markerNotes: c.markerNotes, logsMissingSince: open?.fromMono ?? null, baselines: now, audit }));
   }
   for (let i = ticks + 1; i <= 130; i += 1) {
-    baselines.minute(UTC0 + i * 60_000, { markerNotes: 200, liveMs: 60_000, decode: { legs: 100, decoded: 99 } });
+    baselines.minute(UTC0 + i * 60_000, { markerNotes: 200, liveMs: 60_000, decode: { legs: 100, decoded: 99 }, signalOpen: false });
+    if (i % 5 === 0) {
+      baselines.audit(UTC0 + i * 60_000, GOOD);
+    }
   }
   put('readings', baselines.readings());
   reader.counts.forEach((c) => put('counts', c));
@@ -283,7 +299,7 @@ function run(name: string, specs: readonly Spec[]): Run {
 /** Every code and name a 3g output may hold (s.20.1; R157). */
 const CODES: ReadonlySet<string> = new Set([
   'seq-jump', 'new-round', 'new-generation', 'shed', 'malformed', 'late-id', 'queue-dropped', 'oversize', 'logs-missing', 'stream-down',
-  'note-unreadable', 'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'dedupe-overflow', 'pool-unresolved', 'mint-evicted',
+  'note-unreadable', 'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'over-limit', 'dedupe-overflow', 'pool-unresolved', 'mint-evicted',
   'gap-free', 'audited', 'pending', 'hard-gap', 'open-gap', 'slot-unknown', 'unaudited', 'too-few', 'coverage-low',
   'feed-unknown', 'page-short', 'unread', 'marker', 'signer', 'fee-account',
   'marker-silent', 'rate-low', 'ratio-moved', 'drops-unmeasured',
@@ -317,12 +333,15 @@ describe('C61: nothing 3g hands on holds an address, a signature or a payload (s
       failed: sum((c) => c.failed), truncated: sum((c) => c.truncated), broken: sum((c) => c.broken), duplicates: sum((c) => c.duplicates), ahead: sum((c) => c.ahead), stale: sum((c) => c.stale), unreadable: sum((c) => c.unreadable),
       multi: sum((c) => c.legs.multi), nonSol: sum((c) => c.legs.nonSol), zeroFee: sum((c) => c.legs.zeroFee), pda: sum((c) => c.legs.noUserPda), shared: sum((c) => c.legs.noUserRouter), incomplete: sum((c) => c.legs.sizeIncomplete),
       resolved: sum((c) => c.legs.resolved), unresolved: sum((c) => c.legs.unresolved), oddData: sum((c) => c.oddData), unknown: sum((c) => c.venue.unknown.pump + c.venue.unknown.pumpswap), newer: sum((c) => c.venue.newer.pump + c.venue.newer.pumpswap),
+      overLimit: sum((c) => c.overLimit), foreign: sum((c) => c.legs.foreign),
     };
     assert.deepEqual(Object.entries(seen).filter(([, n]) => !(n > 0)), [], 'every shape reached the reader');
-    for (const code of ['shed', 'late-id', 'queue-dropped', 'oversize', 'malformed', 'logs-missing', 'stream-down', 'note-unreadable', 'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'pool-unresolved']) {
+    for (const code of ['shed', 'late-id', 'queue-dropped', 'oversize', 'malformed', 'logs-missing', 'stream-down', 'note-unreadable', 'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'over-limit', 'pool-unresolved']) {
       assert.ok(r.gapCodes.has(code), `a ${code} gap`);
     }
     assert.ok(r.records.length > 20 && r.maker.tags.size > 100);
+    const windows = r.records.flatMap((x) => (x.x as { readonly windows: readonly { readonly unsizedLegs: number; readonly leftOutLegs: number }[] }).windows);
+    assert.ok(windows.some((w) => w.unsizedLegs > 0) && windows.some((w) => w.leftOutLegs > 0), 'a record with left-out legs (P149)');
     assert.ok(leaksIn(r.records[0]?.x, r.maker.secrets).includes('mint as base58'), 'not allowed, its mint is found');
   });
 

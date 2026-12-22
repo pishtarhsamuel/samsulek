@@ -133,7 +133,7 @@ describe('two hours (s.21.12)', () => {
 describe('the report (s.21.2)', () => {
   const GAPS = [
     'seq-jump', 'new-round', 'new-generation', 'shed', 'malformed', 'late-id', 'queue-dropped', 'oversize', 'logs-missing', 'stream-down', 'note-unreadable', 'stale-note', 'ahead-note', 'note-broken',
-    'note-truncated', 'note-undecoded', 'dedupe-overflow', 'pool-unresolved',
+    'note-truncated', 'note-undecoded', 'over-limit', 'dedupe-overflow', 'pool-unresolved',
   ];
   const WHYS = ['gap-free', 'audited', 'pending', 'hard-gap', 'open-gap', 'slot-unknown', 'unaudited', 'too-few', 'coverage-low'];
   /** Every key of the parts this file makes, and the first level of those the others make; every leaf a number or null. */
@@ -142,7 +142,7 @@ describe('the report (s.21.2)', () => {
     const same = (o: object, want: readonly string[], what: string): void => {
       assert.deepEqual(keys(o), [...want].sort(), what);
     };
-    same(r, ['runMs', 'chain', 'health', 'vets', 'pools', 'ingest', 'gaps', 'stream', 'audits', 'windows', 'sharedSuspectsHighest', 'firstSeen', 'clockAheadOfFeed', 'loops', 'alertsSuppressed'], 'the report');
+    same(r, ['runMs', 'chain', 'health', 'vets', 'pools', 'ingest', 'gaps', 'stream', 'audits', 'windows', 'signal', 'sharedSuspectsHighest', 'firstSeen', 'clockAheadOfFeed', 'loops', 'alertsSuppressed'], 'the report');
     same(r.chain, ['read', 'denied', 'token', 'background', 'httpBytes', 'simulations'], 'chain');
     same(r.health, ['events', 'breakers'], 'health');
     same(r.vets, ['vets', 'passed', 'codes', 'lossBps', 'moveBps'], 'vets');
@@ -154,6 +154,10 @@ describe('the report (s.21.2)', () => {
     same(r.windows, ['1', '5', '15'], 'windows');
     for (const w of [1, 5, 15] as const) {
       same(r.windows[w], WHYS, `windows ${String(w)}`);
+    }
+    same(r.signal, ['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'drops-unmeasured'], 'signal');
+    for (const s of Object.values(r.signal)) {
+      same(s, ['opened', 'openMs'], 'a reason');
     }
     same(r.loops, ['tick', 'health', 'p0', 'p3'], 'loops');
     for (const l of Object.values(r.loops)) {

@@ -129,6 +129,9 @@ function idAndRest(text: string): { readonly id: string; readonly rest: string }
   return { id, rest: text.slice(space + 1) };
 }
 
+/** How many characters these lines have, for the limit on a tick's work (P147). A line decode.ts did not make: TypeError. */
+export const logChars = (lines: readonly UntrustedText[]): number => lines.reduce((n, line) => n + untrustedText(line).length, 0);
+
 /**
  * Parses a transaction's log lines (what chain/decode.ts made). More than MAX_LOG_LINES lines, or a line decode.ts did
  * not make, is a TypeError: the caller's note handler counts it (s.5.1).

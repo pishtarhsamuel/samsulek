@@ -148,9 +148,9 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    joins the timers, the free server's budget, the breakers and the counts): planted bugs 88, all caught, s.21.18.
 - **Review R4, part 1** (ran early, over 8bca383..8da5396, 2026-12-22): both reviewers APPROVED WITH FINDINGS (REVIEWS.md): 1 HIGH (trades the
   node never sent could go unnoticed), 4 MEDIUM, the rest LOW. Nothing trades on this yet. The fix round is designed (PHASE3_DESIGN
-  s.21.20, every change stricter) and comes after 3h-5; the shadow (C115) waits for it.
+  s.21.20, every change stricter) and is built: planted bugs 112, none left that changes anything. Its review is R4 part 2.
 Next: **3h's code** (the health loops and the engine's wiring, C111), in seven parts, each with its tests first (s.21.12):
-3h-0 to 3h-5 are done; now R4 part 1's fix round (s.21.20), then 3h-6 (the engine, the shadow); then review R4 part 2 (3h-5,
+3h-0 to 3h-5 and R4 part 1's fix round are done; now 3h-6 (the engine, the shadow); then review R4 part 2 (3h-5,
 the fix round, 3h-6; same two reviewers) and the 30-minute shadow, then 3i, 3j and R5, which close Phase 3.
 Asked by the owner on 2026-12-22: when 3h is built and R4 has passed, tell them it is time to switch the session's model and
 give the commands again (they want a cheaper main model with a stronger advisor). The agents in .claude/agents/ inherit the

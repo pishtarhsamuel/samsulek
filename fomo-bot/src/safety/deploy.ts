@@ -12,7 +12,7 @@ import type { Venue } from '../risk/plan.ts';
 import { programDataPda } from '../venues/pda.ts';
 import { decodeProgramData } from '../venues/program-data.ts';
 import { PROGRAMS } from '../venues/programs.ts';
-import { checkResult, type CheckResult } from './policy.ts';
+import { checkResult, failureWord, type CheckResult } from './policy.ts';
 
 export type DeployProgram = 'pump' | 'pumpswap' | 'pump-fees' | 'token-2022';
 export type DeployWhy = 'missing' | 'owner' | 'layout' | 'slot';
@@ -83,7 +83,7 @@ function entriesOf(r: unknown): CheckResult | readonly unknown[] {
     if (kind === 'stale') {
       return checkResult('deploy', 'error', 'stale-read', { why: 'stale' });
     }
-    return checkResult('deploy', 'error', 'read-failed', { why: typeof kind === 'string' ? kind : 'unknown' });
+    return checkResult('deploy', 'error', 'read-failed', { why: failureWord(kind) });
   }
   const { judged, contextSlot, value } = r as { readonly judged?: unknown; readonly contextSlot?: unknown; readonly value?: unknown };
   if (judged !== true) {

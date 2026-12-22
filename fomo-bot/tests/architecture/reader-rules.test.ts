@@ -1,5 +1,6 @@
 // Architecture rules of the note reader (step 3g-4; PHASE3_DESIGN s.20.1), written from the design before any code (D14):
-// - A12: what ingest/gaps.ts (nothing) and ingest/notes.ts (six files) may import at run time. import-graph.test.ts holds
+// - A12: what ingest/gaps.ts (nothing) and ingest/notes.ts (seven files; of venues/pda.ts poolAuthorityPda only, which
+//   import-graph.test.ts holds in NAMED_IMPORTS_ONLY; s.21.20, P148) may import at run time. import-graph.test.ts holds
 //   A12's list for every other file (RUNTIME_IMPORTS_ONLY, not exported); these two files are held here on their own, on
 //   the compiler's parse tree as there. The ready entries for that list are in the report of this step.
 // - A14, the first-seen writer: FirstSeenBook's `see` is called in ingest/notes.ts only, as `x.see(mint)`. The age the vet
@@ -22,7 +23,7 @@ const SRC = path.resolve(import.meta.dirname, '../../src');
 
 const LOADS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'ingest/gaps.ts': Object.freeze([]),
-  'ingest/notes.ts': Object.freeze(['ingest/logs.ts', 'ingest/gaps.ts', 'fomo/trades.ts', 'venues/pumpswap.ts', 'venues/programs.ts', 'core/encode.ts']),
+  'ingest/notes.ts': Object.freeze(['ingest/logs.ts', 'ingest/gaps.ts', 'fomo/trades.ts', 'venues/pumpswap.ts', 'venues/programs.ts', 'venues/pda.ts', 'core/encode.ts']),
 });
 
 /** What the file loads at run time beyond its list: `import type` and `export type` are erased, everything else runs. */
@@ -361,9 +362,9 @@ describe('A12: what the gap ledger and the note reader load at run time (s.20.1)
     }
   });
 
-  it('CANARY: ingest/notes.ts loads its six files and nothing else, in any form', () => {
+  it('CANARY: ingest/notes.ts loads its seven files and nothing else, in any form', () => {
     for (const target of [
-      '../fomo/first-seen.ts', '../fomo/flow.ts', '../fomo/audit.ts', '../fomo/addresses.ts', '../venues/events.ts', '../venues/labels.ts', '../venues/pda.ts', '../venues/bytes.ts',
+      '../fomo/first-seen.ts', '../fomo/flow.ts', '../fomo/audit.ts', '../fomo/addresses.ts', '../venues/events.ts', '../venues/labels.ts', '../venues/bytes.ts',
       '../core/solana.ts', '../core/clock.ts', '../core/rng.ts', '../core/tags.ts', '../core/redact.ts', '../chain/ws.ts', '../chain/decode.ts', '../app/tags.ts', '../storage/sqlite.ts', './pools.ts',
       './Logs.ts', '../fomo/Trades.ts', '../../src/ingest/x/../pools.ts', 'node:crypto', 'ws',
     ]) {
@@ -396,11 +397,12 @@ describe('A12: what the gap ledger and the note reader load at run time (s.20.1)
       "export type { GapEvent } from './gaps.ts';",
       "import { base58Exact } from '../core/encode.ts';",
       "import { tradeOf } from '../fomo/trades.ts';",
+      "import { poolAuthorityPda } from '../venues/pda.ts';",
       "import { WSOL } from '../venues/programs.ts';",
       "import { decodeSwapPool } from '../venues/pumpswap.ts';",
       "import { createGapLedger, type GapEvent } from './gaps.ts';",
       "import { parseLogs } from './logs.ts';",
-      'export const f = [base58Exact, tradeOf, WSOL, decodeSwapPool, createGapLedger, parseLogs];',
+      'export const f = [base58Exact, tradeOf, poolAuthorityPda, WSOL, decodeSwapPool, createGapLedger, parseLogs];',
     ].join('\n');
     assert.deepEqual(loadProblems('ingest/notes.ts', text), []);
     assert.deepEqual(loadProblems('ingest/gaps.ts', "import type { StreamStats } from '../chain/ws.ts';\nimport type { Slot } from '../core/solana.ts';\nexport type T = [StreamStats, Slot];"), []);
