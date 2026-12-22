@@ -1990,6 +1990,39 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      entry and NAMED_IMPORTS_ONLY (`isOnCurve` alone from venues/pda.ts), 3 canary tests.
    - Planted bugs: 62 on the real code, 60 caught; the two left change no answer (s.20.22 item 4).
 
+   Done in step 3g-4 (PHASE3_DESIGN.md s.20.23; UNREVIEWED, to review R4): the gap ledger and the note reader. Tests by
+   the test-engineer from s.20 without the new code (readings R40 to R53, R120 to R134):
+   - tests/unit/ingest/gaps.test.ts (107): every counter's gap over (previous drain, this one], the lasting gaps, the 15 s
+     before a close, jumps, rounds and generations, the slots at both ends (P103, P104, P120, P121), the ring's bounds,
+     refused calls that change nothing (P107), the real stream client.
+   - tests/property/ingest/gaps.property.test.ts (5): random drains and notes against a second implementation, no loss
+     outside a gap, no gap that runs backwards, the ring against a brute-force search.
+   - tests/unit/ingest/notes.test.ts (158): the slot judgement's edges, dedupe by signature, L1 to L11 one by one, pools
+     read, unread and never read, thrown ticks and notes, the counts, tags leaving on time.
+   - tests/property/ingest/notes.property.test.ts (7): random streams of real-shaped notes, lost, repeated, reordered and
+     hostile ones: every leg is out once, waiting, or inside a gap; the same input gives the same answers.
+   - tests/architecture/reader-rules.test.ts (10): A12 for both files; A14 (only ingest/notes.ts calls the first-seen
+     book's `see`) on the type checker, with canaries.
+   - Planted bugs: 138 on the real code, 136 caught; the two left change no answer (s.20.23 item 5).
+
+   Done in step 3g-5 (s.20.24; UNREVIEWED, to review R4): the stream audit and the crowd-flow windows (readings R60 to
+   R78):
+   - tests/unit/fomo/audit.test.ts (41) and tests/property/fomo/audit.property.test.ts (6): each skip, the page's edges
+     (P112), each step of s.20.9 alone and before every later one, NEVER_EXCUSED equal to HARD_GAPS.
+   - tests/unit/fomo/flow.test.ts (59) and tests/property/fomo/flow.property.test.ts (7): the windows' ends, expiry by
+     `expire` alone, every metric with its rounding and denominator, acceleration, joined gaps, late releases, the 2,000
+     coins, the minute record; random legs and gaps against a slow second implementation.
+   - import-graph.test.ts: A12 for audit.ts, flow.ts and anchors.ts, A15 (storage/ names no file whose types hold tags).
+   - Planted bugs: 106 on the real code, 104 caught; the two left change no answer (s.20.24 item 4).
+
+   Done in step 3g-6 (s.20.25; UNREVIEWED, to review R4): the anchors, the baselines and FOMO_SIGNAL (readings R90 to
+   R107):
+   - tests/unit/fomo/anchors.test.ts (107): rates and ratios by hand, hour readings, the same-hour and 24-hour medians,
+     `load`'s refusals, each FOMO_SIGNAL reason at its edges, `since` and `degraded`.
+   - tests/property/fomo/anchors.property.test.ts (5): random sequences against a second implementation; no input closes
+     the signal while the drop rate is unmeasured.
+   - Planted bugs: 84 on the real code, all caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

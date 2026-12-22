@@ -377,6 +377,21 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: ['venues/events.ts', 'venues/pda.ts', 'venues/programs.ts', 'core/encode.ts'],
     why: 'the trade decoder reads the parsed frames it is handed and tags through the injected Tagger: no ingest/, no chain/, no other venue file, no node: module (s.20.1, A12)',
   },
+  // step 3g-5 (PHASE3_DESIGN s.20.1's import table, A12): the audit's never-excused list is its own (a test holds it equal
+  // to ingest/gaps.ts's HARD_GAPS); the flow book judges its windows with fomo/audit.ts and is handed everything else;
+  // the anchors (step 3g-6) take pages and times
+  'fomo/audit.ts': {
+    files: ['core/encode.ts'],
+    why: 'the stream audit decodes a signature text and nothing else: gaps, slots and segments are handed in, ingest/ is types only (s.20.1, A12)',
+  },
+  'fomo/flow.ts': {
+    files: ['fomo/audit.ts'],
+    why: 'the flow book judges its windows with fomo/audit.ts only: legs, gaps, ring and times are handed in (s.20.1, A12)',
+  },
+  'fomo/anchors.ts': {
+    files: [],
+    why: 'the anchors take pages and times and import nothing at run time (s.20.1, A12)',
+  },
 };
 /**
  * Where A12 allows a file but only some of its values (step 3g-3, PHASE3_DESIGN s.20.1's import table: fomo/trades.ts
@@ -764,6 +779,9 @@ function clockProblem(node: ts.Identifier): string | null {
   }
 }
 
+/** A15 (step 3g-5): no tag is ever written, so no row type can be made from a file whose types hold one. */
+const A15_RULE = 'storage/ never names core/tags.ts, fomo/ or ingest/, types included: a row type that holds a tag cannot be written down (PHASE3_DESIGN s.20.1, A15)';
+
 export function checkSource(rel: string, text: string): string[] {
   const problems: string[] = [];
   const folder = rel.split('/')[0] ?? '';
@@ -908,10 +926,20 @@ export function checkSource(rel: string, text: string): string[] {
     const file = fileOf(spec);
     return targets !== undefined && file !== null && Object.hasOwn(targets, file) ? (targets[file] ?? null) : null;
   };
+  /** A15 (PHASE3_DESIGN s.20.1): does storage/ name a file whose types hold tags? In any form, types included. */
+  const namesTags = (named: ts.Node | undefined): boolean => {
+    const file = folder === 'storage' && named !== undefined && ts.isStringLiteralLike(named) ? fileOf(named.text) : null;
+    return file !== null && (file === 'core/tags.ts' || file.startsWith('fomo/') || file.startsWith('ingest/'));
+  };
   const namedOnlyProblem = (spec: string, names: readonly string[]): string =>
     `${rel}: takes only ${names.join(', ')} from ${fileOf(spec) ?? spec}, by a static named import, and hands none of it on (s.20.1, A12; types are fine)`;
 
   const visit = (node: ts.Node): void => {
+    // every form that names a module: import, export ... from, import() as a call and import('...') as a type
+    const moduleNamed = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier : ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) ? node.argument.literal : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
+    if (namesTags(moduleNamed)) {
+      problems.push(`${rel}: ${A15_RULE}`);
+    }
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       checkSpecifier(node.moduleSpecifier.text, clause?.isTypeOnly === true);
@@ -6188,7 +6216,7 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
       ['safety/probe.ts', "import { buildSellTx, probeKeys } from './probe-tx.ts'; export const f = [buildSellTx, probeKeys];"],
       ['safety/vet.ts', "import type { BuildRefusal, CurveSell, SwapSell } from './probe-tx.ts'; export type T = [BuildRefusal, CurveSell, SwapSell];"],
       ['app/x.ts', "import type { Tagger } from './tags.ts'; export type T = Tagger;"],
-      ['fomo/flow.ts', "import { FOMO_SIGNER } from './addresses.ts'; export const a = FOMO_SIGNER;"],
+      ['fomo/x.ts', "import { FOMO_SIGNER } from './addresses.ts'; export const a = FOMO_SIGNER;"],
       ['ingest/notes.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;"],
       ['app/x.ts', "import { FOMO_SIGNER } from '../fomo/addresses.ts'; export const a = FOMO_SIGNER;"],
     ]);
@@ -6631,6 +6659,97 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
       // other importers of venues/pda.ts keep what they had
       ['safety/probe-tx.ts', "import { curvePda, findPda } from '../venues/pda.ts';\nexport const f = [curvePda, findPda];"],
       ['fomo/x.ts', "import * as pda from '../venues/pda.ts';\nexport const f = pda;"],
+    ]);
+  });
+});
+
+describe('architecture: step 3g-5 (PHASE3_DESIGN s.20.1 and s.20.19: the stream audit, the flow book, no tag written)', () => {
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+
+  it("CANARY: A1, fomo/flow.ts, audit.ts and anchors.ts have no clock, no timer and no node: module (s.20.1's canary: performance in flow.ts)", () => {
+    for (const rel of ['fomo/flow.ts', 'fomo/audit.ts', 'fomo/anchors.ts']) {
+      flaggedFor([
+        [rel, 'export const n = performance.now();', 'performance is not allowed in fomo/ (pure code)'],
+        [rel, 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
+        [rel, 'const t = setInterval(() => 1, 5);\nexport const u = t;', 'setInterval is not allowed in fomo/ (pure code)'],
+        [rel, "import { createHmac } from 'node:crypto';\nexport const f = createHmac;", 'node:crypto is not allowed in fomo/ (pure code)'],
+        [rel, "import { now } from '../core/clock.ts';\nexport const f = now;", 'may import at runtime only'],
+      ]);
+    }
+  });
+
+  it('CANARY: A12, audit.ts imports core/encode.ts, flow.ts imports audit.ts and anchors.ts nothing at run time, in any form (types are free)', () => {
+    const audit = 'may import at runtime only core/encode.ts';
+    const flow = 'may import at runtime only fomo/audit.ts';
+    const anchors = 'may import at runtime only types, nothing';
+    flaggedFor([
+      // the hard gaps are tempting: audit.ts keeps its own list
+      ['fomo/audit.ts', "import { HARD_GAPS } from '../ingest/gaps.ts';\nexport const f = HARD_GAPS;", audit],
+      ['fomo/audit.ts', "import * as gaps from '../ingest/gaps.ts';\nexport const f = gaps;", audit],
+      ['fomo/audit.ts', "import gaps from '../ingest/gaps.ts';\nexport const f = gaps;", audit],
+      ['fomo/audit.ts', "import '../ingest/gaps.ts';", audit],
+      ['fomo/audit.ts', "export { HARD_GAPS } from '../ingest/gaps.ts';", audit],
+      ['fomo/audit.ts', "import { type GapCode } from '../ingest/gaps.ts';\nexport type G = GapCode;", audit], // survives type stripping
+      ['fomo/audit.ts', "import { createFlowBook } from './flow.ts';\nexport const f = createFlowBook;", audit],
+      ['fomo/audit.ts', "import { bps } from '../core/units.ts';\nexport const f = bps;", audit],
+      ['fomo/Audit.ts', "import { HARD_GAPS } from '../ingest/gaps.ts';\nexport const f = HARD_GAPS;", audit], // a look-alike name
+      ['fomo/flow.ts', "import { lamports } from '../core/units.ts';\nexport const f = lamports;", flow],
+      ['fomo/flow.ts', "import { createGapLedger } from '../ingest/gaps.ts';\nexport const f = createGapLedger;", flow],
+      ['fomo/flow.ts', "import { FOMO_SIGNER } from './addresses.ts';\nexport const f = FOMO_SIGNER;", flow],
+      ['fomo/flow.ts', "import * as trades from './trades.ts';\nexport const f = trades;", flow],
+      ['fomo/flow.ts', "export { tradeOf } from './trades.ts';", flow],
+      ['fomo/flow.ts', "export const load = async (): Promise<unknown> => import('./trades.ts');", flow],
+      ['fomo/Flow.ts', "import { lamports } from '../core/units.ts';\nexport const f = lamports;", flow],
+      ['fomo/anchors.ts', "import { AUDIT_RULES } from './audit.ts';\nexport const f = AUDIT_RULES;", anchors],
+      ['fomo/anchors.ts', "import * as audit from './audit.ts';\nexport const f = audit;", anchors],
+      ['fomo/anchors.ts', "import './audit.ts';", anchors],
+      ['fomo/anchors.ts', "export * from './audit.ts';", anchors],
+      ['fomo/anchors.ts', "export const load = async (): Promise<unknown> => import('./audit.ts');", anchors],
+    ]);
+    assert.deepEqual(
+      ['fomo/audit.ts', 'fomo/flow.ts', 'fomo/anchors.ts'].map((rel: string) => RUNTIME_IMPORTS_ONLY[rel]?.files),
+      [['core/encode.ts'], ['fomo/audit.ts'], []],
+      "s.20.1's import table, no more",
+    );
+    allows([
+      ['fomo/audit.ts', "import { base58Exact } from '../core/encode.ts';\nimport type { SigEntry } from '../chain/decode.ts';\nimport type { Tagger } from '../core/tags.ts';\nimport type { GapCode, GapEvent, SlotRing } from '../ingest/gaps.ts';\nexport const f = base58Exact;\nexport type T = [GapCode, GapEvent, SlotRing, SigEntry, Tagger];"],
+      ['fomo/flow.ts', "import { touches, windowCompleteness } from './audit.ts';\nimport type { Lamports } from '../core/units.ts';\nimport type { GapEvent } from '../ingest/gaps.ts';\nexport const f = [touches, windowCompleteness];\nexport type T = [GapEvent, Lamports];"],
+      ['fomo/anchors.ts', "import type { StreamAudit } from './audit.ts';\nexport type T = StreamAudit;"],
+    ]);
+  });
+
+  it('CANARY: A15, storage/ never names core/tags.ts, fomo/ or ingest/, not even as types and in no form: a row type that holds a tag cannot be written down', () => {
+    const rule = 'storage/ never names core/tags.ts, fomo/ or ingest/, types included';
+    for (const rel of ['storage/x.ts', 'storage/repo-flow.ts', 'storage/repo-safety.ts']) {
+      flaggedFor([
+        // s.20.1's two canaries, then the other forms a type can be named in
+        [rel, "import type { Tag } from '../core/tags.ts';\nexport type T = Tag;", rule],
+        [rel, "import type { FlowWindow } from '../fomo/flow.ts';\nexport type T = FlowWindow;", rule],
+        [rel, "import type { FlowMinuteRecord } from '../fomo/flow.ts';\nexport type T = FlowMinuteRecord;", rule], // 3i's own temptation
+        [rel, "import type { GapEvent } from '../ingest/gaps.ts';\nexport type T = GapEvent;", rule],
+        [rel, "import type * as tags from '../core/tags.ts';\nexport type T = tags.Tag;", rule],
+        [rel, "import { type Tag } from '../core/tags.ts';\nexport type T = Tag;", rule],
+        [rel, "export type { Tag } from '../core/tags.ts';", rule],
+        [rel, "export type * from '../fomo/flow.ts';", rule],
+        [rel, "export type T = import('../core/tags.ts').Tag;", rule],
+        [rel, "export interface Row { readonly key: import('../core/tags.ts').Tag | null }", rule],
+        [rel, "export type T = typeof import('../fomo/flow.ts');", rule],
+        [rel, "import type { Tag } from '../core/Tags.ts';\nexport type T = Tag;", rule], // case
+        [rel, "import type { FlowWindow } from '../FOMO/flow.ts';\nexport type T = FlowWindow;", rule],
+        // and as values
+        [rel, "import { createFlowBook } from '../fomo/flow.ts';\nexport const f = createFlowBook;", rule],
+        [rel, "export const load = async (): Promise<unknown> => import('../core/tags.ts');", rule],
+      ]);
+    }
+    allows([
+      ['storage/x.ts', "import type { Lamports } from '../core/units.ts';\nexport type T = Lamports;"],
+      ['storage/x.ts', "import type { Address } from '../core/solana.ts';\nexport type T = Address;"],
+      ['fomo/flow.ts', "import type { Tag } from '../core/tags.ts';\nexport type T = Tag;"],
+      ['app/x.ts', "import type { FlowWindow } from '../fomo/flow.ts';\nexport type T = FlowWindow;"],
     ]);
   });
 });

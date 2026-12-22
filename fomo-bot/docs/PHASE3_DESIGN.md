@@ -5207,7 +5207,8 @@ interface GapLedger { observe(d: DrainView): readonly GapEvent[];
   note(n: NoteSeq, monoMs: number): { keep: boolean; events: readonly GapEvent[] };   // keep false: drop the note
   point(code: GapCode, count: number, fromMono: number, toMono: number, slot?: Slot): GapEvent;   // slot: P104
   open(): readonly GapEvent[]; ring(): SlotRing }
-interface DrainView { monoMs: number; stats: StreamStats; asked: number; watermark: Slot | null /* the drain's tip, P103 */ }
+interface DrainView { monoMs: number; stats: StreamStats; asked: number; watermark: Slot | null /* the drain's tip, P103 */;
+  named?: Slot | null /* the highest slot any note of the drain names, dropped ones too, P120 */ }
 interface NoteSeq { seq: number; round: number; generation: number }
 const GAP_RULES = Object.freeze({ preCloseMs: 15_000, ringMs: 1_200_000, ringMax: 6_000, padSlots: 150 });
 function createGapLedger(): GapLedger;
@@ -5250,6 +5251,9 @@ type CompletenessWhy = 'gap-free' | 'audited' | 'pending' | 'hard-gap' | 'open-g
 function windowCompleteness(w: { fromMono: number; toMono: number; mint: Address }, gaps: readonly GapEvent[],
   pending: boolean, ring: SlotRing, segments: readonly AuditSegment[])
   : { complete: boolean; gapFree: boolean; coverageBps: Bps | null; why: CompletenessWhy };
+const NEVER_EXCUSED: readonly GapCode[];   // equal to ingest/gaps.ts HARD_GAPS (a test): no run-time edge to ingest/ (A12)
+function touches(g: GapEvent, w: { fromMono: number; toMono: number; mint: Address }): boolean;   // the one rule for
+  // "this gap touches this window": windowCompleteness and FlowWindow.gaps both use it
 
 // ---- fomo/flow.ts (new; 3g-5). Pure.
 const FLOW_RULES = Object.freeze({ settleMs: 10_000, everyMs: 5_000, maxMints: 2_000, tagTtlMs: 910_000,
@@ -5417,8 +5421,8 @@ rule is about imports, as A11's):
    anyway (3h).
 6. **Dedupe** (C25): a map sigTag -> {slot, monoMs, counted}. A tag already present: dropped, counted `duplicates`,
    no gap. Entries expire 15 minutes (900,000 ms) after their `monoMs` (D13, P94) and the map holds at most 20,000
-   (oldest `monoMs` evicted first). An eviction by the size bound of an entry whose slot is above F - 150 (F unknown:
-   above W - 150) is a `dedupe-overflow` gap (hard, s.20.9: a duplicate could then be counted twice, which coverage
+   (oldest `monoMs` evicted first). An eviction by the size bound of an entry whose slot is F - 150 or above (F unknown:
+   W - 150; R123: a note at exactly F - 150 is not stale, so a copy of it would be accepted again) is a `dedupe-overflow` gap (hard, s.20.9: a duplicate could then be counted twice, which coverage
    cannot see). Live: no note came twice across 36 generations and a duplicate subscription returns the same id (VERIFIED_FACTS s.19),
    so the map's work is cross-generation insurance and Phase 4's second subscription.
 7. **Parse**: `parseLogs(note.logs)` (the only reader of log text, A2). Log text is never compared outside it (C28:
@@ -5456,8 +5460,21 @@ lies inside; P82's safety margin); an open gap's toSlot is null.
 **The drain's tip (P103, corrected before 3g-4).** The first text recorded W, the highest accepted slot *before* the
 drain's notes. After a long outage W is old: a `new-generation` gap that ended at the first new note would have got a
 toSlot far below the slots it lost, and rule (b) could have excused it without auditing them. So the reader passes the
-newest slot it knows of: the highest of F, W and every slot of this drain's notes (dropped ones included); with F
-unknown and no note in the drain, null.
+newest slot it knows of: the highest of F, W and the slots of this drain's good notes (P120); with F unknown and no
+good note in the drain, null.
+
+**Dropped notes and the tip (P120, corrected by 3g-4's tests).** The first text let every note of the drain raise the
+tip, dropped ones included. That tip is also the start of the *next* gap, so one note naming a slot far ahead (a node's
+mistake) would have put that gap's `fromSlot` above the slots it lost, and an audit of the wrong slots could have
+excused it. A good note is one that will pass the slot judgement (s.20.2 step 5) and is no copy; only good notes raise
+the tip. The other direction still holds: with the feed trailing the chain, a dropped `ahead` note is a sign that the
+gap which ends here lost slots above the tip. So the reader also passes `named`, the highest slot any note of the drain
+names, and a gap's `toSlot` is max(tip, named) + 150 at its end (null while the tip is null). `watermarkAt` answers the
+tip alone.
+
+**A tip that goes down (P121).** The feed's slot can go back (another node, a fork). A gap's slots then hold both ends:
+`fromSlot` = min(tip at the start, tip at the end) - 150, `toSlot` = max(the same two, named) + 150. Without this the
+interval would run backwards and an audit that covered none of it could pass s.20.9's coverage test.
 
 **A lost note's own slot (P104, corrected before 3g-4).** A stale note lies below W - 150 and an ahead note above F + 150
 by definition, so outside the padded interval. `point` therefore takes the note's slot when it is known (stale-note,
@@ -5469,7 +5486,7 @@ ahead-note, note-broken, note-truncated, note-unreadable) and widens the interva
 | new-round | a note's `round` > the last note's round, same generation (a re-subscribe after a shed) | 1 | (the last note's drain, this drain] |
 | new-generation | `stats().generation` > the last seen, or a note of a newer generation (item 8, P82) | 1 | [lastLive - 15,000, the first note of the new generation's drain]; open until that note. lastLive = the last drain at which the old generation was seen with state 'live' |
 | shed | `stats().logs.sheds` delta > 0 | delta | (prev, this]; the time without logs is `logs-missing` |
-| malformed | `stats().logs.malformed` delta | delta | (prev, this] |
+| malformed | `stats().logs.malformed` delta, and the delta of what `dropped.malformed` holds beyond it (P119) | delta | (prev, this] |
 | late-id | `stats().logs.late` delta (notes of shed ids) | delta | (prev, this] |
 | queue-dropped | `stats().logs.dropped` delta | delta | (prev, this] |
 | oversize | `stats().dropped.oversize` + `dropped.binary` deltas (either could have been a note) | delta | (prev, this] |
@@ -5484,8 +5501,8 @@ ahead-note, note-broken, note-truncated, note-unreadable) and widens the interva
 | pool-unresolved (new) | a pending leg dropped after 60 s or on an unreadable pool (s.20.7; hard) | legs | [the leg's monoMs, this drain] |
 | mint-evicted | the flow book evicts a mint (its own windows only; hard) | 1 | [now - 15 min 10 s, now] |
 
-A counter that goes backwards (a new StreamClient, a bug) is read as a delta of 1 and a `malformed` gap (fail
-closed); a non-finite or non-integer stat is a tick throw. `dropped.unknownSub` (a notification for an id that is not
+A counter that goes backwards (a new StreamClient, a bug) is read as a delta of 1 in its own code and 1 more in
+`malformed` (fail closed; R41: `logs.malformed` going back is therefore 2); a non-finite or non-integer stat is a tick throw. `dropped.unknownSub` (a notification for an id that is not
 ours) is not a gap: it is counted for health (C11). The first drain of a process has no previous: its deltas are taken
 against zero only for the `stream-down` and `logs-missing` states, and the counters are just recorded.
 
@@ -5502,6 +5519,20 @@ Made exact before 3g-4 (P107):
   its first start. A generation that goes back is one `malformed` more and a new connection whose seq and round start
   again.
 - In the first drain "previous drain" is the drain itself (a gap [this, this]).
+- **P119 (a hole in the table, found by 3g-4's tests)**: a message cut off on the wire is not JSON, so the client can
+  only count it in `dropped.malformed`: it cannot say it was a note, and no `seq` was taken, so neither
+  `logs.malformed` nor a jump shows it. It could have been a note, so it is `malformed` too. `dropped.malformed` holds
+  `logs.malformed` as well: what both hold counts once.
+- What the numbers are (R40, R42, R43): `asked` and every count of the stats are checked, those no gap reads too;
+  `lastSlotAtMs` is a time (null or any finite number, fractions included: `performance.now()` gives them); other fields
+  rising is no gap. A client counts its notes from 1, so a first note with seq s is a jump of s - 1.
+- A dropped note changes nothing and closes no gap (R44). A note of a generation the stats have not shown yet makes the
+  gap and closes it (R45). A generation going back opens `new-generation` or keeps the open one, and "the newest" starts
+  again at the lower number (R46). An open `logs-missing` closes at the drain where `stream-down` opens (R47).
+  "lastLive" is the last drain that saw the stream live on any connection, and a gap kept open is not sent again (R48).
+- `point` refuses a count under 1, times that run backwards or are not finite, and a slot that is no slot: a NaN time
+  would touch no window (R49). `note` refuses a time below its drain's and any note before the first drain (R50). An
+  unknown side of a gap stays null even when the lost note's own slot is known.
 
 Why 15 s before the last live drain: the research saw the notes of the last about 5 s before a close never arrive
 (a median 23 slots behind), and each drop cost about 10 s of chain time. 15 s is three times the observed loss before
@@ -5706,7 +5737,7 @@ Each window gets two answers, `gapFree` (s.5.1's strict rule) and `complete` (ru
 6. The audited slots: the union of the segments (s.20.10) no older than 20 minutes (**P113**: w.toMono - the segment's
    monoMs is at most 1,200,000; this function has no clock). Every touching gap's interval
    [fromSlot, toSlot] (already padded by 150) must lie inside that union, with no hole between segments over it; else
-   'unaudited'. A gap in the window's last minutes, newer than the newest audit's upper slot (F - 10 at that audit),
+   'unaudited'. An interval that runs backwards (the ledger gives none, P121) is never inside (R78). A gap in the window's last minutes, newer than the newest audit's upper slot (F - 10 at that audit),
    is never inside: such a window stays incomplete until the next audit covers it (up to about 2 minutes).
 7. Coverage over the window: the window's slot range is [watermarkAt(from), watermarkAt(to)]; expected = the
    segments' entries with a slot in it, seen = those with `seen` true (counted by the reader, in any generation).
@@ -5734,7 +5765,8 @@ can choose the strict rule if (a) shows the VPS stable (C110, C114).
 of steps 1 to 8 at its edge (9,499 and 9,500 bps; 99 and 100 entries; a gap interval one slot outside the union; a
 hole of one slot; an open gap; a ring that starts one drain after the window; a segment 20 minutes and 1 ms old); and
 properties: `gapFree` implies `complete`; `complete` and not `gapFree` imply coverage >= 9,500 with at least 100
-expected and every gap inside the union; adding an unseen entry or a hard gap never turns incomplete into complete;
+expected and every gap inside the union; adding an unseen entry (once the window has its 100: at 99 seen, one unseen
+more makes 100 at 9,900 bps, which is complete by step 8, R77) or a hard gap never turns incomplete into complete;
 removing a gap never turns complete into incomplete; the answer is the same whatever the order of gaps and segments.
 
 **(a), the drop-rate gate**: `FOMO_SIGNAL_RULES.dropRateMeasured` is false, so FOMO_SIGNAL is open with reason
@@ -6055,8 +6087,24 @@ Corrections found while 3g-4 was drafted (main session, 2026-12-21; before its t
 - P116: an hour ends by the time in the calls; `load` takes now and refuses what is malformed, unfinished, old or held.
 - P117: live time, when a rate is judged, and which audit counts for which rule. Makes s.5.4 exact.
 - P118: 30 good minutes running, not an average over them. Stricter.
+- P119: a message the client could not read at all counts as `malformed` (it may have been a note). Stricter.
+- P120: a dropped note never raises the drain's tip (so never the start of the next gap), but a gap that ends at its
+  drain reaches above it. Stricter on both sides.
+- P121: a gap over a tip that went down holds both ends. Stricter.
 - For R4 to weigh: a PumpSwap pool whose base mint is WSOL would put its legs under WSOL as the coin. None was
   looked for, and whether the vet refuses WSOL as a coin is not tested here: R4 decides if the reader should drop it.
+- For R4 to weigh (3g-4's tester): **one wild slot while the feed is unknown lasts.** With neither the feed nor an
+  accepted note to judge by, the first note is taken whatever its slot. One far too high makes every later note of that
+  connection stale, and keeps the tip (and so the slots of every gap) too high until a restart. It fails closed: such a
+  gap never lies in audited slots, so its windows are never complete, and `late` legs stay out of the acceleration; but
+  crowd flow is off until then. Forgetting H and W once the known feed is more than 150 below them would end it; that
+  also changes what a feed going back 151 slots or more does, which the tests pin, so it was not done in passing.
+- For R4 to weigh (3g-4's tester): **a trade event that does not decode leaves no gap.** Its note is read whole, so the
+  audit counts it as seen, and only DECODE's share moves (s.20.10): a window can lack that one leg and still be
+  complete. Live 0 of 2,334 (VERIFIED_FACTS s.19), so a gap for it would cost nothing today and close crowd flow the
+  moment pump.fun changes the event.
+- For 3i (3g-5's tester): A15 keeps storage/ from naming a file whose types hold tags, but safety/vet.ts's `creatorKey`
+  is a tag and storage/ may name safety/ types. C112's write-time check, or a rule on types, has to cover it.
 
 Conditions met here: C25 (s.20.2 step 6), C27 (s.20.3), C28 (s.20.2 step 7), C30 (s.20.2 step 2), C35 (STREAM_LOGS,
 3g's half), C61 (3g's property, s.20.12; 3i's half stays), C63 (s.20.4 step 1), C74 (L2, L7, L8); U22 settled
@@ -6207,6 +6255,10 @@ parts use only the earlier parts' types and the fixture helpers.
   any other 'other' (P: quote from the event); 1,024 LRU (P: FIFO).
 - The ring: watermarkAt at, between and before drains, null past 20 minutes and before the first (P: the next drain's
   value); gaps' slots padded by 150 (P: unpadded).
+- P119: `dropped.malformed` beyond `logs.malformed` is a `malformed` gap (P: not read).
+- P120, P121: a note dropped as ahead does not raise the tip or the next gap's fromSlot (P: raised), and the gap that
+  ends at its drain reaches 150 above it (P: the tip alone); a copy gives no tip while F is unknown; a tip that went down
+  gives a gap that holds both ends, never one that runs backwards (P: each end from its own drain).
 - P103 to P109: after an outage of 1,000 slots the `new-generation` gap's toSlot is above the new notes' slots (P: W
   before the drain recorded); an unknown tip is null at that drain (P: the last known one kept); a stale and an ahead
   note's gap holds the note's slot (P each: not widened); a bad stat, then a good drain: the dropped notes counted
@@ -6393,3 +6445,79 @@ Built as s.20.1, s.20.4, s.20.5 and s.20.10 say:
    user can read, which the scratch checkout is not), 99.65% lines (trades.ts 98.59%: its four open lines are two guards
    that cannot be reached, a hole in the frame list and an event user that is no key); the root pytest, ruff, mypy and
    the guard-hook tests.
+
+### 20.23 As built in step 3g-4 (2026-12-22; UNREVIEWED, to review R4)
+
+Built as s.20.1, s.20.2, s.20.3, s.20.5, s.20.7 and s.20.11 say. 3g-4, 3g-5 and 3g-6 name each other's types (the reader
+writes to 3g-5's FlowSink, the audit judges 3g-4's gaps), so they are one commit.
+1. **Changes**: new **ingest/gaps.ts** (GAP_RULES, HARD_GAPS, `createGapLedger`; no run-time import) and
+   **ingest/notes.ts** (NOTE_RULES, `createIngest`: tick, pendingPools, learnPools, oldestPendingMono, delivered,
+   ledger).
+2. **The design's text changed four times, each found by a test or a tester**: P119 (a message that names no kind, so it
+   may have been a note), P120 (a dropped note never raises the drain's tip; what it names lifts only the end of the gap
+   that ends there), P121 (a gap over a tip that went down holds both ends), R123 (a tag at exactly F - 150 evicted early
+   is an overflow too). Each is stricter than the text it replaces.
+3. **Main-session choices**: each note is read once, into plain values, before anything is judged, so a hostile getter
+   cannot answer twice; a note's counts join the tick's only when the whole note succeeded, so one that throws is
+   `unreadable` and nothing else (R121); a gap leaves the outbox only once the flow book took it; the legs of a pool go
+   out one at a time, each off the waiting list only once it is out, so a throw loses none (R130); the unreadable count of
+   thrown ticks is kept until a tick ends well (R124, R129); events of one code over one interval are one event, so a
+   flood stays one event a drain. Readings R40 to R53 (gaps.test.ts, gaps.property.test.ts) and R120 to R134
+   (notes.test.ts) are all accepted.
+4. **Tests first**: by two runs of the test-engineer from s.20 without the new code (D14); on HEAD the new files failed
+   for the missing modules only. Against the first draft of the reader 13 failed: a few were
+   stricter than the design and the tester loosened them, the rest were real: legs lost when the book threw during a release, the unreadable count forgotten after two failed ticks, a gap that ended below its own
+   start, a tick that threw on an absurd slot, a bad time taken by learnPools, the F - 150 edge. New:
+   tests/unit/ingest/gaps.test.ts (107), notes.test.ts (158), stream-fixtures.ts, notes-fixtures.ts,
+   tests/property/ingest/gaps.property.test.ts (5), notes.property.test.ts (7), tests/architecture/reader-rules.test.ts
+   (10: A12 for both files, A14 with its canaries). Six of the 287 are the main session's: P119 twice, and four after the
+   first planted-bug run.
+5. **Planted bugs** (scratchpad mut-3g4.py, on the real code): 138, 136 caught; four of these only after their tests were
+   added (the last live time over two drops; the legs of a pool leaving together; a bad time beside a good answer; a note
+   with no err field). The two left change no answer: an old time asked of the ring (the ring drops such drains itself)
+   and `sizeComplete` not asked (such a leg has no token amount, which is asked).
+6. **What it means today**: nothing calls the reader yet (3h's engine will, every 250 ms). Two weak spots it leaves are
+   in s.20.18, for R4.
+
+### 20.24 As built in step 3g-5 (2026-12-22; UNREVIEWED, to review R4)
+
+Built as s.20.1, s.20.8, s.20.9, s.20.10 (the stream audit) and s.20.12 say:
+1. **Changes**: new **fomo/audit.ts** (AUDIT_RULES, COMPLETENESS_RULES, NEVER_EXCUSED, `auditOf`, `touches`,
+   `windowCompleteness`; run-time import core/encode.ts) and **fomo/flow.ts** (FLOW_RULES, `createFlowBook`,
+   `minuteRecordOf`; run-time import fomo/audit.ts).
+2. **Main-session choices**: closed gaps of one code (and coin) that touch or overlap are kept as one, holding the time
+   and the slots of both, an unknown slot staying unknown: never looser, and a stream that keeps dropping cannot grow the
+   list. A window's judgement is kept for one moment and one context, because every coin's windows are the same spans; a
+   coin with an eviction of its own is always judged alone. `touches` is one more export than s.20.1 had. Readings R60 to
+   R78 (audit.test.ts, flow.test.ts, audit.property.test.ts) are all accepted; R77 corrected s.20.9's list of properties
+   and R78 (with P121) added a line to its step 6.
+3. **Tests first**: by the test-engineer from s.20 without the new code (D14); on HEAD the new files failed for the missing
+   modules only. New: tests/unit/fomo/audit.test.ts (41), flow.test.ts (59, four of them the main session's after the
+   planted bugs), flow-window-fixtures.ts (builders and a slow second implementation),
+   tests/property/fomo/audit.property.test.ts (6), flow.property.test.ts (7), import-graph.test.ts (A12 for audit.ts,
+   flow.ts and anchors.ts, A15, 3 canary tests). One older control in import-graph.test.ts used fomo/flow.ts as a file
+   that may load fomo/addresses.ts; A12 now forbids that, so the control names another file. Nothing loosened.
+4. **Planted bugs** (scratchpad mut-3g5.py, on the real code): 106, 104 caught; six of these only after their tests were
+   added (an answer kept for another ring or another waiting leg; a joined gap's first or last slots; an eviction's gap
+   with no length; a leg already too old). The two left change no answer: a shorter segment cutting the range (segments
+   never overlap) and an answer kept at a new time (the span holds the time).
+5. **What it means today**: nothing writes to the book yet (3h wires it to the reader and to the snapshots).
+
+### 20.25 As built in step 3g-6 (2026-12-22; UNREVIEWED, to review R4)
+
+Built as s.20.1 and s.20.10 say:
+1. **Changes**: new **fomo/anchors.ts** (`anchorOf`, `ratioBps`, BASELINE_RULES, `createBaselines`, FOMO_SIGNAL_RULES,
+   `createFomoSignal`; no run-time import).
+2. **Readings** R90 to R107 (anchors.test.ts) are all accepted. The ones that decide a number: the rate is floor(notes x
+   60,000 / live ms), the live minutes not rounded first (R92); one bad minute spoils its hour (R94); the 7 days and the
+   24 hours are measured from the start of the hour asked about (R95); an audit that comes in the step where the 60
+   minutes run out is judged first (R105); the 60 minutes clear `coverage-low` but not the run of low audits (R106).
+3. **Tests first**: by the test-engineer from s.20 without the new code (D14); one slip in a test (10 a minute for 9) was
+   the tester's and is mended. New: tests/unit/fomo/anchors.test.ts (107), tests/property/fomo/anchors.property.test.ts (5).
+4. **Planted bugs** (scratchpad mut-3g6.py, on the real code): 84, all caught.
+5. **What it means today**: FOMO_SIGNAL is open whatever it is fed (`drops-unmeasured`, C110), so crowd flow stays out of
+   every decision until the drop rate is measured where the bot will run.
+
+**Checks of 3g-4 to 3g-6 together** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly
+this commit: 5,690 tests, 5,689 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67%
+lines (notes.ts 99.65%, one guard no trade can reach; the other four 100%); root pytest, ruff, mypy, guard-hook tests.

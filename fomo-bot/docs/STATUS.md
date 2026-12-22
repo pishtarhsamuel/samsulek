@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-21, latest): 3g-3 built; next 3g-4
+## FIRST in the next session (written 2026-12-16, updated 2026-12-22, latest): 3g-6 built; next 3g-7
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -116,7 +116,18 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    answer), s.20.22 as built. One error in the design's text corrected (R23: a pool trade's amount is not called SOL
    until the pool's quote is known). The design points P103 to P118, found while 3g-4 to 3g-6 were drafted, are in
    s.20.18. Nothing calls `tradeOf` yet.
-Next: **3g-4 to 3g-7** (s.20.19, each tests first by the test-engineer, then planted bugs, as built, checks, commit,
+17. **Step 3g-4** (ingest/gaps.ts: every way a note can be lost, as an interval of time and slots; ingest/notes.ts: from
+   one drain of the stream to trades, first sightings and gaps): 287 new tests, planted bugs 136 of 138, s.20.23. The
+   tests changed the design four times, each time stricter (P119, P120, P121, R123).
+18. **Step 3g-5** (fomo/audit.ts: how much of what the chain lists did the stream bring, and may a window with a gap still
+   be used; fomo/flow.ts: per coin the 1, 5 and 15 minute windows with their sybil numbers): 116 new tests, planted bugs
+   104 of 106, s.20.24.
+19. **Step 3g-6** (fomo/anchors.ts: FOMO's usual rates, learned by the bot itself, and FOMO_SIGNAL, which stays open until
+   the drop rate is measured, C110): 112 new tests, planted bugs 84 of 84, s.20.25.
+   17 to 19 are one commit (they name each other's types); every planted bug left changes no answer; all readings
+   accepted. Nothing calls them yet. Three points for R4 and 3i are in s.20.18 (a wild slot while the feed is unknown; a
+   trade event that does not decode leaves no gap; a tag in safety/vet.ts's types).
+Next: **3g-7** (s.20.19, tests first by the test-engineer, then planted bugs, as built, checks, commit,
 push both branches), then 3h and 3i, which close Phase 3.
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports

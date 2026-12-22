@@ -812,3 +812,11 @@ blocks; nothing can trade, and no key or account exists anywhere.
   failed one, one stop of a longer route, a trade with no fee). The tests caught a mistake in the plan: a trade paid in
   another token could have been counted as SOL. It is now held apart until the bot knows what it was paid in. The
   planted-mistake run caught 60 of 62, and the two left change nothing. Nothing uses this reader yet.
+- Dec 22, parts 3g-4 to 3g-6: reading the live stream and counting the crowd. The bot can now turn each batch of FOMO
+  transactions into trades, remember when it first saw each coin, and write down every moment in which something may have
+  been missed (a dropped connection, a message cut short, a number that skips). From the trades it counts, per coin and
+  over 1, 5 and 15 minutes, how many people bought and sold and how much one buyer or one repeated amount dominates (the
+  usual signs of a fake crowd). A count is used only when nothing was missed, or when a check against the chain shows that
+  almost nothing was. It also learns FOMO's usual pace and warns when it looks wrong. That warning is on by design until
+  we have measured, on the machine the bot will run on, how much of the stream gets lost. The tests found six mistakes in
+  the first version of the code and four weak spots in the plan; all are fixed. Nothing uses these parts yet.

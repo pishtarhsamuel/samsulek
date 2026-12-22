@@ -1,0 +1,1371 @@
+// fomo/anchors.ts (step 3g-6, PHASE3_DESIGN s.20.1, s.20.10 with P115 to P118, s.20.19): the anchor rates and their
+// ratios, the learned baselines (hour readings, the same-hour and the 24-hour medians, load), and the FOMO_SIGNAL state
+// machine. Written before the code (D14). Every expected number is worked out by hand from the design's text.
+//
+// Planted bugs (s.20.19, "P:"): entries without a block time counted; num and den swapped; 44 live minutes accepted; a
+// mean for the lower median; 2 audits accepted; the 24-hour fallback used when the hour exists; ready at 1 reading; load
+// taking non-integers, out of range and future readings; `<` for `<=` at every edge; one audit enough; cleared by a
+// skipped audit; rate-low or ratio-moved without a baseline; drops-unmeasured cleared; `since` and `degraded` wrong.
+//
+// Where the design is silent the test says which reading it takes ("reading R90" to "reading R105"): each is for the main
+// session to answer. While FOMO_SIGNAL_RULES.dropRateMeasured is false the signal is always open, so the other reasons are
+// read through `reasons` (Drive.step returns them without 'drops-unmeasured', after checking it is there).
+// Signatures are synthetic bytes (sha512 of a label; D13). The random sequences are in
+// tests/property/fomo/anchors.property.test.ts.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import * as anchorsFile from '../../../src/fomo/anchors.ts';
+import { BASELINE_RULES, FOMO_SIGNAL_RULES, anchorOf, createBaselines, createFomoSignal, ratioBps } from '../../../src/fomo/anchors.ts';
+import type { AnchorReading, AuditRatios, AuditResult, BaselineBook, Baselines, FomoSignal, FomoSignalReason, HourReading, MinuteCounts, SignalInput } from '../../../src/fomo/anchors.ts';
+import type { StreamAudit } from '../../../src/fomo/audit.ts';
+import type { SigEntry } from '../../../src/chain/decode.ts';
+import { base58Of } from '../../../src/core/encode.ts';
+import { signature, slot } from '../../../src/core/solana.ts';
+import type { Bps } from '../../../src/core/units.ts';
+
+const MIN = 60_000;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+/** The brand only, not core/units.ts's bps(): a ratio may be over 10,000 (the fee account runs to 108% of the marker). */
+const b = (n: number): Bps => n as Bps;
+
+const REASONS: readonly string[] = Object.freeze(['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'drops-unmeasured']);
+const WORDS: ReadonlySet<string> = new Set([...REASONS, 'marker', 'signer', 'fee-account']);
+
+/** Frozen through, plain data members only, holding finite numbers, booleans, nulls and the listed words. */
+function plain(v: unknown, path = 'value'): void {
+  if (v === null || typeof v === 'boolean') {
+    return;
+  }
+  if (typeof v === 'number') {
+    assert.ok(Number.isFinite(v), `${path} is a finite number`);
+    return;
+  }
+  if (typeof v === 'string') {
+    assert.ok(WORDS.has(v), `${path} is a listed word`);
+    return;
+  }
+  assert.ok(typeof v === 'object', `${path} is a ${typeof v}`);
+  assert.ok(Object.isFrozen(v), `${path} is frozen`);
+  assert.deepEqual(Object.getOwnPropertySymbols(v), [], `${path} has no symbol member`);
+  for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(v))) {
+    assert.ok('value' in d, `${path}.${k} is no getter`);
+    if (!(Array.isArray(v) && k === 'length')) {
+      plain(d.value, `${path}.${k}`);
+    }
+  }
+}
+
+describe('fomo/anchors.ts: the module (s.20.1)', () => {
+  it('exports the six names and nothing else at run time', () => {
+    assert.deepEqual(Object.keys(anchorsFile).sort(), ['BASELINE_RULES', 'FOMO_SIGNAL_RULES', 'anchorOf', 'createBaselines', 'createFomoSignal', 'ratioBps']);
+  });
+
+  it('BASELINE_RULES are exactly the design\'s, frozen', () => {
+    assert.deepEqual({ ...BASELINE_RULES }, { minLiveMs: 2_700_000, minAudits: 3, minReadings: 2, sameHourDays: 7, keep: 168 });
+    assert.ok(Object.isFrozen(BASELINE_RULES));
+  });
+
+  it('FOMO_SIGNAL_RULES are exactly the design\'s, frozen, with dropRateMeasured false (decision (a), C110: a reviewed change, never a tunable)', () => {
+    assert.deepEqual(
+      { ...FOMO_SIGNAL_RULES },
+      {
+        silentMs: 600_000,
+        rateLowBps: 3_000,
+        rateLowMs: 600_000,
+        rateClearBps: 7_000,
+        rateClearMs: 1_800_000,
+        rateLiveBps: 7_500,
+        ratioMovedBps: 2_000,
+        ratioApartMs: 600_000,
+        auditStaleMs: 3_600_000,
+        coverageLowBps: 8_000,
+        coverageClearBps: 9_500,
+        logsMissingMs: 30_000,
+        dropRateMeasured: false,
+      },
+    );
+    assert.ok(Object.isFrozen(FOMO_SIGNAL_RULES));
+  });
+
+  it('a book and a machine are frozen objects (every returned object is frozen, s.20.1)', () => {
+    assert.ok(Object.isFrozen(createBaselines()));
+    assert.ok(Object.isFrozen(createFomoSignal()));
+  });
+});
+
+// ---------------------------------------------------------------- anchorOf and ratioBps
+
+/** A page of signatures with these block times, in this order (synthetic signatures; slots going down, as a page lists). */
+function pageOf(times: readonly (number | null)[], over: Partial<SigEntry> = {}): readonly SigEntry[] {
+  return Object.freeze(
+    times.map((blockTimeSec, i) =>
+      Object.freeze({
+        signature: signature(base58Of(new Uint8Array(createHash('sha512').update(`fomo-bot synthetic: anchors.test page ${String(i)}`).digest()))),
+        slot: slot(400_000_000n - BigInt(i)),
+        err: null,
+        hasMemo: false,
+        blockTimeSec,
+        status: 'confirmed' as const,
+        txIndex: i,
+        ...over,
+      }),
+    ),
+  );
+}
+
+/** `n` entries whose block times run from 0 to `spanSec` (n of 2 or more). */
+const spread = (n: number, spanSec: number): readonly SigEntry[] => pageOf(Array.from({ length: n }, (_v, i) => (i === 0 ? spanSec : i === n - 1 ? 0 : Math.floor(spanSec / 2))));
+const marker = (n: number, spanSec: number): AnchorReading => anchorOf('marker', spread(n, spanSec), 1);
+const signer = (n: number, spanSec: number): AnchorReading => anchorOf('signer', spread(n, spanSec), 1);
+const fee = (n: number, spanSec: number): AnchorReading => anchorOf('fee-account', spread(n, spanSec), 1);
+
+describe('anchorOf: entries with a block time and the span between the newest and the oldest (s.20.10)', () => {
+  it('counts the entries, takes newest minus oldest, and passes the anchor and the time through; frozen', () => {
+    const r = anchorOf('marker', pageOf([1_750_000_130, 1_750_000_121, 1_750_000_121, 1_750_000_100]), 77_000);
+    assert.deepEqual(r, { anchor: 'marker', monoMs: 77_000, entries: 4, spanSec: 30 });
+    plain(r);
+    assert.equal(anchorOf('signer', pageOf([5, 1]), 1).anchor, 'signer');
+    assert.equal(anchorOf('fee-account', pageOf([5, 1]), 2).anchor, 'fee-account');
+  });
+
+  it('an entry without a block time is not counted (P: counted), at the ends or in the middle', () => {
+    assert.deepEqual(anchorOf('signer', pageOf([null, 110, null, 103, 100, null]), 5), { anchor: 'signer', monoMs: 5, entries: 3, spanSec: 10 });
+    assert.deepEqual(anchorOf('signer', pageOf([null, 110, null]), 5), { anchor: 'signer', monoMs: 5, entries: 1, spanSec: null });
+    assert.deepEqual(anchorOf('signer', pageOf([null, null, null]), 5), { anchor: 'signer', monoMs: 5, entries: 0, spanSec: null });
+  });
+
+  it('0, 1 and 2 entries: no span under 2 (P: a span with 1)', () => {
+    assert.deepEqual(anchorOf('marker', pageOf([]), 5), { anchor: 'marker', monoMs: 5, entries: 0, spanSec: null });
+    assert.deepEqual(anchorOf('marker', pageOf([100]), 5), { anchor: 'marker', monoMs: 5, entries: 1, spanSec: null });
+    assert.deepEqual(anchorOf('marker', pageOf([101, 100]), 5), { anchor: 'marker', monoMs: 5, entries: 2, spanSec: 1 });
+  });
+
+  it('all in one second: the entries counted, no span (P: a span of 0, a division by zero later)', () => {
+    assert.deepEqual(anchorOf('fee-account', pageOf([100, 100, 100, 100, 100]), 5), { anchor: 'fee-account', monoMs: 5, entries: 5, spanSec: null });
+  });
+
+  it('an unordered page: the newest and the oldest time wherever they stand (P: first minus last)', () => {
+    assert.deepEqual(anchorOf('marker', pageOf([105, 90, 130, 110]), 5), { anchor: 'marker', monoMs: 5, entries: 4, spanSec: 40 });
+    assert.deepEqual(anchorOf('marker', pageOf([90, 105, 130]), 5), { anchor: 'marker', monoMs: 5, entries: 3, spanSec: 40 });
+  });
+
+  it('a block time of 0 is a block time (P: a falsy test)', () => {
+    assert.deepEqual(anchorOf('marker', pageOf([5, 0]), 5), { anchor: 'marker', monoMs: 5, entries: 2, spanSec: 5 });
+  });
+
+  it('a null page (the P3 read failed or was shed) reads as no entries and no span; a failed transaction counts like any other (reading R90)', () => {
+    assert.deepEqual(anchorOf('signer', null, 9), { anchor: 'signer', monoMs: 9, entries: 0, spanSec: null });
+    plain(anchorOf('signer', null, 9));
+    assert.deepEqual(anchorOf('marker', pageOf([110, 100], { err: { kind: 'unit', name: 'AccountInUse' }, status: 'finalized' }), 9), { anchor: 'marker', monoMs: 9, entries: 2, spanSec: 10 });
+  });
+});
+
+describe('ratioBps: rate(num) / rate(den) in bps, floor (s.20.10)', () => {
+  it('the marker over the signer: 999 in 238 s over 99 in 20 s is 8,479.75, so 8,479 (P: rounded; num and den swapped gives 11,792)', () => {
+    assert.equal(ratioBps(marker(1_000, 238), signer(100, 20)), 8_479);
+    assert.equal(ratioBps(signer(100, 20), marker(1_000, 238)), 11_792);
+  });
+
+  it('the fee account over the marker: 99 in 22 s over 999 in 238 s is 10,720.7, so 10,720: over 10,000 is a normal answer, not clamped, no throw', () => {
+    assert.equal(ratioBps(fee(100, 22), marker(1_000, 238)), 10_720);
+  });
+
+  it('a rate is entries less one over the span: 1 gap in 10 s over 2 gaps in 10 s is 5,000 (P: 2 over 3 is 6,666)', () => {
+    assert.equal(ratioBps(marker(2, 10), signer(3, 10)), 5_000);
+    assert.equal(ratioBps(marker(3, 10), signer(3, 10)), 10_000);
+    assert.equal(ratioBps(marker(3, 20), signer(3, 10)), 5_000, 'twice the span, half the rate');
+  });
+
+  it('null when either side has no span', () => {
+    const none = anchorOf('signer', null, 1);
+    const oneSecond = anchorOf('signer', pageOf([7, 7, 7]), 1);
+    for (const bad of [none, oneSecond, anchorOf('signer', pageOf([7]), 1)]) {
+      assert.equal(ratioBps(marker(10, 10), bad), null);
+      assert.equal(ratioBps(bad, marker(10, 10)), null);
+      assert.equal(ratioBps(bad, bad), null);
+    }
+  });
+
+  it('a span of years stays exact: 999 gaps in 17 s over 1 gap in 1,000,000,060 s is 587,647,094,082,352 (P: number arithmetic gives ...353)', () => {
+    assert.equal(ratioBps(marker(1_000, 17), signer(2, 1_000_000_060)), 587_647_094_082_352);
+  });
+
+  it('a ratio past the safe integers is no ratio, and a reading anchorOf never makes gives null, never a throw, NaN or Infinity (reading R91)', () => {
+    const huge = Number.MAX_SAFE_INTEGER;
+    assert.equal(ratioBps(marker(1_000, 1), signer(2, huge)), null);
+    const odd = (entries: number, spanSec: number | null): AnchorReading => Object.freeze({ anchor: 'marker' as const, monoMs: 1, entries, spanSec });
+    const good = odd(10, 10);
+    assert.equal(ratioBps(good, good), 10_000);
+    for (const bad of [odd(1, 5), odd(0, 5), odd(5, 0), odd(5, -5), odd(-5, 5), odd(Number.NaN, 5), odd(5, Number.NaN), odd(5, Number.POSITIVE_INFINITY), odd(2.5, 5), odd(5, 2.5)]) {
+      assert.equal(ratioBps(good, bad), null);
+      assert.equal(ratioBps(bad, good), null);
+    }
+  });
+});
+
+// ---------------------------------------------------------------- the baselines
+
+const H = Date.UTC(2026, 11, 14, 9); // a whole UTC hour
+const NOTHING: Baselines = Object.freeze({ markerPerMin: null, decodeShareBps: null, signerRatioBps: null, feeRatioBps: null, hoursOfReadings: 0, ready: false });
+
+interface HourSpec {
+  readonly live?: number;
+  readonly notes?: number;
+  readonly legs?: number;
+  readonly decoded?: number;
+}
+const minuteOf = (markerNotes: number, liveMs = MIN, legs = 0, decoded = 0): MinuteCounts => ({ markerNotes, liveMs, decode: { legs, decoded } });
+
+/** One UTC hour as 60 minute() calls: `live` ms a whole minute at a time, the counts all in the first minute. */
+function fill(book: BaselineBook, hour: number, s: HourSpec = {}): void {
+  let left = s.live ?? HOUR;
+  for (let i = 0; i < 60; i += 1) {
+    const liveMs = Math.min(MIN, left);
+    left -= liveMs;
+    book.minute(hour + i * MIN, i === 0 ? minuteOf(s.notes ?? 0, liveMs, s.legs ?? 0, s.decoded ?? 0) : minuteOf(0, liveMs));
+  }
+}
+const ratios = (signerRatioBps: number | null, feeRatioBps: number | null): AuditRatios => ({ signerRatioBps: signerRatioBps === null ? null : b(signerRatioBps), feeRatioBps: feeRatioBps === null ? null : b(feeRatioBps) });
+
+/** An hour reading: every metric 100 unless named. */
+function reading(hourUtcMs: number, o: { readonly marker?: number | null; readonly decode?: number | null; readonly signer?: number | null; readonly fee?: number | null } = {}): HourReading {
+  const or = (v: number | null | undefined): number | null => (v === undefined ? 100 : v);
+  return { hourUtcMs, markerPerMin: or(o.marker), decodeShareBps: or(o.decode) as Bps | null, signerRatioBps: or(o.signer) as Bps | null, feeRatioBps: or(o.fee) as Bps | null };
+}
+const hoursOf = (book: BaselineBook): number[] => book.readings().map((r: HourReading) => r.hourUtcMs);
+/** The one reading made by an hour filled this way (null: none), after a call an hour later. */
+function madeFrom(s: HourSpec, audits: readonly AuditRatios[] = []): HourReading | null {
+  const book = createBaselines();
+  audits.forEach((a, i) => book.audit(H + i * 2 * MIN, a));
+  fill(book, H, s);
+  book.current(H + HOUR);
+  const all: readonly HourReading[] = book.readings();
+  assert.ok(all.length <= 1);
+  return all[0] ?? null;
+}
+
+describe('createBaselines: how an hour reading is made (s.20.10)', () => {
+  it('45 live minutes make a reading, one millisecond less makes none (P: 44 accepted)', () => {
+    assert.equal(madeFrom({ live: 2_699_999, notes: 100 }), null);
+    assert.equal(madeFrom({ live: 2_640_000, notes: 100 }), null, '44 minutes');
+    assert.deepEqual(madeFrom({ live: 2_700_000, notes: 90 }), { hourUtcMs: H, markerPerMin: 2, decodeShareBps: null, signerRatioBps: null, feeRatioBps: null });
+  });
+
+  it('markerPerMin is the notes over the live minutes, floor (P: over 60 minutes), the live minutes themselves not rounded (reading R92)', () => {
+    assert.equal(madeFrom({ live: 2_700_000, notes: 270 })?.markerPerMin, 6, 'over 60 minutes it would be 4');
+    assert.equal(madeFrom({ live: 2_700_000, notes: 269 })?.markerPerMin, 5, '5.98');
+    assert.equal(madeFrom({ live: 2_730_000, notes: 272 })?.markerPerMin, 5, '272 / 45.5 is 5.98; over 45 it would be 6');
+    assert.equal(madeFrom({ live: HOUR, notes: 252 * 60 })?.markerPerMin, 252);
+    assert.equal(madeFrom({ live: HOUR, notes: 0 })?.markerPerMin, 0, 'a silent hour is a reading of 0');
+  });
+
+  it('decodeShareBps is the hour\'s decoded over its legs, floor (P: the mean of the minutes\' shares); no leg: null', () => {
+    assert.equal(madeFrom({ legs: 3, decoded: 2 })?.decodeShareBps, 6_666);
+    assert.equal(madeFrom({ legs: 3, decoded: 3 })?.decodeShareBps, 10_000);
+    assert.equal(madeFrom({ legs: 3, decoded: 0 })?.decodeShareBps, 0);
+    assert.equal(madeFrom({ legs: 0, decoded: 0 })?.decodeShareBps, null);
+    const book = createBaselines();
+    fill(book, H);
+    book.minute(H + 1, minuteOf(0, 0, 1, 1));
+    book.minute(H + 2, minuteOf(0, 0, 99, 50));
+    book.current(H + HOUR);
+    assert.equal(book.readings()[0]?.decodeShareBps, 5_100, '51 of 100; the mean of 10,000 and 5,050 would be 7,525');
+  });
+
+  it('the ratios are the lower median of 3 or more audits: 2 give null (P: 2 accepted), 3 the middle one (P: the mean), 4 the lower of the middle two; sorted as numbers', () => {
+    const two = [ratios(8_000, 9_900), ratios(8_100, 10_100)];
+    assert.deepEqual(madeFrom({}, two), { hourUtcMs: H, markerPerMin: 0, decodeShareBps: null, signerRatioBps: null, feeRatioBps: null });
+    const three = madeFrom({}, [...two, ratios(10_000, 800)]);
+    assert.equal(three?.signerRatioBps, 8_100, 'the mean would be 8,700');
+    assert.equal(three?.feeRatioBps, 9_900, 'sorted as text the middle one would be 800');
+    const four = madeFrom({}, [ratios(9_000, 9_700), ratios(8_000, 10_300), ratios(8_700, 10_800), ratios(8_600, 10_100)]);
+    assert.equal(four?.signerRatioBps, 8_600, 'the lower of 8,600 and 8,700');
+    assert.equal(four?.feeRatioBps, 10_100, 'the lower of 10,100 and 10,300');
+    assert.equal(madeFrom({}, [ratios(5, 5), ratios(1, 1), ratios(4, 4), ratios(2, 2), ratios(3, 3)])?.signerRatioBps, 3);
+  });
+
+  it('an audit with one null ratio counts for the other only: 3 audits with 2 fee ratios give no fee ratio (reading R93)', () => {
+    const three = madeFrom({}, [ratios(8_600, 10_000), ratios(8_700, null), ratios(8_800, 10_200)]);
+    assert.equal(three?.signerRatioBps, 8_700);
+    assert.equal(three?.feeRatioBps, null);
+    const four = madeFrom({}, [ratios(8_600, 10_000), ratios(8_700, null), ratios(8_800, 10_200), ratios(null, 10_400)]);
+    assert.equal(four?.signerRatioBps, 8_700);
+    assert.equal(four?.feeRatioBps, 10_200);
+    assert.equal(madeFrom({}, [ratios(null, null), ratios(null, null), ratios(null, null)])?.signerRatioBps, null);
+  });
+
+  it('audits alone make no reading: the stream was not live 45 minutes', () => {
+    assert.equal(madeFrom({ live: 0 }, [ratios(1, 1), ratios(1, 1), ratios(1, 1)]), null);
+  });
+
+  it('the hour ends at the first call with a time in a later hour, by minute(), audit(), current() and load(); not before (P116)', () => {
+    const enders: readonly [string, (book: BaselineBook, t: number) => void][] = [
+      ['minute', (book, t) => book.minute(t, minuteOf(0, 0))],
+      ['audit', (book, t) => book.audit(t, ratios(null, null))],
+      ['current', (book, t) => void book.current(t)],
+      ['load', (book, t) => void book.load([], t)],
+    ];
+    for (const [name, end] of enders) {
+      const book = createBaselines();
+      fill(book, H, { notes: 600 });
+      assert.deepEqual(hoursOf(book), [], name);
+      end(book, H + HOUR - 1);
+      assert.deepEqual(hoursOf(book), [], `${name}: the hour's last millisecond is still the hour`);
+      end(book, H + HOUR);
+      assert.deepEqual(book.readings(), [{ hourUtcMs: H, markerPerMin: 10, decodeShareBps: null, signerRatioBps: null, feeRatioBps: null }], name);
+    }
+    const late = createBaselines();
+    fill(late, H, { notes: 600 });
+    late.current(H + 5 * HOUR + 7);
+    assert.deepEqual(hoursOf(late), [H], 'one reading, not one for each hour that passed');
+  });
+
+  it('a minute or an audit for an ended hour is ignored: it neither makes nor changes a reading, nor reaches the next hour', () => {
+    const book = createBaselines();
+    fill(book, H, { live: 2_640_000, notes: 100 });
+    book.current(H + HOUR);
+    book.minute(H + 44 * MIN, minuteOf(1_000)); // the 45th live minute, too late
+    book.audit(H + 50 * MIN, ratios(1, 1));
+    book.audit(H + 51 * MIN, ratios(1, 1));
+    book.audit(H + 52 * MIN, ratios(1, 1));
+    fill(book, H + HOUR, { notes: 120, legs: 4, decoded: 1 });
+    book.minute(H + 45 * MIN, minuteOf(9_000, MIN, 100, 100)); // while the next hour runs
+    book.current(H + 2 * HOUR);
+    assert.deepEqual(book.readings(), [{ hourUtcMs: H + HOUR, markerPerMin: 2, decodeShareBps: 2_500, signerRatioBps: null, feeRatioBps: null }]);
+    book.minute(H + HOUR + 59 * MIN, minuteOf(9_000));
+    book.minute(H, minuteOf(9_000));
+    book.current(H + 3 * HOUR);
+    assert.deepEqual(book.readings(), [{ hourUtcMs: H + HOUR, markerPerMin: 2, decodeShareBps: 2_500, signerRatioBps: null, feeRatioBps: null }], 'a reading made never changes');
+  });
+
+  it('a reading made from bad counts is not kept, and the next hour is made as usual (P116; one bad minute spoils its hour, reading R94)', () => {
+    const bad: readonly [string, MinuteCounts][] = [
+      ['NaN notes', minuteOf(Number.NaN, 0)],
+      ['infinite notes', minuteOf(Number.POSITIVE_INFINITY, 0)],
+      ['notes below 0', minuteOf(-100_000, 0)],
+      ['more decoded than legs', minuteOf(0, 0, 1, 1_000)],
+      ['decoded below 0', minuteOf(0, 0, 1, -1_000)],
+      ['NaN legs', minuteOf(0, 0, Number.NaN, 1)],
+      ['NaN live time', minuteOf(0, Number.NaN)],
+    ];
+    for (const [name, m] of bad) {
+      const book = createBaselines();
+      fill(book, H, { notes: 600, legs: 10, decoded: 5 });
+      assert.doesNotThrow(() => book.minute(H + 5, m), name);
+      fill(book, H + HOUR, { notes: 600 });
+      assert.equal(book.current(H + 2 * HOUR).hoursOfReadings, 1, name);
+      assert.deepEqual(hoursOf(book), [H + HOUR], name);
+    }
+  });
+});
+
+describe('createBaselines: current (s.20.10, P115)', () => {
+  const loaded = (at: number, ...r: readonly HourReading[]): BaselineBook => {
+    const book = createBaselines();
+    assert.equal(book.load(r, at), 0, 'every reading taken');
+    return book;
+  };
+
+  it('a new book: every metric null, 0 hours, not ready; frozen', () => {
+    const c = createBaselines().current(H);
+    assert.deepEqual(c, NOTHING);
+    plain(c);
+  });
+
+  it('1 reading gives nothing yet, 2 give every metric (P: ready at 1)', () => {
+    const one = loaded(H, reading(H - HOUR));
+    assert.deepEqual(one.current(H), { ...NOTHING, hoursOfReadings: 1 });
+    const two = loaded(H, reading(H - HOUR), reading(H - 2 * HOUR, { marker: 250, decode: 9_000, signer: 8_700, fee: 10_300 }));
+    const c = two.current(H);
+    assert.deepEqual(c, { markerPerMin: 100, decodeShareBps: 100, signerRatioBps: 100, feeRatioBps: 100, hoursOfReadings: 2, ready: true });
+    plain(c);
+  });
+
+  it('1 reading at the same hour a day ago gives nothing either: the 2 are counted before any median', () => {
+    assert.deepEqual(loaded(H, reading(H - DAY)).current(H), { ...NOTHING, hoursOfReadings: 1 });
+  });
+
+  it('the same UTC hour of the last 7 days decides, not the last 24 hours (P: the fallback used when the hour exists), by the lower median', () => {
+    const others = Array.from({ length: 23 }, (_v, i) => reading(H - (i + 1) * HOUR, { marker: 500 }));
+    const book = loaded(H, ...others, reading(H - DAY, { marker: 300 }), reading(H - 3 * DAY, { marker: 100 }), reading(H - 5 * DAY, { marker: 200 }), reading(H - 6 * DAY, { marker: 400 }));
+    const c = book.current(H);
+    assert.equal(c.markerPerMin, 200, 'of 100, 200, 300, 400 the lower middle one; the 24 hours would say 500');
+    assert.equal(c.hoursOfReadings, 27);
+    assert.equal(book.current(H + HOUR - 1).markerPerMin, 200, 'the whole hour long');
+    assert.equal(book.current(H + HOUR).markerPerMin, 500, 'the next hour has its own reading, 23 hours before H');
+  });
+
+  it('the same hour 7 days ago is in and 8 days ago is out; an older reading is not counted in hoursOfReadings', () => {
+    const book = createBaselines();
+    assert.equal(book.load([reading(H - 8 * DAY, { marker: 10 }), reading(H - 7 * DAY, { marker: 100 }), reading(H - 7 * DAY - HOUR, { marker: 11 })], H - DAY), 0);
+    assert.equal(book.load([reading(H - HOUR, { marker: 500 }), reading(H - 2 * HOUR, { marker: 500 })], H), 0);
+    const c = book.current(H);
+    assert.equal(c.markerPerMin, 100, '10 with day 8 in; 500 with day 7 out');
+    assert.equal(c.hoursOfReadings, 3);
+  });
+
+  it('days and hours are counted in whole hours from the hour of the time asked: day 7 stays in for the whole hour (reading R95)', () => {
+    const book = loaded(H, reading(H - 7 * DAY, { marker: 100 }), reading(H - HOUR, { marker: 500 }), reading(H - 2 * HOUR, { marker: 500 }));
+    for (const at of [H, H + 1, H + 30 * MIN, H + HOUR - 1]) {
+      assert.deepEqual([book.current(at).markerPerMin, book.current(at).hoursOfReadings], [100, 3]);
+    }
+    assert.equal(book.current(H + HOUR).hoursOfReadings, 2);
+    assert.equal(createBaselines().load([reading(H - 7 * DAY)], H + 30 * MIN), 0, 'load measures the same way');
+    assert.equal(createBaselines().load([reading(H - 7 * DAY - HOUR)], H + 30 * MIN), 1);
+  });
+
+  it('the 24-hour median: 23 hours ago is in, 25 is out, the lower of the middle two', () => {
+    const book = loaded(H, reading(H - 23 * HOUR, { marker: 7 }), reading(H - 25 * HOUR, { marker: 1 }));
+    assert.deepEqual([book.current(H).markerPerMin, book.current(H).hoursOfReadings], [7, 2], '1 with the 25th in');
+    const four = loaded(H, reading(H - HOUR, { marker: 40 }), reading(H - 2 * HOUR, { marker: 9 }), reading(H - 3 * HOUR, { marker: 100 }), reading(H - 4 * HOUR, { marker: 30 }));
+    assert.equal(four.current(H).markerPerMin, 30);
+  });
+
+  it('each metric on its own: one with no value at the same hour falls back to the 24 hours, the others do not', () => {
+    const book = loaded(
+      H,
+      reading(H - DAY, { marker: 40, decode: 9_000, signer: null, fee: 10_200 }),
+      reading(H - 2 * DAY, { marker: 60, decode: null, signer: null, fee: 10_400 }),
+      reading(H - HOUR, { marker: 1, decode: 1, signer: 8_600, fee: 1 }),
+      reading(H - 2 * HOUR, { marker: 1, decode: 1, signer: 8_800, fee: 1 }),
+      reading(H - 3 * HOUR, { marker: 1, decode: 1, signer: null, fee: 1 }),
+    );
+    assert.deepEqual(book.current(H), { markerPerMin: 40, decodeShareBps: 9_000, signerRatioBps: 8_600, feeRatioBps: 10_200, hoursOfReadings: 5, ready: true });
+  });
+
+  it('2 readings three days ago at other hours: 2 hours, no rate, not ready (P115; P: ready by the count alone)', () => {
+    const book = loaded(H, reading(H - 3 * DAY - HOUR), reading(H - 3 * DAY - 2 * HOUR));
+    assert.deepEqual(book.current(H), { ...NOTHING, hoursOfReadings: 2 });
+  });
+
+  it('one metric without a baseline is enough for ready false; the others are still given (P115)', () => {
+    for (const missing of ['marker', 'decode', 'signer', 'fee'] as const) {
+      const book = loaded(H, reading(H - HOUR, { [missing]: null }), reading(H - 2 * HOUR, { [missing]: null }));
+      const c = book.current(H);
+      assert.equal(c.ready, false, missing);
+      assert.equal(c.hoursOfReadings, 2);
+      const values = { marker: c.markerPerMin, decode: c.decodeShareBps, signer: c.signerRatioBps, fee: c.feeRatioBps };
+      assert.deepEqual(values, { marker: 100, decode: 100, signer: 100, fee: 100, [missing]: null });
+    }
+  });
+
+  it('a baseline of 0 is a baseline', () => {
+    const book = loaded(H, reading(H - HOUR, { marker: 0 }), reading(H - 2 * HOUR, { marker: 0 }));
+    assert.deepEqual([book.current(H).markerPerMin, book.current(H).ready], [0, true]);
+  });
+
+  it('asking twice gives the same; books are independent; an answer given does not change with later readings', () => {
+    const book = loaded(H, reading(H - HOUR), reading(H - 2 * HOUR));
+    const first = book.current(H);
+    assert.deepEqual(book.current(H), first);
+    fill(book, H, { notes: 60 * 900 });
+    fill(book, H + HOUR, { notes: 60 * 900 });
+    book.current(H + 2 * HOUR);
+    assert.deepEqual([first.markerPerMin, first.hoursOfReadings], [100, 2]);
+    assert.deepEqual(createBaselines().current(H), NOTHING);
+  });
+
+  it('a time before a reading\'s hour was over does not see it (a clock gone back; no lookahead; reading R96)', () => {
+    const book = loaded(H, reading(H - HOUR, { marker: 1 }), reading(H - 2 * HOUR, { marker: 7 }), reading(H - 3 * HOUR, { marker: 9 }));
+    assert.deepEqual([book.current(H - 1).markerPerMin, book.current(H - 1).hoursOfReadings], [7, 2], 'the hour before H is not over');
+    assert.equal(book.current(H).hoursOfReadings, 3);
+  });
+
+  it('a time that is not a finite number: minute and audit ignored, load refuses all, current gives nothing; the book goes on as before (reading R96)', () => {
+    for (const t of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const book = createBaselines();
+      fill(book, H, { notes: 600 });
+      book.minute(t, minuteOf(1_000_000));
+      book.audit(t, ratios(1, 1));
+      assert.equal(book.load([reading(H - HOUR), reading(H - 2 * HOUR)], t), 2);
+      assert.deepEqual(book.current(t), NOTHING);
+      assert.deepEqual(book.readings(), []);
+      fill(book, H + HOUR, { notes: 1_200 });
+      assert.equal(book.current(H + 2 * HOUR).markerPerMin, 10);
+      assert.deepEqual(hoursOf(book), [H, H + HOUR]);
+    }
+  });
+});
+
+describe('createBaselines: readings() and the 168 kept', () => {
+  it('readings() is oldest first, frozen through, a copy that later readings do not change', () => {
+    const book = createBaselines();
+    assert.deepEqual(book.readings(), []);
+    plain(book.readings());
+    assert.equal(book.load([reading(H - HOUR), reading(H - 5 * HOUR), reading(H - 3 * HOUR)], H), 0);
+    const before = book.readings();
+    assert.deepEqual(hoursOf(book), [H - 5 * HOUR, H - 3 * HOUR, H - HOUR]);
+    plain(before);
+    fill(book, H);
+    book.current(H + HOUR);
+    assert.equal(book.load([reading(H - 4 * HOUR)], H + HOUR), 0, 'a gap filled later goes to its place');
+    assert.deepEqual(hoursOf(book), [H - 5 * HOUR, H - 4 * HOUR, H - 3 * HOUR, H - HOUR, H]);
+    assert.equal(before.length, 3);
+  });
+
+  it('168 are kept; the 169th drops the oldest (P: 167, no bound, the newest dropped)', () => {
+    const book = createBaselines();
+    const week = Array.from({ length: 168 }, (_v, i) => reading(H - (i + 1) * HOUR));
+    assert.equal(book.load(week, H), 0);
+    assert.equal(book.readings().length, 168);
+    assert.equal(hoursOf(book)[0], H - 7 * DAY);
+    fill(book, H, { notes: 60 });
+    assert.equal(book.current(H + HOUR).hoursOfReadings, 168);
+    const hours = hoursOf(book);
+    assert.equal(hours.length, 168);
+    assert.deepEqual([hours[0], hours.at(-1)], [H - 7 * DAY + HOUR, H]);
+  });
+
+  it('the same from the book\'s own hours: 170 hours lived, the last 168 kept', () => {
+    const book = createBaselines();
+    for (let i = 0; i < 170; i += 1) {
+      fill(book, H + i * HOUR, { notes: 60 * i });
+    }
+    book.current(H + 170 * HOUR);
+    const all: readonly HourReading[] = book.readings();
+    assert.equal(all.length, 168);
+    assert.deepEqual([all[0]?.markerPerMin, all.at(-1)?.markerPerMin], [2, 169]);
+  });
+});
+
+describe('createBaselines: load refuses, and counts what it refused (P116)', () => {
+  const at = H + 10 * MIN;
+  const refused = (r: unknown, when = at): number => {
+    const book = createBaselines();
+    const n: number = book.load([r] as unknown as readonly HourReading[], when);
+    assert.equal(book.readings().length, 1 - n, 'refused is not kept, taken is kept');
+    return n;
+  };
+
+  it('takes whole numbers in range and nulls, on a whole hour that is over', () => {
+    assert.equal(refused(reading(H - HOUR)), 0);
+    assert.equal(refused(reading(H - HOUR, { marker: 0, decode: 0, signer: 0, fee: 0 })), 0);
+    assert.equal(refused(reading(H - HOUR, { marker: 696, decode: 10_000, signer: 9_000, fee: 10_800 })), 0, 'a ratio may be over 10,000');
+    assert.equal(refused(reading(H - HOUR, { marker: null, decode: null, signer: null, fee: null })), 0);
+    assert.deepEqual(createBaselines().load([], at), 0);
+  });
+
+  it('a metric that is not a whole number in range (P: accepted): fractions, below 0, NaN, infinite, past the safe integers, a decode share over 10,000, text, a bigint, undefined (reading R97 for the ranges)', () => {
+    const never: readonly unknown[] = [0.5, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '100', 100n, undefined, true, {}, [100]];
+    for (const key of ['markerPerMin', 'decodeShareBps', 'signerRatioBps', 'feeRatioBps']) {
+      for (const v of never) {
+        assert.equal(refused({ ...reading(H - HOUR), [key]: v }), 1, `${key} ${typeof v} ${String(v)}`);
+      }
+    }
+    assert.equal(refused(reading(H - HOUR, { decode: 10_001 })), 1);
+  });
+
+  it('an hour that is not a whole hour, or not a number', () => {
+    for (const v of [H - HOUR + 1, H - 1, H - 30 * MIN, H - HOUR + 0.5, Number.NaN, Number.NEGATIVE_INFINITY, String(H - HOUR), BigInt(H - HOUR), null, undefined]) {
+      assert.equal(refused({ ...reading(H - HOUR), hourUtcMs: v }), 1, String(v));
+    }
+  });
+
+  it('an hour that is not over yet (P: future readings accepted): over at its last millisecond plus one', () => {
+    assert.equal(refused(reading(H - HOUR), H - 1), 1);
+    assert.equal(refused(reading(H - HOUR), H), 0);
+    assert.equal(refused(reading(H)), 1, 'the hour we are in');
+    assert.equal(refused(reading(H + HOUR)), 1);
+    assert.equal(refused(reading(H + 365 * DAY)), 1);
+  });
+
+  it('an hour older than 7 days: 7 days exactly is taken, an hour more is not', () => {
+    assert.equal(refused(reading(H - 7 * DAY), H), 0);
+    assert.equal(refused(reading(H - 7 * DAY - HOUR), H), 1);
+    assert.equal(refused(reading(0), H), 1);
+  });
+
+  it('one already held, loaded or made by the book itself, also in the hour this very call ends: the held one stays (reading R98 for the last)', () => {
+    const book = createBaselines();
+    assert.equal(book.load([reading(H - HOUR, { marker: 1 }), reading(H - HOUR, { marker: 2 })], H), 1, 'twice in one list');
+    assert.equal(book.load([reading(H - HOUR, { marker: 3 })], H), 1);
+    fill(book, H, { notes: 60 * 10 });
+    assert.equal(book.load([reading(H, { marker: 4 })], H + HOUR), 1);
+    assert.equal(book.load([reading(H, { marker: 5 })], H + HOUR), 1);
+    assert.deepEqual(book.readings().map((r: HourReading) => r.markerPerMin), [1, 10]);
+  });
+
+  it('what is no reading at all: null, a number, text, an empty object, a missing metric', () => {
+    for (const v of [null, undefined, 5, 'reading', {}, [], { hourUtcMs: H - HOUR }]) {
+      assert.equal(refused(v), 1, String(v));
+    }
+  });
+
+  it('the count is of the refused only; the good ones of a mixed list are kept, whatever stands beside them', () => {
+    const book = createBaselines();
+    const list = [reading(H), reading(H - HOUR), null, reading(H - 2 * HOUR, { signer: -1 }), reading(H - 3 * HOUR), reading(H - HOUR), reading(H - 8 * DAY), reading(H - 4 * HOUR + 1), reading(H - 5 * HOUR)];
+    assert.equal(book.load(list as unknown as readonly HourReading[], at), 6);
+    assert.deepEqual(hoursOf(book), [H - 5 * HOUR, H - 3 * HOUR, H - HOUR]);
+  });
+
+  it('a loaded reading is never handed back as it came: an extra member, a getter that changes its answer, a later change by the caller', () => {
+    const keys = ['hourUtcMs', 'markerPerMin', 'decodeShareBps', 'signerRatioBps', 'feeRatioBps'].sort();
+    const clean = (book: BaselineBook): void => {
+      for (const r of book.readings()) {
+        assert.deepEqual(Object.keys(r).sort(), keys);
+        plain(r);
+      }
+    };
+    const extra = createBaselines();
+    extra.load([{ ...reading(H - HOUR), note: 'free text that must not travel' } as unknown as HourReading], H);
+    clean(extra);
+
+    for (const goodReads of [0, 1, 2, 3, 4, 5]) {
+      let reads = 0;
+      const shifty = { ...reading(H - HOUR) };
+      Object.defineProperty(shifty, 'markerPerMin', { enumerable: true, get: () => ((reads += 1), reads <= goodReads ? 250 : 'free text that must not travel') });
+      const book = createBaselines();
+      book.load([shifty], H);
+      clean(book);
+      for (const r of book.readings()) {
+        assert.equal(r.markerPerMin, 250);
+      }
+    }
+
+    const mine = { ...reading(H - HOUR) };
+    const kept = createBaselines();
+    assert.equal(kept.load([mine], H), 0);
+    (mine as { markerPerMin: number }).markerPerMin = -5;
+    assert.equal(kept.readings()[0]?.markerPerMin, 100);
+    assert.ok(!Object.isFrozen(mine), 'the caller\'s own object is left alone');
+  });
+});
+
+// ---------------------------------------------------------------- FOMO_SIGNAL
+
+const T = 5_000_000; // the monotonic time of each machine's first step: not 0, so a time counted from 0 shows
+const based = (o: Partial<Baselines>): Baselines => Object.freeze({ ...NOTHING, hoursOfReadings: 48, ...o });
+
+/**
+ * One audit: coverage `cov` (null: skipped, page unread) and the two ratios. Taken at the step's own time unless `at` says
+ * otherwise. Expected is 10,000 entries so that seen = coverage in bps.
+ */
+function audit(cov: number | null, signerRatio: number | null = null, feeRatio: number | null = null, at = T, short = false): AuditResult {
+  const stream: StreamAudit = Object.freeze({
+    monoMs: at,
+    fromSlot: cov === null && !short ? null : slot(400_000_000n),
+    toSlot: cov === null && !short ? null : slot(400_000_600n),
+    expected: cov === null ? (short ? 49 : 0) : 10_000,
+    seen: cov ?? 0,
+    coverageBps: cov === null ? null : b(cov),
+    skipped: cov !== null ? null : short ? ('page-short' as const) : ('unread' as const),
+  });
+  return Object.freeze({ stream, ...ratios(signerRatio, feeRatio) });
+}
+
+type Others = readonly FomoSignalReason[];
+
+/** One machine; times are ms after its first step. */
+class Drive {
+  readonly machine: { step(i: SignalInput): FomoSignal } = createFomoSignal();
+  base: Baselines;
+  /** The notes of a step that names none. */
+  notes: number;
+  signal: FomoSignal | null = null;
+  since: number | null = null;
+
+  constructor(base: Baselines = NOTHING, notes = 0) {
+    this.base = base;
+    this.notes = notes;
+  }
+
+  /** The reasons but 'drops-unmeasured', which must be there: open, first opened at the first step, frozen through. */
+  step(at: number, o: Partial<SignalInput> = {}): Others {
+    const s: FomoSignal = this.machine.step(Object.freeze({ monoMs: T + at, streamLive: true, markerNotes: this.notes, logsMissingSince: null, baselines: this.base, audit: null, ...o }));
+    this.since ??= T + at;
+    this.signal = s;
+    plain(s);
+    assert.deepEqual(Object.keys(s).sort(), ['degraded', 'open', 'reasons', 'since']);
+    assert.equal(s.open, true, 'open while the drop rate is not measured');
+    assert.equal(s.since, this.since, 'open since the first step');
+    assert.ok(s.reasons.includes('drops-unmeasured'));
+    return s.reasons.filter((r: FomoSignalReason) => r !== 'drops-unmeasured');
+  }
+
+  /** Steps at from + every, ... up to `to`, each alike; every one must answer `expect`. */
+  run(from: number, to: number, every: number, expect: Others, o: Partial<SignalInput> = {}): void {
+    for (let at = from + every; at <= to; at += every) {
+      assert.deepEqual(this.step(at, o), expect, `at ${String(at)}`);
+    }
+  }
+}
+
+describe('createFomoSignal: drops-unmeasured, open and since', () => {
+  it('the first step opens it: drops-unmeasured alone, not degraded, since that step', () => {
+    const s = createFomoSignal().step({ monoMs: T, streamLive: true, markerNotes: 3, logsMissingSince: null, baselines: NOTHING, audit: null });
+    assert.deepEqual(s, { open: true, reasons: ['drops-unmeasured'], degraded: false, since: T });
+    plain(s);
+  });
+
+  it('three hours of perfect input, good audits included, never clear it (P: cleared after a good audit); since stays the first step', () => {
+    const d = new Drive(based({ markerPerMin: 40, decodeShareBps: b(9_000), signerRatioBps: b(8_700), feeRatioBps: b(10_300), ready: true }), 80);
+    d.step(0);
+    for (let at = 2 * MIN; at <= 3 * HOUR; at += 2 * MIN) {
+      assert.deepEqual(d.step(at, { audit: audit(10_000, 8_700, 10_300, T + at) }), []);
+      assert.equal(d.signal?.degraded, false);
+    }
+    assert.deepEqual(d.signal, { open: true, reasons: ['drops-unmeasured'], degraded: false, since: T });
+  });
+
+  it('since does not move when other reasons come and go', () => {
+    const d = new Drive(NOTHING, 1);
+    d.step(0);
+    assert.deepEqual(d.step(MIN, { logsMissingSince: T }), ['logs-missing']); // step() checks since each time
+    assert.deepEqual(d.step(2 * MIN), []);
+    assert.deepEqual(d.step(3 * MIN, { logsMissingSince: T }), ['logs-missing']);
+    assert.equal(d.signal?.since, T);
+  });
+
+  it('the reasons come in the order of FomoSignalReason, all six at once (reading R99)', () => {
+    const d = new Drive(based({ markerPerMin: 10, signerRatioBps: b(8_700), feeRatioBps: b(10_300) }));
+    d.step(0, { audit: audit(7_000, 1, 1) });
+    d.step(10 * MIN, { audit: audit(7_000, 1, 1), logsMissingSince: T });
+    assert.deepEqual(d.signal?.reasons, ['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'drops-unmeasured']);
+  });
+
+  it('two machines are independent', () => {
+    const one = new Drive();
+    const two = new Drive(NOTHING, 1);
+    one.step(0);
+    two.step(0);
+    assert.deepEqual(one.step(10 * MIN), ['marker-silent']);
+    assert.deepEqual(two.step(10 * MIN), []);
+  });
+});
+
+describe('createFomoSignal: marker-silent (P117 (a), P118)', () => {
+  it('opens at 600,000 ms without a note, not at 599,999 (P: > for >=)', () => {
+    const d = new Drive();
+    assert.deepEqual(d.step(0), []);
+    assert.deepEqual(d.step(599_999), []);
+    assert.deepEqual(d.step(600_000), ['marker-silent']);
+  });
+
+  it('counts from the last note, wherever it came; a note in the step itself ends the silence', () => {
+    const d = new Drive();
+    d.step(0, { markerNotes: 5 });
+    d.step(100_000, { markerNotes: 1 });
+    assert.deepEqual(d.step(699_999), []);
+    assert.deepEqual(d.step(700_000), ['marker-silent']);
+    const saved = new Drive();
+    saved.step(0);
+    saved.step(599_999);
+    assert.deepEqual(saved.step(600_000, { markerNotes: 1 }), []);
+    assert.deepEqual(saved.step(1_199_999), []);
+    assert.deepEqual(saved.step(1_200_000), ['marker-silent']);
+  });
+
+  it('counts live time only, by the flag of the step that ends the stretch: a stream that is down does not open it (P: wall time)', () => {
+    const d = new Drive();
+    d.step(0);
+    assert.deepEqual(d.step(300_000), []);
+    assert.deepEqual(d.step(900_000, { streamLive: false }), [], '10 minutes down');
+    assert.deepEqual(d.step(4_500_000, { streamLive: false }), []);
+    assert.deepEqual(d.step(4_799_999), [], '5 minutes and 4:59.999 live');
+    assert.deepEqual(d.step(4_800_000), ['marker-silent']);
+  });
+
+  it('a note in a step where the stream is down still ends the silence: it came (reading R100)', () => {
+    const d = new Drive();
+    d.step(0);
+    d.step(590_000);
+    d.step(600_000, { streamLive: false, markerNotes: 1 });
+    assert.deepEqual(d.step(1_199_999), []);
+    assert.deepEqual(d.step(1_200_000), ['marker-silent']);
+  });
+
+  it('a stream that is down does not clear it, however long (P: cleared by the clock)', () => {
+    const d = new Drive();
+    d.step(0);
+    assert.deepEqual(d.step(600_000), ['marker-silent']);
+    d.run(600_000, 600_000 + 2 * HOUR, MIN, ['marker-silent'], { streamLive: false });
+  });
+
+  it('no baseline: clears when 30 minutes of good steps have passed since the first good one, at 1,800,000 ms and not at 1,799,999 (reading R101 for the start)', () => {
+    const d = new Drive();
+    d.step(0);
+    assert.deepEqual(d.step(600_000), ['marker-silent']);
+    assert.deepEqual(d.step(660_000, { markerNotes: 1 }), ['marker-silent'], 'the first good step: the next note alone does not clear it');
+    d.run(660_000, 2_400_000, MIN, ['marker-silent'], { markerNotes: 1 });
+    assert.deepEqual(d.step(2_459_999, { markerNotes: 1 }), ['marker-silent']);
+    assert.deepEqual(d.step(2_460_000), []);
+    assert.deepEqual(d.step(3_059_998), [], 'the last note came at 2,459,999');
+    assert.deepEqual(d.step(3_059_999), ['marker-silent'], 'and it opens again');
+  });
+
+  it('no baseline: a note every 9:59.999 is enough; a silence that reaches 10 minutes starts the 30 again', () => {
+    const slow = new Drive();
+    slow.step(0);
+    slow.step(600_000);
+    for (const at of [660_000, 1_259_999, 1_859_998, 2_459_997]) {
+      assert.deepEqual(slow.step(at, { markerNotes: 1 }), ['marker-silent']);
+    }
+    assert.deepEqual(slow.step(2_460_000), []);
+
+    const again = new Drive();
+    again.step(0);
+    again.step(600_000);
+    again.step(660_000, { markerNotes: 1 });
+    assert.deepEqual(again.step(1_260_000), ['marker-silent'], 'silent once more: not good');
+    assert.deepEqual(again.step(1_260_250, { markerNotes: 1 }), ['marker-silent']);
+    d30(again, 1_260_250, ['marker-silent']);
+  });
+
+  it('with a baseline of 10: the good minutes start at 70%, not at the next note', () => {
+    const d = new Drive(based({ markerPerMin: 10 }));
+    d.step(0);
+    d.run(0, 540_000, MIN, []);
+    assert.deepEqual(d.step(600_000), ['marker-silent', 'rate-low']);
+    // 7 a minute: 7, 14, ... in the window, 70 of 70 at 1,200,000
+    d.run(600_000, 2_940_000, MIN, ['marker-silent', 'rate-low'], { markerNotes: 7 });
+    assert.deepEqual(d.step(2_999_999, { markerNotes: 7 }), ['marker-silent', 'rate-low']);
+    assert.deepEqual(d.step(3_000_000), [], '30 minutes after 1,200,000: both at once');
+  });
+
+  it('with a baseline of 0: no rate is low, every judged rate is at 70%, so only the silence counts', () => {
+    const d = new Drive(based({ markerPerMin: 0 }));
+    d.step(0);
+    d.run(0, 540_000, MIN, []);
+    assert.deepEqual(d.step(600_000), ['marker-silent'], 'a rate of 0 is not under 30% of 0');
+    d.step(660_000, { markerNotes: 1 });
+    d30(d, 660_000, ['marker-silent'], 5 * MIN);
+  });
+});
+
+/** From a first good step at `good`: a note every `every` ms, still `open` to the last ms, cleared at 30 minutes. */
+function d30(d: Drive, good: number, open: Others, every = MIN): void {
+  for (let at = good + every; at < good + 30 * MIN; at += every) {
+    assert.deepEqual(d.step(at, { markerNotes: 1 }), open, `at ${String(at)}`);
+  }
+  assert.deepEqual(d.step(good + 30 * MIN - 1, { markerNotes: 1 }), open, '30 minutes less 1 ms');
+  assert.deepEqual(d.step(good + 30 * MIN), [], '30 minutes');
+}
+
+describe('createFomoSignal: rate-low, what is judged (P117 (b))', () => {
+  /** A machine at 60 s steps from 0, `perStep` notes each, up to `to`; every step must answer []. */
+  const steady = (markerPerMin: number, perStep: number, to: number): Drive => {
+    const d = new Drive(based({ markerPerMin }), perStep);
+    d.step(0);
+    d.run(0, to, MIN, []);
+    return d;
+  };
+
+  it('30% exactly is not low, one note less is (P: <= for <)', () => {
+    const d = steady(10, 3, 1_200_000);
+    assert.deepEqual(d.step(1_260_000, { markerNotes: 2 }), ['rate-low'], '29 in 10 minutes against 3.0 a minute');
+    const seven = steady(7, 2, 540_000); // 30% of 7 is 2.1 a minute: 21 in 10 minutes
+    assert.deepEqual(seven.step(600_000, { markerNotes: 3 }), [], '21');
+    assert.deepEqual(steady(7, 2, 540_000).step(600_000, { markerNotes: 2 }), ['rate-low'], '20');
+  });
+
+  it('the rate is compared as it is, not cut to whole notes a minute (reading R102)', () => {
+    const at15 = steady(5, 1, 540_000);
+    assert.deepEqual(at15.step(600_000, { markerNotes: 6 }), [], '15 in 10 minutes is 1.5, 30% of 5; cut to 1 it would open');
+    assert.deepEqual(steady(5, 1, 540_000).step(600_000, { markerNotes: 5 }), ['rate-low'], '14');
+  });
+
+  it('not judged before the machine has run 10 minutes (P: judged at once)', () => {
+    const d = new Drive(based({ markerPerMin: 10 }), 1);
+    d.step(0);
+    d.run(0, 540_000, MIN, []);
+    assert.deepEqual(d.step(599_999), []);
+    assert.deepEqual(d.step(600_000), ['rate-low']);
+  });
+
+  it('judged at 75% live and not under: 450,000 ms of the window, not 449,999 (P: no live rule; live throughout)', () => {
+    // 30 s steps, the first five down: 450,000 live at 600,000
+    const at75 = new Drive(based({ markerPerMin: 10 }), 1);
+    at75.step(0);
+    at75.run(0, 150_000, 30_000, [], { streamLive: false });
+    at75.run(150_000, 570_000, 30_000, []);
+    assert.deepEqual(at75.step(600_000), ['rate-low']);
+    const under = new Drive(based({ markerPerMin: 10 }), 1);
+    under.step(0);
+    under.run(0, 120_000, 30_000, [], { streamLive: false });
+    under.step(150_001, { streamLive: false });
+    under.run(150_000, 570_000, 30_000, []);
+    assert.deepEqual(under.step(600_000), [], '449,999 live');
+    assert.deepEqual(under.step(600_001), ['rate-low'], '450,000 live');
+  });
+
+  it('the notes are over the live minutes: 24 in 8 live minutes are 3.0 a minute, 23 are not (P: over 10 minutes)', () => {
+    for (const [notes, expect] of [
+      [24, []],
+      [23, ['rate-low']],
+    ] as const) {
+      const d = new Drive(based({ markerPerMin: 10 }));
+      d.step(0);
+      d.step(60_000);
+      d.step(120_000, { streamLive: false });
+      d.step(180_000, { streamLive: false });
+      d.step(240_000, { markerNotes: notes });
+      d.run(240_000, 540_000, MIN, []);
+      assert.deepEqual(d.step(600_000), expect, String(notes));
+    }
+  });
+
+  it('the notes of a step where the stream is down are in the rate; its time is not (reading R100)', () => {
+    const d = new Drive(based({ markerPerMin: 10 }));
+    d.step(0);
+    d.step(60_000, { streamLive: false, markerNotes: 24 });
+    d.step(120_000, { streamLive: false });
+    d.run(120_000, 540_000, MIN, []);
+    assert.deepEqual(d.step(600_000), []);
+  });
+
+  it('the window is (now - 10 min, now]: a step 599,999 ms ago is in, 600,000 is out, the step itself is in (P: closed at the old end, open at the new)', () => {
+    const d = new Drive(based({ markerPerMin: 10 }));
+    d.step(0);
+    d.step(60_000, { markerNotes: 300 });
+    d.run(60_000, 540_000, MIN, []);
+    assert.deepEqual(d.step(600_000, { markerNotes: 1 }), []);
+    assert.deepEqual(d.step(659_999), [], 'the 300 at 60,000 are 599,999 ms old');
+    assert.deepEqual(d.step(660_000), ['rate-low']);
+    const last = new Drive(based({ markerPerMin: 10 }));
+    last.step(0);
+    last.run(0, 540_000, MIN, []);
+    assert.deepEqual(last.step(600_000, { markerNotes: 30 }), [], 'the 30 came in this step');
+  });
+
+  it('a step is in the window whole, its notes and its live time, though it began before it (reading R103)', () => {
+    const d = new Drive(based({ markerPerMin: 10 }));
+    d.step(0);
+    d.step(60_001, { markerNotes: 30 });
+    d.run(60_000, 600_000, MIN, []); // the first of these at 120,000
+    assert.deepEqual(d.step(660_000), ['rate-low'], '30 notes over 660,000 live ms; over 600,000 they would be 3.0 a minute');
+  });
+
+  it('never opens without a baseline (P), and any baseline opens it, `ready` or not (reading R104)', () => {
+    const none = new Drive(based({ markerPerMin: null, ready: true }));
+    none.step(0);
+    for (let at = 9 * MIN; at <= 3 * HOUR; at += 9 * MIN) {
+      assert.deepEqual(none.step(at, { markerNotes: 1 }), []);
+    }
+    for (const ready of [true, false]) {
+      const d = new Drive(based({ markerPerMin: 10, ready }), 1);
+      d.step(0);
+      d.run(0, 540_000, MIN, []);
+      assert.deepEqual(d.step(600_000), ['rate-low'], `ready ${String(ready)}`);
+    }
+  });
+
+  it('not judged, it keeps its answer: a closed one stays closed, an open one open', () => {
+    const d = new Drive(based({ markerPerMin: 10 }), 3);
+    d.step(0);
+    d.run(0, 600_000, MIN, []);
+    // down for 20 minutes: 27 notes over 9 live minutes, 24 over 8, then not judged
+    d.run(600_000, 1_800_000, MIN, [], { streamLive: false, markerNotes: 0 });
+    d.run(1_800_000, 2_220_000, MIN, [], { markerNotes: 0 }); // 7 live minutes: not judged yet
+    assert.deepEqual(d.step(2_280_000, { markerNotes: 0 }), ['rate-low'], '8 live minutes');
+    d.run(2_280_000, 2_280_000 + 90 * MIN, MIN, ['rate-low'], { streamLive: false, markerNotes: 100 });
+  });
+});
+
+describe('createFomoSignal: rate-low, how it clears (P118)', () => {
+  /** A machine with a baseline of 10 where rate-low opened at 600,000, then 7 notes a minute from 660,000 on. */
+  const opened = (): Drive => {
+    const d = new Drive(based({ markerPerMin: 10 }), 1);
+    d.step(0);
+    d.run(0, 540_000, MIN, []);
+    assert.deepEqual(d.step(600_000, { markerNotes: 1 }), ['rate-low']);
+    d.notes = 7;
+    return d;
+  };
+  // The window holds 9 x 1 + 7 at 660,000 and one 1 less a minute later: 70 (all sevens) at 1,200,000.
+
+  it('30 good minutes from the first step at 70% (P: 70% missed by <=; cleared at the first good step; at 10 minutes)', () => {
+    const d = opened();
+    d.run(600_000, 2_940_000, MIN, ['rate-low']);
+    assert.deepEqual(d.step(2_999_999), ['rate-low'], '30 minutes less 1 ms (77 notes over 659,999 live ms)');
+    assert.deepEqual(d.step(3_000_000, { markerNotes: 0 }), [], '70 notes over 600,000');
+  });
+
+  it('69 of 70 is not good: it never clears', () => {
+    const d = opened();
+    for (let at = 660_000; at <= 3 * HOUR; at += MIN) {
+      assert.deepEqual(d.step(at, { markerNotes: (at / MIN) % 10 === 0 ? 6 : 7 }), ['rate-low']); // 69 in every window
+    }
+  });
+
+  it('one step under 70% starts the 30 minutes again', () => {
+    const d = opened();
+    d.run(600_000, 1_440_000, MIN, ['rate-low']);
+    d.step(1_500_000, { markerNotes: 8 }); // 71
+    d.step(1_560_000, { markerNotes: 6 }); // 70 until the 8 leaves
+    d.run(1_560_000, 2_040_000, MIN, ['rate-low']);
+    assert.deepEqual(d.step(2_100_000), ['rate-low'], '69: the one step that is not good');
+    d.run(2_100_000, 3_900_000, MIN, ['rate-low']); // good again from 2,160,000
+    assert.deepEqual(d.step(3_960_000), []);
+  });
+
+  it('one step not judged starts them again, though no rate was low', () => {
+    const d = new Drive();
+    d.step(0);
+    d.step(600_000);
+    const down = new Set([1_200_000, 1_260_000, 1_740_000]); // three down in the window at 1,740,000 only: 7 live minutes
+    for (let at = 660_000; at <= 3_540_000; at += MIN) {
+      assert.deepEqual(d.step(at, { markerNotes: 1, streamLive: !down.has(at) }), ['marker-silent'], `at ${String(at)}`);
+    }
+    assert.deepEqual(d.step(3_600_000), [], '30 minutes after 1,800,000');
+    const two = new Drive();
+    two.step(0);
+    two.step(600_000);
+    for (let at = 660_000; at <= 2_400_000; at += MIN) {
+      two.step(at, { markerNotes: 1, streamLive: at !== 1_200_000 && at !== 1_260_000 });
+    }
+    assert.deepEqual(two.step(2_460_000), [], 'two down leave 8 live minutes: judged throughout');
+  });
+
+  it('a stream that goes down for long starts them again, and they run only once the rate is judged again', () => {
+    const d = new Drive();
+    d.step(0);
+    d.step(600_000);
+    d.run(600_000, 1_860_000, MIN, ['marker-silent'], { markerNotes: 1 }); // 20 good minutes
+    d.run(1_860_000, 4_260_000, MIN, ['marker-silent'], { streamLive: false });
+    d.run(4_260_000, 6_480_000, MIN, ['marker-silent'], { markerNotes: 1 }); // 8 live minutes at 4,740,000
+    assert.deepEqual(d.step(6_540_000), []);
+  });
+
+  it('with the baseline gone meanwhile, 30 minutes without silence clear it', () => {
+    const d = opened();
+    d.base = NOTHING;
+    d.notes = 1;
+    d.run(600_000, 2_400_000, MIN, ['rate-low']);
+    assert.deepEqual(d.step(2_460_000), [], '30 minutes after 660,000');
+  });
+
+  it('cleared, it opens again at the next low rate', () => {
+    const d = opened();
+    d.run(600_000, 2_940_000, MIN, ['rate-low']);
+    assert.deepEqual(d.step(3_000_000), []);
+    d.notes = 0;
+    d.run(3_000_000, 3_300_000, MIN, []); // under 70% at once, 35 notes left at 3,300,000: 3.5 a minute
+    assert.deepEqual(d.step(3_360_000), ['rate-low'], '28 left');
+  });
+});
+
+describe('createFomoSignal: ratio-moved (P117 (c), P118)', () => {
+  const BASE = based({ signerRatioBps: b(8_700), feeRatioBps: b(10_300) }); // 20%: 1,740 and 2,060
+  const A = 1_000;
+  const M10 = 10 * MIN;
+  const drive = (base = BASE): Drive => {
+    const d = new Drive(base, 1);
+    d.step(0);
+    return d;
+  };
+  /** Whether two audits with these ratios, 10 minutes apart, open it. */
+  const opens = (s: number | null, f: number | null, base = BASE): boolean => {
+    const d = drive(base);
+    assert.deepEqual(d.step(A, { audit: audit(null, s, f) }), [], 'one audit is never enough (P)');
+    return d.step(A + M10, { audit: audit(null, s, f) }).includes('ratio-moved');
+  };
+  const MOVED = [6_000, 10_300] as const;
+  /** A machine where it opened at A + 10 minutes. */
+  const opened = (): Drive => {
+    const d = drive();
+    d.step(A, { audit: audit(null, ...MOVED) });
+    assert.deepEqual(d.step(A + M10, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+    return d;
+  };
+
+  it('two moved audits 600,000 ms apart open it, 599,999 do not (P: one audit enough; > for >=)', () => {
+    const d = drive();
+    assert.deepEqual(d.step(A, { audit: audit(null, ...MOVED) }), []);
+    assert.deepEqual(d.step(A + M10 - 1, { audit: audit(null, ...MOVED) }), []);
+    assert.deepEqual(d.step(A + M10, { audit: audit(null, ...MOVED) }), ['ratio-moved'], 'measured from the first moved one, not the one before');
+  });
+
+  it('one moved audit alone never opens it, nor does time after it', () => {
+    const d = drive();
+    d.step(A, { audit: audit(null, ...MOVED) });
+    d.run(A, A + 59 * MIN, MIN, []);
+  });
+
+  it('20% exactly is within, one more is away, on both sides and for each ratio (P: >= for >; one side only; one ratio only)', () => {
+    for (const [s, f, away] of [
+      [8_700, 10_300, false],
+      [6_960, 10_300, false],
+      [6_959, 10_300, true],
+      [10_440, 10_300, false],
+      [10_441, 10_300, true],
+      [8_700, 8_240, false],
+      [8_700, 8_239, true],
+      [8_700, 12_360, false],
+      [8_700, 12_361, true],
+      [6_960, 12_360, false],
+      [1, 1, true],
+      [0, 10_300, true],
+    ] as const) {
+      assert.equal(opens(s, f), away, `${String(s)} ${String(f)}`);
+    }
+  });
+
+  it('20% of the baseline is not rounded: of 8,703 it is 1,740.6', () => {
+    const base = based({ signerRatioBps: b(8_703), feeRatioBps: b(10_300) });
+    assert.equal(opens(8_703 - 1_740, 10_300, base), false);
+    assert.equal(opens(8_703 - 1_741, 10_300, base), true);
+    assert.equal(opens(8_703 + 1_740, 10_300, base), false);
+    assert.equal(opens(8_703 + 1_741, 10_300, base), true);
+  });
+
+  it('one ratio away is moved though the other is unknown; one within and the other unknown is not', () => {
+    assert.equal(opens(6_000, null), true);
+    assert.equal(opens(null, 5_000), true);
+    assert.equal(opens(8_700, null), false);
+    assert.equal(opens(null, 10_300), false);
+    assert.equal(opens(null, null), false);
+  });
+
+  it('never opens without a baseline (P); a ratio is judged against its own baseline only', () => {
+    assert.equal(opens(1, 1, based({ ready: true })), false);
+    assert.equal(opens(1, 10_300, based({ feeRatioBps: b(10_300) })), false, 'the signer has no baseline');
+    assert.equal(opens(8_700, 1, based({ signerRatioBps: b(8_700) })), false);
+    assert.equal(opens(1, 1, based({ feeRatioBps: b(10_300) })), true);
+  });
+
+  it('a normal audit between starts it again; one that says nothing, or a skipped one, does not', () => {
+    const d = drive();
+    d.step(A, { audit: audit(null, ...MOVED) });
+    d.step(A + 9 * MIN, { audit: audit(null, 8_700, 10_300) });
+    assert.deepEqual(d.step(A + M10, { audit: audit(null, ...MOVED) }), []);
+    assert.deepEqual(d.step(A + 2 * M10 - 1, { audit: audit(null, ...MOVED) }), []);
+    assert.deepEqual(d.step(A + 2 * M10, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+
+    const quiet = drive();
+    quiet.step(A, { audit: audit(null, ...MOVED) });
+    quiet.step(A + 3 * MIN, { audit: audit(10_000, 8_700, null) });
+    quiet.step(A + 5 * MIN, { audit: audit(10_000, null, 10_300) });
+    quiet.step(A + 7 * MIN, { audit: audit(null) });
+    assert.deepEqual(quiet.step(A + M10, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+  });
+
+  it('clears at once on a normal audit, both ratios known and within; not on one ratio within, a skipped audit, or a moved one (P: cleared by a skipped audit)', () => {
+    const d = opened();
+    const at = A + M10;
+    assert.deepEqual(d.step(at + 1 * MIN, { audit: audit(10_000, 8_700, null) }), ['ratio-moved']);
+    assert.deepEqual(d.step(at + 2 * MIN, { audit: audit(10_000, null, 10_300) }), ['ratio-moved']);
+    assert.deepEqual(d.step(at + 3 * MIN, { audit: audit(null) }), ['ratio-moved']);
+    assert.deepEqual(d.step(at + 4 * MIN, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+    assert.deepEqual(d.step(at + 5 * MIN, { audit: audit(null, 6_960, 12_360) }), []);
+    assert.deepEqual(d.step(at + 20 * MIN, { audit: audit(null, ...MOVED) }), [], 'the count started again');
+    assert.deepEqual(d.step(at + 30 * MIN, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+  });
+
+  it('clears after 60 minutes without an audit it can judge, at 3,600,000 ms and not 1 ms before; the coverage audits meanwhile do not count (P117)', () => {
+    const d = opened();
+    const last = A + M10;
+    for (let at = last + 10 * MIN; at < last + HOUR; at += 10 * MIN) {
+      assert.deepEqual(d.step(at, { audit: audit(10_000, 8_700, null) }), ['ratio-moved']); // coverage judged, ratios not
+    }
+    assert.deepEqual(d.step(last + HOUR - 1), ['ratio-moved']);
+    assert.deepEqual(d.step(last + HOUR), []);
+  });
+
+  it('a moved audit while open starts the 60 minutes again', () => {
+    const d = opened();
+    const last = A + M10 + 50 * MIN;
+    d.step(last, { audit: audit(null, ...MOVED) });
+    d.run(last, last + 59 * MIN, MIN, ['ratio-moved']);
+    assert.deepEqual(d.step(last + HOUR), []);
+  });
+
+  it('the 60 minutes also end the wait for a second moved audit: the next one is the first again (P118)', () => {
+    const d = drive();
+    d.step(A, { audit: audit(null, ...MOVED) });
+    d.step(A + HOUR); // ran out here
+    assert.deepEqual(d.step(A + HOUR + 250, { audit: audit(null, ...MOVED) }), []);
+    assert.deepEqual(d.step(A + HOUR + 250 + M10, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+    const soon = drive();
+    soon.step(A, { audit: audit(null, ...MOVED) });
+    assert.deepEqual(soon.step(A + HOUR - 1, { audit: audit(null, ...MOVED) }), ['ratio-moved'], 'not run out yet');
+  });
+
+  it('an audit in the very step where the 60 minutes run out is judged first: no 60 minutes passed without one (reading R105)', () => {
+    const d = opened();
+    const last = A + M10;
+    assert.deepEqual(d.step(last + HOUR, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+    assert.deepEqual(d.step(last + 2 * HOUR - 1), ['ratio-moved']);
+    assert.deepEqual(d.step(last + 2 * HOUR), []);
+    const waiting = drive();
+    waiting.step(A, { audit: audit(null, ...MOVED) });
+    assert.deepEqual(waiting.step(A + HOUR, { audit: audit(null, ...MOVED) }), ['ratio-moved']);
+  });
+
+  it('the time of an audit is the step\'s, not the one written in the audit (reading R105)', () => {
+    const d = drive();
+    d.step(A, { audit: audit(null, ...MOVED, Number.NaN) });
+    assert.deepEqual(d.step(A + M10 - 1, { audit: audit(null, ...MOVED, T + HOUR) }), []);
+    assert.deepEqual(d.step(A + M10, { audit: audit(null, ...MOVED, 0) }), ['ratio-moved']);
+  });
+});
+
+describe('createFomoSignal: coverage-low and degraded (s.20.10, P117, P118)', () => {
+  const drive = (): Drive => {
+    const d = new Drive(NOTHING, 1);
+    d.step(0);
+    return d;
+  };
+  const cov = (d: Drive, at: number, c: number | null, short = false): Others => d.step(at, { audit: audit(c, null, null, T + at, short) });
+
+  it('two successful audits running under 8,000 open it; 7,999 is under, 8,000 is not (P: one enough; <= for <)', () => {
+    const d = drive();
+    assert.deepEqual(cov(d, 2 * MIN, 7_999), []);
+    assert.deepEqual(cov(d, 4 * MIN, 7_999), ['coverage-low']);
+    const edge = drive();
+    cov(edge, 2 * MIN, 7_999);
+    assert.deepEqual(cov(edge, 4 * MIN, 8_000), []);
+    assert.deepEqual(cov(edge, 6 * MIN, 7_999), [], 'the 8,000 broke the run');
+    assert.deepEqual(cov(edge, 8 * MIN, 0), ['coverage-low']);
+  });
+
+  it('skipped audits and short pages between them do not break the run, and count for nothing (P: a null read as 0; the run broken)', () => {
+    const d = drive();
+    cov(d, 2 * MIN, 5_000);
+    assert.deepEqual(cov(d, 4 * MIN, null), []);
+    assert.deepEqual(cov(d, 6 * MIN, null, true), []);
+    assert.deepEqual(d.step(8 * MIN), []);
+    assert.deepEqual(cov(d, 10 * MIN, 7_999), ['coverage-low']);
+    const nulls = drive();
+    cov(nulls, 2 * MIN, null);
+    assert.deepEqual(cov(nulls, 4 * MIN, null, true), []);
+    assert.equal(nulls.signal?.degraded, false);
+  });
+
+  it('clears at 9,500 and not at 9,499, nor by a skipped audit or a short page (P: cleared by a skipped audit; at 8,000)', () => {
+    const d = drive();
+    cov(d, 2 * MIN, 1_000);
+    cov(d, 4 * MIN, 1_000);
+    assert.deepEqual(cov(d, 6 * MIN, 9_499), ['coverage-low']);
+    assert.deepEqual(cov(d, 8 * MIN, null), ['coverage-low']);
+    assert.deepEqual(cov(d, 10 * MIN, null, true), ['coverage-low']);
+    assert.deepEqual(cov(d, 12 * MIN, 9_500), []);
+    assert.deepEqual(cov(d, 14 * MIN, 1_000), [], 'the run started again');
+    assert.deepEqual(cov(d, 16 * MIN, 1_000), ['coverage-low']);
+  });
+
+  it('clears after 60 minutes without a coverage, at 3,600,000 ms and not 1 ms before; ratio audits meanwhile do not count; degraded stays', () => {
+    const d = new Drive(based({ signerRatioBps: b(8_700), feeRatioBps: b(10_300) }), 1);
+    d.step(0);
+    cov(d, 2 * MIN, 7_000);
+    const last = 4 * MIN;
+    cov(d, last, 7_000);
+    for (let at = last + 10 * MIN; at < last + HOUR; at += 10 * MIN) {
+      assert.deepEqual(d.step(at, { audit: audit(null, 8_700, 10_300, T + at) }), ['coverage-low']);
+    }
+    assert.deepEqual(d.step(last + HOUR - 1), ['coverage-low']);
+    assert.deepEqual(d.step(last + HOUR), []);
+    assert.equal(d.signal?.degraded, true, 'the last successful audit is still that one');
+  });
+
+  it('an audit between 8,000 and 9,499 while open starts the 60 minutes again and does not clear', () => {
+    const d = drive();
+    cov(d, 2 * MIN, 7_000);
+    cov(d, 4 * MIN, 7_000);
+    cov(d, 54 * MIN, 9_000);
+    d.run(54 * MIN, 113 * MIN, MIN, ['coverage-low']);
+    assert.deepEqual(d.step(114 * MIN), []);
+  });
+
+  it('the 60 minutes do not break the run of low ones: one more low audit opens it again (reading R106)', () => {
+    const d = drive();
+    cov(d, 2 * MIN, 7_000);
+    cov(d, 4 * MIN, 7_000);
+    d.step(4 * MIN + HOUR);
+    assert.deepEqual(d.step(4 * MIN + HOUR + 250), []);
+    assert.deepEqual(cov(d, 70 * MIN, 7_000), ['coverage-low'], 'the last two successful audits are both under 80%');
+    const apart = drive();
+    cov(apart, 2 * MIN, 7_000);
+    apart.step(70 * MIN);
+    assert.deepEqual(cov(apart, 80 * MIN, 7_000), ['coverage-low']);
+  });
+
+  it('degraded is the last successful audit under 9,500: false before any, unmoved by a skipped one (P)', () => {
+    const d = drive();
+    const after = (at: number, c: number | null): boolean | undefined => {
+      cov(d, at, c);
+      return d.signal?.degraded;
+    };
+    assert.equal(d.signal?.degraded, false);
+    assert.equal(after(2 * MIN, null), false);
+    assert.equal(after(4 * MIN, 9_499), true);
+    assert.equal(after(6 * MIN, null), true);
+    d.step(7 * MIN);
+    assert.equal(d.signal?.degraded, true, 'a step without an audit changes nothing');
+    assert.equal(after(8 * MIN, 9_500), false);
+    assert.equal(after(10 * MIN, 0), true);
+    assert.equal(after(12 * MIN, 10_000), false);
+  });
+});
+
+describe('createFomoSignal: logs-missing', () => {
+  it('open from 30,000 ms after logsMissingSince, not at 29,999 (P: > for >=), live or not, and gone the step it is null', () => {
+    const d = new Drive(NOTHING, 1);
+    d.step(0);
+    assert.deepEqual(d.step(40_000, { logsMissingSince: T + 10_001 }), []);
+    assert.deepEqual(d.step(40_001, { logsMissingSince: T + 10_001 }), ['logs-missing']);
+    assert.deepEqual(d.step(50_000, { logsMissingSince: T + 10_001, streamLive: false }), ['logs-missing']);
+    assert.deepEqual(d.step(50_250), []);
+    assert.deepEqual(d.step(50_500, { logsMissingSince: T + 50_500 }), [], 'missing from now on');
+    assert.deepEqual(d.step(51_000, { logsMissingSince: 0 }), ['logs-missing'], 'since before the machine began');
+  });
+
+  it('a logsMissingSince that is not finite counts as missing, one in the future does not (reading R107)', () => {
+    const d = new Drive(NOTHING, 1);
+    d.step(0);
+    for (const v of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.deepEqual(d.step(100, { logsMissingSince: v }), ['logs-missing'], String(v));
+    }
+    assert.deepEqual(d.step(200, { logsMissingSince: T + HOUR }), []);
+  });
+});
+
+describe('createFomoSignal: a bad step is our own bug (a TypeError), and the machine stays as it was', () => {
+  const LOW = audit(1, 1, 1);
+  const good = (at: number, o: Partial<SignalInput> = {}): SignalInput => ({ monoMs: T + at, streamLive: true, markerNotes: 0, logsMissingSince: null, baselines: NOTHING, audit: null, ...o });
+  const badNotes: readonly unknown[] = [0.5, -1, Number.NaN, Number.POSITIVE_INFINITY, '3', undefined, null];
+
+  it('a time that is not finite or goes back, a note count that is not a whole number', () => {
+    const m = createFomoSignal();
+    for (const t of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined, null, '5000000']) {
+      assert.throws(() => m.step(good(0, { monoMs: t as number })), TypeError, `first step at ${String(t)}`);
+    }
+    for (const n of badNotes) {
+      assert.throws(() => m.step(good(0, { markerNotes: n as number })), TypeError, `notes ${String(n)}`);
+    }
+    m.step(good(0));
+    assert.throws(() => m.step(good(-1)), TypeError);
+    assert.throws(() => m.step(good(-0.001)), TypeError);
+    assert.doesNotThrow(() => m.step(good(0)), 'the same time is not back');
+    assert.doesNotThrow(() => m.step(good(1)));
+  });
+
+  it('after bad steps the machine answers as one that never saw them (P: the time, the notes or the audit taken before the check)', () => {
+    const clean = createFomoSignal();
+    const hit = createFomoSignal();
+    const base = based({ markerPerMin: 10, signerRatioBps: b(8_700), feeRatioBps: b(10_300) });
+    const opens = new Set<string>();
+    for (let k = 0; k <= 130; k += 1) {
+      const at = k * MIN;
+      for (const n of badNotes) {
+        assert.throws(() => hit.step(good(at + HOUR, { markerNotes: n as number, audit: LOW, baselines: base })), TypeError);
+      }
+      assert.throws(() => hit.step(good(Number.NaN, { markerNotes: 1_000, audit: LOW, streamLive: false, baselines: base })), TypeError);
+      if (k > 0) {
+        assert.throws(() => hit.step(good(at - MIN - 1, { markerNotes: 1_000, audit: LOW, baselines: base })), TypeError);
+      }
+      const input = good(at, {
+        markerNotes: k < 15 ? 0 : 7,
+        streamLive: k % 7 !== 6,
+        baselines: base,
+        logsMissingSince: k === 40 ? T : null,
+        audit: k % 2 === 1 ? null : k < 20 ? audit(7_000, 6_000, null, T + at) : k < 60 ? audit(9_000, 8_700, 10_300, T + at) : audit(10_000, null, 10_300, T + at),
+      });
+      const want = clean.step(input);
+      assert.deepEqual(hit.step(input), want, `step ${String(k)}`);
+      want.reasons.forEach((r: string) => opens.add(r));
+    }
+    assert.deepEqual([...opens].sort(), [...REASONS].sort(), 'the sequence reached every reason');
+  });
+});
