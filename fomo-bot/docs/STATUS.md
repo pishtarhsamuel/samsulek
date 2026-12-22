@@ -135,9 +135,15 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    conditions C117 to C120. No limit moves and there is no owner question. For R4 to weigh: P123, P134, P136, P140 and the
    top-buyer share of a coin whose last curve buy L6 leaves out.
 22. **Step 3h-0** (chain/rpc.ts: a page of up to 1,000 signatures, D24): 6 new tests, planted bugs 8 of 8, s.21.13.
+23. **Step 3h-1** (chain/client.ts tells one outcome per request, for the breakers; a trade that cannot be read is a gap;
+   two small additions for the counts): 52 new tests, planted bugs 53 of 53, s.21.14. One point of the design corrected: a
+   block the chain skipped is no error of the server.
 Next: **3h's code** (the health loops and the engine's wiring, C111), in seven parts, each with its tests first (s.21.12):
-3h-0 is done; 3h-1 (small changes to earlier parts), 3h-2 (loops and breakers), 3h-3 (alerts and counts), 3h-4 (what is read next), 3h-5 (the data plane), 3h-6 (the engine, the shadow); then
+3h-0 and 3h-1 are done; 3h-2 (loops and breakers), 3h-3 (alerts and counts), 3h-4 (what is read next), 3h-5 (the data plane), 3h-6 (the engine, the shadow); then
 review R4 (3g and 3h) with its 30-minute shadow, then 3i, 3j and R5, which close Phase 3.
+Asked by the owner on 2026-12-22: when 3h is built and R4 has passed, tell them it is time to switch the session's model and
+give the commands again (they want a cheaper main model with a stronger advisor). The agents in .claude/agents/ inherit the
+session's model, so first ask whether to pin risk-guardian and security-auditor to the stronger one (a protected file).
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports
 (5), the security audit (6), the server paper soak (7, weeks of waiting by design) and live readiness (8) still ahead.

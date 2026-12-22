@@ -41,6 +41,9 @@
 //   narrower for it (gaps.test.ts pins the ledger's half).
 // - R134 a note is good by its slot and its signature alone: broken, truncated, failed or with lines the parser refuses, it
 //   raises the tip as any other; one whose signature cannot be read does not.
+// Step 3h-1 (s.21.8 (ii), P131) adds the gap `note-undecoded`. Three assertions here changed with it, no count did: the
+// shapes 'an event outside the lists' and 'a trade event cut short' have that gap where they had none, and so do those
+// two notes of the mixed drain. The rule's own tests are note-undecoded.test.ts's.
 // Not pinned: more than 500 notes in one tick; whether a note that throws after step 5 moves H and W; whether a note the
 // ledger drops for its old seq raises the tip (its slot passes the judgement, so at most by 150); the order of `see` against
 // `add` and of different gap codes; whether learnPools merges two pools' gaps of one interval.
@@ -820,7 +823,11 @@ interface Shape {
   readonly seen: readonly Address[];
   readonly adds: readonly FlowLeg[];
   readonly counts: IngestCounts;
+  /** None unless given. */
+  readonly gaps?: readonly GapEvent[];
 }
+/** 3h-1: the gap of a note in which something did not decode. */
+const UNDECODED: readonly GapEvent[] = [gap('note-undecoded', T0 + 1_000, M1)];
 const nonSol = (i: number): Uint8Array => curveBuy(i, { quoteMint: QUOTE, solAmount: 0n, quoteAmount: 777n });
 const SHAPES: readonly Shape[] = [
   { name: 'a SOL curve buy', spec: buyNote(1), seen: [mintOf(1)], adds: [curveLeg(1, M1)], counts: ONE },
@@ -869,8 +876,8 @@ const SHAPES: readonly Shape[] = [
   { name: 'only listed non-trade events', spec: { frames: [accInit('pumpswap')] }, seen: [], adds: [], counts: counts({ notes: 1, accepted: 1, markerNotes: 1, family: { other: 1 }, router: { direct: 1 }, venue: { known: 1 } }) },
   { name: 'L1, a CPMM and a LaunchLab event in other programs\' frames', spec: { frames: [frame(otherProgram(1), [CPMM_SWAP, LAUNCHLAB_TRADE])] }, seen: [], adds: [], counts: counts({ notes: 1, accepted: 1, markerNotes: 1, family: { other: 1 }, router: { other: 1 } }) },
   { name: "DFlow's two-part line: odd data, never a leg", spec: { frames: [frame('dflow', [DFLOW_TWO_PART])] }, seen: [], adds: [], counts: counts({ notes: 1, accepted: 1, markerNotes: 1, family: { other: 1 }, router: { dflow: 1 }, oddData: 1 }) },
-  { name: 'an event outside the lists', spec: { frames: [venueFrame('pumpswap', [foreignEvent('0102030405060708', 40)])] }, seen: [], adds: [], counts: counts({ notes: 1, accepted: 1, markerNotes: 1, family: { unknown: 1 }, router: { direct: 1 }, decode: { legs: 1 }, venue: { unknown: { pumpswap: 1 } } }) },
-  { name: 'a trade event cut short', spec: { frames: [curveTrade(curveBuy(1).slice(0, 100))] }, seen: [], adds: [], counts: counts({ notes: 1, accepted: 1, markerNotes: 1, family: { pump: 1 }, router: { direct: 1 }, decode: { legs: 1 } }) },
+  { name: 'an event outside the lists: a note-undecoded gap (3h-1)', gaps: UNDECODED, spec: { frames: [venueFrame('pumpswap', [foreignEvent('0102030405060708', 40)])] }, seen: [], adds: [], counts: counts({ notes: 1, accepted: 1, markerNotes: 1, family: { unknown: 1 }, router: { direct: 1 }, decode: { legs: 1 }, venue: { unknown: { pumpswap: 1 } } }) },
+  { name: 'a trade event cut short: a note-undecoded gap (3h-1)', gaps: UNDECODED, spec: { frames: [curveTrade(curveBuy(1).slice(0, 100))] }, seen: [], adds: [], counts: counts({ notes: 1, accepted: 1, markerNotes: 1, family: { pump: 1 }, router: { direct: 1 }, decode: { legs: 1 } }) },
   { name: 'a note of the second subscription is no marker note (R125)', spec: buyNote(1, { sub: 1 }), seen: [mintOf(1)], adds: [curveLeg(1, M1)], counts: countsOver(ONE, { markerNotes: 0 }) },
 ];
 
@@ -881,7 +888,7 @@ describe('which legs reach the first-seen book and the flow book (s.20.2 step 10
       assert.deepEqual(d.seen, s.seen, 'see');
       assert.deepEqual(d.adds, s.adds, 'add: the exact FlowLeg, no other');
       assert.deepEqual(d.counts, s.counts);
-      assert.deepEqual(d.gaps, []);
+      assert.deepEqual(d.gaps, s.gaps ?? []);
     });
   }
 
@@ -1472,7 +1479,7 @@ describe('IngestCounts of a mixed drain, whole (s.20.1, s.20.2)', () => {
     ]);
     assert.deepEqual(d.seen, [1, 3, 4, 5, 6, 7, 9, 12, 16, 31, 32].map(mintOf));
     assert.deepEqual(r.pools(), [poolOf(2), poolOf(8)]);
-    assert.deepEqual([...d.gaps].map((g) => `${g.code} ${String(g.count)}`).sort(), ['ahead-note 1', 'note-broken 1', 'note-truncated 1', 'note-unreadable 1', 'seq-jump 1', 'stale-note 1']);
+    assert.deepEqual([...d.gaps].map((g) => `${g.code} ${String(g.count)}`).sort(), ['ahead-note 1', 'note-broken 1', 'note-truncated 1', 'note-undecoded 2', 'note-unreadable 1', 'seq-jump 1', 'stale-note 1']);
     assert.ok(d.gaps.every((g) => g.fromMono === M1 && g.toMono === M2));
 
     const l = r.learn([poolAnswer(2), poolAnswer(8, { data: null })], M2 + 400);

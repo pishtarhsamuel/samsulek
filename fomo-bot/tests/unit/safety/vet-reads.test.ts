@@ -543,12 +543,24 @@ describe('vetOnce: the curve\'s completion and progress (s.18.6, P43)', () => {
     stoppedAtVenue(five.v, 'reject', 'curve-progress', { progressBps: 5_000, limit: 5_000 });
   });
 
-  it('a supply of 0 or a real reserve above the curve\'s supply: curve-progress {why: unreadable} (P: a negative progress passes)', async () => {
-    for (const curve of [{ supply: 0n }, { supply: 700_000_000_000_000n, realToken: 700_000_000_000_001n }]) {
-      const w = world({ venue: 'pump-curve', curve });
-      const { v } = await vetWorld(w);
-      stoppedAtVenue(v, 'reject', 'curve-progress', { why: 'unreadable' });
+  // (3h-1, s.21.8, C100: the numbers gain `mayhem`, the same decoded curve's flag, so the two kinds are counted apart)
+  it('a supply of 0 or a real reserve above the curve\'s supply: curve-progress {why: unreadable, mayhem: the curve\'s own flag as 0 or 1} (P: a negative progress passes; mayhem missing, or always 0)', async () => {
+    for (const mayhem of [0, 1]) {
+      for (const curve of [{ supply: 0n }, { supply: 700_000_000_000_000n, realToken: 700_000_000_000_001n }]) {
+        const w = world({ venue: 'pump-curve', curve: { ...curve, mayhem } });
+        const { v } = await vetWorld(w);
+        stoppedAtVenue(v, 'reject', 'curve-progress', { why: 'unreadable', mayhem });
+      }
     }
+  });
+
+  it('mayhem is on `unreadable` only: a mayhem curve past the limit, one that passes and a complete one carry the numbers they did (3h-1; P: mayhem on every curve-progress)', async () => {
+    const past = await vetWorld(world({ venue: 'pump-curve', curve: { realToken: realFor(9_000n), mayhem: 1 } }));
+    stoppedAtVenue(past.v, 'reject', 'curve-progress', { progressBps: 9_000, limit: 9_000 });
+    const pass = await vetWorld(world({ venue: 'pump-curve', curve: { realToken: realFor(8_999n), mayhem: 1 } }));
+    assert.deepEqual(Object.keys(checkNamed(pass.v, 'venue')?.numbers ?? {}).sort(), ['progressBps', 'sets', 'venue'], show(pass.v.checks));
+    const done = await vetWorld(world({ venue: 'pump-curve', curve: { complete: 1, supply: 0n, mayhem: 1 } }));
+    stoppedAtVenue(done.v, 'reject', 'curve-complete', {});
   });
 
   it('the progress uses the curve\'s own supply, not the mint\'s (P: the mint supply)', async () => {

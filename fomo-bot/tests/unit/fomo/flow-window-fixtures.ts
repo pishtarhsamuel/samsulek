@@ -48,7 +48,7 @@ export const MIN = 60_000;
 export const MINUTES = Object.freeze([1, 5, 15] as const);
 export const AUDIT_KEEP = 1_200_000;
 
-/** Every gap code of s.20.1, and whether an audit may excuse it (s.20.9 step 2). */
+/** Every gap code of s.20.1 and s.21.8 (3h-1: `note-undecoded`), and whether an audit may excuse it (s.20.9 step 2). */
 export const GAP_HARD: Readonly<Record<GapCode, boolean>> = Object.freeze({
   'seq-jump': false,
   'new-round': false,
@@ -65,6 +65,7 @@ export const GAP_HARD: Readonly<Record<GapCode, boolean>> = Object.freeze({
   'ahead-note': false,
   'note-broken': false,
   'note-truncated': false,
+  'note-undecoded': false,
   'dedupe-overflow': true,
   'pool-unresolved': true,
   'mint-evicted': true,

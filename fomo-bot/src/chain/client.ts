@@ -29,6 +29,8 @@
 // on the first sight of each new version, at most API_VERSION_EVENTS in a process: one endpoint mixes
 // versions (s.30.4b).
 // chain/ never retries (R5). Events carry codes only, and a failing sink never stops a read.
+// Step 3h-1 (PHASE3_DESIGN s.21.2): one outcome per request made or refused, the failure the caller got, for the
+// health side to count; a wrapper would need `simulate`, which only the probe may name (A3).
 import type { MonoClock, WallClock } from '../core/clock.ts';
 import type { Json } from '../core/json.ts';
 import type { Address, BlockHeight, Signature, Slot } from '../core/solana.ts';
@@ -212,6 +214,21 @@ export interface ReadClient {
   programAccounts(q: ProgramQuery, o: CallOpts & { readonly priority: 'P1' | 'P2' | 'P3' | 'P4' }): Promise<ChainResult<readonly KeyedAccount[]>>;
 }
 
+/** One request made or refused, as its caller got it (s.21.2). */
+export interface ReadOutcome {
+  readonly method: ReadMethod;
+  readonly feature: Feature;
+  readonly priority: Priority;
+  /** null: answered. */
+  readonly failure: ChainFailure | null;
+  /** The decoded bytes settled; 0 when nothing was sent. */
+  readonly bytes: number;
+}
+
+export interface OutcomeSink {
+  outcome(o: ReadOutcome): void;
+}
+
 export interface ReadClientOptions {
   readonly endpoint: ProviderEndpoint;
   readonly transport: HttpTransport;
@@ -223,6 +240,8 @@ export interface ReadClientOptions {
   /** The stream that feeds the same slot feed, recycled when HTTP keeps answering ahead of it. */
   readonly stream: StreamRecycler;
   readonly events: ChainEvents;
+  /** Told of every request once its caller's answer is settled; a sink that throws changes nothing. */
+  readonly outcomes?: OutcomeSink;
   /** Only tighter than MAX_REQUEST_BYTES (a test reaches the size check with it); production passes none. */
   readonly tighten?: { readonly maxRequestBytes?: number };
 }
@@ -266,6 +285,17 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
   };
 
   const fail = <T>(failure: ChainFailure): ChainResult<T> => Object.freeze({ ok: false, failure: Object.freeze(failure) });
+  /** The one outcome of a request, sent with the result its caller gets; returns that result. */
+  const told = <T>(method: ReadMethod, asked: CallOpts, r: ChainResult<T>, bytes = 0, skips = false): ChainResult<T> => {
+    const failure = r.ok || (skips && r.failure.kind === 'not-readable') ? null : r.failure;
+    const x: ReadOutcome = Object.freeze({ method, feature: asked.feature, priority: asked.priority, failure, bytes });
+    try {
+      o.outcomes?.outcome(x);
+    } catch {
+      // the sink's failure is the sink's: a read never stops for it
+    }
+    return r;
+  };
   /** A builder refused the request: code 0 is "refused here, never sent". */
   const OUR_BUG: ChainFailure = Object.freeze({ kind: 'our-bug', code: 0 });
 
@@ -349,8 +379,9 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
   /**
    * One request: the size check, the budget, the post, the settle, the envelope, the decoder, the slot
    * checks. `tip` is false for the finalized reads: their slot is judged, but not reported or marked.
+   * `settled` hears the decoded bytes once the budget has them.
    */
-  const run = async <T>(call: RpcCall, opts: CallOpts, check: (result: Json) => Refusal | Checked<T>, minSent: Slot | null, tip = true): Promise<ChainResult<T>> => {
+  const attempt = async <T>(call: RpcCall, opts: CallOpts, check: (result: Json) => Refusal | Checked<T>, minSent: Slot | null, tip: boolean, settled: (bytes: number) => void): Promise<ChainResult<T>> => {
     const method = call.method;
     const rule = METHOD_TABLE[method];
     const id = nextId;
@@ -371,7 +402,9 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       out = await o.transport.post({ bodyText, timeoutMs: rule.timeoutMs, maxBytes: rule.maxResponseBytes });
       env = readEnvelope(out, id, o.mono.nowMs());
     } finally {
-      o.budget.settle(grant.ticket, settlementOf(out, env));
+      const s = settlementOf(out, env);
+      settled(s.decodedBytes);
+      o.budget.settle(grant.ticket, s);
     }
     const took = o.mono.nowMs() - startedMs;
     const latencyMs = Number.isFinite(took) && took > 0 ? took : 0;
@@ -423,6 +456,27 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     return Object.freeze({ ok: true, value: checked.value, contextSlot: s, latencyMs, judged: s !== null && judgedBy !== null });
   };
 
+  /**
+   * One request and its one outcome: `judge` is the caller's own last check, so the outcome is what the caller gets.
+   * `skips` for chainTime only: a skipped or missing block is no reading there and no failure (review Z, risk 7).
+   */
+  const run = async <T, U = T>(
+    call: RpcCall,
+    opts: CallOpts,
+    check: (result: Json) => Refusal | Checked<T>,
+    minSent: Slot | null,
+    judge: (r: ChainResult<T>) => ChainResult<U>,
+    how: { readonly tip?: boolean; readonly skips?: boolean } = {},
+  ): Promise<ChainResult<U>> => {
+    const asked: CallOpts = { priority: opts.priority, feature: opts.feature };
+    let bytes = 0;
+    const r = await attempt(call, asked, check, minSent, how.tip ?? true, (n) => {
+      bytes = n;
+    });
+    return told(call.method, asked, judge(r), bytes, how.skips);
+  };
+  const asIs = <T>(r: ChainResult<T>): ChainResult<T> => r;
+
   /** A decoded bare value: no slot to check, no apiVersion. */
   const bare = <T>(decoded: Decoded<T>): Refusal | Checked<T> => (decoded.ok ? { value: decoded.value, slot: null, apiVersion: null } : decoded);
   /** A decoded answer with a context: its slot and apiVersion are checked and noted. */
@@ -432,6 +486,12 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     }
     const c = decoded.context as RpcContext; // the decoders that take a context always return one
     return { value: decoded.value, slot: c.slot, apiVersion: c.apiVersion };
+  };
+
+  /** getSlot's answer: its own slot is the one to judge. */
+  const slotOf = (x: Json): Refusal | Checked<Slot> => {
+    const d = decodeSlot(x);
+    return d.ok ? { value: d.value, slot: d.value, apiVersion: null } : d;
   };
 
   /**
@@ -467,19 +527,17 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
   /** A failed read as no reading: a skipped or missing block is no RPC error (review Z, risk 7). */
   const noReading = (f: ChainFailure): ChainTimeReading => Object.freeze(f.kind === 'not-readable' ? { kind: 'none', why: 'not-readable' } : { kind: 'none', why: 'failed', failure: f });
 
-  const gate = <T>(opts: unknown): ChainResult<T> | null => {
+  /** Closed until the cluster is verified; a refusal here is an outcome of `method` too. */
+  const gate = <T>(method: ReadMethod, opts: CallOpts): ChainResult<T> | null => {
     checkOpts(opts);
-    return cluster === 'verified' ? null : fail({ kind: cluster });
+    return cluster === 'verified' ? null : told(method, opts, fail<T>({ kind: cluster }));
   };
 
   /** Read through a call, so the check after an await sees what another check may have set meanwhile. */
   const isWrongCluster = (): boolean => cluster === 'wrong-cluster';
 
-  const verifyCluster = async (): Promise<ChainResult<'mainnet-beta'>> => {
-    if (cluster === 'wrong-cluster') {
-      return fail({ kind: 'wrong-cluster' }); // latched until a restart: nothing is asked again
-    }
-    const r = await run(calls.genesisHash(), { priority: 'P0', feature: 'boot' }, (x) => bare(decodeGenesisHash(x)), null);
+  /** The genesis hash judged: only MAINNET's opens the gate, and another one latches it shut. */
+  const judgeGenesis = (r: ChainResult<string>): ChainResult<'mainnet-beta'> => {
     if (isWrongCluster()) {
       // another check latched while this one was in flight: its answer cannot undo the latch (review Z,
       // security 1; the real governor allows one check per 10 s, so this guards the code, not the timing)
@@ -498,6 +556,14 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     return Object.freeze({ ok: true, value: 'mainnet-beta', contextSlot: null, latencyMs: r.latencyMs, judged: false });
   };
 
+  const verifyCluster = async (): Promise<ChainResult<'mainnet-beta'>> => {
+    const boot: CallOpts = { priority: 'P0', feature: 'boot' };
+    if (isWrongCluster()) {
+      return told('getGenesisHash', boot, fail({ kind: 'wrong-cluster' })); // latched until a restart: nothing is asked again
+    }
+    return run(calls.genesisHash(), boot, (x) => bare(decodeGenesisHash(x)), null, judgeGenesis);
+  };
+
   const needsClusterCheck = (): boolean => {
     if (cluster === 'wrong-cluster') {
       return false;
@@ -511,50 +577,44 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     verifyCluster,
     needsClusterCheck,
     slot: async (opts) => {
-      const closed = gate<Slot>(opts);
+      const closed = gate<Slot>('getSlot', opts);
       if (closed !== null) {
         return closed;
       }
       const sent = markNow();
-      return run(calls.slot(sent), opts, (x) => {
-        const d = decodeSlot(x);
-        return d.ok ? { value: d.value, slot: d.value, apiVersion: null } : d;
-      }, sent);
+      return run(calls.slot(sent), opts, slotOf, sent, asIs);
     },
-    blockHeight: async (opts) => gate<BlockHeight>(opts) ?? run(calls.blockHeight(markNow()), opts, (x) => bare(decodeBlockHeight(x)), null),
+    blockHeight: async (opts) => gate<BlockHeight>('getBlockHeight', opts) ?? run(calls.blockHeight(markNow()), opts, (x) => bare(decodeBlockHeight(x)), null, asIs),
     accounts: async (keys, opts) => {
-      const closed = gate<readonly (Account | null)[]>(opts);
+      const closed = gate<readonly (Account | null)[]>('getMultipleAccounts', opts);
       if (closed !== null) {
         return closed;
       }
       const slice = opts.slice ?? null;
       const sent = markNow();
-      return run(calls.accounts(keys, slice, sent), opts, (x) => withContext(decodeAccounts(x, keys.length, slice)), sent);
+      return run(calls.accounts(keys, slice, sent), opts, (x) => withContext(decodeAccounts(x, keys.length, slice)), sent, asIs);
     },
-    priorityFees: async (writable, opts) => gate<readonly FeeEntry[]>(opts) ?? run(calls.priorityFees(writable), opts, (x) => bare(decodePriorityFees(x)), null),
+    priorityFees: async (writable, opts) => gate<readonly FeeEntry[]>('getRecentPrioritizationFees', opts) ?? run(calls.priorityFees(writable), opts, (x) => bare(decodePriorityFees(x)), null, asIs),
     rentExemptMinimum: async (dataBytes, opts) => {
-      const closed = gate<Lamports>(opts);
+      const closed = gate<Lamports>('getMinimumBalanceForRentExemption', opts);
       if (closed !== null) {
         return closed;
       }
-      const r = await run(calls.rentExemptMinimum(dataBytes), opts, (x) => bare(decodeRent(x)), null);
+      const r = await run(calls.rentExemptMinimum(dataBytes), opts, (x) => bare(decodeRent(x)), null, asIs);
       if (r.ok && r.value !== rentFormula(dataBytes)) {
         emit('chain-rent-formula', 'getMinimumBalanceForRentExemption'); // the chain is the truth (s.5)
       }
       return r;
     },
     chainTime: async (opts) => {
-      const closed = gate<Slot>(opts);
+      const closed = gate<Slot>('getSlot', opts);
       if (closed !== null && !closed.ok) {
         return noReading(closed.failure);
       }
       if (o.slots.currentSlot() === null) {
         return timeNone('unjudged'); // nothing to judge an answer against: nothing is asked
       }
-      const s = await run(calls.finalizedSlot(), opts, (x) => {
-        const d = decodeSlot(x);
-        return d.ok ? { value: d.value, slot: d.value, apiVersion: null } : d;
-      }, null, false);
+      const s = await run(calls.finalizedSlot(), opts, slotOf, null, asIs, { tip: false, skips: true });
       if (!s.ok) {
         return noReading(s.failure);
       }
@@ -568,7 +628,7 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       if (s.value > feed) {
         return timeNone('ahead-of-feed'); // a finalized slot above the confirmed feed is no reading (step 3a, C16)
       }
-      const t = await run(calls.blockTime(s.value), opts, (x) => bare(decodeBlockTime(x)), null);
+      const t = await run(calls.blockTime(s.value), opts, (x) => bare(decodeBlockTime(x)), null, asIs, { skips: true });
       const wallAtMs = readWall(); // on receipt
       const monoAtMs = o.mono.nowMs();
       const reading = t.ok ? toChainTime(s.value, t.value, wallAtMs, monoAtMs) : noReading(t.failure);
@@ -577,9 +637,9 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       }
       return reading;
     },
-    finalizedBlockHeight: async (opts) => gate<BlockHeight>(opts) ?? run(calls.finalizedBlockHeight(), opts, (x) => bare(decodeBlockHeight(x)), null),
+    finalizedBlockHeight: async (opts) => gate<BlockHeight>('getBlockHeight', opts) ?? run(calls.finalizedBlockHeight(), opts, (x) => bare(decodeBlockHeight(x)), null, asIs),
     recentSignatures: async (of, q, opts) => {
-      const closed = gate<readonly SigEntry[]>(opts);
+      const closed = gate<readonly SigEntry[]>('getSignaturesForAddress', opts);
       if (closed !== null) {
         return closed;
       }
@@ -588,36 +648,37 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
         const asked = checkSignaturesQuery(q);
         return { call: calls.signatures(of, asked, markNow()), asked };
       });
-      return b === null ? fail(OUR_BUG) : run(b.call, opts, (x) => bare(decodeSignatures(x, b.asked)), null);
+      return b === null ? told('getSignaturesForAddress', opts, fail(OUR_BUG)) : run(b.call, opts, (x) => bare(decodeSignatures(x, b.asked)), null, asIs);
     },
     transaction: async (of, opts) => {
-      const closed = gate<TxLookup>(opts);
+      const closed = gate<TxLookup>('getTransaction', opts);
       if (closed !== null) {
         return closed;
       }
       const c = built('getTransaction', () => calls.transaction(of));
       if (c === null) {
-        return fail(OUR_BUG);
+        return told('getTransaction', opts, fail(OUR_BUG));
       }
-      const r = await run(c, opts, (x) => bare(decodeTransaction(x, of)), null);
-      const feed = o.slots.currentSlot();
-      if (r.ok && r.value.found && feed !== null && r.value.slot > feed + AHEAD_SLOTS) {
-        emit('chain-stale', 'getTransaction');
-        return fail({ kind: 'bad-response', code: 'ahead' }); // never reported: not a reading of the tip
-      }
-      return r;
+      return run(c, opts, (x) => bare(decodeTransaction(x, of)), null, (r) => {
+        const feed = o.slots.currentSlot();
+        if (r.ok && r.value.found && feed !== null && r.value.slot > feed + AHEAD_SLOTS) {
+          emit('chain-stale', 'getTransaction');
+          return fail({ kind: 'bad-response', code: 'ahead' }); // never reported: not a reading of the tip
+        }
+        return r;
+      });
     },
     simulate: async (tx, opts) => {
-      const closed = gate<SimResult>(opts);
+      const closed = gate<SimResult>('simulateTransaction', opts);
       if (closed !== null) {
         return closed;
       }
       const sent = markNow();
       const c = built('simulateTransaction', () => calls.simulate(tx, sent));
-      return c === null ? fail(OUR_BUG) : run(c, opts, (x) => withContext(decodeSimulation(x)), sent);
+      return c === null ? told('simulateTransaction', opts, fail(OUR_BUG)) : run(c, opts, (x) => withContext(decodeSimulation(x)), sent, asIs);
     },
     programAccounts: async (q, opts) => {
-      const closed = gate<readonly KeyedAccount[]>(opts);
+      const closed = gate<readonly KeyedAccount[]>('getProgramAccounts', opts);
       if (closed !== null) {
         return closed;
       }
@@ -627,7 +688,7 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
         const asked = checkProgramQuery(q);
         return { call: calls.programAccounts(asked, sent), asked };
       });
-      return b === null ? fail(OUR_BUG) : run(b.call, opts, (x) => withContext(decodeProgramAccounts(x, b.asked)), sent);
+      return b === null ? told('getProgramAccounts', opts, fail(OUR_BUG)) : run(b.call, opts, (x) => withContext(decodeProgramAccounts(x, b.asked)), sent, asIs);
     },
   };
   return Object.freeze(client);

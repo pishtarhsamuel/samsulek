@@ -398,7 +398,7 @@ describe('windowCompleteness: the base case and the two complete answers (s.20.9
       assert.deepEqual(judge({ gaps: [g] }), GAP_HARD[code] ? no('hard-gap') : audited(9_500), code);
       assert.equal((NEVER_EXCUSED as readonly GapCode[]).includes(code), GAP_HARD[code], code);
     }
-    assert.deepEqual([LOSS_CODES.length, HARD_CODES.length], [15, 3]);
+    assert.deepEqual([LOSS_CODES.length, HARD_CODES.length], [16, 3], '15 loss codes of s.20.1 and note-undecoded (3h-1)');
   });
 });
 

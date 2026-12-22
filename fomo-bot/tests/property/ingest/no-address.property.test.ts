@@ -15,7 +15,8 @@
 // Readings, for the main session to answer:
 // - R156 (leak-scan.ts) windows that read as a number under 39 digits are not searched as decimals.
 // - R157 "numbers, codes and program-name labels only" (s.20.12) is taken at its word: every string value is one of the
-//   codes and names s.20.1 lists, so a new code must be added here too, in the same reviewed change.
+//   codes and names s.20.1 lists, so a new code must be added here too, in the same reviewed change (3h-1 added
+//   `note-undecoded`, made here by the shapes 'unknown-event' and 'cut-event').
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -282,7 +283,7 @@ function run(name: string, specs: readonly Spec[]): Run {
 /** Every code and name a 3g output may hold (s.20.1; R157). */
 const CODES: ReadonlySet<string> = new Set([
   'seq-jump', 'new-round', 'new-generation', 'shed', 'malformed', 'late-id', 'queue-dropped', 'oversize', 'logs-missing', 'stream-down',
-  'note-unreadable', 'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'dedupe-overflow', 'pool-unresolved', 'mint-evicted',
+  'note-unreadable', 'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'dedupe-overflow', 'pool-unresolved', 'mint-evicted',
   'gap-free', 'audited', 'pending', 'hard-gap', 'open-gap', 'slot-unknown', 'unaudited', 'too-few', 'coverage-low',
   'feed-unknown', 'page-short', 'unread', 'marker', 'signer', 'fee-account',
   'marker-silent', 'rate-low', 'ratio-moved', 'drops-unmeasured',
@@ -318,7 +319,7 @@ describe('C61: nothing 3g hands on holds an address, a signature or a payload (s
       resolved: sum((c) => c.legs.resolved), unresolved: sum((c) => c.legs.unresolved), oddData: sum((c) => c.oddData), unknown: sum((c) => c.venue.unknown.pump + c.venue.unknown.pumpswap), newer: sum((c) => c.venue.newer.pump + c.venue.newer.pumpswap),
     };
     assert.deepEqual(Object.entries(seen).filter(([, n]) => !(n > 0)), [], 'every shape reached the reader');
-    for (const code of ['shed', 'late-id', 'queue-dropped', 'oversize', 'malformed', 'logs-missing', 'stream-down', 'note-unreadable', 'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'pool-unresolved']) {
+    for (const code of ['shed', 'late-id', 'queue-dropped', 'oversize', 'malformed', 'logs-missing', 'stream-down', 'note-unreadable', 'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'pool-unresolved']) {
       assert.ok(r.gapCodes.has(code), `a ${code} gap`);
     }
     assert.ok(r.records.length > 20 && r.maker.tags.size > 100);

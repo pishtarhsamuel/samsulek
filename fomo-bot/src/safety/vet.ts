@@ -342,7 +342,7 @@ function venueCheck(read: PoolRead, extra: VenueExtra | null, tunables: Tunables
   }
   const { supply, realToken } = extra.curve;
   if (supply <= 0n || realToken > supply) {
-    return checkResult('venue', 'reject', 'curve-progress', { why: 'unreadable' });
+    return checkResult('venue', 'reject', 'curve-progress', { why: 'unreadable', mayhem: extra.mayhem ? 1 : 0 }); // C100
   }
   const tunable: unknown = tunables.risk.curveProgressBps;
   if (!isLimitBps(tunable)) {

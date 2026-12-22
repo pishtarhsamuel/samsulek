@@ -26,7 +26,7 @@ import { checkResult, type CheckResult, type RejectCode } from './policy.ts';
 import { buildSellTx, probeKeys, type CurveSell, type ProbeTx, type SellKind, type SwapSell } from './probe-tx.ts';
 import type { ProbeContext, ProbeOutcome, ProbeStep, ProbeSummary, RentSource } from './vet.ts';
 
-type ProbeVenue = 'pump-curve' | 'pumpswap';
+export type ProbeVenue = 'pump-curve' | 'pumpswap';
 
 /** What a failed simulation's code means (s.19.6's F7 classes); anything not listed is 'code'. */
 type Judged = 'honeypot' | 'balance' | 'holder-guard' | 'probe-wrong' | 'curve-complete' | 'zero-out' | 'venue-disabled' | 'liquidity';

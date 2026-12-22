@@ -830,3 +830,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   by these checks. One finding to watch: on our test machine the connection drops about 34 times an hour, and at that rate
   the bot would be waiting nearly all the time. How often it drops on the real server is measured before anything else.
 - Dec 22, part 3h-0: the check for lost trades may now look back 1,000 FOMO transactions at a time, as the owner agreed.
+- Dec 22, part 3h-1: every question the bot asks the data server now leaves a short note (answered or not, and why), which
+  the coming health checks will count. And a trade we saw but could not read now counts as missed, not as "nothing there".

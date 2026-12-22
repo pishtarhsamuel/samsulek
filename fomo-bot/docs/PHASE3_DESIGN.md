@@ -6608,7 +6608,7 @@ allowed. No entry can happen: no strategy exists, `drops-unmeasured` holds crowd
 // ---- chain/client.ts (3h-1): one outcome per request made or refused; never throws into a read
 export interface ReadOutcome {
   readonly method: ReadMethod; readonly feature: Feature; readonly priority: Priority;
-  readonly failure: ChainFailure | null;      // null: answered
+  readonly failure: ChainFailure | null;      // null: answered (chainTime's skipped or missing block too, R165, 3h-1)
   readonly bytes: number }                    // decoded bytes settled; 0 when nothing was sent
 export interface OutcomeSink { outcome(o: ReadOutcome): void }
 // ReadClientOptions gains `readonly outcomes?: OutcomeSink` (createDataPlane always passes one)
@@ -6850,6 +6850,7 @@ Scopes, as risk/blocks.ts's BreakerScope: "all" = `{kind: 'all'}`; "crowdflow" =
   DATA_STALE itself), is a result; the class 'RPC_ERRORS' is a result and a failure; a P1 or P2 **denial** (our own governor
   said no) is tallied and is neither (P123); 'TOKEN', 'PROVIDER_BLOCKED', 'CLUSTER', 'STOPPING' are neither; 'BUG' sets the
   latch. No minimum sample: one failure alone opens it. A P3 or P4 outcome goes to its own tally and changes nothing else.
+  chainTime's 'not-readable' is an answer (3h-1, R165): CHAIN_DESIGN s.23 and s.26 keep it out of RPC_ERRORS (risk 7).
 - **DECODE**: over the ingest counts of the last 600,000 ms. Judged when the plane has run 600,000 ms, the stream was live
   for at least 75% of them, the legs are 1 or more, and there is a baseline. Low: decoded x 10,000 <= (baseline - 2,000) x
   legs, in integers. With no baseline it never opens; crowd flow then waits by `baselineReady` (C114).
@@ -7261,3 +7262,34 @@ Built as s.21.8's D24 item says:
 
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 5,726 tests, 5,725 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67% lines; root pytest, ruff, mypy, guard-hook tests.
+
+### 21.14 As built in step 3h-1 (2026-12-22; UNREVIEWED, to review R4)
+
+Built as s.21.2 and s.21.8 say:
+1. **Changes**:
+   - **chain/client.ts**: `ReadOutcome`, `OutcomeSink` and the option `outcomes`. One request is `attempt` (as before) and its
+     one outcome; the checks that came after a request (a transaction far above the feed, the genesis hash) run inside it,
+     so the outcome is what the caller gets. A closed gate names the first request the read would have made.
+   - **ingest/gaps.ts** `note-undecoded` (soft) and **ingest/notes.ts**: s.21.8 (ii)'s rule.
+   - **safety/vet.ts**: `curve-progress` {why: 'unreadable'} gains `mayhem` (C100). **safety/probe.ts** exports ProbeVenue.
+   - **app/data-plane.ts**: createSafety also returns the probe's `selfTest`.
+2. **One point the design had wrong** (found by the test-engineer, R165): an outcome that carried chainTime's 'not-readable'
+   would have opened RPC_ERRORS for one skipped block, because the rule has no minimum sample, against CHAIN_DESIGN s.23
+   and s.26 (review Z, risk 7). chainTime's two requests now tell a skipped or missing block as answered; a 'not-readable'
+   of any other read stays a failure. No reading comes of it either way, so CLOCK judges the missing time as before.
+3. **Readings** R160 to R171 are all accepted. For R4, R166: `accounts`, `priorityFees` and `rentExemptMinimum` throw a
+   TypeError at their caller for a bad argument (since 7e), as does a transport that throws, so these give no outcome and
+   no BUG latch. Inside a loop the throw reaches `threw` (DATA_STALE, 3h-2); inside a vet it is a reject.
+4. **Tests first**: by the test-engineer from s.21 without the new code (D14); 49 of the 460 in its files failed on the tree
+   before the change, all for the missing behaviour; the draft, with R165 built in, passed all on their first run. New:
+   tests/unit/chain/client-outcomes.test.ts (21), tests/property/chain/client-outcomes.property.test.ts (1),
+   tests/unit/ingest/note-undecoded.test.ts (25), outcome-fixtures.ts; +4 in data-plane.test.ts, +1 in vet-reads.test.ts.
+   Pins that changed with the design: the two drains whose trade event cannot be read now have the new gap, the list of
+   gap codes, and the vet's numbers.
+5. **Planted bugs** (scratchpad mut-3h01.py, on the real code): 53. 51 caught at first; the two left (createSafety's
+   voidVenue and voidAll not reaching the cache) had no test of their own and now have one: 53 of 53.
+6. **What it means today**: nothing is told yet; 3h-2's chain-health.ts is the sink. A note with a trade that cannot be read
+   now costs its coin a complete window, which fails closed (P131).
+
+**Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
+5,778 tests, 5,777 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.68% lines; root pytest, ruff, mypy, guard-hook tests.

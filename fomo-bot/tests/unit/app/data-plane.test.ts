@@ -83,6 +83,16 @@
 //   TypeError thrown for any other reason does not pass for the refusal.
 // - R151 (3g-7) SafetyWiring.firstSeen's type is FirstSeenBook as written, never the vet's own FirstSeen (which any
 //   literal fits): the type check is the first of the two locks, isBook the second.
+//
+// Step 3h-1 (PHASE3_DESIGN s.21.2, s.21.8, s.21.12): what createSafety returns gains `selfTest`, the wired probe's own, for
+// the VENUE_CHANGED breaker (3h-2). Written before the change (D14). No existing assertion changed; the module-copy
+// helper of R31 moved out of its describe block as copyWith, unchanged, and versionWith uses it.
+// Planted bugs: selfTest missing; a constant 'not-green'; a second probe's; the venue not handed on; the probe's `run`
+// handed out with it.
+// - R171 no vet reaches the probe today (C93), so through createSafety selfTest can only say 'not-green'. That the answer
+//   is the wired probe's is shown over a copy of data-plane.ts whose safety/probe.ts answers 'green' for one venue
+//   (R31's method). The returned object has exactly four members, vet, voidVenue, voidAll and selfTest, and is frozen
+//   (s.21.2: "Every returned object is frozen"): the probe's `run` would be a way to the probe client past the vet.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -498,6 +508,56 @@ describe('app/data-plane.ts: the file (R21, R22)', () => {
   });
 });
 
+// ---------------------------------------------------------------- a copy of data-plane.ts over one changed file (R31, R171)
+
+const SRC_URL = new URL('../../../src/', import.meta.url).href;
+/** No such folder exists: the copies live only in this process's module map, outside src/ (and the coverage include). */
+const COPY_ROOT = new URL('./c108-copies-not-on-disk/', import.meta.url).href;
+
+/**
+ * A copy of app/data-plane.ts whose import of src/`file` is a copy with `from` replaced by `to` (the text must appear
+ * once), and whether the copy loaded that file at all. Every other import is the real module. The hook is removed after
+ * the load.
+ */
+async function copyWith(tag: string, file: string, from: string, to: string): Promise<{ readonly copy: typeof planeFile; readonly loaded: boolean }> {
+  const root = `${COPY_ROOT}${tag}/`;
+  let loaded = false;
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith(root)) {
+        return { url: specifier, shortCircuit: true };
+      }
+      const parent = context.parentURL;
+      if (parent === undefined || !parent.startsWith(root)) {
+        return nextResolve(specifier, context);
+      }
+      const real = nextResolve(specifier, { ...context, parentURL: `${SRC_URL}${parent.slice(root.length)}` });
+      return real.url === `${SRC_URL}${file}` ? { url: `${root}${file}`, shortCircuit: true } : real;
+    },
+    load(url, context, nextLoad) {
+      if (!url.startsWith(root)) {
+        return nextLoad(url, context);
+      }
+      const rel = url.slice(root.length);
+      const real = nextLoad(`${SRC_URL}${rel}`, context);
+      let source = String(real.source);
+      if (rel === file) {
+        const parts = source.split(from);
+        assert.equal(parts.length, 2, `"${from}" appears exactly once in src/${file}`);
+        source = parts.join(to);
+        loaded = true;
+      }
+      return { format: real.format, source, shortCircuit: true };
+    },
+  });
+  try {
+    const copy = (await import(`${root}app/data-plane.ts`)) as typeof planeFile;
+    return { copy, loaded };
+  } finally {
+    hook.deregister();
+  }
+}
+
 describe('ruleVersionOf (s.18.9)', () => {
   /** Every tunable path with a value changed in a way the type allows (a number + 1, a bigint + 1). */
   function paths(): { path: string; changed: Tunables }[] {
@@ -540,53 +600,11 @@ describe('ruleVersionOf (s.18.9)', () => {
     }
   });
 
-  // ---- C108 by behaviour (R31): a second copy of data-plane.ts over one changed rules file
-  const SRC_URL = new URL('../../../src/', import.meta.url).href;
-  /** No such folder exists: the copies live only in this process's module map, outside src/ (and the coverage include). */
-  const COPY_ROOT = new URL('./c108-copies-not-on-disk/', import.meta.url).href;
-
-  /**
-   * ruleVersionOf(DEFAULT_TUNABLES) of a copy of app/data-plane.ts whose import of src/`file` is a copy with `from`
-   * replaced by `to` (the text must appear once), and whether the copy loaded that file at all. Every other import is
-   * the real module. The hook is removed after the load.
-   */
+  // ---- C108 by behaviour (R31): a second copy of data-plane.ts over one changed rules file (copyWith, above)
+  /** ruleVersionOf(DEFAULT_TUNABLES) of such a copy, and whether it loaded the changed file at all. */
   async function versionWith(tag: string, file: string, from: string, to: string): Promise<{ readonly version: string; readonly loaded: boolean }> {
-    const root = `${COPY_ROOT}${tag}/`;
-    let loaded = false;
-    const hook = registerHooks({
-      resolve(specifier, context, nextResolve) {
-        if (specifier.startsWith(root)) {
-          return { url: specifier, shortCircuit: true };
-        }
-        const parent = context.parentURL;
-        if (parent === undefined || !parent.startsWith(root)) {
-          return nextResolve(specifier, context);
-        }
-        const real = nextResolve(specifier, { ...context, parentURL: `${SRC_URL}${parent.slice(root.length)}` });
-        return real.url === `${SRC_URL}${file}` ? { url: `${root}${file}`, shortCircuit: true } : real;
-      },
-      load(url, context, nextLoad) {
-        if (!url.startsWith(root)) {
-          return nextLoad(url, context);
-        }
-        const rel = url.slice(root.length);
-        const real = nextLoad(`${SRC_URL}${rel}`, context);
-        let source = String(real.source);
-        if (rel === file) {
-          const parts = source.split(from);
-          assert.equal(parts.length, 2, `"${from}" appears exactly once in src/${file}`);
-          source = parts.join(to);
-          loaded = true;
-        }
-        return { format: real.format, source, shortCircuit: true };
-      },
-    });
-    try {
-      const copy = (await import(`${root}app/data-plane.ts`)) as { readonly ruleVersionOf: typeof ruleVersionOf };
-      return { version: copy.ruleVersionOf(DEFAULT_TUNABLES), loaded };
-    } finally {
-      hook.deregister();
-    }
+    const { copy, loaded } = await copyWith(tag, file, from, to);
+    return { version: copy.ruleVersionOf(DEFAULT_TUNABLES), loaded };
   }
 
   it('C108\'s method: a copy with nothing changed keeps the version, and a CACHE_RULES value (listed since 3e-3) moves it (R31)', async () => {
@@ -1283,5 +1301,70 @@ describe('createSafety with the stream\'s first-seen book (3g-7: s.20.11, P44, P
     const { wiring } = wiringOf([w]);
     const real = { ...wiring, firstSeen: new FirstSeenBook(clock) };
     assert.equal(typeof createSafety(real).vet, 'function');
+  });
+});
+
+describe('createSafety\'s selfTest (3h-1: s.21.2, s.21.8, C91, C104; R171)', () => {
+  const VENUES = ['pump-curve', 'pumpswap'] as const;
+
+  it('it returns vet, voidVenue, voidAll and selfTest, frozen, and nothing else of the probe (P: selfTest missing; the probe\'s run handed out)', () => {
+    const { service } = plane([world()]);
+    assert.deepEqual(Reflect.ownKeys(service).map(String).sort(), ['selfTest', 'vet', 'voidAll', 'voidVenue']);
+    assert.ok(Object.isFrozen(service));
+    assert.ok(Object.values(service).every((f) => typeof f === 'function'));
+  });
+
+  it('with no probe run it is \'not-green\' for both venues: at the start, after vets of both, and 30 minutes on; asking calls nothing', async () => {
+    const worlds = [world({ venue: 'pump-curve', index: 0 }), world({ venue: 'pumpswap', index: 1 })];
+    const p = plane(worlds);
+    const answers = (): readonly string[] => VENUES.map((v) => p.service.selfTest(v));
+    assert.deepEqual(answers(), ['not-green', 'not-green']);
+    assert.deepEqual([p.rec.calls, p.probe.calls, p.draws.n], [[], [], 0], 'it reads what the probe knows, it asks nothing');
+    for (const w of worlds) {
+      p.book.see(w.mint);
+    }
+    p.clocks.mono += 180_000;
+    for (const w of worlds) {
+      const v = await p.service.vet(w.request);
+      assert.deepEqual(typeof v === 'object' ? [v.reason, v.probe.method] : v, ['cost-rule', 'none']);
+    }
+    assert.deepEqual(answers(), ['not-green', 'not-green'], 'a vet that never reached the probe turns nothing green');
+    p.clocks.mono += 1_800_000;
+    assert.deepEqual(answers(), ['not-green', 'not-green']);
+    const { selfTest } = p.service;
+    assert.equal(selfTest('pumpswap'), 'not-green', 'it stands alone, as app/health.ts gets it');
+    assert.equal(p.service.selfTest('raydium' as unknown as (typeof VENUES)[number]), 'not-green', 'an unknown venue: never a throw');
+    p.clocks.mono = Number.NaN;
+    assert.deepEqual(answers(), ['not-green', 'not-green'], 'nor for a clock that gives no number');
+  });
+
+  it('its voidVenue drops the cached verdicts of that venue only and its voidAll those of both: the next vet reads again (C91; main session, after the planted bugs; P: a void that never reaches the cache)', async () => {
+    const curve = world({ venue: 'pump-curve', index: 0 });
+    const pool = world({ venue: 'pumpswap', index: 1 });
+    const p = plane([curve, pool]);
+    const a = await p.service.vet(curve.request);
+    const b = await p.service.vet(pool.request);
+    assert.equal(await p.service.vet(curve.request), a, 'cached');
+    assert.equal(await p.service.vet(pool.request), b, 'cached');
+    p.service.voidVenue('pumpswap');
+    assert.equal(await p.service.vet(curve.request), a, 'the other venue keeps its verdict');
+    const c = await p.service.vet(pool.request);
+    assert.notEqual(c, b, 'voided');
+    p.service.voidAll();
+    assert.notEqual(await p.service.vet(curve.request), a);
+    assert.notEqual(await p.service.vet(pool.request), c);
+  });
+
+  it('its answer is the wired probe\'s own, for the venue asked, on the wiring\'s clock (R171; P: a constant \'not-green\'; a second probe; the venue not handed on)', async () => {
+    const rule = "return lastPass !== null && now !== null && now >= lastPass && now - lastPass < PROBE_RULES.selfTest.windowMs ? 'green' : 'not-green';";
+    const { copy, loaded } = await copyWith('self-test', 'safety/probe.ts', rule, "return venue === 'pumpswap' && lastPass === null && now === 50000000 ? 'green' : 'not-green';");
+    assert.ok(loaded, 'data-plane.ts loads safety/probe.ts');
+    const parts = wiringOf([world()]);
+    const service = copy.createSafety(parts.wiring);
+    assert.deepEqual(VENUES.map((v) => service.selfTest(v)), ['not-green', 'green']);
+    parts.clocks.mono += 1;
+    assert.deepEqual(VENUES.map((v) => service.selfTest(v)), ['not-green', 'not-green'], 'asked again each time');
+    const sf = parsedSource();
+    assert.equal(callsOf(sf, 'createProbe').length, 1, 'the one probe is the service\'s own');
   });
 });

@@ -21,7 +21,7 @@ import { DEPLOY_RULES, DEPLOY_SLOTS, createDeployWatch, type DeployNotes } from 
 import { HOLDER_RULES } from '../safety/holders.ts';
 import { MINT_RULES } from '../safety/mint.ts';
 import { EXTENSION_POLICY, PUMP_SUPPLY } from '../safety/policy.ts';
-import { PROBE_RULES, createProbe, type ProbeNotes, type UnitInterval } from '../safety/probe.ts';
+import { PROBE_RULES, createProbe, type ProbeNotes, type ProbeService, type ProbeVenue, type UnitInterval } from '../safety/probe.ts';
 import { VET_CHECKS, passed, type FirstSeen, type KeptRentSource, type RuleSource, type VenueNotes, type VetVerdict } from '../safety/vet.ts';
 import { EVENT_RULES } from '../venues/events.ts';
 import { FEE_RULES } from '../venues/fees.ts';
@@ -103,8 +103,9 @@ export function ruleVersionOf(t: Tunables): string {
  * The safety service as production runs it (s.18.9, s.19.13, s.20.11): the paper pricer and the kept rent fixed here,
  * the probe built here on probeClient (the narrow client goes to the vet and the deploy watch only). A TypeError unless
  * `firstSeen` is a real book (the vet's type shows only its reading member, and A14 keeps `see` to the stream reader).
+ * `selfTest` is the probe's, for VENUE_CHANGED (s.21.4).
  */
-export function createSafety(w: SafetyWiring): SafetyService {
+export function createSafety(w: SafetyWiring): SafetyService & Pick<ProbeService, 'selfTest'> {
   const { client, probeClient, firstSeen, mono, wall, rent, tagger, random, notes } = w; // each read once
   if (!FirstSeenBook.isBook(firstSeen)) {
     throw new TypeError('createSafety needs firstSeen to be the FirstSeenBook the stream reader writes');
@@ -128,7 +129,8 @@ export function createSafety(w: SafetyWiring): SafetyService {
     },
   });
   const probe = createProbe({ client: probeClient, rent, pricer: PAPER_PRICER, random, mono, notes });
-  return createSafetyService({ client, deploy, firstSeen, mono, wall, rent, tagger, notes, probe, pricer: PAPER_PRICER, keptRent: COST_KEPT_RENT }, rules, cache);
+  const service = createSafetyService({ client, deploy, firstSeen, mono, wall, rent, tagger, notes, probe, pricer: PAPER_PRICER, keptRent: COST_KEPT_RENT }, rules, cache);
+  return Object.freeze({ ...service, selfTest: (v: ProbeVenue) => probe.selfTest(v) });
 }
 
 const WSOL = 'So11111111111111111111111111111111111111112';

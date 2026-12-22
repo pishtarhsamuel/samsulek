@@ -2040,6 +2040,16 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      page decodes within the unchanged byte cap, one entry too many is refused.
    - Planted bugs: 8 on the real code, all caught.
 
+   Done in step 3h-1 (s.21.14; UNREVIEWED, to review R4): the read outcomes, `note-undecoded`, `mayhem`, `selfTest` (readings
+   R162 to R171):
+   - tests/unit/chain/client-outcomes.test.ts (21): one outcome per request, closed gate, refusal and denial, with the failure
+     its caller got and the bytes settled; a sink that throws changes nothing.
+   - tests/property/chain/client-outcomes.property.test.ts (1): the same over random calls and answers.
+   - tests/unit/ingest/note-undecoded.test.ts (25): a trade that cannot be read is one soft gap at its slot and 'uncounted';
+     the controls (a completing buy, a failed, broken or truncated note) are not.
+   - tests/unit/app/data-plane.test.ts (+4), tests/unit/safety/vet-reads.test.ts (+1).
+   - Planted bugs: 53 on the real code, all caught (two after a main-session test for createSafety's voids).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

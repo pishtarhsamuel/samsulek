@@ -33,6 +33,7 @@ export type GapCode =
   | 'ahead-note'
   | 'note-broken'
   | 'note-truncated'
+  | 'note-undecoded'
   | 'dedupe-overflow'
   | 'pool-unresolved'
   | 'mint-evicted';

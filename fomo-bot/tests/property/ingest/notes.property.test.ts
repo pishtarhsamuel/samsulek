@@ -19,7 +19,7 @@ import type { Address, Signature, Slot } from '../../../src/core/solana.ts';
 import type { FlowLeg } from '../../../src/fomo/flow.ts';
 import type { GapCode, GapEvent } from '../../../src/ingest/gaps.ts';
 import type { IngestCounts } from '../../../src/ingest/notes.ts';
-import { ERR_6001, curveTrade, dataLine, frame, poolTrade, synthSig, venueFrame, type NoteItem, type NoteSpec } from '../../unit/fomo/flow-fixtures.ts';
+import { ERR_6001, curveTrade, dataLine, foreignEvent, frame, knownEvent, poolTrade, synthSig, venueFrame, type NoteItem, type NoteSpec } from '../../unit/fomo/flow-fixtures.ts';
 import { buildSwapPool } from '../../unit/venues/layouts.ts';
 import {
   BASE,
@@ -56,7 +56,12 @@ const often = <T>(likely: T, weight: number, rare: fc.Arbitrary<T>): fc.Arbitrar
 
 // ---------------------------------------------------------------- streams
 
-type Kind = 'curve' | 'failed' | 'broken' | 'other' | 'unreadable';
+/**
+ * Step 3h-1 (s.21.8 (ii)) added four: 'undecoded' (good legs and one trade event cut short) and 'unknown' (an event outside
+ * the lists and no trade) are uncounted with a note-undecoded gap; 'completing' (its legs have no size, L6) and
+ * 'failed-undecoded' are counted, with none.
+ */
+type Kind = 'curve' | 'failed' | 'broken' | 'other' | 'unreadable' | 'undecoded' | 'unknown' | 'completing' | 'failed-undecoded';
 interface Send {
   readonly jitter: number;
   readonly lost: boolean;
@@ -126,10 +131,16 @@ const sigOf = (tx: number): Uint8Array => synthSig('notes-prop', tx);
 function specOf(txs: readonly Tx[], a: Arrival, seq: number): Item {
   const t = txs[a.tx] as Tx;
   const own = { slot: a.slot, signature: sigOf(a.tx), seq };
-  const legs = routed(...Array.from({ length: t.legs }, (_v, k) => curveTrade(curveBuy(legNo(a.tx, k)))));
-  const spec: NoteSpec = t.kind === 'other' ? { ...own, frames: [frame('spl-token')] } : { ...own, frames: legs, err: t.kind === 'failed' ? ERR_6001 : null, broken: t.kind === 'broken' };
+  const trades = Array.from({ length: t.legs }, (_v, k) => curveTrade(curveBuy(legNo(a.tx, k)), ...(t.kind === 'completing' ? [knownEvent('pump', 'CompleteEvent')] : [])));
+  const cutShort = t.kind === 'undecoded' || t.kind === 'failed-undecoded' ? [curveTrade(curveBuy(legNo(a.tx, 3)).slice(0, 100))] : [];
+  const legs = t.kind === 'unknown' ? routed(venueFrame('pump', [foreignEvent('0102030405060708', 40)])) : routed(...trades, ...cutShort);
+  const failed = t.kind === 'failed' || t.kind === 'failed-undecoded';
+  const spec: NoteSpec = t.kind === 'other' ? { ...own, frames: [frame('spl-token')] } : { ...own, frames: legs, err: failed ? ERR_6001 : null, broken: t.kind === 'broken' };
   return t.kind === 'unreadable' ? foreign((n) => ({ ...n, signature: 'x' as Signature }), spec) : spec;
 }
+
+/** The gap of an accepted note that is not counted, by its kind: one a note, count 1, holding its slot. */
+const LOST_IN: Partial<Record<Kind, GapCode>> = { broken: 'note-broken', undecoded: 'note-undecoded', unknown: 'note-undecoded' };
 
 type Fate = 'accepted' | 'duplicates' | 'ahead' | 'stale' | 'unreadable';
 /** The slot judgement and the dedupe in one line each (s.20.2 steps 5 and 6), for one generation and less than 15 minutes. */
@@ -154,7 +165,7 @@ class Model {
       return no('duplicates');
     }
     const late = this.top !== null && a.slot < this.top - 10n;
-    this.known.set(a.tx, kind === 'broken' ? 'uncounted' : 'counted');
+    this.known.set(a.tx, LOST_IN[kind] === undefined ? 'counted' : 'uncounted');
     this.top = max(a.slot, this.top);
     return { fate: 'accepted', late };
   }
@@ -170,6 +181,13 @@ function countsOf(t: Tx, late: boolean): IngestCounts {
   switch (t.kind) {
     case 'curve':
       return counts({ ...one, family: { pump: 1 }, router: { 'okx-router': 1 }, legs: { total: t.legs, noUserRouter: t.legs }, decode: { legs: t.legs, decoded: t.legs } });
+    case 'undecoded':
+      return counts({ ...one, family: { pump: 1 }, router: { 'okx-router': 1 }, legs: { total: t.legs, noUserRouter: t.legs }, decode: { legs: t.legs + 1, decoded: t.legs } });
+    case 'unknown':
+      return counts({ ...one, family: { unknown: 1 }, router: { 'okx-router': 1 }, decode: { legs: 1 }, venue: { unknown: { pump: 1 } } });
+    case 'completing':
+      return counts({ ...one, family: { pump: 1 }, router: { 'okx-router': 1 }, legs: { total: t.legs, noUserRouter: t.legs, sizeIncomplete: t.legs }, decode: { legs: t.legs }, venue: { known: t.legs } });
+    case 'failed-undecoded':
     case 'failed':
       return counts({ ...one, failed: 1, failedWithEvents: 1, family: { pump: 1 }, router: { 'okx-router': 1 } });
     case 'broken':
@@ -225,13 +243,16 @@ function run(txs: readonly Tx[], drains: readonly Drain[], near: boolean): void 
       }
       good = true;
       want.counts.push(countsOf(t, late), counts({ notes: 1 }));
-      if (t.kind === 'broken') {
-        raise('note-broken');
-        held.push(['note-broken', a.slot]);
+      const lostIn = LOST_IN[t.kind];
+      if (lostIn !== undefined) {
+        raise(lostIn);
+        held.push([lostIn, a.slot]);
       }
-      if (t.kind === 'curve') {
+      if (t.kind === 'curve' || t.kind === 'undecoded' || t.kind === 'completing') {
         for (let k = 0; k < t.legs; k += 1) {
-          want.adds.push(curveLeg(legNo(a.tx, k), d.m, { slot: a.slot as Slot, late, userTag: null }));
+          if (t.kind !== 'completing') {
+            want.adds.push(curveLeg(legNo(a.tx, k), d.m, { slot: a.slot as Slot, late, userTag: null }));
+          }
           want.seen.push(mintOf(legNo(a.tx, k)));
         }
       }
@@ -270,8 +291,11 @@ function run(txs: readonly Tx[], drains: readonly Drain[], near: boolean): void 
   assert.deepEqual([quiet.counts, quiet.gaps], [NO_COUNTS, []]);
 }
 
+/** Every kind of note the reader can read. */
+const LEGAL: readonly Kind[] = ['curve', 'failed', 'broken', 'other', 'undecoded', 'unknown', 'completing', 'failed-undecoded'];
+
 describe('(1) random streams with lost, repeated and reordered notes', () => {
-  const KINDS: readonly Kind[] = ['curve', 'failed', 'broken', 'other', 'unreadable'];
+  const KINDS: readonly Kind[] = [...LEGAL, 'unreadable'];
   const txs = fc.array(txArb({ kinds: KINDS, lost: true, copies: 3 }), { minLength: 1, maxLength: 9 });
 
   it('the feed near what is sent: every number, every leg once, and every note lost or not counted inside a gap by its moment and its slot', () => {
@@ -284,8 +308,6 @@ describe('(1) random streams with lost, repeated and reordered notes', () => {
 });
 
 // ---------------------------------------------------------------- (2) and (3): repeated, reordered
-
-const LEGAL: readonly Kind[] = ['curve', 'failed', 'broken', 'other'];
 
 describe('(2) the same notes twice', () => {
   it('give the same legs, mints seen and gaps, drain by drain; each copy is one duplicate', () => {
@@ -379,6 +401,13 @@ describe('(4) hostile notes', () => {
           }
           const count = (code: GapCode): number => did.gaps.filter((g) => g.code === code).reduce((a, g) => a + g.count, 0);
           assert.deepEqual([count('ahead-note'), count('stale-note'), count('note-unreadable'), count('note-broken'), count('note-truncated')], [c.ahead, c.stale, c.unreadable, c.broken, c.truncated]);
+          // 3h-1: at most one a note that was read and is neither broken, truncated nor failed; at least one for each trade
+          // event of such a note that no leg stands for (a note here has one event at most)
+          const read = c.accepted - c.broken - c.truncated - c.failed;
+          assert.ok(count('note-undecoded') <= read, `${String(count('note-undecoded'))} of ${String(read)} notes`);
+          if (c.broken + c.truncated + c.failed === 0) {
+            assert.equal(count('note-undecoded'), c.decode.legs - c.legs.total, 'an event or an unknown discriminator with no leg');
+          }
         }
         // with the feed unknown a first note is taken whatever its slot, and what is far below it is stale from then on
         if (!moved && drains.every((d) => d.known)) {

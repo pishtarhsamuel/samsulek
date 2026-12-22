@@ -455,10 +455,15 @@ export function createIngest(d: IngestDeps): Ingest {
       c.truncated += 1;
       lost('note-truncated');
     }
+    // a trade was there and was not read (s.21.8 ii): a point gap, and the audit reads the note as unseen
+    const undecoded = !trade.failed && !parsed.broken && !parsed.truncated && (trade.undecodedLegs > 0 || trade.family === 'unknown');
+    if (undecoded) {
+      lost('note-undecoded');
+    }
     for (const leg of trade.legs) {
       placeLeg(leg, { monoMs, slot, late }, c); // a failed note has none
     }
-    entry.counted = !parsed.broken && !parsed.truncated;
+    entry.counted = !parsed.broken && !parsed.truncated && !undecoded;
   };
 
   const drain = (i: IngestTick): IngestCounts => {
