@@ -5777,7 +5777,7 @@ change after C110's measurement is in VERIFIED_FACTS, never by a tunable or Tele
 ### 20.10 Anchors, the stream audit, baselines, FOMO_SIGNAL and DECODE
 
 **The stream audit** (fomo/audit.ts; s.5.4 changed): every 2 minutes 3h reads the marker page with limit 1,000 (P97;
-needs the owner's answer, s.20.18; until then the call stays at 100 and the rule below works the same, with shorter
+the owner's yes: D24; until 3h makes the change the call stays at 100 and the rule below works the same, with shorter
 segments and more 'unaudited' windows) and calls `auditOf`:
 - skipped, no segment: page null ('unread'), F unknown ('feed-unknown'), stream not live ('stream-down');
 - **P112**: the segment's upper = min(F - 10 (tailSlots), the page's newest slot): a node behind the feed lists nothing
@@ -6062,7 +6062,7 @@ Design points for the reviewers (P82 to P102; each equal or stricter unless flag
 - P95: completing buys size-incomplete instead of joined. Stricter.
 - P96: zero-fee curve legs excluded. Equal to C74.
 - **P97 (flagged, owner first)**: the marker page at limit 1,000 (chain/rpc.ts MAX_SIGNATURES 100 -> 1,000, the node's
-  own maximum; METHOD_TABLE unchanged). 3h makes the change after the owner's answer.
+  own maximum; METHOD_TABLE unchanged). Answered yes on 2026-12-22 (D24): 3h makes the change.
 - P98: 'stale' against the newer of F and H, 'ahead' against F alone. Stricter (no ratchet).
 - P99: VENUE_CHANGED (b) counts only discriminators outside the IDL lists. Equal to the rule's intent.
 - P100: Buy and Sell known lengths from the SDK. Equal.
@@ -6130,8 +6130,8 @@ trades, it compares what it received with a list of FOMO's recent transactions t
 every 2 minutes. That list is capped at 100 entries today (about 20 seconds of FOMO activity), so most losses fall
 outside it. I recommend raising the cap to 1,000, the server's own maximum (about 4 minutes): about 220 KB every 2
 minutes, free, far inside our data budget, and no money is involved. Without it, most crowd-flow windows after a
-connection drop stay marked incomplete. Reply yes or no." Until answered, 3g's rules work at 100 (more windows stay
-incomplete: fail closed).
+connection drop stay marked incomplete. Reply yes or no." **Answered yes on 2026-12-22 (D24).** Until 3h makes the
+change, 3g's rules work at 100 (more windows stay incomplete: fail closed).
 
 For the owner to know (STATUS, plain English, no decision): "The bot can now read FOMO's live trades and add them up per
 coin, still without trading. It sees full detail for about 60% of FOMO trades (those on pump.fun and PumpSwap); for a

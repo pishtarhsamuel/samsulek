@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-22, latest): 3g built; next 3h (ask P97 first)
+## FIRST in the next session (written 2026-12-16, updated 2026-12-22, latest): 3g built; 3h started
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -130,8 +130,9 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
 20. **Step 3g-7** (app/data-plane.ts: the vet's age check now reads the stream's own first-seen book; the replay tests;
    C61's property; tags leave on time): 30 new tests, planted bugs 21 of 21, s.20.26. A coin seen for 3 minutes
    now stops at 'cost-rule' in place of 'too-young'; still no simulated sale (P74). **3g's code is complete.**
-Next: **3h** (the health loops and the engine's wiring, C111; tests first), after the owner's answer on P97 (s.20.18: may
-the stream audit read 1,000 entries in place of 100); then review R4 (3g and 3h) with its 30-minute shadow, then 3i, 3j
+Next: **3h** (the health loops and the engine's wiring, C111): the owner said yes to P97 on 2026-12-22 (D24: the stream
+audit reads 1,000 entries in place of 100). First the design detail by the architect (PHASE3_DESIGN s.21), then its parts,
+tests first; then review R4 (3g and 3h) with its 30-minute shadow, then 3i, 3j
 and R5, which close Phase 3.
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports
