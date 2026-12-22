@@ -836,3 +836,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   what does an account cost, which FOMO trades did we miss). Two simulated days with random trouble never broke a limit.
 - Dec 22, part 3h-2: the bot's safety switches. If its data is late, its clock is off, the data server blocks it or a program
   it trades on changes, it stops buying at once, and starts again only after five calm minutes. Selling never waits for them.
+- Dec 22, part 3h-3: the bot's messages. It tells you when a safety switch stops buying and when buying may start again, and
+  warns about other trouble, but never repeats the same warning within ten minutes. It also counts why coins were turned down.

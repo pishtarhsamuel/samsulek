@@ -2065,6 +2065,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/property/app/health.property.test.ts (6): any events in any order, against the real entryBlocks and a reference.
    - Planted bugs: 148 on the real code, all caught (nine after main-session tests).
 
+   Done in step 3h-3 (s.21.17; UNREVIEWED, to review R4): the messages and the vet counts (readings R230 to R246):
+   - tests/unit/app/health-alerts.test.ts (11): the class of all 28 chain codes, one message of a key in 10 minutes, a sink that throws.
+   - tests/unit/app/health-messages.test.ts: every message of health, one ms before and on time, and each failing sink.
+   - tests/unit/app/vet-tally.test.ts: each verdict once, every key, 300 keys, the running time.
+   - tests/property/app/health-alerts.property.test.ts (4): any calls in any order; no address in the counts.
+   - Planted bugs: 123 on the real code.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

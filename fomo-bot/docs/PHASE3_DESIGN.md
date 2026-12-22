@@ -6951,7 +6951,8 @@ most 2,000 coins once a minute; its time with 2,000 coins and 15 minutes of legs
   goes from quiet to closed; VENUE_CHANGED adds `:pump-curve` or `:pumpswap`. `<name>` is lower case with dashes
   (`data-stale`). Not limited: a cycle lasts at least 5 minutes. Opening again during the quiet time is the same trip
   (logged, no second message: entries never came back). A breaker open since the start sends `open` only if still open
-  after 900,000 ms, and `clear` only after an `open`. HealthLog gets every change, the start's too.
+  after 900,000 ms, and `clear` only after an `open`. HealthLog gets every change, the start's too; a trip that began and
+  ended between two looks is told whole, an open and a clear (3h-3, R235).
 - **CHAIN_ALERTS**: 'fatal': chain-p0-blind (key = its method, so at once for each), chain-wrong-cluster. 'bug':
   chain-our-bug, chain-ticket-bug. 'warn': chain-blocked, chain-p0-denied, chain-limit-learned, chain-budget-80, chain-shape,
   chain-rent-formula, chain-ws-flapping, chain-ws-sub-refused, chain-ws-share-recycle. 'info': chain-429, chain-unblocked,
@@ -6963,7 +6964,7 @@ most 2,000 coins once a minute; its time with 2,000 coins and 15 minutes of legs
 - **Logs missing**: stream live and `logs.live` < 1 for 30,000 ms: `logs-missing` ('warn'), and FOMO_SIGNAL through
   `logsMissingSince`; for 60,000 ms and not `shedding`: `stream.recycle()`, at most once per 300,000 ms.
 - **Others**, each through the limiter: `stream-share-recycles` 'warn' when `shareRecycles` rose by 2 or more in 900,000 ms
-  (C56); `token-refusals:<method>` 'info' when that method has at least 5 'TOKEN' results in 1,800,000 ms and they are at
+  (C56; counted from the first value seen: 3h-3); `token-refusals:<method>` 'info' when that method has at least 5 'TOKEN' results in 1,800,000 ms and they are at
   least half of its P0 to P2 results (C55); `vet-stuck` 'warn' when a vet has run 60,000 ms or more (C100);
   `venue-events-newer:<venue>` 'info' at 5 `newer` in 600,000 ms; `flow-shared-suspects` 'info' when the sample finds any;
   `sell-disabled` 'warn' (C103); `loop-stuck:<name>`; with positions open (C52): `slot-unknown-positions` 'warn' when the slot has been unknown for
@@ -7001,7 +7002,8 @@ most 2,000 coins once a minute; its time with 2,000 coins and 15 minutes of legs
 same one). For each check that did not pass, the key is its code, then those of its numbers `program`, `source`, `read`,
 `why`, `refused`, `type`, `code`, `mayhem` that are there, in this order, joined with ':'; a text must match
 `/^[a-z0-9-]{1,40}$/`, a number be a whole one from 0 to 4,294,967,295, else 'odd'. `tlv-malformed:header` gets `:357` when the
-same verdict's 'token-program' check passed with bytes 357. Busy verdicts count as `busy:<busy>`. `probe-no-holder` adds
+same verdict's 'token-program' check passed with bytes 357. Busy verdicts count as `busy:<busy>` and nothing else, and a key
+counts once a verdict (3h-3, R241, R242). `probe-no-holder` adds
 `unfit:<why>` for each of its other numbers but `why`, `examined`, `tried`, `attempts`. `lossBps` and `moveBps`: count and highest, clamped to -10,000 to 10,000.
 runningMs = now - max(the last settle, the oldest unsettled call), null with none.
 
@@ -7360,3 +7362,36 @@ Built as s.21.2 to s.21.5 say, with four sentences of s.21.3 and s.21.4 made exa
 
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 5,984 tests, 5,983 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.68% lines; root pytest, ruff, mypy, guard-hook tests.
+
+### 21.17 As built in step 3h-3 (2026-12-22; UNREVIEWED, to review R4)
+
+Built as s.21.2, s.21.7 and s.21.8 say, with three sentences of s.21.7 and s.21.8 made exact:
+1. **Changes**: new **app/health-alerts.ts** (`CHAIN_ALERTS`, `ALERT_RULES`, `createAlertLimiter`) and **app/vet-tally.ts**
+   (`createVetTally`); **app/health.ts** now tells the owner: the breakers' messages, the chain events by their class, and
+   the conditions that need time (looked at in `step()` only). Its new source is `limiter`.
+2. **Readings** R230 to R246 (in the tests' headers) are all accepted. Those that decide something: R231 a latch that threw
+   is asked again at the next message, whatever its key; R233 a breaker's message goes at the latest at the next look; R234 a
+   start breaker that is quiet at 900,000 ms and opens again before it ever closed is told then; R235 above; R237 of an
+   unknown event only 'chain-event-unknown' is told, never its text; R240 only a plain 0 means that no position is open;
+   R244 a verdict the count cannot read still reaches its caller; R246 a running time is never below 0.
+3. **Main-session choices**: health.ts may take only the two tables from app/health-alerts.ts (A12, with canaries): a second
+   limiter would let every message go twice. The timed conditions are not judged in a step whose refresh failed: that step
+   says `health-bug` and opens DATA_STALE. Each cell keeps the changes nobody has heard, and the next look tells them all.
+4. **What the tests found** in the first code, all fixed: a trip that began and ended between two looks was never told; a
+   start breaker that closed before the first look never spoke again within 15 minutes; an event that was no object threw; a
+   stream count that did not begin at 0 was read as new recycles; the limiter let the latch's throw out and took Infinity as
+   a time; missing parts were not refused; an unreadable verdict was lost to its caller.
+5. **Tests first**: by the test-engineer from s.21 without the new code (D14). New: tests/unit/app/health-alerts.test.ts (11),
+   health-messages.test.ts (44), vet-tally.test.ts (21), tests/property/app/health-alerts.property.test.ts (4: one message of a
+   key in 10 minutes under any calls; each trip of the log told once; the start; no address in `counts()`), 3 canaries.
+   One test and three assertions are the main session's, written for planted bugs that survived.
+6. **Planted bugs** (scratchpad mut-3h3.py, on the real code): 123. Two survived at first (a trip that ended unseen
+   before the next one began; a loss that is no number) and have a test now; a third was the same program, and its line went.
+7. **For R4 to weigh**: health and the data plane each keep their own time of the missing logs; a condition that lasts is sent at
+   every step, so `suppressed()` mostly counts seconds; `slot-one-channel` may come often while http reports are over 30 s
+   apart (3h polls nothing); a voided busy verdict loses the codes of its checks; an all-lowercase tag would pass the text
+   rule of the counts (about 1 in a million).
+8. **What it means today**: nothing calls it yet. 3h-5 makes one limiter for health and the data plane.
+
+**Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
+6,068 tests, 6,067 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.

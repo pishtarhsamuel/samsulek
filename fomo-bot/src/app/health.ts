@@ -7,6 +7,8 @@
 // waits for the next health step, and a process that froze or slept refuses entries at its first call. It never throws:
 // when it cannot tell, the answer is DATA_STALE for everything. Exits never ask it (s.21.5).
 // Only P0 to P2 reads are evidence (C49); the audit reaches FOMO_SIGNAL only. Numbers and fixed codes only (D13).
+// What the owner hears (s.21.7, step 3h-3): one message when a breaker opens and one when it is gone, not limited; a
+// breaker open since the start only once it has lasted 15 minutes; everything else through the one limiter.
 import type { ChainEvent, ChainEventCode, ChainEvents } from '../chain/events.ts';
 import type { OutcomeSink, ReadOutcome } from '../chain/client.ts';
 import type { StreamClient } from '../chain/ws.ts';
@@ -21,8 +23,9 @@ import type { DeployNotes } from '../safety/deploy.ts';
 import type { ProbeNotes, ProbeVenue } from '../safety/probe.ts';
 import type { VenueNotes } from '../safety/vet.ts';
 import type { BreakerSource } from './approve-tx.ts';
-import { createChainHealth, isOurBug } from './chain-health.ts';
-import type { AlertSink, EntryLatch } from './faults.ts';
+import { createChainHealth, isOurBug, type ChainCounts } from './chain-health.ts';
+import type { Alert, AlertSink, EntryLatch } from './faults.ts';
+import { ALERT_RULES, CHAIN_ALERTS, type AlertKey, type AlertLimiter } from './health-alerts.ts';
 import type { LoopName } from './loops.ts';
 import type { Clock, SlotChannel, SlotFeed } from './slots.ts';
 import type { VerdictGuard } from './time-guard.ts';
@@ -64,8 +67,10 @@ export interface HealthSources {
   /** null or a throw: treated as "some are open". */
   openPositions(): number | null;
   readonly latch: Pick<EntryLatch, 'set'>;
+  /** Breaker messages only; every other message goes through the limiter. */
   readonly alerts: AlertSink;
   readonly log: HealthLog;
+  readonly limiter: AlertLimiter;
 }
 
 export type BreakerKey =
@@ -109,42 +114,19 @@ export interface Health extends BreakerSource, ChainEvents {
   entryRefusal(k: 'token-expired' | 'money-check-stale'): void;
   step(): void;
   counts(): HealthCounts;
+  /** What the reads came to, for the report. */
+  chain(): ChainCounts;
 }
 
 const R = HEALTH_RULES;
-
-const EVENT_CODES: Readonly<Record<ChainEventCode, true>> = Object.freeze({
-  'chain-429': true,
-  'chain-blocked': true,
-  'chain-unblocked': true,
-  'chain-shed-up': true,
-  'chain-shed-down': true,
-  'chain-budget-80': true,
-  'chain-p0-denied': true,
-  'chain-limit-learned': true,
-  'chain-p0-blind': true,
-  'chain-wrong-cluster': true,
-  'chain-api-version': true,
-  'chain-shape': true,
-  'chain-our-bug': true,
-  'chain-stale': true,
-  'chain-rent-formula': true,
-  'chain-ticket-bug': true,
-  'chain-ws-up': true,
-  'chain-ws-down': true,
-  'chain-ws-stall': true,
-  'chain-ws-flapping': true,
-  'chain-ws-oversize': true,
-  'chain-ws-unknown-sub': true,
-  'chain-ws-recycle': true,
-  'chain-ws-sub-refused': true,
-  'chain-ws-logs-shed': true,
-  'chain-ws-logs-back': true,
-  'chain-ws-share-recycle': true,
-  'chain-time-none': true,
-});
+const A = ALERT_RULES;
 
 type CellState = 'open' | 'quiet' | 'closed';
+
+interface News {
+  readonly to: CellState;
+  readonly why: string;
+}
 
 interface Cell {
   readonly key: BreakerKey;
@@ -159,8 +141,13 @@ interface Cell {
   /** Open at the last look, or tripped since: a touch counts. */
   open: boolean;
   why: string;
-  /** What the log last heard. */
+  /** The last change noted; `news` holds those that nobody heard yet. */
   told: CellState;
+  news: News[];
+  /** Open since the start: no message until ALERT_RULES.startOpenMs. */
+  fromStart: boolean;
+  /** The owner heard that it opened. */
+  said: boolean;
   trips: number;
   openMs: number;
   quietMs: number;
@@ -174,6 +161,12 @@ const PROBE_VENUES = Object.freeze(['pump-curve', 'pumpswap'] as const);
 const isProbeVenue = (v: string): v is ProbeVenue => (PROBE_VENUES as readonly string[]).includes(v);
 /** The one answer when health itself cannot tell. */
 const BLIND: readonly BreakerState[] = Object.freeze([Object.freeze({ name: 'DATA_STALE', scope: ALL, until: null } as const)]);
+
+interface Seen {
+  readonly at: number;
+  readonly n: number;
+}
+const sum = (list: readonly Seen[]): number => list.reduce((n, x) => n + x.n, 0);
 
 interface Tick {
   readonly at: number;
@@ -203,9 +196,10 @@ export function createHealth(s: HealthSources): Health {
     !hasFns(s.slots, 'currentSlot') ||
     !hasFns(s.latch, 'set') ||
     !hasFns(s.alerts, 'alert') ||
-    !hasFns(s.log, 'change')
+    !hasFns(s.log, 'change') ||
+    !hasFns(s.limiter, 'send')
   ) {
-    throw new TypeError('health needs its clocks, the time guard, the stream, the slot feed, the cluster check, the self-test, the beats, the open positions, the latch, the alerts and the log');
+    throw new TypeError('health needs its clocks, the time guard, the stream, the slot feed, the cluster check, the self-test, the beats, the open positions, the latch, the alerts, the log and the alert limiter');
   }
   /** NaN when the clock cannot say: a cell tripped then stays open until a good clock looks again. */
   const now = (): number => {
@@ -231,7 +225,10 @@ export function createHealth(s: HealthSources): Health {
     bad: start === 'open',
     open: start === 'open',
     why: 'start',
-    told: 'closed',
+    told: start,
+    news: start === 'open' ? [{ to: 'open', why: 'start' }] : [],
+    fromStart: start === 'open',
+    said: false,
     trips: start === 'open' ? 1 : 0,
     openMs: 0,
     quietMs: 0,
@@ -283,8 +280,19 @@ export function createHealth(s: HealthSources): Health {
     c.quietMs += t.quiet;
     c.mark = at > c.mark ? at : c.mark;
   };
+  /** Notes a change; the next look tells it, so a trip that begins and ends between two looks is heard too. */
+  const turn = (c: Cell, to: CellState, why: string): void => {
+    if (to !== c.told) {
+      c.told = to;
+      c.news.push({ to, why });
+    }
+  };
   const trip = (c: Cell, at: number, why: string): void => {
-    c.trips += stateOf(c, at) === 'closed' ? 1 : 0;
+    if (stateOf(c, at) === 'closed') {
+      c.trips += 1;
+      turn(c, 'closed', c.why);
+    }
+    turn(c, 'open', why);
     count(c, at, c.bad);
     c.badAt = Math.max(c.badAt, at); // NaN stays NaN: open until a good clock looks again
     c.open = true;
@@ -311,7 +319,7 @@ export function createHealth(s: HealthSources): Health {
   // ---------------------------------------------------------------- the evidence
 
   const chain = createChainHealth({ mono: s.mono });
-  const events = Object.fromEntries(Object.keys(EVENT_CODES).map((k) => [k, 0])) as Record<ChainEventCode, number>;
+  const events = Object.fromEntries(Object.keys(CHAIN_ALERTS).map((k) => [k, 0])) as Record<ChainEventCode, number>;
   let bug = false;
   let blocked = false;
   let everOk = false;
@@ -327,7 +335,52 @@ export function createHealth(s: HealthSources): Health {
   let lastTickAt = born;
   const deployed = new Set<ProbeVenue>();
   const voids = new Set<ProbeVenue>();
-  const unknown: Record<ProbeVenue, { readonly at: number; readonly n: number }[]> = { 'pump-curve': [], pumpswap: [] };
+  const unknown: Record<ProbeVenue, Seen[]> = { 'pump-curve': [], pumpswap: [] };
+  const newer: Record<ProbeVenue, Seen[]> = { 'pump-curve': [], pumpswap: [] };
+  // what only the messages need
+  let logsMissingSince: number | null = null;
+  let recycledAt = Number.NEGATIVE_INFINITY;
+  let shareRecycles: number | null = null;
+  let shares: Seen[] = [];
+  let slotNullSince: number | null = null;
+  const reportedAt = new Map<SlotChannel, number>();
+
+  /** The latch first of all: approve-tx.ts and the steps read it before they ask breakers(). A failed try is made again. */
+  const latchBug = (): void => {
+    if (bug) {
+      s.latch.set('bug');
+      bug = false;
+    }
+  };
+  /** The next refresh tries again, and answers DATA_STALE while it cannot. */
+  const tryLatch = (): void => {
+    try {
+      latchBug();
+    } catch {
+      // still owed
+    }
+  };
+  /** A message that cannot be sent is our bug (as faults.ts's alertSafely says), never a throw. */
+  const say = (f: () => void): void => {
+    try {
+      f();
+    } catch {
+      bug = true;
+      tryLatch();
+    }
+  };
+  const send = (code: AlertKey, severity: Alert['severity'], about: string | null = null, key: AlertKey = code): void => {
+    say(() => {
+      s.limiter.send(Object.freeze(about === null ? { code, severity } : { code, severity, codes: Object.freeze([about]) }), key);
+    });
+  };
+  /** A breaker's message: not limited, a cycle lasts at least 5 minutes. */
+  const tell = (c: Cell, to: 'open' | 'clear', why: string): void => {
+    c.said = to === 'open';
+    say(() => {
+      s.alerts.alert(Object.freeze(to === 'open' ? { code: `breaker-open:${c.key}`, severity: 'warn', codes: Object.freeze([why]) } : { code: `breaker-clear:${c.key}`, severity: 'info' }));
+    });
+  };
 
   const dataWhy = (at: number): string | null => {
     const stats = s.stream.stats();
@@ -408,18 +461,30 @@ export function createHealth(s: HealthSources): Health {
   const lookVenue = (v: ProbeVenue, at: number): void => {
     unknown[v] = within(unknown[v], at, R.venueWindowMs);
     const c = cells[v];
-    const events5 = unknown[v].reduce((sum, x) => sum + x.n, 0) >= R.venueEvents;
-    look(c, at, deployed.has(v) ? 'deploy-changed' : events5 ? 'unknown-events' : null);
+    look(c, at, deployed.has(v) ? 'deploy-changed' : sum(unknown[v]) >= R.venueEvents ? 'unknown-events' : null);
     if (s.selfTest(v) !== 'green') {
       touch(c, at, c.why);
     }
   };
 
-  /** The latch first of all: approve-tx.ts and the steps read it before they ask breakers(). A failed try is made again. */
-  const latchBug = (): void => {
-    if (bug) {
-      s.latch.set('bug');
-      bug = false;
+  /** One change: the log, the owner, and the venue's old verdicts. */
+  const hear = (c: Cell, n: News): void => {
+    if (n.to === 'open' && c.venue !== null) {
+      voids.add(c.venue);
+    }
+    if (n.to === 'open' && !c.fromStart && !c.said) {
+      tell(c, 'open', n.why);
+    }
+    if (n.to === 'closed') {
+      c.fromStart = false;
+      if (c.said) {
+        tell(c, 'clear', n.why);
+      }
+    }
+    try {
+      s.log.change(Object.freeze({ breaker: c.name, venue: c.venue, to: n.to, why: n.why }));
+    } catch {
+      // the log's failure is the log's: a breaker never waits for it
     }
   };
 
@@ -457,20 +522,18 @@ export function createHealth(s: HealthSources): Health {
     for (const v of PROBE_VENUES) {
       lookVenue(v, at);
     }
+    for (const method of e.tokenHigh) {
+      send(`token-refusals:${method}`, 'info');
+    }
     for (const c of inOrder) {
       const to = stateOf(c, at);
       c.open = to === 'open';
-      if (to === c.told) {
-        continue;
+      turn(c, to, c.why);
+      for (const n of c.news.splice(0)) {
+        hear(c, n);
       }
-      if (to === 'open' && c.venue !== null) {
-        voids.add(c.venue);
-      }
-      c.told = to;
-      try {
-        s.log.change(Object.freeze({ breaker: c.name, venue: c.venue, to, why: c.why }));
-      } catch {
-        // the log's failure is the log's: a breaker never waits for it
+      if (to === 'open' && c.fromStart && !c.said && at - born >= A.startOpenMs) {
+        tell(c, 'open', c.why);
       }
     }
     for (const v of voids) {
@@ -482,6 +545,51 @@ export function createHealth(s: HealthSources): Health {
   /** health itself cannot tell: everything is off, and DATA_STALE counts from here. */
   const blind = (): void => {
     trip(cells.data, now(), 'health-bug');
+    send('health-bug', 'bug');
+  };
+
+  /** null or a throw: some may be open. */
+  const holding = (): boolean => {
+    try {
+      return s.openPositions() !== 0;
+    } catch {
+      return true;
+    }
+  };
+  /** What the owner should know and no breaker says (s.21.7); once a second. */
+  const watch = (at: number): void => {
+    const stats = s.stream.stats();
+    logsMissingSince = stats.state === 'live' && stats.logs.live < 1 ? (logsMissingSince ?? at) : null;
+    if (logsMissingSince !== null && at - logsMissingSince >= A.logsMissingMs) {
+      send('logs-missing', 'warn');
+      if (at - logsMissingSince >= A.logsRecycleMs && !stats.logs.shedding && at - recycledAt >= A.recycleEveryMs) {
+        recycledAt = at;
+        s.stream.recycle();
+      }
+    }
+    shares.push({ at, n: stats.shareRecycles - (shareRecycles ?? stats.shareRecycles) });
+    shareRecycles = stats.shareRecycles;
+    shares = within(shares, at, A.shareWindowMs).filter((x) => x.n > 0);
+    if (sum(shares) >= A.shareRecycles) {
+      send('stream-share-recycles', 'warn');
+    }
+    for (const v of PROBE_VENUES) {
+      newer[v] = within(newer[v], at, R.venueWindowMs);
+      if (sum(newer[v]) >= R.venueEvents) {
+        send(`venue-events-newer:${v}`, 'info');
+      }
+    }
+    slotNullSince = s.slots.currentSlot() === null ? (slotNullSince ?? at) : null;
+    if (!holding()) {
+      return;
+    }
+    if (slotNullSince !== null && at - slotNullSince > A.slotMs) {
+      send('slot-unknown-positions', 'warn');
+    }
+    const channels = [...reportedAt].filter(([, x]) => at - x < A.slotMs).map(([c]) => c);
+    if (at - born >= A.slotMs && channels.length === 1) {
+      send('slot-one-channel', 'warn', channels[0]);
+    }
   };
 
   const wall = (): number => {
@@ -490,6 +598,13 @@ export function createHealth(s: HealthSources): Health {
       return isMillis(at) ? at : Number.NaN;
     } catch {
       return Number.NaN;
+    }
+  };
+  const slotKnown = (): boolean => {
+    try {
+      return s.slots.currentSlot() !== null;
+    } catch {
+      return false;
     }
   };
   const venueOf = (v: Venue): ProbeVenue | null => (isProbeVenue(v) ? v : null);
@@ -507,16 +622,41 @@ export function createHealth(s: HealthSources): Health {
     }
   };
 
+  /** What a chain event says about a breaker. */
+  const evidence = (e: ChainEvent): void => {
+    switch (e.code) {
+      case 'chain-blocked':
+        blocked = true;
+        trip(cells.blocked, now(), 'blocked');
+        cells.blocked.bad = true;
+        return;
+      case 'chain-unblocked':
+        blocked = false;
+        okSinceBlock = false;
+        ends(cells.blocked);
+        trip(cells.cluster, now(), 'unchecked-since-block');
+        cells.cluster.bad = true;
+        return;
+      case 'chain-wrong-cluster':
+        wrongCluster = true;
+        trip(cells.cluster, now(), 'wrong-cluster');
+        cells.cluster.bad = true;
+        return;
+      case 'chain-our-bug':
+        if (e.method === undefined) {
+          trip(cells.data, now(), 'stream-bug'); // the stream's own (C10); a read's is the latch, by its outcome
+        }
+        return;
+      default:
+    }
+  };
+
   return Object.freeze({
     outcomes: Object.freeze({
       outcome: (x: ReadOutcome): void => {
         chain.outcome(x);
         bug ||= isOurBug(x);
-        try {
-          latchBug();
-        } catch {
-          // the next refresh tries again, and answers DATA_STALE while it cannot
-        }
+        tryLatch();
       },
     }),
     notes: Object.freeze({
@@ -533,39 +673,29 @@ export function createHealth(s: HealthSources): Health {
       builderSuspect: (v: ProbeVenue) => {
         tripVenue(v, 'builder-suspect');
       },
-      sellDisabled: () => undefined,
+      sellDisabled: (v: ProbeVenue) => {
+        send('sell-disabled', 'warn', isProbeVenue(v) ? v : null);
+      },
     }),
     event: (e: ChainEvent): void => {
-      if (Object.hasOwn(events, e.code)) {
-        events[e.code] += 1;
+      if (typeof e !== 'object' || (e as unknown) === null) {
+        send('chain-event-unknown', 'bug');
+        return;
       }
-      switch (e.code) {
-        case 'chain-blocked':
-          blocked = true;
-          trip(cells.blocked, now(), 'blocked');
-          cells.blocked.bad = true;
-          return;
-        case 'chain-unblocked':
-          blocked = false;
-          okSinceBlock = false;
-          ends(cells.blocked);
-          trip(cells.cluster, now(), 'unchecked-since-block');
-          cells.cluster.bad = true;
-          return;
-        case 'chain-wrong-cluster':
-          wrongCluster = true;
-          trip(cells.cluster, now(), 'wrong-cluster');
-          cells.cluster.bad = true;
-          return;
-        case 'chain-our-bug':
-          if (e.method === undefined) {
-            trip(cells.data, now(), 'stream-bug'); // the stream's own (C10); a read's is the latch, by its outcome
-          }
-          return;
-        default:
+      if (Object.hasOwn(CHAIN_ALERTS, e.code)) {
+        events[e.code] += 1;
+        evidence(e);
+        const severity = CHAIN_ALERTS[e.code];
+        if (severity !== 'count') {
+          send(e.code, severity, e.method ?? null, e.code === 'chain-p0-blind' && e.method !== undefined ? `chain-p0-blind:${e.method}` : e.code);
+        }
+      } else {
+        send('chain-event-unknown', 'bug');
       }
     },
-    reported: () => undefined,
+    reported: (c: SlotChannel): void => {
+      reportedAt.set(c, now());
+    },
     clusterOk: (): void => {
       everOk = true;
       okSinceBlock = true;
@@ -592,6 +722,12 @@ export function createHealth(s: HealthSources): Health {
       if (c.venue.unknown.pumpswap > 0) {
         unknown.pumpswap.push({ at, n: c.venue.unknown.pumpswap });
       }
+      if (c.venue.newer.pump > 0) {
+        newer['pump-curve'].push({ at, n: c.venue.newer.pump });
+      }
+      if (c.venue.newer.pumpswap > 0) {
+        newer.pumpswap.push({ at, n: c.venue.newer.pumpswap });
+      }
     },
     decodeBaseline: (b: Bps | null): void => {
       baseline = b;
@@ -604,13 +740,20 @@ export function createHealth(s: HealthSources): Health {
         ends(cells.fomo);
       }
     },
-    threw: (): void => {
+    threw: (l: LoopName): void => {
       trip(cells.data, now(), 'loop-threw');
+      send(`health-loop-bug:${l}`, 'bug');
     },
-    entryRefusal: () => undefined,
+    entryRefusal: (k: 'token-expired' | 'money-check-stale'): void => {
+      if (k === 'money-check-stale') {
+        send(k, 'warn');
+      } else if (slotKnown()) {
+        send('entry-expired-slot-known', 'warn');
+      }
+    },
     step: (): void => {
       try {
-        refresh();
+        watch(refresh());
       } catch {
         blind();
       }
@@ -632,6 +775,7 @@ export function createHealth(s: HealthSources): Health {
         return BLIND;
       }
     },
+    chain: () => chain.counts(),
     counts: (): HealthCounts => {
       const at = now();
       const breakers = Object.fromEntries(

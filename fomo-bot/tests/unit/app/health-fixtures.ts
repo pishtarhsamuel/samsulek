@@ -1,10 +1,12 @@
-// Fixtures of step 3h-2's health (PHASE3_DESIGN s.21.2, s.21.4, s.21.12): a hand clock and a set of sources a test turns
-// good or bad, or makes throw, one by one. `sourcesOf` is the one place that builds HealthSources: step 3h-3 adds its
-// `limiter` there and nowhere else. Used by health.test.ts, health-breakers.test.ts and health.property.test.ts.
+// Fixtures of health's tests (steps 3h-2 and 3h-3; PHASE3_DESIGN s.21.2, s.21.4, s.21.7, s.21.12): a hand clock and a set
+// of sources a test turns good or bad, or makes throw, one by one. `sourcesOf` is the one place that builds
+// HealthSources. Its `limiter` only writes down what it is sent (`sent`), so what health says and how often it may be
+// said are tested apart; a test that wants the real one hands it in.
 // No key, no address, no network, no real time. Written before the code (D14).
 import assert from 'node:assert/strict';
 import type { Alert, LatchReason } from '../../../src/app/faults.ts';
 import { createHealth, type BreakerKey, type Health, type HealthLog, type HealthSources } from '../../../src/app/health.ts';
+import type { AlertKey, AlertLimiter } from '../../../src/app/health-alerts.ts';
 import type { Clock } from '../../../src/app/slots.ts';
 import type { TimeVerdict } from '../../../src/app/time-guard.ts';
 import type { Feature, ReadOutcome } from '../../../src/chain/client.ts';
@@ -31,7 +33,12 @@ export const QUIET = 300_000;
 export type At = number | null | 'now';
 export type Change = Parameters<HealthLog['change']>[0];
 export type Source =
-  | 'mono' | 'clock' | 'verdict' | 'stats' | 'recycle' | 'currentSlot' | 'clusterDue' | 'selfTest' | 'voidVenue' | 'beats' | 'openPositions' | 'latch' | 'alerts' | 'log';
+  | 'mono' | 'clock' | 'verdict' | 'stats' | 'recycle' | 'currentSlot' | 'clusterDue' | 'selfTest' | 'voidVenue' | 'beats' | 'openPositions' | 'latch' | 'alerts' | 'log' | 'limiter';
+/** One message given to the limiter, with the key it is limited by. */
+export interface Sent {
+  readonly alert: Alert;
+  readonly key: AlertKey;
+}
 
 export interface World {
   mono: number;
@@ -45,13 +52,21 @@ export interface World {
   health: At;
   verdict: TimeVerdict;
   positions: number | null;
+  /** The stream's live logs subscriptions; null: one while it is live, none else. */
+  logs: number | null;
+  shedding: boolean;
+  shareRecycles: number;
   /** The sources that throw now. */
   readonly failing: Set<Source>;
   /** Every wall time the guard was asked about. */
   readonly judged: number[];
   readonly voided: Venue[];
   readonly latched: LatchReason[];
+  /** What reached the alert sink itself: with the writing limiter, only what health sends past it. */
   readonly alerts: Alert[];
+  readonly sent: Sent[];
+  /** The monotonic time of each stream.recycle(). */
+  readonly recycled: number[];
   readonly log: Change[];
   /** Both clocks move: real time passing. */
   pass(ms: number): void;
@@ -71,11 +86,16 @@ export function goodWorld(): World {
     health: 'now',
     verdict: 'trusted',
     positions: 0,
+    logs: null,
+    shedding: false,
+    shareRecycles: 0,
     failing: new Set(),
     judged: [],
     voided: [],
     latched: [],
     alerts: [],
+    sent: [],
+    recycled: [],
     log: [],
     pass(ms: number): void {
       this.mono += ms;
@@ -84,19 +104,31 @@ export function goodWorld(): World {
   };
 }
 
-const statsOf = (state: StreamState, lastSlotAtMs: number | null): StreamStats => ({
-  state,
+const statsOf = (w: World, lastSlotAtMs: number | null): StreamStats => ({
+  state: w.state,
   generation: 1,
   reconnects: 0,
   lastSlotAtMs,
   overShare: 0,
-  shareRecycles: 0,
+  shareRecycles: w.shareRecycles,
   dropped: { oversize: 0, binary: 0, malformed: 0, unknownSub: 0 },
-  logs: { live: state === 'live' ? 1 : 0, queued: 0, dropped: 0, refused: 0, shedding: false, rounds: 1, sheds: 0, malformed: 0, late: 0 },
+  logs: { live: w.logs ?? (w.state === 'live' ? 1 : 0), queued: 0, dropped: 0, refused: 0, shedding: w.shedding, rounds: 1, sheds: 0, malformed: 0, late: 0 },
 });
 
-/** THE place that builds the sources (3h-3 adds `limiter` here). */
-export function sourcesOf(w: World): HealthSources {
+/** A limiter that lets everything through and writes it down. */
+export const writing = (w: World): AlertLimiter => ({
+  send: (alert, key) => {
+    w.sent.push({ alert, key: key ?? alert.code });
+    if (w.failing.has('limiter')) {
+      throw new Error('the limiter failed');
+    }
+    return true;
+  },
+  suppressed: () => 0,
+});
+
+/** THE place that builds the sources. */
+export function sourcesOf(w: World, limiter: AlertLimiter = writing(w)): HealthSources {
   const may = (s: Source): void => {
     if (w.failing.has(s)) {
       throw new Error(`the ${s} source failed`);
@@ -125,9 +157,10 @@ export function sourcesOf(w: World): HealthSources {
     stream: {
       stats: () => {
         may('stats');
-        return statsOf(w.state, at(w.lastSlotAt));
+        return statsOf(w, at(w.lastSlotAt));
       },
       recycle: () => {
+        w.recycled.push(w.mono);
         may('recycle');
       },
     },
@@ -175,6 +208,7 @@ export function sourcesOf(w: World): HealthSources {
         may('log');
       },
     },
+    limiter,
   };
 }
 
@@ -190,9 +224,9 @@ export const CLOSED: FomoSignal = Object.freeze({ open: false, reasons: Object.f
 export const OPEN: FomoSignal = Object.freeze({ open: true, reasons: Object.freeze(['drops-unmeasured'] as const), degraded: false, since: M0 });
 
 /** A health whose every breaker is closed: started at M0, all good since, 10 minutes on (so again on a whole 600 s). */
-export function calm(change: Partial<World> = {}): { readonly w: World; readonly h: Health } {
+export function calm(change: Partial<World> = {}, limiterOf: (w: World) => AlertLimiter = writing): { readonly w: World; readonly h: Health } {
   const w = Object.assign(goodWorld(), change);
-  const h = createHealth(sourcesOf(w));
+  const h = createHealth(sourcesOf(w, limiterOf(w)));
   h.clusterOk();
   h.signal(CLOSED);
   h.step();
@@ -201,6 +235,8 @@ export function calm(change: Partial<World> = {}): { readonly w: World; readonly
   w.log.length = 0;
   w.voided.length = 0;
   w.alerts.length = 0;
+  w.sent.length = 0;
+  w.recycled.length = 0;
   w.judged.length = 0;
   return { w, h };
 }

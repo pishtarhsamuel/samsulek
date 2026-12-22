@@ -221,6 +221,14 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => rel === 'app/data-plane.ts' || rel === 'app/health.ts',
     who: 'app/data-plane.ts and app/health.ts (one count of the reads per process; s.21.12, A4)',
   },
+  // step 3h-3 (PHASE3_DESIGN s.21.12, A4): the owner's messages have one limiter, made by the data plane and shared by
+  // health and the loops: a second one would send each message twice as often. The vets are counted once, by the data
+  // plane's wrap, so no second tally counts a verdict again
+  'app/health-alerts.ts': {
+    allows: (rel) => rel === 'app/data-plane.ts' || rel === 'app/health.ts',
+    who: 'app/data-plane.ts and app/health.ts (one limiter of the messages per process; s.21.12, A4)',
+  },
+  'app/vet-tally.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (one count of the vets per process; s.21.12, A4)' },
 };
 /**
  * Files that may import at runtime only the files listed (types are fine): the 2x shadow (step 8i, invariant 23) runs a
@@ -413,7 +421,8 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
   // step 3h-2 (PHASE3_DESIGN s.21.12, A12): a loop is handed its timers, its clock and its step. The count of the reads
   // takes classifyFailure only from chain/client.ts and health.ts two values by name (NAMED_IMPORTS_ONLY), so neither
   // can make a client, a clock or a second time guard (app/time-guard.ts stays the engine's: health.ts is handed the
-  // guard and takes the verdict 'trusted' alone as good). Step 3h-3 adds app/health-alerts.ts to health.ts's list
+  // guard and takes the verdict 'trusted' alone as good). Step 3h-3 added app/health-alerts.ts (its tables and the
+  // limiter's rules) to health.ts's list
   'app/loops.ts': {
     files: [],
     why: 'a loop is handed its timers, its clock and its step and imports nothing at run time (s.21.12, A12)',
@@ -423,8 +432,18 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     why: 'the count of the reads classes a failure with classifyFailure and is handed everything else (s.21.12, A12)',
   },
   'app/health.ts': {
-    files: ['core/time.ts', 'risk/blocks.ts', 'app/chain-health.ts'],
+    files: ['core/time.ts', 'risk/blocks.ts', 'app/chain-health.ts', 'app/health-alerts.ts'],
     why: 'the breakers judge what they are handed: no client, no clock, no time guard, no latch of their own (s.21.12, A12)',
+  },
+  // step 3h-3 (PHASE3_DESIGN s.21.12, A12): the limiter is handed its clock, its sink and its latch, the tally its clock
+  // and the vet it wraps; both import nothing at run time (types are free)
+  'app/health-alerts.ts': {
+    files: [],
+    why: 'the limiter is handed its clock, its sink and its latch and imports nothing at run time (s.21.12, A12)',
+  },
+  'app/vet-tally.ts': {
+    files: [],
+    why: 'the tally is handed its clock and the vet it counts and imports nothing at run time (s.21.12, A12)',
   },
 };
 /**
@@ -439,7 +458,7 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   'fomo/trades.ts': { 'venues/pda.ts': ['isOnCurve'] },
   'app/data-jobs.ts': { 'fomo/audit.ts': ['AUDIT_RULES'] },
   'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
-  'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'] },
+  'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
 };
 
 /**
@@ -6694,9 +6713,9 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
         'fomo/trades.ts': { 'venues/pda.ts': ['isOnCurve'] },
         'app/data-jobs.ts': { 'fomo/audit.ts': ['AUDIT_RULES'] },
         'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
-        'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'] },
+        'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
       },
-      'four files, five targets, each with one name (the second: step 3h-4, the last two: step 3h-2, their canaries below)',
+      'four files, six targets (the second: step 3h-4, the last two: steps 3h-2 and 3h-3, their canaries below)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
@@ -7081,7 +7100,7 @@ describe('architecture: step 3h-2 (PHASE3_DESIGN s.21.2 and s.21.12: the loops, 
       [rel, "import { bps } from '../core/units.ts';\nexport const f = bps;", runs],
       [rel, "import { createEntryLatch } from './faults.ts';\nexport const f = createEntryLatch;", runs],
       [rel, "import { createLoop } from './loops.ts';\nexport const f = createLoop;", runs],
-      [rel, "import { alertsOf } from './health-alerts.ts';\nexport const f = alertsOf;", runs], // step 3h-3 adds it
+      [rel, "import { createVetTally } from './vet-tally.ts';\nexport const f = createVetTally;", runs],
       [rel, "import { createFomoSignal } from '../fomo/anchors.ts';\nexport const f = createFomoSignal;", runs],
       [rel, "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
       [rel, "import * as faults from './faults.ts';\nexport const f = faults;", runs],
@@ -7102,6 +7121,10 @@ describe('architecture: step 3h-2 (PHASE3_DESIGN s.21.2 and s.21.12: the loops, 
       [rel, "export const load = async (): Promise<unknown> => import('../core/time.ts');", time],
       [rel, "import { isTimestamp } from '../core/Time.ts';\nexport const f = isTimestamp;", time], // case of the target
       ['app/Health.ts', "import { isTimestamp } from '../core/time.ts';\nexport const f = isTimestamp;", time],
+      // of app/health-alerts.ts the two tables only: a second limiter would let every message go twice (step 3h-3)
+      [rel, "import { createAlertLimiter } from './health-alerts.ts';\nexport const f = createAlertLimiter;", 'takes only ALERT_RULES'],
+      [rel, "import { ALERT_RULES, createAlertLimiter } from './health-alerts.ts';\nexport const f = [ALERT_RULES, createAlertLimiter];", 'takes only ALERT_RULES'],
+      [rel, "import * as a from './health-alerts.ts';\nexport const f = a.ALERT_RULES;", 'takes only ALERT_RULES'],
       // entryBlocks is the gate that reads the breakers: health.ts never answers it itself
       [rel, "import { entryBlocks } from '../risk/blocks.ts';\nexport const f = entryBlocks;", blocks],
       [rel, "import { BREAKER_NAMES, entryBlocks } from '../risk/blocks.ts';\nexport const f = [BREAKER_NAMES, entryBlocks];", blocks],
@@ -7117,7 +7140,7 @@ describe('architecture: step 3h-2 (PHASE3_DESIGN s.21.2 and s.21.12: the loops, 
       [rel, 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
       [rel, 'export const n = performance.now();', 'performance'],
     ]);
-    assert.deepEqual(RUNTIME_IMPORTS_ONLY[rel]?.files, ['core/time.ts', 'risk/blocks.ts', 'app/chain-health.ts'], 'three files, no more (step 3h-3 adds one)');
+    assert.deepEqual(RUNTIME_IMPORTS_ONLY[rel]?.files, ['core/time.ts', 'risk/blocks.ts', 'app/chain-health.ts', 'app/health-alerts.ts'], 'four files, no more (the last: step 3h-3)');
     allows([
       [
         rel,
@@ -7125,19 +7148,84 @@ describe('architecture: step 3h-2 (PHASE3_DESIGN s.21.2 and s.21.12: the loops, 
           "import { isMillis } from '../core/time.ts';",
           "import { BREAKER_NAMES, type BreakerName, type BreakerState } from '../risk/blocks.ts';",
           "import { createChainHealth } from './chain-health.ts';",
+          "import { ALERT_RULES, CHAIN_ALERTS, type AlertLimiter } from './health-alerts.ts';",
           "import type { OutcomeSink } from '../chain/client.ts';",
           "import type { ChainEvents } from '../chain/events.ts';",
           "import type { MonoClock } from '../core/clock.ts';",
           "import type { AlertSink, EntryLatch } from './faults.ts';",
           "import type { LoopName } from './loops.ts';",
           "import type { TimeVerdict, VerdictGuard } from './time-guard.ts';",
-          'export const f = [isMillis, BREAKER_NAMES, createChainHealth];',
-          'export type T = [BreakerName, BreakerState, OutcomeSink, ChainEvents, MonoClock, AlertSink, EntryLatch, LoopName, TimeVerdict, VerdictGuard];',
+          'export const f = [isMillis, BREAKER_NAMES, createChainHealth, ALERT_RULES, CHAIN_ALERTS];',
+          'export type T = [BreakerName, BreakerState, AlertLimiter, OutcomeSink, ChainEvents, MonoClock, AlertSink, EntryLatch, LoopName, TimeVerdict, VerdictGuard];',
         ].join('\n'),
       ],
       [rel, 'export const f = 300_000;'], // the imports are allowed, not demanded
       // other importers keep what they had
       ['app/x.ts', "import { isTimestamp } from '../core/time.ts';\nimport { entryBlocks } from '../risk/blocks.ts';\nexport const f = [isTimestamp, entryBlocks];"],
     ]);
+  });
+
+  it('CANARY: A4, app/health-alerts.ts only from app/data-plane.ts and app/health.ts at run time, by a static import, handed on by none (step 3h-3)', () => {
+    const only = 'app/health-alerts.ts may be imported at runtime only by app/data-plane.ts and app/health.ts (';
+    const MAKE = "import { createAlertLimiter } from './health-alerts.ts';\nexport const f = createAlertLimiter;";
+    flaggedFor([
+      ...refused('health-alerts', 'createAlertLimiter', 'AlertLimiter', only, ['app/data-plane.ts', 'app/health.ts']),
+      // a second limiter would let each message through twice as often: not in the loops, the count or a look-alike
+      ['app/Health.ts', MAKE, only],
+      ['app/health2.ts', MAKE, only],
+      ['app/chain-health.ts', MAKE, only],
+      ['app/loops.ts', MAKE, only],
+      ['app/vet-tally.ts', MAKE, only],
+      ['app/faults.ts', MAKE, only],
+    ]);
+    allows([
+      ['app/data-plane.ts', MAKE],
+      ['app/health.ts', "import { ALERT_RULES, CHAIN_ALERTS } from './health-alerts.ts';\nexport const f = [ALERT_RULES, CHAIN_ALERTS];"],
+      ['app/engine.ts', "import type { AlertLimiter } from './health-alerts.ts';\nexport type L = AlertLimiter;"],
+      ['app/x.ts', "export type { AlertKey } from './health-alerts.ts';"],
+    ]);
+  });
+
+  it('CANARY: A4, app/vet-tally.ts only from app/data-plane.ts at run time, by a static import, handed on by none (step 3h-3)', () => {
+    const only = 'app/vet-tally.ts may be imported at runtime only by app/data-plane.ts (';
+    flaggedFor([
+      ...refused('vet-tally', 'createVetTally', 'VetTally', only, ['app/data-plane.ts']),
+      ['app/health.ts', "import { TALLY_RULES } from './vet-tally.ts';\nexport const f = TALLY_RULES;", only],
+      ['app/data-jobs.ts', "import { createVetTally } from './vet-tally.ts';\nexport const f = createVetTally;", only],
+    ]);
+    allows([
+      ['app/data-plane.ts', "import { createVetTally, type VetCounts } from './vet-tally.ts';\nexport const f = createVetTally;\nexport type C = VetCounts;"],
+      ['app/engine.ts', "import type { VetTally } from './vet-tally.ts';\nexport type T = VetTally;"],
+      ['app/x.ts', "export type { VetCounts } from './vet-tally.ts';"],
+    ]);
+  });
+
+  it('CANARY: A12, app/health-alerts.ts and app/vet-tally.ts import nothing at run time (types are free); no clock of their own (step 3h-3)', () => {
+    const runs = 'may import at runtime only types, nothing';
+    for (const [rel, like, own] of [['app/health-alerts.ts', 'app/Health-alerts.ts', './vet-tally.ts'], ['app/vet-tally.ts', 'app/Vet-tally.ts', './health-alerts.ts']] as const) {
+      flaggedFor([
+        // what each may be tempted by: a real clock, a check of the time, the latch, health, the codes of a refusal, node:
+        [rel, "import { systemMono } from '../core/clock.ts';\nexport const f = systemMono;", runs],
+        [rel, "import { isMillis } from '../core/time.ts';\nexport const f = isMillis;", runs],
+        [rel, "import { createEntryLatch } from './faults.ts';\nexport const f = createEntryLatch;", runs],
+        [rel, "import { HEALTH_RULES } from './health.ts';\nexport const f = HEALTH_RULES;", runs],
+        [rel, "import { checkResult } from '../safety/policy.ts';\nexport const f = checkResult;", runs],
+        [rel, `import * as m from '${own}';\nexport const f = m;`, runs],
+        [rel, "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+        [rel, "import t from '../core/time.ts';\nexport const f = t;", runs],
+        [rel, "import '../core/time.ts';", runs],
+        [rel, "export { isMillis } from '../core/time.ts';", runs],
+        [rel, "export const load = async (): Promise<unknown> => import('../core/time.ts');", runs],
+        [rel, "import { type MonoClock } from '../core/clock.ts';\nexport type M = MonoClock;", runs], // survives type stripping
+        [like, "import { isMillis } from '../core/time.ts';\nexport const f = isMillis;", runs], // a look-alike name
+        [rel, 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
+        [rel, 'export const n = performance.now();', 'performance'],
+      ]);
+      assert.deepEqual(RUNTIME_IMPORTS_ONLY[rel]?.files, [], `${rel}: s.21.12, nothing`);
+      allows([
+        [rel, "import type { MonoClock } from '../core/clock.ts';\nimport type { SafetyService } from '../safety/cache.ts';\nexport type T = [MonoClock, SafetyService];"],
+        [rel, 'export const f = 600_000;'],
+      ]);
+    }
   });
 });
