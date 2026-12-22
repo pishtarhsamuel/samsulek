@@ -2035,6 +2035,11 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs on the real code: 12 in the wiring, all caught; in the pipeline 9, 8 caught there and the ninth (a pool asked for again on every
    trade, which no replay can see) by notes.test.ts.
 
+   Done in step 3h-0 (s.21.13; UNREVIEWED, to review R4): the page of 1,000 signatures (readings R160, R161):
+   - tests/unit/chain/signatures-limit.test.ts (6): 1,000 on the wire, 1,001, 0 and 1.5 refused before any request, a full
+     page decodes within the unchanged byte cap, one entry too many is refused.
+   - Planted bugs: 8 on the real code, all caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

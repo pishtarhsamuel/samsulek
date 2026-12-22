@@ -244,7 +244,7 @@ header limit and the table below. Commitment is fixed by chain/, never chosen by
 | getMultipleAccounts | 7e | `[keys<=100, {commitment, encoding:'base64', dataSlice?, minContextSlot}]` | 20 | 8 | 5 s | 1 MiB |
 | getRecentPrioritizationFees | 7e | `[[one writable address]]` (no commitment) | 4 | 2 | 5 s | 64 KiB |
 | getMinimumBalanceForRentExemption | 7e | `[bytes, {commitment}]` (U7 settled: `commitment` is accepted, nothing else; s.30.3) | 1 | 1 | 5 s | 1 KiB |
-| getSignaturesForAddress | 7h | `[addr, {commitment, limit<=100, before?, until?, minContextSlot}]` | 3 | 2 | 5 s | 256 KiB |
+| getSignaturesForAddress | 7h | `[addr, {commitment, limit<=1,000 (100 until step 3h-0, D24), before?, until?, minContextSlot}]` | 3 | 2 | 5 s | 256 KiB |
 | getTransaction | 7h | `[sig, {commitment, encoding:'base64', maxSupportedTransactionVersion: 1}]` | 3 | 2 | 5 s | 256 KiB |
 | simulateTransaction | 7h | `[tx, {encoding:'base64', commitment, sigVerify:false, replaceRecentBlockhash:true, innerInstructions:false, minContextSlot}]`, legacy or v0 only, at most 1,232 bytes (s.30.3) | 4 | 2 | 5 s | 256 KiB |
 | getProgramAccounts | 7h | `[program, {commitment, encoding:'base64', filters (dataSize + 1..3 memcmp, s.30.4c), dataSlice, withContext:true, minContextSlot}]` | 4 | 0 | 15 s | 2 MiB |
@@ -1331,7 +1331,7 @@ export interface ProgramQuery { program: Address; dataSize: number; slice: { off
 export interface KeyedAccount { pubkey: Address; account: Account }               // Account as s.3
 
 // ---- chain/client.ts: ReadClient gains (still no send, no sign, no generic rpc)
-signatures(a: Address, q: { limit: number /* 1..100 */; before?: Signature; until?: Signature }, o: CallOpts):
+signatures(a: Address, q: { limit: number /* 1..1,000 (100 until step 3h-0, D24) */; before?: Signature; until?: Signature }, o: CallOpts):
   Promise<ChainResult<readonly SigEntry[]>>;
 transaction(s: Signature, o: CallOpts): Promise<ChainResult<TxLookup>>;
 simulate(tx: Uint8Array, o: CallOpts): Promise<ChainResult<SimResult>>;   // legacy or v0, all-zero signatures
@@ -1348,7 +1348,7 @@ export interface LogsNote { sub: number; generation: number; slot: Slot; signatu
 
 | Method | Sent (written by the builder; the caller passes values only) | Cap / P0 / timeout / bytes | Slot feed |
 |---|---|---|---|
-| getSignaturesForAddress | `[address, {commitment: 'confirmed', limit, minContextSlot, before?, until?}]`; `limit` 1..100 always (the node's default is 1,000); never `withContext` (ignored) | 3 / 2 / 5 s / 256 KiB | nothing |
+| getSignaturesForAddress | `[address, {commitment: 'confirmed', limit, minContextSlot, before?, until?}]`; `limit` 1..1,000, always sent (100 at most until step 3h-0, D24; 1,000 is also the node's default); never `withContext` (ignored) | 3 / 2 / 5 s / 256 KiB | nothing |
 | getTransaction | `[signature, {commitment: 'confirmed', encoding: 'base64', maxSupportedTransactionVersion: 1}]`; no `minContextSlot` (s.30.4b) | 3 / 2 / 5 s / 256 KiB | nothing |
 | simulateTransaction | `[base64, {encoding: 'base64', commitment: 'confirmed', sigVerify: false, replaceRecentBlockhash: true, innerInstructions: false, minContextSlot}]`; never `accounts` (unbounded answers) | 4 / 2 / 5 s / 256 KiB | judged, reported |
 | getProgramAccounts | `[program, {commitment: 'confirmed', encoding: 'base64', filters: [{dataSize}, {memcmp: {offset, bytes: <base64>, encoding: 'base64'}} x 1..3], dataSlice, withContext: true, minContextSlot}]` | 4 / 0 / 15 s / 2 MiB; P1 at most | judged, reported |
@@ -1532,7 +1532,7 @@ Status: UNREVIEWED, on the unreviewed branch; reviewed with 7h-2 in one round (s
 
 Built, tests first: core/encode.ts `base58Upto` (0 to N bytes, N up to 4,096; every text in the alphabet is
 canonical, so only the alphabet and the bound are checked, the length before decoding); chain/rpc.ts
-`MAX_SIGNATURES` (100), `MEMCMP_MAX_BYTES` (128), `Memcmp`, `ProgramQuery` (the memcmp a 1-to-3 tuple),
+`MAX_SIGNATURES` (100; 1,000 since step 3h-0, D24), `MEMCMP_MAX_BYTES` (128), `Memcmp`, `ProgramQuery` (the memcmp a 1-to-3 tuple),
 `SignaturesQuery`, `checkProgramQuery`, `calls.signatures` and `calls.programAccounts`; chain/decode.ts
 `TxError`, `SigEntry`, `KeyedAccount`, `decodeTxError`, `decodeSignatures` and `decodeProgramAccounts`.
 

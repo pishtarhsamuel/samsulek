@@ -524,7 +524,7 @@ function readSigEntry(v: Json): SigEntry | null {
 }
 
 /**
- * getSignaturesForAddress asked with this query: at most `limit` (1 to 100) entries, newest first, and never
+ * getSignaturesForAddress asked with this query: at most `limit` (1 to 1,000) entries, newest first, and never
  * the `before` or `until` signature asked with (a node repeating a page would make paging go round; review
  * AD, risk 6).
  */

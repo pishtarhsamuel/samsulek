@@ -6,7 +6,7 @@
 //   `finalized` for the clock's slot and the expiry height, which no exit reads) and
 //   the encoding (`base64`) and refuse what a node would refuse: 0 or more than 100 keys, a key twice, a
 //   data slice or a size outside an account's 10 MiB. Step 7h-1 (s.30.3): getSignaturesForAddress always
-//   with a limit of 1 to 100 and never `withContext`; getProgramAccounts always narrow, `dataSize` plus 1
+//   with a limit of 1 to 1,000 and never `withContext`; getProgramAccounts always narrow, `dataSize` plus 1
 //   to 3 memcmp (the node takes 4 filters at most, s.30.4c), one of 32 bytes or more, each memcmp and the
 //   slice within `dataSize`. Step 7h-2: getTransaction always version 1 in base64 and never minContextSlot
 //   (4.4 only, s.30.4b); simulateTransaction only for an unsigned legacy or v0 transaction (1 to 1,232
@@ -34,8 +34,8 @@ export const FINALIZED = 'finalized';
 export const MAX_KEYS = 100;
 /** The largest account (MAX_PERMITTED_DATA_LENGTH): every size and slice bound. */
 export const MAX_ACCOUNT_BYTES = 10 * 1024 * 1024;
-/** The most signatures one getSignaturesForAddress asks for (the node's default and maximum is 1,000). */
-export const MAX_SIGNATURES = 100;
+/** The most signatures one getSignaturesForAddress asks for: the node's own default and maximum (D24, for the stream audit). */
+export const MAX_SIGNATURES = 1_000;
 /** A memcmp's bytes, at most (the node's own limit is 128). */
 export const MEMCMP_MAX_BYTES = 128;
 /** A query is narrow only with a memcmp of at least this many bytes (an address). */
@@ -542,7 +542,7 @@ export const calls = Object.freeze({
   /** One writable account: the fee floor for transactions that lock it (VERIFIED_FACTS s.9). */
   priorityFees: (writable: Address): RpcCall => call('getRecentPrioritizationFees', [frozen([address(writable)])]),
   rentExemptMinimum: (dataBytes: number): RpcCall => call('getMinimumBalanceForRentExemption', [wholeBytes('an account size', dataBytes), frozen({ commitment: COMMITMENT })]),
-  /** Newest first, always with a limit of 1 to 100, never withContext (the node ignores it; s.30.3). */
+  /** Newest first, always with a limit of 1 to 1,000, never withContext (the node ignores it; s.30.3). */
   signatures: (of: Address, q: SignaturesQuery, minContextSlot: Slot): RpcCall => {
     const c = checkSignaturesQuery(q);
     const config: Record<string, Json> = { commitment: COMMITMENT, limit: c.limit, minContextSlot: slot(minContextSlot) };

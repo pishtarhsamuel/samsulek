@@ -165,7 +165,7 @@ describe('decodeSignatures: getSignaturesForAddress, each entry exactly, newest 
     const three = list([entryText(1), entryText(2), entryText(3)]);
     refusedAs(decodeSignatures(three, { limit: 2 }), 'count');
     assert.equal(valueOf(decodeSignatures(three, { limit: 3 })).length, 3);
-    assert.equal(MAX_SIGNATURES, 100);
+    assert.equal(MAX_SIGNATURES, 1_000);
     for (const bad of [0, MAX_SIGNATURES + 1, 1.5, Number.NaN, 3n, '3'] as unknown[]) {
       assert.throws(() => decodeSignatures(three, { limit: bad as number }), TypeError, String(bad));
     }

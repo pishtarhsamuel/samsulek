@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-22, latest): 3g built; 3h designed
+## FIRST in the next session (written 2026-12-16, updated 2026-12-22, latest): 3g built; 3h in progress
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -134,9 +134,9 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    edits): the loops, the breakers, the start, what is read when, the alerts, the read-only shadow; points P122 to P140,
    conditions C117 to C120. No limit moves and there is no owner question. For R4 to weigh: P123, P134, P136, P140 and the
    top-buyer share of a coin whose last curve buy L6 leaves out.
+22. **Step 3h-0** (chain/rpc.ts: a page of up to 1,000 signatures, D24): 6 new tests, planted bugs 8 of 8, s.21.13.
 Next: **3h's code** (the health loops and the engine's wiring, C111), in seven parts, each with its tests first (s.21.12):
-3h-0 (D24: the stream audit reads 1,000 entries in place of 100), 3h-1 (small changes to earlier parts), 3h-2 (loops and
-breakers), 3h-3 (alerts and counts), 3h-4 (what is read next), 3h-5 (the data plane), 3h-6 (the engine, the shadow); then
+3h-0 is done; 3h-1 (small changes to earlier parts), 3h-2 (loops and breakers), 3h-3 (alerts and counts), 3h-4 (what is read next), 3h-5 (the data plane), 3h-6 (the engine, the shadow); then
 review R4 (3g and 3h) with its 30-minute shadow, then 3i, 3j and R5, which close Phase 3.
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports

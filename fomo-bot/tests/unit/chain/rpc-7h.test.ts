@@ -1,6 +1,6 @@
 // The step 7h-1 call builders (docs/CHAIN_DESIGN.md s.30.3 and s.30.4c): getSignaturesForAddress always
-// carries `limit` (1 to 100; the node's default is 1,000) and never `withContext` (the node ignores it);
-// getProgramAccounts is always narrow: `dataSize` plus 1 to 3 memcmp (the node takes 4 filters at most),
+// carries `limit` (1 to 1,000, the node's own default and most: D24, step 3h-0; 1 to 100 before) and never
+// `withContext` (the node ignores it); getProgramAccounts is always narrow: `dataSize` plus 1 to 3 memcmp (the node takes 4 filters at most),
 // one of them 32 bytes or more, each within `dataSize`, and a slice within it too; and rent up to 10 MiB.
 // The builders write every key themselves (R6), and what they build is frozen. Synthetic keys and
 // signatures only (the fixture scan). Written before the builders.
@@ -54,16 +54,16 @@ describe('calls.signatures: getSignaturesForAddress, always with a limit (s.30.3
       `{"jsonrpc":"2.0","id":1,"method":"getSignaturesForAddress","params":["${a}",{"commitment":"confirmed","limit":25,"minContextSlot":385000000}]}`,
     );
     assert.equal(
-      wire(calls.signatures(a, { limit: 100, before: sig(1), until: sig(2) }, S)),
-      `{"jsonrpc":"2.0","id":1,"method":"getSignaturesForAddress","params":["${a}",{"commitment":"confirmed","limit":100,"minContextSlot":385000000,"before":"${sig(1)}","until":"${sig(2)}"}]}`,
+      wire(calls.signatures(a, { limit: 1_000, before: sig(1), until: sig(2) }, S)),
+      `{"jsonrpc":"2.0","id":1,"method":"getSignaturesForAddress","params":["${a}",{"commitment":"confirmed","limit":1000,"minContextSlot":385000000,"before":"${sig(1)}","until":"${sig(2)}"}]}`,
     );
     assert.ok(!wire(calls.signatures(a, { limit: 1 }, S)).includes('withContext'), 'never withContext: the node ignores it');
-    assert.equal(MAX_SIGNATURES, 100);
+    assert.equal(MAX_SIGNATURES, 1_000);
   });
 
-  it('refuses a limit outside 1 to 100, a bad address, a bad signature, extra keys and a bad slot (P)', () => {
+  it('refuses a limit outside 1 to 1,000, a bad address, a bad signature, extra keys and a bad slot (P)', () => {
     const a = key(2);
-    for (const limit of [0, 101, -1, 1.5, Number.NaN, 25n, '25', undefined] as unknown[]) {
+    for (const limit of [0, 1_001, -1, 1.5, Number.NaN, 25n, '25', undefined] as unknown[]) {
       assert.throws(() => calls.signatures(a, { limit } as { limit: number }, S), TypeError, String(limit));
     }
     assert.throws(() => calls.signatures('x' as Address, { limit: 1 }, S), TypeError);

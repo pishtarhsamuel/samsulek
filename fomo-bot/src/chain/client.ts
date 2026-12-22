@@ -202,7 +202,7 @@ export interface ReadClient {
   chainTime(o: CallOpts): Promise<ChainTimeReading>;
   /** finalized, for provablyExpired only (chain/expiry.ts); never reported, no context. */
   finalizedBlockHeight(o: CallOpts): Promise<ChainResult<BlockHeight>>;
-  /** getSignaturesForAddress, newest first (1 to 100); no context, so never reported (s.30.3). */
+  /** getSignaturesForAddress, newest first (1 to 1,000); no context, so never reported (s.30.3). */
   recentSignatures(of: Address, q: SignaturesQuery, o: CallOpts): Promise<ChainResult<readonly SigEntry[]>>;
   /** getTransaction for this signature: `found: false` is "unknown, ask later", never "did not land". */
   transaction(of: Signature, o: CallOpts): Promise<ChainResult<TxLookup>>;

@@ -7243,3 +7243,21 @@ of `limit` entries decodes, one more is refused; METHOD_TABLE's row for the meth
 - Order: no request and no timer before start(); a createDataPlane that throws closes the database; close() stops first.
 - The shadow: no file made (a temp folder watched), no database; maxVets 0, 40, and 41 a TypeError; the curve first, the pool
   only on `curve-complete`; the leak scan on report(); its object has no `deps`, `redeemer` or `issuer`.
+
+### 21.13 As built in step 3h-0 (2026-12-22; UNREVIEWED, to review R4)
+
+Built as s.21.8's D24 item says:
+1. **Changes**: chain/rpc.ts `MAX_SIGNATURES` 100 -> 1,000, and the texts that named 100 in chain/rpc.ts, chain/client.ts,
+   chain/decode.ts and CHAIN_DESIGN. METHOD_TABLE does not change: a full page of the live shape fits the 262,144 bytes the
+   method had (measured 223,617 to 224,713, s.21.6). The 100 of getMultipleAccounts (keys) is another limit
+   and stays.
+2. **Readings**: R160, a bad limit is a TypeError in the builder and the decoder, and 'our-bug' with code 0 at the client,
+   nothing sent or spent; R161, the full page and the unchanged cap. Both accepted.
+3. **Tests first**: by the test-engineer from s.21 without the new code (D14); 5 of the 35 failed on the tree before the
+   change, all for the old limit. New: tests/unit/chain/signatures-limit.test.ts (6). Changed: rpc-7h.test.ts and
+   decode-7h.test.ts, the limit only.
+4. **Planted bugs** (scratchpad mut-3h01.py, SET=h0, on the real code): 8, all caught.
+5. **What it means today**: nothing reads such a page yet; 3h-4 plans it and 3h-5 runs it.
+
+**Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
+5,726 tests, 5,725 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67% lines; root pytest, ruff, mypy, guard-hook tests.
