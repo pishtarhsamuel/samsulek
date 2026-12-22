@@ -150,10 +150,14 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    run that can watch but not trade): planted bugs 41, all caught, s.21.19. **3h's code is complete.**
 - **Review R4, part 1** (ran early, over 8bca383..8da5396, 2026-12-22): both reviewers APPROVED WITH FINDINGS (REVIEWS.md): 1 HIGH (trades the
   node never sent could go unnoticed), 4 MEDIUM, the rest LOW. Nothing trades on this yet. The fix round is designed (PHASE3_DESIGN
-  s.21.20, every change stricter) and is built: planted bugs 112, none left that changes anything. Its review is R4 part 2.
+  s.21.20, every change stricter) and is built: planted bugs 112, none left that changes anything.
+- **Review R4, part 2** (over 8da5396..6822274, 2026-12-22): both reviewers APPROVED WITH FINDINGS (REVIEWS.md); part 1's findings are
+  confirmed fixed. 1 HIGH in older code (a paper order could be filled with a price from before the decision; no paper order runs
+  yet), 1 MEDIUM (a hostile data server could hold the bot for 8 s a minute), the rest LOW. The second fix round is designed
+  (s.21.21, P152 to P156, every change stricter): tests first by two testers, then the code; the same reviewers confirm it.
 Next: **3h's code** (the health loops and the engine's wiring, C111), in seven parts, each with its tests first (s.21.12):
-all seven and R4 part 1's fix round are done; now review R4 part 2 (3h-5,
-the fix round, 3h-6; same two reviewers) and the 30-minute shadow, then 3i, 3j and R5, which close Phase 3.
+all seven and R4 are done; now the second fix round (s.21.21) and the 30-minute shadow (cleared by both reviewers for
+6822274), then 3i, 3j and R5, which close Phase 3.
 Asked by the owner on 2026-12-22: when 3h is built and R4 has passed, tell them it is time to switch the session's model and
 give the commands again (they want a cheaper main model with a stronger advisor). The agents in .claude/agents/ inherit the
 session's model, so first ask whether to pin risk-guardian and security-auditor to the stronger one (a protected file).

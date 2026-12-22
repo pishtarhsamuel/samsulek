@@ -7631,3 +7631,95 @@ A node that answers a P3 read with -32602 latches entries off until a restart: l
 
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 6,247 tests, 6,246 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.
+
+### 21.21 R4 part 2's fix round (design, 2026-12-22; tests first, then code)
+
+R4 part 2 read 8da5396..6822274 (3h-5, part 1's fix round, 3h-6). Both reviewers: APPROVED WITH FINDINGS, no blocker
+(docs/REVIEWS.md); part 1's findings are all confirmed fixed. C115's shadow was cleared to run on 6822274 for 30 minutes on
+the public node. This part fixes the findings. Every change is stricter; no limit moves; no owner decision is needed.
+
+**P152 The flow book's gaps: a limit, and once per moment** (security A, MEDIUM; the reviewer reckoned 0.5 to 2 s, measured by
+the main session: **8.2 to 8.5 s** for one minute sample of 2,000 coins with 14,560 gaps; 0.06 s without gaps). A node that
+breaks every second tick makes 1,820 gaps a code in 910 s, and `snapshot` went through all of them up to eight times a coin.
+- Closed gaps that touch every coin are kept 200 a code (`FLOW_RULES.maxGapsOfCode`). When one more would stand for itself,
+  the two of that code that ended first become one: the earlier start, the later end, the counts added, the lower and the higher
+  slot (null when either is). It covers what lay between them too: stricter, never looser, and the newest gaps stay exact. Open
+  gaps are not counted and never merged.
+- The gaps are gone through once per span and moment, for the judgement and for the window's `gaps` codes alike, not once per coin.
+- A coin's own `mint-evicted` gap is kept by coin (at most 500, then one that touches every coin, as P147 says; a second one of
+  the same coin widens the first). It answers for that coin only: `pending` first, then `hard-gap`, and its code joins the others.
+- What a snapshot says for a list of at most 200 gaps a code is exactly what it said before.
+
+**P153 25 pools a read** (security B, risk 2, LOW). `NOTE_RULES.poolBatchMax` 100 becomes 25: each pool costs one address
+derivation, measured 0.07 s for 100 ordinary ones and 0.2 s for slow ones; chosen by a hostile node perhaps 0.6 s, every 5 s.
+25 every 5 s is 300 a minute; live, about 150 legs a minute would wait if every read failed.
+
+**P154 The shadow remembers 20,000 coins** (security C, risk 3, LOW). `known` in startReadOnlyShadow takes no coin past
+20,000 (`SHADOW.maxKnown`): a coin it does not know is never vetted after its 4 minutes. The first three are not concerned.
+
+**P155 A17 and data-plane.ts, tighter** (security D, risk 4, LOW; tests only):
+- An inner name of startReadOnlyShadow that equals an import or a top-level name of app/engine.ts is refused, so no scope can
+  hide one (the reviewer's case: `const f = (helper) => helper; helper();`).
+- Each imported name on the list is bound to its file and its own name there: `import { bootStorage as createSlotFeed }` is refused.
+- What stands on the list of engine.ts itself (`isDataParts`, `SHADOW`) is judged like the shadow's own body.
+- app/data-plane.ts gets a RUNTIME_IMPORTS_ONLY entry with exactly today's files, so that no storage, authority or run file can
+  enter the shadow through it. 3i hands its storage in as an option, never as an import there.
+
+**P156 The paper order's wait and read floor** (C121; risk 1, HIGH, due before the first paper trade; formula by the
+risk-guardian). ENGINE_DESIGN s.4 and s.17 are corrected by this. Two premises were wrong. The quote's slot is the pool read's
+`contextSlot`, which may trail the feed by up to 23 slots, so a floor counted from it can lie before the decision. And a slot
+takes about 214 ms (VERIFIED_FACTS s.4; the shadow measured 217 to 240), not 400: at 400 ms no attempt with inputs 200 ms old or
+more could fill, at 214 ms some could be filled with a state from before the decision. That flatters.
+With k = 1 (real) or 2 (shadow), n the attempt, X = extraLatencyMs, D = the inputs' age (X when unknown), Q = quoteSlot; the
+same for buys and sells:
+1. **Wait** w(n) = (k - 1) x D + k x n x X from the run's start (`attemptDelayMs` gains D; w(n) + D = L(n), so the shadow's extra D
+   is waited, not only counted).
+2. **S** = the feed's slot, read once when that wait has ended.
+3. **Settle**: 500 ms more from that reading (`PAPER_RULES.settleMs`), so that a node slightly behind can catch up. It rests on the
+   shadow's lag counts; it may be raised on evidence, never lowered.
+4. Then, in this order: a buy's gate (closed: `gate-closed`, no fee, the order stops); for n >= 2 the window by the feed's slot
+   read now (unknown, or past `lastFeedSlot`: `window-passed`, no fee, expired); from here on the attempt is sent and pays its fees.
+5. **Floor** F = max(Q + ceil(w(n) / 400), S). S unknown: `read-failed`, no read made. F past `endSlot`: `read-failed`, expired, no read
+   made. Else the pool is read with F as its minimum slot; an answer below F is `read-early`, one past `endSlot` `read-failed` and expired.
+6. An account close reads no pool: it takes the feed's slot after the settle, as before.
+Unchanged: L(n) (`latencyMs`, the fill's too), `endSlot` = Q + 150, `lastFeedSlot` = `endSlot` - ceil(L(n) / 400), prices, fees, rolls.
+`attemptWindow(quoteSlot, latency)` keeps `lastFeedSlot` and `endSlot` and loses `minReadSlot`. `attemptDelayMs(n, decidedAt, inputsAsOf,
+model)` takes what `latencyMs` takes, checks it the same way, and gives w(n). A new pure `readFloor(quoteSlot: Slot, waitedMs: number,
+feedSlot: bigint | null): Slot | null` gives F, null when the feed's slot is unknown; a bad quote slot or wait is a PaperModelError as in
+`attemptWindow`.
+
+| Case | w | Q + ceil(w / 400) | S | F | Read sent at | |
+|---|---|---|---|---|---|---|
+| A: buy, 214 ms a slot, D = 1,000, Q = 1,000, the feed at 1,020 at the decision, 1x n = 1 | 2,000 | 1,005 | 1,029 | 1,029 | 2,500 ms | a node 20 slots behind answers 1,011: refused |
+| A, 2x n = 1 | 5,000 | 1,013 | 1,043 | 1,043 | 5,500 ms | |
+| B: sell, 400 ms a slot, D = 200, Q = 1,000 = the feed, 1x n = 1 | 2,000 | 1,005 | 1,005 | 1,005 | 2,500 ms | 1,006 answers: fills |
+| B, 2x n = 1 | 4,200 | 1,011 | 1,010 | 1,011 | 4,700 ms | 1,011 answers: fills |
+
+What it means for paper results: the price can no longer come from before the wait has ended. A buy lost to `read-failed` or
+`read-early` also misses its possible loss, so those are counted and shown beside every paper result (C123).
+
+**Conditions, new or changed**
+- C121: met by P156 when built and confirmed by the risk-guardian.
+- C122 (Phase 4's exit loop) grows: after a 403 the pool reads stop for about 15 minutes, and a restart meanwhile never confirms the
+  cluster, so no sale is possible at all: its own message to the owner. A wrong cluster lasts until a restart. `slot-unknown`
+  is not in exit-step.ts's BLOCKED set, so it never counts toward `exit-blocked`: it must. A coin that finished its curve while the
+  bot was down is sold on C73's canonical pool.
+- **C123**: paper buys that ended `read-failed` or `read-early` are counted and shown beside every paper result (Phase 4's report).
+
+**Accepted as they are** (both reviewers): R270 to R282, R310 to R330, R350 to R366, the 800,000 characters, the first page's
+`feed-unknown`, a vet still running at stop(), RPC_ERRORS beside PROVIDER_BLOCKED, open times that go on after stop(), the joined
+breakers, close(), `failureWord`, s.21.19 item 10 and the CLUSTER row.
+
+**Tests to write first** (test-engineer, from this text; P: property):
+- flow (P152): 200 and 201 gaps of one code; which two merge, and what the one says; open gaps not counted; codes apart; the windows'
+  answers with at most 200 a code equal a plain reference; P: with any gaps a window is never complete, nor gap-free, where the
+  reference without a limit is not, and `gaps` holds every code the reference has; a coin's own hole answers for it alone, before,
+  on and after the window's edges, with and without `pending`; two of the same coin; 501 of them; 2,000 coins with a full list
+  end within 1 s (a generous bound: today's code needs 8 s).
+- notes (P153): 25 and 26 waiting pools; the 26th comes after the first are learned.
+- the shadow (P154): coin 20,001 is never vetted by the 4-minute rule; the ones before it are.
+- A17 (P155): the reviewer's two cases as canaries, and a name bound to another file; a body of `isDataParts` that names storage.
+- the paper wait (P156): both cases above to the ms and the slot, 1x and 2x, buy and sell, n = 1 to 3; a 214 ms world with a node 23
+  slots behind; an unknown feed at S (fees, no read), at the window check; a gate that closes during the settle; F on `endSlot` and one
+  past it; a slow first read; D null; an account close; P: no landed fill's slot is below S or below Q + ceil(w / 400), whatever the
+  node, the feed and the clock do; P: w(n) + D = L(n).
