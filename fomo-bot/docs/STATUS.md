@@ -144,6 +144,9 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    the bot cannot trust what it sees): 144 new tests, planted bugs 148, all caught, s.21.16.
 26. **Step 3h-3** (app/health-alerts.ts, app/vet-tally.ts, and the messages of app/health.ts: what the bot tells the owner when
    something is wrong, at most once per 10 minutes for the same thing): planted bugs 123, all caught, s.21.17.
+- **Review R4, part 1** (ran early, over 8bca383..8da5396, 2026-12-22): both reviewers APPROVED WITH FINDINGS (REVIEWS.md): 1 HIGH (trades the
+  node never sent could go unnoticed), 4 MEDIUM, the rest LOW. Nothing trades on this yet. The fix round is designed (PHASE3_DESIGN
+  s.21.20, every change stricter) and comes after 3h-5; the shadow (C115) waits for it.
 Next: **3h's code** (the health loops and the engine's wiring, C111), in seven parts, each with its tests first (s.21.12):
 3h-0 to 3h-4 are done; 3h-5 (the data plane), 3h-6 (the engine, the shadow); then
 review R4 (3g and 3h) with its 30-minute shadow, then 3i, 3j and R5, which close Phase 3.

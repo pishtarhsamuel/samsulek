@@ -3521,7 +3521,7 @@ New conditions:
 |---|---|---|---|---|
 | C91 | s.18.3, s.18.9 | 3h wires createSafety in app/engine.ts (the counting client, the daily rent cache, app/tags.ts's Tagger, the notes to VENUE_CHANGED with its alert, voidAll on a settings change, 3g's first-seen) and D4 (8) for paper: a latched deploy change clears after the venue's builder self-test passes (live waits for the owner), never by a restart alone | 3h | app/data-plane.ts, app/health.ts |
 | C92 | s.18.3 | before 3e-2 is final the researcher re-reads the four ProgramData (slice 0..45) and confirms the venue layouts still match s.13; DEPLOY_SLOTS take that row, cited in the test | 3e-2 | VERIFIED_FACTS |
-| C93 | s.18.7, U36 | U36 recorded and COST_RULES.keptRentLamports set from it with a test, before any strategy's paper run; until then every cost check fails `kept-rent-unknown` | Phase 4 | safety/cost.ts |
+| C93 | s.18.7, U36 | U36 recorded and COST_RULES.keptRentLamports set from it with a test, before any strategy's paper run; until then every cost check fails `kept-rent-unknown`; more in s.21.20 | Phase 4 | safety/cost.ts |
 | C94 | RISK_POLICY s.5 | an exit policy that plans a partial sell or keeps a moonbag adds its extra-sell costs and kept rent to cost.ts in the same change, or no entry may use it | Phase 5 | safety/cost.ts |
 | C95 | C72 | with 3f's probe, the C72 test runs end to end without a stub probe | 3f | tests |
 | C96 | s.18.6, U35 | the curve-progress bound changes only after U35 is recorded, through a reviewed change with tests at the new edges | after U35 | safety/vet.ts |
@@ -6125,9 +6125,9 @@ New conditions:
 | C109 | s.20.6, research item 4 | the researcher records in VERIFIED_FACTS the names and discriminators of pump.json's 32 and pump_amm.json's 27 events at e244b35 (sha256("event:" + name), first 8 bytes); FLOW_EVENT_RULES' lists cite that row and a test pins the counts and each discriminator | before 3g-1 is final | VERIFIED_FACTS, venues/events.ts tests |
 | C110 | decision (a), U43 | the drop rate is measured where the bot will run (Phase 7's VPS soak, or a run from the owner's PC without the sandbox proxy) over at least 24 hours and recorded; then a reviewed change sets `dropRateMeasured` and the crowd-flow strategy design states whether it reads `complete` (rule (b)) or `gapFree` | before any crowd-flow entry (Phase 4 paper included) | VERIFIED_FACTS, fomo/anchors.ts, the strategy design |
 | C111 | s.20 | 3h wires 3g: one FirstSeenBook to createSafety and createIngest; one bootTagger; the marker subscription from STREAM_LOGS, never twice with the same params; tick every 250 ms with drainLogs(500), the feed slot and asked = 1; pendingPools / learnPools every 5 s at P3 'crowdflow'; anchors and auditOf every 2 minutes at P3 (limit 1,000 after the owner's yes, MAX_SIGNATURES with it); FOMO_SIGNAL to the breaker; DECODE against its baseline; VENUE_CHANGED (b) at five in 10 minutes; the `newer` and `sharedSuspects` info alerts; a tick throw to DATA_STALE and `bug`; IngestCounts in /status and the soak | 3h | app/engine.ts, app/health.ts, app/data-plane.ts |
-| C112 | s.20.8, s.20.10 | 3i stores minuteRecordOf rows and readings() (hourly), and loads readings at boot through `load`; storage row types declared in storage/ (A15); assertNoAddress (the row's own mint allowed) and assertNoSecrets at each write (C61, C64) | 3i | storage/repo-flow.ts |
+| C112 | s.20.8, s.20.10 | 3i stores minuteRecordOf rows and readings() (hourly), and loads readings at boot through `load`; storage row types declared in storage/ (A15); assertNoAddress (the row's own mint allowed) and assertNoSecrets at each write (C61, C64); more in s.21.20 | 3i | storage/repo-flow.ts |
 | C113 | C85, s.20.13 | C85's overlay fix is due before the first run that books paper fills (part 2's process entry or Phase 4's first paper run, whichever first), as its own M step with C98's property | that step | execution/paper-model.ts |
-| C114 | s.20.8, s.20.9 | Phase 4's crowd flow enters only on windows complete by the rule C110 names, FOMO_SIGNAL closed, `baselineReady`, `auditAgeMs` at most 10 minutes (P3's condition), and states how it treats a low `solLegShareBps`; sizes are venue parts, never a user's trade | Phase 4 | the strategy design |
+| C114 | s.20.8, s.20.9 | Phase 4's crowd flow enters only on windows complete by the rule C110 names, FOMO_SIGNAL closed, `baselineReady`, `auditAgeMs` at most 10 minutes (P3's condition), and states how it treats a low `solLegShareBps`; sizes are venue parts, never a user's trade; more in s.21.20 | Phase 4 | the strategy design |
 | C115 | s.2.3 item 5 | R4's 30-minute shadow records, counts only: notes/s, gap codes, audits and coverage, the share of windows `complete` and `gapFree`, pending, resolved and unresolved legs, router mix, no-user legs by reason, sharedSuspects, first-seen size, vets ending at 'too-young' and at 'cost-rule' | after R4 | STATUS |
 | C116 | VERIFIED_FACTS s.19 | a provider change (Helius under D21, or any node at agave's 10,000 B default) re-measures the truncated share before crowd flow runs on it | the provider change | the researcher |
 
@@ -7121,12 +7121,12 @@ Conditions:
 | C103 | met by 21.4, 21.7, 21.8 (clamped, `holders-too-many` by its code). Unfit whys of a result that is not `probe-no-holder` are not in the CheckResult: carried to Phase 4 with C93, before the first probe runs |
 | C106 | met by 21.2 |
 | C111 | met by 21.2, 21.3, 21.6, 21.7, but /status: `report()` has the counts, the text is part 2's (C119) |
-| C115 | 21.9 builds it; the main session runs it after R4 |
+| C115 | 21.9 builds it; the main session runs it after R4 and s.21.20, which adds counts to it |
 | s.19.23's | crypto unitInterval as `random`; the vet's client a view; VENUE_CHANGED inside T1's blocks (approve-tx reads breakers() for its snapshot); the no-holder rate in the soak |
 
 | New | Condition | Step |
 |---|---|---|
-| C117 | the 2 s slot poll (CHAIN_DESIGN s.8) goes through the P0 plan, which skips polls so that getSlot stays at 6 per 10 s with a clock try and its retry; the P0 property run with it | part 2 |
+| C117 | the 2 s slot poll (CHAIN_DESIGN s.8) goes through the P0 plan, which skips polls so that getSlot stays at 6 per 10 s with a clock try and its retry; the P0 property run with it; `slot-one-channel` too (s.21.20) | part 2 |
 | C118 | D4 (8)'s clearing of a deploy change: a reviewed way for the watch to try a new slot and for a probe to run on it | Phase 4, with C93 |
 | C119 | part 2 joins TELEGRAM_DOWN and RESOURCES, wires HealthLog to the decision log, calls `entryRefusal`, and shows `report()` in /status | part 2 |
 | C120 | how the monotonic clock behaves while the machine sleeps: read in Node's docs, then tried on the owner's PC; the Phase 7 guide says how to keep the machine awake | before the first run on the owner's PC |
@@ -7395,3 +7395,119 @@ Built as s.21.2, s.21.7 and s.21.8 say, with three sentences of s.21.7 and s.21.
 
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 6,068 tests, 6,067 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.
+
+### 21.20 R4 part 1's fix round (design, 2026-12-22; tests first, then code)
+
+R4 part 1 read 8bca383..8da5396 (3g and 3h-0 to 3h-4). Both reviewers: APPROVED WITH FINDINGS (docs/REVIEWS.md). Nothing
+trades on a window today (C93, C110, no strategy), so nothing was at risk. This part fixes the findings before the engine
+runs the loops of 3h-5 on a real node, and before C115's shadow. Every change is stricter; no owner decision is needed.
+Where this text and an older one differ, this one holds.
+
+**P141 A window without a known gap is judged by the audit too** (risk 1, HIGH). `seq` is our own client's number, so a trade
+the node never sent leaves no gap: only the audit can see it. `windowCompleteness`, in this order:
+1. `pending`; a touching gap that is never excused: `hard-gap`; an open touching gap: `open-gap`.
+2. The slot of the window's start or of its end unknown, or a touching gap without slots: `slot-unknown` (the end's slot is
+   new for a window without a gap).
+3. A touching gap not wholly inside fresh audited slots: `unaudited`.
+4. Count the fresh segments' entries between the two slots. Under 100: `too-few` with a touching gap, else complete,
+   `gapFree` true, `gap-free`, coverage null.
+5. Under 95% of them seen: not complete, `gapFree` false, `coverage-low` with the coverage, gap or no gap.
+6. Else complete with the coverage: `audited` and `gapFree` false with a touching gap; `gap-free` and `gapFree` true without.
+
+The newest two minutes are never audited yet, so a window of 1 minute mostly stays at step 4. Hence `FlowEvidence` gains
+`auditCoverageBps: Bps | null` (the newest audit that has a coverage; 3h's plane fills it), and C114 asks that it is at least
+9,500 and at most 10 minutes old.
+
+**P142 FOMO_SIGNAL opens at the first bad audit and clears after 30 good minutes** (risk 2). RISK_POLICY s.8 says it so; s.5.4
+asked for two audits and cleared on one. In `createFomoSignal`:
+- `coverage-low` opens at one audit under 8,000. `ratio-moved` opens at one audit with a side over 20% from its baseline.
+- Each closes at an audit that is good when every audit that says anything was good for 1,800,000 ms before it, with at most
+  600,000 ms between two of them (a longer hole starts the 30 minutes again). Good: coverage of at least 9,500; both sides
+  read and within 20%. A side without a baseline has nothing to have moved from: it counts as within. A side whose page
+  was not read says nothing: such an audit neither opens, nor counts as good, nor starts the time again.
+- Audits that do not come open nothing (C49) and close nothing: the 60-minute rule goes. Crowd flow is out then anyway,
+  by the audit's age. `ratioApartMs` and `auditStaleMs` leave FOMO_SIGNAL_RULES; `auditClearMs: 1_800_000` and
+  `auditHoleMs: 600_000` come.
+- One page of 100 may be a noisy measure of a ratio. C115 and the soak count how often each reason opens. If the rule proves
+  too nervous, a looser one goes to the owner with those numbers.
+
+**P143 One unknown event opens VENUE_CHANGED** (risk 2). `HEALTH_RULES.venueEvents` 5 becomes 1, as RISK_POLICY s.8 says. Live
+cost: 0 of 15,036 notes had one. The info message for longer known events (five in 10 minutes) stays.
+
+**P144 A baseline is learned only from an hour proven good** (risk 3). An hour gives a reading when all hold: live for 45
+minutes (as before); `markerPerMin` at least 1; at least 3 audits with a coverage, which together saw at least 95% of what they
+expected; no minute with a measured reason of FOMO_SIGNAL open (every reason but `drops-unmeasured`); its decode share, if
+it has legs, at least 9,000. `load` refuses a reading with `markerPerMin` 0 or a decode share under 9,000. Interfaces:
+`MinuteCounts` gains `signalOpen: boolean`; `BaselineBook.audit(utcMs, r: AuditResult)` takes the whole result;
+`BASELINE_RULES` gains `coverageBps: 9_500` and `decodeShareBps: 9_000`.
+The price: when FOMO changes its ways for good, crowd flow stays out until the old readings are 7 days old. Safe, and the
+message says which reason is open. A way to start the baselines anew belongs to Phase 4.
+
+**P145 DECODE sees trades that are no longer recognised** (risk 4). With a baseline, and the stream live for 75% of the 10
+minutes: at least 100 marker notes with fewer than 5 legs per 100 of them is low (live: 57 per 100). `HEALTH_RULES` gains
+`decodeNotesMin: 100` and `decodeLegsBps: 500`. With fewer than 100 notes and no leg: not judged, as before. The old rule
+goes on beside it.
+
+**P146 An unknown event leaves its note uncounted** (risk 5). A successful, whole note with an unknown discriminator in a venue
+frame gives `note-undecoded` and is 'uncounted', also when a trade beside it was decoded (s.21.8 (ii) counted it as seen).
+
+**P147 Work and memory have limits** (security 1, MEDIUM). Measured: one `isOnCurve` takes 0.36 ms. A hostile node could have
+put about 120 trades in a message, 500 messages in a drain: 21 s in one piece, and 1.7 million legs kept.
+- fomo/trades.ts `TRADE_RULES = { maxLegs: 32 }`: a successful note with more decoded trades has `overLimit: true` (new field of
+  FomoTrade, false else), no leg, decode 1 leg and 0 decoded, and no user is looked at (no `isOnCurve`).
+- ingest/notes.ts: `maxPerDrain` 500 becomes 100 (400 notes a second; the busiest second seen had 33); more waiting is no loss.
+  New `legsPerTick: 200`: once a tick has built that many legs, its other notes are not parsed: slot judgement and
+  dedupe as ever, remembered as 'uncounted', not `accepted`.
+- Both cases: the new count `overLimit` (notes) and the new gap code `over-limit`, at the note's slot, never hard; no
+  `note-undecoded` beside it. ingest/gaps.ts and the plane's list of codes gain it.
+- fomo/flow.ts `maxLegs: 20_000` over all coins, P149's left-out ones too (live about 2,200). Over it the coin that holds the most
+  leaves, with its hard `mint-evicted` gap. At most 500 such gaps are kept by coin: the next one turns them all into one with
+  `mint: null`, which touches every coin. A leg finds its place by halving, not by walking.
+- app/health.ts sends `notes-over-limit` (warn, by the limiter) in the step after a tick with `overLimit` over 0.
+- The longest tick is then about 231 `isOnCurve`, 83 ms, against 21 s.
+
+**P148 Only a coin's canonical pool counts** (security 2, risk's point on WSOL). Anyone can open a PumpSwap pool for any coin and
+trade with themselves in it for next to nothing. `learnPools` calls a pool canonical when `index` is 0 and `creator` is
+`poolAuthorityPda(baseMint)`. A leg of any other pool goes nowhere: no window, no first-seen stamp, no gap; it counts in the new
+`legs.foreign`. A pool with base WSOL can never be canonical, so WSOL is never a coin. The share of foreign legs is not known:
+C115 counts it.
+
+**P149 A window says what it left out** (security 6, risk's point on L6). `FlowSink` gains `leftOut(l: { mint, monoMs, why:
+'unsized' | 'other' })`: 'unsized' for a leg whose size is not known (a curve's completing buy), 'other' for one of several
+hops or without fees. `FlowWindow` and the minute record gain `unsizedLegs` and `leftOutLegs`, by the window's own bounds. A
+coin with left-out legs only has no snapshot and is not in `mints()`. Left-out entries expire as legs do.
+
+**P150 A rent far too low is not learned** (security 5). `learn` keeps a value only from a tenth of `rentFormula(bytes)` up, and says
+whether it kept it; the plane then ends the job as failed, and it is asked again. A value too high only refuses vets.
+
+**P151 No tag fits the vets' texts** (security 4, risk 6). A tag has 22 characters. The longest code has 21, so `PLAIN` takes 1 to 21
+and the rest reads 'odd'. (s.21.17 item 7 gave odds of 1 in a million for a tag in lower case; about 5 in a million is right: the last character has only four forms.)
+
+**Conditions changed**: C93 also: the vet counts get a cap of their own for keys with a program's error number. C112 also: every
+text of a stored row is one of a fixed list of codes, the row's own mint apart, with a test that plants a tag. C114 also:
+`auditCoverageBps` at least 9,500 on an audit at most 10 minutes old; the top buyer's share counts as unknown while `unsizedLegs`
+is over 0; the design says how it treats `leftOutLegs`. C115 also counts `overLimit`, `legs.foreign`, the left-out legs, and how
+often and how long each FOMO_SIGNAL reason was open. C117 also: `slot-one-channel` must not become a lasting message while a
+position is open.
+
+**Accepted as they are** (both reviewers): P62, P123, P134, P136, P140, R166, R206, R211, R215, R216, R220, R225, 3h-4's three
+starvation points, s.20.18's points (i) to (iii) with the changes above, and the removal of health.ts's second `open` field.
+A node that answers a P3 read with -32602 latches entries off until a restart: loud and safe, kept.
+
+**Tests to write first** (test-engineer, from this text; P: property):
+- audit: the six steps at their edges (99, 100 entries; 9,499, 9,500), with and without a gap; the pinned case (no gap, 500 of
+  500 unseen) is `coverage-low`; the end's slot unknown; P: for the same entries a window with no gap is never complete where
+  one with an excusable gap is not for coverage; P: the answer never gets better when an entry turns unseen.
+- anchors: P142 at its edges (7,999, 8,000, 9,499, 9,500; 1,799,999, 1,800,000 ms; a hole of 600,000 and 600,001), no audit for
+  hours closes nothing, a side with no baseline, a page not read; P144 each condition alone, the reviewer's case (first hour
+  silent, second normal: no baseline, not ready), the 7-day end of a lasting change, `load`.
+- health: one unknown event trips its venue only; P145 at its edges; `notes-over-limit` once by the limiter.
+- trades: 32 and 33 trades; a failed note with 33; users not looked at over the limit (a user that would make the tagger throw).
+- notes: P146; P147's tick limit with the notes after it (uncounted, not accepted, one gap a drain, the next tick reads on); P148 for
+  index, creator, WSOL base, a pool from the cache, a waiting leg; P149's three kinds; a hostile drain of 100 notes with 120
+  trades each builds no leg, one of 100 notes with 32 each at most 231, and both end within 2 s.
+- flow: 20,000 and one more; the coin that leaves; the 501st gap by coin; left-out legs at a window's edges, their expiry, no
+  snapshot; a leg that comes late finds its place (P: any order gives the same windows).
+- data-jobs: a tenth of the formula and 1 less, the answer of `learn`. vet-tally: 21 and 22 characters, every reject code fits.
+- data-plane, after 3h-5: `drainLogs(100)`, `auditCoverageBps`, `signalOpen`, a refused rent asked again, the new code and count.
+- The C61 property and the replay run on with the new fields.
