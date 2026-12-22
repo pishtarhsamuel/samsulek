@@ -342,7 +342,7 @@ sequenceDiagram
   participant RC as counting ReadClient
   participant G as engine.time
   H->>H: stream: state, live vs asked, gaps, marker rate, decode share against learned baselines
-  H->>RC: every 2 min: recentSignatures(marker, signer, fee account; limit 100, P3)
+  H->>RC: every 2 min: recentSignatures(marker, signer, fee account; limit 100, P3) (changed by s.21.2 and s.21.6: no counting client; 15 s apart, the marker at 1,000)
   H->>H: successful pages only: ratios, coverage; a P3 failure or shed only ages the audit
   H->>RC: every 5 min: chainTime (P0); then G.note(reading)
   H->>H: CLOCK from the guard's action; CLUSTER and PROVIDER_BLOCKED from the client's own state
@@ -437,7 +437,7 @@ sequenceDiagram
 
 ### 5.3 fomo/flow.ts (crowd flow)
 
-- Every 5 s, per mint seen in the last 15 minutes, windows of 1, 5 and 15 minutes by monotonic receive time (a
+- Every 5 s (changed by s.21.11, P133: on demand), per mint seen in the last 15 minutes, windows of 1, 5 and 15 minutes by monotonic receive time (a
   decision at t uses only trades received by t). Counts as in `FlowWindow`; sybil metrics: the top buyer's share of
   buy lamports, the share of buys in a slot with another buy, the share of buys of an identical size; the median buy.
 - Acceleration: buyers per minute in the last minute against the prior 5-minute average, null unless both windows
@@ -451,6 +451,8 @@ sequenceDiagram
 
 ### 5.4 Health: baselines, anchors, the stream audit, breakers (app/health.ts, fomo/anchors.ts, fomo/audit.ts)
 
+(Every breaker here also stays quiet for 5 minutes after it closes: added by s.21.4.)
+
 - The P3 rule (ENGINE s.36.1 (d), (f); C49): background reads (the anchors, the pool-to-mint cache, the shadow's
   pool reads) run at P3. They count in the budget (the governor), never take a slot a P0 or P1 read needs (the P1
   reserve, s.5.11), and their outcome (answered, failed, shed or timed out) feeds no breaker, no venue-health,
@@ -462,7 +464,7 @@ sequenceDiagram
   seen uses the median of every hour of the last 24 hours; with fewer than 2 hours of readings there is no baseline
   and `baselineReady` is false (crowd flow waits; nothing else does).
 - Anchors every 2 minutes at P3: one `recentSignatures(limit 100)` each for the marker, the signer and the fee
-  account. A rate is 99 over the page's block-time span.
+  account (changed by s.21.6: 15 s apart, the marker at limit 1,000). A rate is 99 over the page's block-time span.
 - The stream audit reuses the marker page: entries with slots between the oldest on the page and F - 10 are
   expected; seen = how many of their sigTags the stream delivered (the page's signatures are tagged in the same
   call, never kept). Coverage under 95% is degraded, under 80% in two successful audits running is `coverage-low`.
@@ -484,11 +486,12 @@ sequenceDiagram
   errors attributed to our own builder on a venue with no probe pass in 30 minutes (s.5.7). It clears, as D4 (8)
   says for paper, after a self-test at the new state: Global or GlobalConfig and the FeeConfig decode at a known
   layout and one probe on that venue passes; the new deploy slot then becomes this run's known slot, with an alert
-  asking for VERIFIED_FACTS to be re-checked. The known slots start at s.11's values, pinned by a test.
+  asking for VERIFIED_FACTS to be re-checked (changed by s.21.4: 30 green minutes; a new deploy slot never in this run). The known slots start at s.11's values, pinned by a test.
 - Logs missing (AE risk 4, AF risk 4): `live` below the addresses asked while the stream is live, for 30 s, is a
   `logs-missing` gap and opens FOMO_SIGNAL with an alert; after 60 s the stream is recycled, at most once every 5
   minutes. This covers a refused id, an ack that never came, and an unwanted ack whose end is unconfirmed alike.
-- Failures (C6): app/chain-health.ts wraps the read client and counts each P0 to P2 result by `classifyFailure`.
+- Failures (C6): app/chain-health.ts wraps the read client and counts each P0 to P2 result by `classifyFailure`
+  (changed by s.21.2 and s.21.4: no wrapper, the client reports; P1 and P2 denials are not counted).
   RPC_ERRORS opens at over 20% failures of those in 2 minutes or on any P0 denial; DATA_STALE on node-behind or
   stale of those, and on the stream's `chain-our-bug` (AA risk 4). PROVIDER_BLOCKED and CLUSTER come from the
   client's own state, not from counting reads: PROVIDER_BLOCKED from the governor's `chain-blocked` until
@@ -901,7 +904,7 @@ exit: the exit path never calls safety, ingest or fomo, and the pool reader's ex
 | unknown event discriminator in a pump frame | decoder | counted; five in 10 min: VENUE_CHANGED for the venue, alert |
 | a longer event payload (fields appended) | decoder | decoded by its prefix, `newer` counted; info alert after five in 10 min |
 | an account longer than the newest known layout | prefix rule | at P0 or P1: `layout-newer`, VENUE_CHANGED, alert; at P3: null only |
-| pump.fun, PumpSwap, pump fees or Token-2022 redeployed | the vet's deploy-slot check (P1, 10 min) | VENUE_CHANGED, verdicts voided, alert; clears after a self-test (D4 (8)); (s.18) in 3e latched until a restart with reviewed slots, the self-test is 3h's (C91) |
+| pump.fun, PumpSwap, pump fees or Token-2022 redeployed | the vet's deploy-slot check (P1, 10 min) | VENUE_CHANGED, verdicts voided, alert; clears after a self-test (D4 (8)); (s.18) in 3e latched until a restart with reviewed slots, the self-test is 3h's (C91); (s.21.4) a changed deploy slot stays latched until a restart, a self-test does not clear it (C118) |
 | fee recipients rotate again | (s.19) every sell names a buyback recipient, `sell_v2` and PumpSwap a fee recipient too; all read live on every attempt | a stale one gives a recipient code or an Anchor constraint error: `inconclusive`, the builder self-test counts it (s.19.6) |
 | a custom-pair coin (s.16: a pool creator fee and non-zero virtual reserves are now read, s.16.3's table) | venue check | `quote-not-sol` reject |
 | pool to mint unknown | pool cache miss | leg pending; windows incomplete; one batched P3 read next tick |
@@ -937,7 +940,7 @@ exit: the exit path never calls safety, ingest or fomo, and the pool reader's ex
 |---|---|---|---|---|
 | ingest drain, decode, flow | 250 ms; flow 5 s | none | - | - |
 | pool to mint (the stream's PumpSwap legs) | 5 s, batched up to 100 | getMultipleAccounts | P3 `crowdflow` | at most 2 (20 / 8 / 6: 6 left for P2 to P4) |
-| anchors and the stream audit | 2 min | getSignaturesForAddress x 3 | P3 `anchors`, `audit` | 0.25 (3 / 2 / 0) |
+| anchors and the stream audit | 2 min | getSignaturesForAddress x 3 | P3 `anchors`, `audit` | 0.25 (3 / 2 / 0) (changed by s.21.6: P3 gets 1 of the 3, so 15 s apart) |
 | clock | 5 min (+ one retry) | getSlot finalized, getBlockTime | P0 | under 0.1 each |
 | cluster, rent | hourly; once per size a day | getGenesisHash, rent | P0 | under 0.01 |
 | a vet | on demand, one at a time | gMA 1 + 1 per probe holder (+1 deploy check at most every 10 min); gPA 1 (SPL) or 2 (Token-2022); simulate 1 to 3 | P1 `safety` | gPA 4 / 0 / 4; simulate 4 / 2 / 2: about one vet per 10 s at most; (s.18) gMA 1 (curve) or 2 (PumpSwap) plus the deploy read, simulate 0 until 3f: s.18.11; (s.19) plus 1 to 3 probe pre-reads and 0 to 2 simulations: s.19.10 |
@@ -980,6 +983,8 @@ per position per 5 minutes): both fit the P0 reserves above. P1 is never shed; i
 - (s.18) A12 (runtime import lists for the 3e files) and A13 (safety/vet.ts may import ingest/pools.ts): s.18.10.
   (s.19) A12 entries for safety/probe.ts, safety/probe-tx.ts and venues/events.ts; A13's second edge,
   safety/probe.ts to ingest/logs.ts; C60's rule in A3: s.19.12.
+  (s.21) A4 widened (app/pool-reader.ts also by app/data-plane.ts; 3h's new files), A12 entries, A16 (who may make the
+  chain clients): s.21.12.
 
 ## 11. The split
 
@@ -1002,7 +1007,7 @@ gates an entry or an exit, or the storage it writes). Reviewed two at a time; ea
 | 3f | M | (s.19) split into 3f-1 to 3f-4 and C102's live gate, s.19.17. safety/probe-tx.ts (`sell_v3`, `sell_v2`, PumpSwap `sell`, unsigned v0), probe.ts | each pass condition removed in turn rejects or is inconclusive (P); the attribution table, code by code with its program, a hook failing inside Token-2022, truncated logs (P); (s.19) the instruction by the cashback flag, a 6094 never retried (P); 6021 `venue-disabled`; held stuck only under a green self-test (P); three inconclusive then reject; `lines` (P); the slot window; five builder errors open VENUE_CHANGED; a program-owned payer refused (P); no holder address or signature in any output, event or error (property, P) | 3e; U23 (settled, VERIFIED_FACTS s.18), U38, U29 (C102) |
 | R3 | | review of 3e and 3f | | |
 | 3g | - | (s.20) split into 3g-1 to 3g-7, s.20.19; C85 stays outside 3g (s.20.13). venues/events.ts ((s.19) created in 3f-1 with the two sell events; 3g adds the rest); fomo/addresses.ts, trades.ts, flow.ts, anchors.ts, audit.ts (pure rules, baselines); ingest/notes.ts, gaps.ts; app/tags.ts | events by (program id, discriminator), a CPMM and a DFlow `40c6...` event never decoded (P); 35- and 37-field TradeEvents, `newer` (P); every completeness flag, `pending` legs (P); tags differ across boot keys and expire at 15 min; dedupe across subs and generations (P); slot judgement (P); every gap code from its stats delta (P); a cloned line is `note-unreadable`, the next note decoded (P); windows, sybil shares, acceleration null when incomplete; baselines learned, none before 2 hours (P); each FOMO_SIGNAL reason opens and clears from its evidence (P); replay 1x and 10x, duplicates and shuffles identical | 3b, 3c; U22 |
-| 3h | M | app/chain-health.ts, health.ts, data-plane.ts: counting by priority, breakers, the clock cadence, the health-loop alerts, the marker subscription | RPC_ERRORS at 20% of P0 to P2 results and on a P0 denial, 'TOKEN' and 'UNCOUNTED' ignored (P); a P3 failure, shed or timeout moves no breaker or counter (P); PROVIDER_BLOCKED and CLUSTER from the client's state (P); `logs-missing` alert and recycle (P); chainTime every 5 min into `time.note`, the retry; a buy refused right after `wall-mono-drift` (hard, P); every P0 rate within its cap; each health-loop alert (C52); the alert limiter; the data plane never calls `transaction` (P) | 3e, 3f, 3g |
+| 3h | M | (changed by s.21.12: seven parts, 3h-0 to 3h-6, with their files and tests) app/chain-health.ts, health.ts, data-plane.ts: counting by priority, breakers, the clock cadence, the health-loop alerts, the marker subscription | RPC_ERRORS at 20% of P0 to P2 results and on a P0 denial, 'TOKEN' and 'UNCOUNTED' ignored (P); a P3 failure, shed or timeout moves no breaker or counter (P); PROVIDER_BLOCKED and CLUSTER from the client's state (P); `logs-missing` alert and recycle (P); chainTime every 5 min into `time.note`, the retry; a buy refused right after `wall-mono-drift` (hard, P); every P0 rate within its cap; each health-loop alert (C52); the alert limiter; the data plane never calls `transaction` (P) | 3e, 3f, 3g |
 | R4 | | review of 3g and 3h; then the 30-minute shadow (s.2.3) | | |
 | 3i | M | storage migration 4 (`schema-v4.ts`), repo-safety.ts, repo-flow.ts | STRICT tables with CHECKs (codes from fixed lists, amounts as canonical text); writers only in their repos, rule A9 (P); `assertNoAddress` at each write (P); retention (flow 30 days); the pinned migration hash; the pre-migration copy check (C16 of 8a); no ALTER | 3e, 3g, 3h |
 | 3j | - | telegram/auth.ts: the runtime brand per kind (a WeakSet for owner updates, one for pairing claims; app/owner.ts refuses any other); the brand rule's gaps (a) to (f) (A10) | an update not made by `checkOwner` refused at the handler, a pairing claim refused as an owner update and the reverse (P); the canaries of ES s.36.2 (a) to (f): a .d.ts file, NewExpression and TaggedTemplateExpression, a generic predicate, an unrelated branded input, a handler cast, a predicate across kinds (P); the whole of src/ passes | - |
@@ -1122,7 +1127,7 @@ For the owner to know (no decision):
    attribution by the first `failed` line, `venue-disabled` and `curve-complete` outcomes (s.5.7).
 9. Health: baselines learned, none seeded from phase 0; FOMO_SIGNAL reasons changed (`rate-low`, no
    `anchor-unreadable`); `baselineReady` and `auditAgeMs` in the snapshot; the deploy-slot check moved into the vet
-   at P1, Token-2022 included; VENUE_CHANGED clears after a self-test (s.5.3, s.5.4, s.5.5).
+   at P1, Token-2022 included; VENUE_CHANGED clears after a self-test (s.5.3, s.5.4, s.5.5; changed by s.21.4).
 10. v1: no 'v1' code; the decode audit left out by choice, its v1 rules recorded (s.5.2).
 11. CPMM's facts recorded for later; CPMM still unsupported (s.2.2).
 12. The fixture method replaced by the researcher's (synthetic keys on the curve, re-derived PDAs, the verify step);
@@ -5498,6 +5503,7 @@ ahead-note, note-broken, note-truncated, note-unreadable) and widens the interva
 | ahead-note (new) | s.20.2 step 5 | 1 per note | (prev, this] |
 | note-broken (new) | parseLogs' `broken` | 1 | (prev, this] |
 | note-truncated (new) | parseLogs' `truncated` | 1 | (prev, this] |
+| note-undecoded (added by s.21.8) | a trade event that did not decode, or family 'unknown', in a good note | 1 per note | (prev, this], its slot held |
 | dedupe-overflow | s.20.2 step 6 (hard) | 1 per eviction | (prev, this] |
 | pool-unresolved (new) | a pending leg dropped after 60 s or on an unreadable pool (s.20.7; hard) | legs | [the leg's monoMs, this drain] |
 | mint-evicted | the flow book evicts a mint (its own windows only; hard) | 1 | [now - 15 min 10 s, now] |
@@ -5563,7 +5569,7 @@ hour carry events written before the failure.
 ### 20.5 Legs (U22)
 
 Rules in order, per note (the decoders' offsets are s.20.6):
-- **L1, one trade event = one leg.** Legs come only from `Frame.data` payloads of frames whose program is pump.fun
+- **L1, one trade event = one leg** (one that does not decode: a `note-undecoded` gap, s.21.8). Legs come only from `Frame.data` payloads of frames whose program is pump.fun
   (TradeEvent) or PumpSwap (BuyEvent, SellEvent), by (program, discriminator) through `classifyEvent`. A frame is not
   a leg: a multi-hop PumpSwap frame holds 2 or 3. The `oddData` lines (DFlow's two-part line) are counted, never a
   leg. A Raydium CPMM or CLMM `40c6cde8260871e2` and a LaunchLab `bddb7fd34ee661ee` sit in other programs' frames and
@@ -6022,7 +6028,7 @@ No row blocks or delays an exit: exits never call ingest/, fomo/ or safety/ (A5)
 |---|---|---|---|---|
 | ingest drain, decode, flow | 250 ms; snapshots every 5 s | none | - | - ; CPU: one isOnCurve per leg (about 2.5 legs/s live), one HMAC per note and per leg |
 | pool to mint | 5 s, at most 100 pools (live median 1, max 9) | getMultipleAccounts | P3 `crowdflow` | at most 2 (20 / 8 / 6), unchanged |
-| anchors and the stream audit | 2 min | getSignaturesForAddress x 3: the marker at limit 1,000 (about 224 KB, under the method's 256 KiB answer cap), the signer and the fee account at 100 (about 22 KB each) | P3 `anchors`, `audit` | 0.25 (3 / 2 / 0), unchanged; bytes about 2.2 KB/s, well inside the shared 40 MB per 30 s. An answer over 256 KiB is `too-large`: P3, uncounted, the audit skipped (fail closed) |
+| anchors and the stream audit | 2 min | getSignaturesForAddress x 3: the marker at limit 1,000 (about 224 KB, under the method's 256 KiB answer cap), the signer and the fee account at 100 (about 22 KB each) | P3 `anchors`, `audit` | 0.25 (3 / 2 / 0), unchanged (changed by s.21.6: 15 s apart; too large steps the limit down); bytes about 2.2 KB/s, well inside the shared 40 MB per 30 s. An answer over 256 KiB is `too-large`: P3, uncounted, the audit skipped (fail closed) |
 | stream | always | slotSubscribe + 1 logs (the marker) | P0 / shared | (s.20) 4.18 notes/s and 29.3 KB/s over one hour (Sunday 21:24Z), minute peak 44 KB/s, 267 KB in one second; s.1's 54 KB/s stays the planning ceiling |
 | memory | - | - | - | legs about 2,200 per 15 minutes; dedupe at most 20,000; pool cache 1,024; segments at most 10 x 1,000 numbers; first-seen 20,000; ring 6,000 |
 
@@ -6094,13 +6100,13 @@ Corrections found while 3g-4 was drafted (main session, 2026-12-21; before its t
 - P121: a gap over a tip that went down holds both ends. Stricter.
 - For R4 to weigh: a PumpSwap pool whose base mint is WSOL would put its legs under WSOL as the coin. None was
   looked for, and whether the vet refuses WSOL as a coin is not tested here: R4 decides if the reader should drop it.
-- For R4 to weigh (3g-4's tester): **one wild slot while the feed is unknown lasts.** With neither the feed nor an
+- For R4 to weigh (3g-4's tester; settled by s.21.8 (i)): **one wild slot while the feed is unknown lasts.** With neither the feed nor an
   accepted note to judge by, the first note is taken whatever its slot. One far too high makes every later note of that
   connection stale, and keeps the tip (and so the slots of every gap) too high until a restart. It fails closed: such a
   gap never lies in audited slots, so its windows are never complete, and `late` legs stay out of the acceleration; but
   crowd flow is off until then. Forgetting H and W once the known feed is more than 150 below them would end it; that
   also changes what a feed going back 151 slots or more does, which the tests pin, so it was not done in passing.
-- For R4 to weigh (3g-4's tester): **a trade event that does not decode leaves no gap.** Its note is read whole, so the
+- For R4 to weigh (3g-4's tester; settled by s.21.8 (ii)): **a trade event that does not decode leaves no gap.** Its note is read whole, so the
   audit counts it as seen, and only DECODE's share moves (s.20.10): a window can lack that one leg and still be
   complete. Live 0 of 2,334 (VERIFIED_FACTS s.19), so a gap for it would cost nothing today and close crowd flow the
   moment pump.fun changes the event.
@@ -6556,3 +6562,684 @@ Built as s.20.1, s.20.11, s.20.12 and s.20.19 say; with it the 3g code is comple
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit: 5,720
 tests, 5,719 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67% lines (data-plane.ts
 100%); root pytest, ruff, mypy, guard-hook tests.
+
+## 21. The 3h design detail (UNREVIEWED, to review R4)
+
+Architect, 2026-12-22. Design only, no code. Facts used: VERIFIED_FACTS s.2 (the public endpoint's limits), s.9 and s.10
+(the client; getSignaturesForAddress: limit 1 to 1,000, about 242 B an entry in one sample), s.19 (stream rates, new pools
+per 5 s, anchors, drops, and "Page sizes at limit 1,000", 2026-12-22). Code read at HEAD ca11241: app/ engine, data-plane,
+pool-reader, approve-tx, paper-step, slots, time-guard, faults, telegram-loop, snapshot; risk/blocks.ts; chain/ client,
+events, ws, budget, limits, rpc; ingest/ notes, gaps; fomo/ audit, flow, anchors, first-seen; safety/ cache, vet, deploy,
+probe, policy; core/clock.ts; tests/architecture/import-graph.test.ts. Where this section and s.5.4, s.6 (diagram c), s.8,
+s.9, s.18.12, s.19.16 or s.20.17 differ, this section wins. All "ms" times are the injected monotonic clock unless "wall"
+is said.
+
+What 3h builds: the timers that run what 3e, 3f and 3g built, the breakers of RISK_POLICY s.8 that come from data, the
+alerts, and the engine's wiring. It adds no strategy, no order, no key, no migration (3i) and nothing live.
+**Honest status after 3h:** the bot can watch the chain and FOMO's stream for hours and say whether an entry would be
+allowed. No entry can happen: no strategy exists, `drops-unmeasured` holds crowd flow off (C110), every vet stops at
+'cost-rule' (C93, P74), and nothing in cli/ starts the engine (part 2).
+
+### 21.1 What the older design had wrong
+
+1. **The anchor reads** (s.5.4, s.9, s.20.17: three getSignaturesForAddress together every 2 min). METHOD_TABLE's 3 / 2 / 0
+   leaves P3 **one** per 10 s, so two of three would be denied every time. They are spaced (21.6).
+2. **Rent, genesis and block time are 1 per 10 s, P0 only.** Three rent sizes read together would deny our own P0 reads,
+   and a P0 denial opens RPC_ERRORS. They are spaced (21.6).
+3. **C91's clearing of a deploy change cannot work as built.** A latched program rejects at the vet's first check, so no
+   probe runs that could turn the self-test green; the deploy watch has no way to accept a new slot; createSafety does not
+   show `selfTest`; and until C93 no probe runs at all. Decided in 21.4: such a change stays latched for the process.
+4. **s.5.4's "one probe on that venue passes" is looser than RISK_POLICY s.8** ("self-test passes 30 min"). RISK_POLICY wins.
+5. **RISK_POLICY s.7's 5 minutes after a breaker closes** (`BreakerState.until`) are nowhere in s.5.4. Added to every breaker.
+6. **"chain-health wraps the read client"** (s.5.4, s.11): a wrapper would have to call `simulate`, which A3 allows in
+   safety/probe.ts only. The client reports its outcomes itself (21.2).
+7. **P1 and P2 denials**: s.5.4 counts "each P0 to P2 result"; RISK_POLICY s.8 and chain/client.ts's FAILURE_RULES comment
+   count a denial for P0 only. RISK_POLICY's reading is kept (P123).
+8. **C100 wants `curve-progress` split by the mayhem flag**, but that CheckResult carries none (21.8).
+9. **C89's length**: a `tlv-malformed` reject holds `why` and `at`; the 357 is in the same verdict's 'token-program' pass.
+10. `needsClusterCheck()` is false once the client is latched on a wrong cluster, so CLUSTER also reads `chain-wrong-cluster`.
+11. **getSlot at P0**: CHAIN_DESIGN s.8's polling every 2 s (5 per 10 s) plus one chainTime and its retry make 7, over the
+    cap of 6. 3h polls nothing; part 2 must share the plan (C117).
+12. PaperEngineOptions takes `rent` and `breakers` ready-made, but both need the guard, feed and latch the engine makes.
+
+### 21.2 Interfaces
+
+```ts
+// ---- chain/client.ts (3h-1): one outcome per request made or refused; never throws into a read
+export interface ReadOutcome {
+  readonly method: ReadMethod; readonly feature: Feature; readonly priority: Priority;
+  readonly failure: ChainFailure | null;      // null: answered
+  readonly bytes: number }                    // decoded bytes settled; 0 when nothing was sent
+export interface OutcomeSink { outcome(o: ReadOutcome): void }
+// ReadClientOptions gains `readonly outcomes?: OutcomeSink` (createDataPlane always passes one)
+
+// ---- app/loops.ts (3h-2): one timer chain. Pure
+export type LoopName = 'tick' | 'health' | 'p0' | 'p3';
+export interface LoopOptions { readonly name: LoopName; readonly everyMs: number; readonly timers: Pick<Timers, 'after'>;
+  readonly mono: MonoClock; step(): void | Promise<void>; threw(name: LoopName): void }
+export interface Loop { start(): void; stop(): void;
+  beatMs(): number | null;                    // when the last step ended without a throw; start() sets it; null before
+  busySinceMs(): number | null;               // when the step now running began
+  stats(): { readonly steps: number; readonly throws: number; readonly latestMs: number } }  // latestMs: the worst lateness
+export function createLoop(o: LoopOptions): Loop;
+
+// ---- app/chain-health.ts (3h-2): P0 to P2 results. Runtime imports: chain/client.ts (classifyFailure) only
+export const CHAIN_HEALTH_RULES: { readonly windowMs: 120_000; readonly shareOneIn: 5;
+  readonly tokenWindowMs: 1_800_000; readonly tokenMin: 5; readonly tokenShareBps: 5_000 };
+export interface ChainEvidence { readonly rpcBad: boolean; readonly rpcFailed: boolean; readonly behind: boolean;
+  readonly bug: boolean; readonly tokenHigh: readonly ReadMethod[] }
+export interface ChainHealth extends OutcomeSink {
+  take(): ChainEvidence;                      // rpcFailed, behind, bug and a P0 denial: since the last take
+  counts(): ChainCounts }                     // written out below
+export function createChainHealth(o: { readonly mono: MonoClock }): ChainHealth;
+
+// ---- app/health.ts (3h-2 the breakers, 3h-3 the alerts and counts)
+export const HEALTH_RULES: { readonly quietMs: 300_000; readonly staleSlotMs: 5_000; readonly beatMs: 5_000;
+  readonly dataClearMs: 60_000; readonly rpcClearMs: 300_000; readonly venueClearMs: 1_800_000;
+  readonly decodeClearMs: 1_800_000; readonly decodeWindowMs: 600_000; readonly decodeLiveBps: 7_500;
+  readonly decodeBelowBps: 2_000; readonly clusterOverdueMs: 600_000; readonly venueEvents: 5;
+  readonly venueWindowMs: 600_000 };
+export interface HealthSources {
+  readonly mono: MonoClock; readonly clock: Clock; readonly guard: VerdictGuard;
+  readonly stream: Pick<StreamClient, 'stats' | 'recycle'>; readonly slots: Pick<SlotFeed, 'currentSlot'>;
+  clusterDue(): boolean;                      // ReadClient.needsClusterCheck
+  selfTest(v: ProbeVenue): 'green' | 'not-green'; voidVenue(v: Venue): void;
+  beats(): { readonly tick: number | null; readonly health: number | null };
+  openPositions(): number | null;             // null or a throw: treated as "some are open"
+  readonly latch: Pick<EntryLatch, 'set'>; readonly alerts: AlertSink; readonly log: HealthLog;
+  readonly limiter: AlertLimiter }            // from 3h-3 on; the plane's one limiter
+export interface HealthLog { change(c: { readonly breaker: BreakerName; readonly venue: ProbeVenue | null;
+  readonly to: 'open' | 'quiet' | 'closed'; readonly why: string }): void }    // codes only; wired in part 2 (C119)
+export interface Health extends BreakerSource, ChainEvents {
+  readonly outcomes: OutcomeSink; readonly notes: VenueNotes & DeployNotes & ProbeNotes;
+  reported(c: SlotChannel): void;             // each slot report, before the feed gets it
+  clusterOk(): void;                          // a verifyCluster that answered mainnet-beta
+  ingested(c: IngestCounts, streamLive: boolean, feedKnown: boolean): void;   // either false: DATA_STALE tripped (P132, P140)
+  decodeBaseline(b: Bps | null): void;
+  signal(s: FomoSignal): void; threw(l: LoopName): void;
+  entryRefusal(k: 'token-expired' | 'money-check-stale'): void;  // callers: part 2 (C119)
+  step(): void; breakers(): readonly BreakerState[]; counts(): HealthCounts }
+export function createHealth(s: HealthSources): Health;
+
+// ---- app/health-alerts.ts (3h-3). Pure
+export const CHAIN_ALERTS: Readonly<Record<ChainEventCode, 'count' | AlertSeverity>>;   // all 28 codes (21.7)
+export type AlertKey = ChainEventCode | 'chain-event-unknown' | `chain-p0-blind:${ReadMethod}`   // every key there is
+  | 'health-bug' | `health-loop-bug:${LoopName}` | `loop-stuck:${'p0' | 'p3'}` | 'logs-missing' | 'stream-share-recycles'
+  | `token-refusals:${ReadMethod}` | `venue-events-newer:${ProbeVenue}` | 'vet-stuck' | 'sell-disabled'
+  | 'flow-shared-suspects' | 'audit-page-too-large' | 'slot-unknown-positions' | 'slot-one-channel'
+  | 'entry-expired-slot-known' | 'money-check-stale';
+export interface AlertLimiter { send(a: Alert & { readonly code: AlertKey }, key?: AlertKey): boolean;   // true: sent
+  suppressed(): number }                      // 1 per key per 600,000 ms; no key given: the alert's code
+export function createAlertLimiter(o: { readonly mono: MonoClock; readonly alerts: AlertSink; readonly latch: EntryLatchSet }): AlertLimiter;
+
+// ---- app/vet-tally.ts (3h-3). Pure
+export interface VetTally { wrap(s: SafetyService): SafetyService; runningMs(): number | null; counts(): VetCounts }
+export function createVetTally(o: { readonly mono: MonoClock }): VetTally;
+
+// ---- app/data-jobs.ts (3h-4): what to read next. Pure, no clock of its own: every call takes the time
+export type P0Job = { readonly kind: 'cluster' } | { readonly kind: 'clock' } | { readonly kind: 'rent'; readonly bytes: 0 | 165 | 170 };
+export type P0Result = 'ok' | 'failed' | 'none' | 'ahead-of-feed';
+export interface P0Plan { next(now: number, clusterDue: boolean): P0Job | null;
+  done(j: P0Job, r: P0Result, now: number, retryAtMs: number | null): void; blocked(on: boolean): void }
+export function createP0Plan(): P0Plan;
+export type P3Job = { readonly kind: 'marker' | 'signer' | 'fee-account'; readonly limit: number } | { readonly kind: 'pools' };
+export interface P3Plan { next(now: number, s: { readonly ready: boolean; readonly pendingPools: number }): P3Job | null;
+  done(j: P3Job, r: 'ok' | 'too-large' | 'failed', now: number): void; markerLimit(): number }
+export function createP3Plan(): P3Plan;
+export interface RentBook { learn(bytes: 0 | 165 | 170, v: Lamports): void; readonly rent: RentSource & AccountRent }
+export function createRentBook(o: { readonly mono: MonoClock }): RentBook;
+
+// ---- app/data-plane.ts (3h-5)
+export interface DataPlaneOptions {
+  readonly endpoint: ProviderEndpoint; readonly transport: HttpTransport; readonly socket: SocketFactory;
+  readonly timers: Timers; readonly mono: MonoClock; readonly rawWall: WallClock; readonly clock: Clock;
+  readonly time: { readonly guard: VerdictGuard; note(r: ChainTimeReading): void }; readonly slotFeed: SlotFeed;
+  readonly latch: EntryLatch; readonly alerts: AlertSink; readonly log: HealthLog; readonly tagger: Tagger;
+  readonly random: UnitInterval; tunables(): Tunables; openPositions(): number | null }
+export interface DataPlane { start(): void; stop(): void;
+  readonly breakers: BreakerSource; readonly rent: RentSource & AccountRent;
+  readonly safety: SafetyService; readonly pools: PoolReader;
+  crowd(mint: Address): CrowdFlowSnapshot | null; mints(): readonly Address[];
+  entryRefusal(k: 'token-expired' | 'money-check-stale'): void; report(): DataPlaneReport }
+export function createDataPlane(o: DataPlaneOptions): DataPlane;
+export function createSafety(w: SafetyWiring): SafetyService & Pick<ProbeService, 'selfTest'>;   // the selfTest is new
+
+// ---- app/engine.ts (3h-6)
+// PaperEngineOptions: `rent` leaves; `data: Pick<DataPlaneOptions, 'endpoint' | 'transport' | 'socket' | 'timers'>` and
+// `log: HealthLog` come; `breakers` stays and is JOINED to the data plane's, never instead of them.
+// PaperEngine gains `readonly data: DataPlane`; close() first stops it.
+export interface ShadowOptions { readonly data: PaperEngineOptions['data']; readonly wall: WallClock; readonly mono: MonoClock;
+  readonly slotOptions: PaperEngineOptions['slotOptions']; readonly tunables: Tunables; readonly maxVets: number }  // 0 to 40
+export interface ShadowRun { stop(): void; report(): ShadowReport }
+export function startReadOnlyShadow(o: ShadowOptions): ShadowRun;
+```
+**The reports**, each type in the file of the function that returns it:
+```ts
+// A Record has every key from the start, at 0; a Partial only the keys that were counted. All since construction.
+export interface ChainCounts {
+  readonly read: { readonly answered: number; readonly failed: number };       // P0 to P2; a denial is in neither
+  readonly denied: { readonly P0: number; readonly P1: number; readonly P2: number };              // RPC_ERRORS; P123
+  readonly token: Readonly<Partial<Record<ReadMethod, number>>>;               // P0 to P2, class 'TOKEN' (C55)
+  readonly background: { readonly answered: number; readonly failed: number;   // P3 and P4 (C49)
+    readonly denied: Readonly<Partial<Record<DenyReason, number>>> };
+  readonly httpBytes: number;                                                  // the sum of ReadOutcome.bytes
+  readonly simulations: number }              // outcomes of simulateTransaction, any priority, refused ones too: must be 0
+
+export type BreakerKey = 'data-stale' | 'fomo-signal' | 'decode' | 'rpc-errors' | 'provider-blocked' | 'cluster'
+  | 'venue-changed:pump-curve' | 'venue-changed:pumpswap' | 'clock';
+export interface HealthCounts {
+  readonly events: Readonly<Record<ChainEventCode, number>>;                   // C5
+  readonly breakers: Readonly<Record<BreakerKey, {
+    readonly trips: number;                   // closed to open, the start's too; opening again while quiet is not a new one
+    readonly openMs: number; readonly quietMs: number }>> }                    // up to the moment of the call
+
+export interface VetCounts {
+  readonly vets: number; readonly passed: number;                              // verdict objects, each once, busy ones too
+  readonly codes: Readonly<Record<string, number>>;   // 21.8's keys: +1 a verdict; `unfit:<why>` adds its number of holders
+  readonly lossBps: Extent; readonly moveBps: Extent }                         // from the probe's check, passed or not (C103)
+export interface Extent { readonly count: number; readonly highest: number | null }                // null: none counted
+
+export interface DataPlaneReport {
+  readonly runMs: number;                     // since start(); 0 before it; it stands still after stop()
+  readonly chain: ChainCounts; readonly health: HealthCounts; readonly vets: VetCounts;
+  readonly pools: PoolReadCounts;             // app/pool-reader.ts, as it is (C68)
+  readonly ingest: IngestCounts;              // ingest/notes.ts, as it is: the sums over tick and learnPools
+  readonly gaps: Readonly<Record<Exclude<GapCode, 'mint-evicted'>, number>>;   // the sum of `count`; an open gap once
+  readonly stream: { readonly bytes: number; readonly reconnects: number; readonly shareRecycles: number };
+  readonly audits: { readonly done: number;                                    // those with a coverage
+    readonly skipped: Readonly<Record<NonNullable<StreamAudit['skipped']>, number>>;
+    readonly lowestBps: number | null; readonly medianBps: number | null;      // over the last 720 done; null: none
+    readonly markerLimit: number };
+  readonly windows: Readonly<Record<1 | 5 | 15, Readonly<Record<CompletenessWhy, number>>>>;       // the minute sample
+  readonly sharedSuspectsHighest: number; readonly firstSeen: number;          // firstSeen: the book's size now
+  readonly clockAheadOfFeed: number;                                           // chainTime's 'ahead-of-feed' (C16)
+  readonly loops: Readonly<Record<LoopName, { readonly steps: number; readonly throws: number; readonly latestMs: number }>>;
+  readonly alertsSuppressed: number }
+
+export interface ShadowReport { readonly data: DataPlaneReport;
+  readonly alerts: Readonly<Record<string, number>> }                          // by Alert.code, as the sink got them
+```
+- Windows: judged = the sum of the nine whys, gapFree = 'gap-free', complete = 'gap-free' + 'audited'; so only the whys
+  are there. An even number of audits: the median is the lower of the middle two.
+- `gaps`: the data plane counts in the FlowSink it hands to createIngest, after the flow book took the gap. An open gap
+  (`toMono` null) counts when it opens, not again when it comes back closed (same code and `fromMono`). 'mint-evicted' is
+  made inside the flow book and never passes there: left out rather than shown as a false 0.
+- `stream.bytes`: the sum of what the stream client gives `chargeStream`, counted in the one-function object it gets.
+
+`EntryLatchSet` is `Pick<EntryLatch, 'set'>`. Every returned object is frozen, the reports in depth; they hold numbers and
+fixed codes only. A TypeError at construction for a missing part;
+after that no exported function throws, except createLoop's `step` errors, which it catches.
+
+**Construction, in this order, inside createDataPlane** (this ends the cycle of 21.1 item 12): governor -> limiter -> health (its
+sources are closures over what follows) -> stream client (`logs: STREAM_LOGS`, slots = the recording reporter below) -> read
+client (`wall: rawWall`, as the guard's; `outcomes: health.outcomes`) -> first-seen book, flow book, ingest, baselines,
+signal -> rent book -> createSafety -> tally -> pool reader -> loops. The engine calls it after the boot and the fault sink,
+before `deps` is frozen, inside the try that closes the database on a throw.
+- The recording reporter calls `health.reported(channel)` and then `slotFeed.report`. app/slots.ts is unchanged.
+- **C106**: `const client: ReadClient` goes whole to `probeClient`, as a property of a literal typed SafetyWiring, and
+  nowhere else. The vet gets `Pick<ReadClient, 'accounts' | 'programAccounts'>`, the pool reader and the pool jobs
+  `Pick<.., 'accounts'>`, the P0 loop `verifyCluster, needsClusterCheck, chainTime, rentExemptMinimum`, the P3 loop
+  `recentSignatures`: each a new object of arrow functions, so at run time too it has no `simulate` and no `transaction`.
+
+### 21.3 The loops (point 1)
+
+`engine.data.start()` starts the stream client and the four loops; the process entry (part 2) or the shadow calls it. A
+data plane never started has null beats, so DATA_STALE is open. `stop()` (from `close()`) cancels every timer, stops the
+stream, and is final.
+
+| Loop | Every | One step |
+|---|---|---|
+| tick (sync) | 250 ms | feed slot F = currentSlot(). F known: `ingest.tick({notes: drainLogs(500), stats, asked: 1, feedSlot: F, monoMs})`. **F null: the same call with `notes: []`, and the notes stay in the stream's queue** (P132). Then `health.ingested(counts, state is 'live', F known)`, and the minute's sums |
+| health (sync) | 1 s | `health.step()`. Every 10 s also: the FOMO_SIGNAL step, `decodeBaseline`, and `ruleVersionOf(tunables())`: changed -> `safety.voidAll()` (C91). Every 60 s also: `baselines.minute`, and the window sample of 21.9 |
+| p0 (async) | 1 s | at most one job of the P0 plan |
+| p3 (async) | 1 s | at most one job of the P3 plan |
+
+**Held notes (P132).** Notes held while F is null get the time of the drain that takes them (as R152 says of drains), so
+their legs look younger than they are. How much: a note 150 slots below F becomes a `stale-note` gap, which is about 33 s
+at s.19's 4.61 slots/s, and 60 s if the chain ran at 2.5. Harmless, because a null slot opens DATA_STALE. The tick itself
+says so (`feedKnown` false), so a null too short for the 1 s health step counts too, and a note is only ever held by a tick
+that said it. No entry then passes for at least 6 minutes after the last such tick (60 s + 5 min). By that time the 1 and 5
+minute windows no longer hold those legs; a 15 minute window can hold one for that half minute past its true time.
+
+Rules of createLoop, all on injected clocks:
+- `start()`: beat = now, first step through `after(0)`. A second start, or a start after stop, does nothing.
+- The next `after(everyMs)` is set only when the step has ended (its promise settled), so a loop never overlaps itself. No
+  catch-up: a loop that comes late runs one step, not the ones it missed. Lateness = now minus the due time.
+- A step that throws or rejects: `threw(name)` once, in its own try/catch; the beat is not moved; the loop goes on.
+- A step that ends after stop() sets no timer. A timer that fires after stop() does nothing.
+- An `after` that throws: `threw(name)`; that loop is dead, and its beat or the evidence it fed goes stale.
+
+**A throw in any loop** -> `health.threw`: DATA_STALE is touched (open for at least 60 s) and the alert
+`health-loop-bug:<name>` ('bug', limited). A 'bug' alert, not the latch: s.8's row for a tick that throws. An `our-bug`
+result of the read client is the latch 'bug' (C6), at any priority.
+**Behind, dead or asleep**: `breakers()` reads the tick's and the health loop's beats itself: 5,000 ms old or more, or null
+-> DATA_STALE. So a process frozen by a long computation, or a PC that slept, refuses entries at its first call after
+waking, before any loop has run. A p0 or p3 step running for 60 s raises `loop-stuck:<name>` ('warn'); what it feeds
+fails closed by itself: the clock at 10 min, the cluster check at 10 min overdue, rent at 25 h, the audit by its age.
+**A PC that sleeps**: whether the monotonic clock runs during sleep on the owner's Windows PC or the VPS is UNVERIFIED (C120).
+If it runs, the beats and the slot are old: DATA_STALE. If it stands still, the wall clock has moved over 10 s against it:
+the guard's 'wall-mono-skew', a HALT only the owner lifts once part 2's observation stores it (existing rule, not
+loosened). Both stop entries.
+
+### 21.4 The breakers (point 2)
+
+One rule for all. A breaker is a **cell** with `badAt` (the last time its evidence was bad) and `clearMs`:
+- open (`until: null`) while now - badAt < clearMs, or while its evidence is bad now;
+- then quiet for 300,000 ms: `until` = ceil(clock.now() + the quiet time left); an unreadable wall clock gives null;
+- then absent from the list.
+
+`trip` sets badAt = now whatever the state. `touch` sets it only while the cell is open. A clock that goes back keeps it open.
+`breakers()` and `step()` both call the same `refresh()`: it takes the new evidence and reads the live sources at that moment,
+so nothing waits for the next health step.
+
+Scopes, as risk/blocks.ts's BreakerScope: "all" = `{kind: 'all'}`; "crowdflow" = `{kind: 'strategy', strategy: 'crowdflow'}`;
+"that venue" = `{kind: 'venue', venue: 'pump-curve'}` or `{kind: 'venue', venue: 'pumpswap'}`.
+
+| Breaker, scope | Trips (T) and touches (t) | clearMs |
+|---|---|---|
+| DATA_STALE, all | T: stream state not 'live' (P140); a tick whose `streamLive` or `feedKnown` is false; `lastSlotAtMs` null or now - it >= 5,000; currentSlot() null; a beat null or >= 5,000 old; a loop threw; class DATA_STALE from a P0 to P2 result ('stale', 'node-behind'); `chain-our-bug` **with no method** (the stream's, C10) | 60,000 |
+| RPC_ERRORS, all | T: counted failures x 5 > counted results in (now - 120,000, now]; any P0 denial. t: any counted failure | 300,000 |
+| PROVIDER_BLOCKED, all | T while blocked: from `chain-blocked` to `chain-unblocked` | 0 |
+| CLUSTER, all | T while: no `clusterOk` in this run; `chain-wrong-cluster` seen (for good); no `clusterOk` since the last `chain-unblocked`; `clusterDue()` true for 600,000 ms or more | 0 |
+| CLOCK, all | T while VERDICT_ACTIONS[guard.verdict(clock.now())] is not 'none', **read at the call** (C13); a throw counts as bad | 0 |
+| VENUE_CHANGED, that venue | T: `deployChanged` (and then T at every refresh until the process ends); `layoutNewer`; `builderSuspect`; five or more `venue.unknown` of that venue in (now - 600,000, now]. t: `selfTest(venue)` not 'green' | 1,800,000 |
+| FOMO_SIGNAL, crowdflow | T while the last signal's `open`, or no signal yet | 0 |
+| DECODE, crowdflow | T: judged and low. t: not judged | 1,800,000 |
+
+- **RPC_ERRORS counts** (P0 to P2 only, by classifyFailure): an answer, or the class 'DATA_STALE' (a result that opens
+  DATA_STALE itself), is a result; the class 'RPC_ERRORS' is a result and a failure; a P1 or P2 **denial** (our own governor
+  said no) is tallied and is neither (P123); 'TOKEN', 'PROVIDER_BLOCKED', 'CLUSTER', 'STOPPING' are neither; 'BUG' sets the
+  latch. No minimum sample: one failure alone opens it. A P3 or P4 outcome goes to its own tally and changes nothing else.
+- **DECODE**: over the ingest counts of the last 600,000 ms. Judged when the plane has run 600,000 ms, the stream was live
+  for at least 75% of them, the legs are 1 or more, and there is a baseline. Low: decoded x 10,000 <= (baseline - 2,000) x
+  legs, in integers. With no baseline it never opens; crowd flow then waits by `baselineReady` (C114).
+- **VENUE_CHANGED** on each change from closed or quiet to open: `voidVenue`. Clearing (c), (b), (d) follows RISK_POLICY: the
+  self-test green at every refresh for 30 minutes and no new evidence. In production that cannot happen before C93 (no
+  probe runs), so until then an open VENUE_CHANGED lasts until a restart. A restart does not hide it: a deploy change is
+  found again by the first vet; an entry needs a fresh read (a 'newer' layout refuses itself) and a passed probe (which is
+  the self-test). A deploy change (a) stays latched even with a green self-test: stricter than C91 (carried, C118).
+- **No breaker waits on a P3 read** (C49): the audit reaches only FOMO_SIGNAL, whose own rules (s.20.10) clear audit reasons
+  after 60 minutes without one.
+- `breakers()` never throws. If `refresh` throws or the monotonic clock is not finite, the answer is one DATA_STALE, all,
+  `until: null`, with the limited alert `health-bug` ('bug'). Order: BREAKER_NAMES; for VENUE_CHANGED pump-curve then pumpswap.
+- Not computed here: TELEGRAM_DOWN and RESOURCES (part 2 joins them through the `breakers` option, C119; the beats are a
+  stricter part of RESOURCES), PRICE_DIVERGENCE (Phase 4), SEND_FAILURES (Phase 8).
+- **The join**: the engine's `breakers()` is the plane's list, then the option's, nothing merged or dropped. If the option
+  also reports one of the plane's names (two DATA_STALE, say), both entries are there: entryBlocks and the buy gate refuse
+  while either applies (the union), and entryBlocks names the breaker once. So the option can add a block, never end one.
+  If the joined source throws: the plane's list, then one DATA_STALE, all, null.
+
+### 21.5 The start (point 3) and the exits (point 4)
+
+DATA_STALE, RPC_ERRORS, CLUSTER, CLOCK and FOMO_SIGNAL begin with badAt = the moment of construction. PROVIDER_BLOCKED,
+VENUE_CHANGED and DECODE begin closed: nothing was refused yet; an entry needs a vet, whose first check reads the deploy
+slots; crowd flow is held by FOMO_SIGNAL.
+
+| After start | Still open, and why | Quiet until |
+|---|---|---|
+| 0 to about 3 s | all five: no slot, no cluster check, no clock reading, no FOMO signal; rent unknown, so T1 also refuses by itself | |
+| about 1 min | DATA_STALE closes after 60 s with the slot moving; CLUSTER closed at its first good check; CLOCK closed at the first block-time reading (about 16 s: the first try usually finds no slot yet) | about 6 min |
+| 5 min | RPC_ERRORS closes with no counted failure | **10 min: the first moment any entry could pass** |
+| 2 to 3 hours | `baselineReady` (two full UTC hours; s.20.10) | |
+| until C110 | FOMO_SIGNAL (`drops-unmeasured`) | |
+
+**Exits** never ask any of this. Guaranteed by: approveExitTx and exit-step.ts read no breaker and no latch; the executor
+gives exits NEVER_ASKED; exits' pool reads are P0 through the pool reader, which has no gate of its own; the P0 plan is one
+request at a time, far under every P0 cap (21.6). Tested in 3h-6: a paper exit is approved with every breaker open, the
+latch set, `breakers()` replaced by a function that throws, and the data plane stopped; and a P0 pool read is granted in
+the 10 s after each kind of P0 job, while the P3 loop holds a request.
+
+### 21.6 The reads, their spacing and the 1,000-entry page (points 5 and 8)
+
+**The P0 plan.** One job at a time; ranks cluster, clock, rent. All waits run from the end of the last try of that kind.
+- cluster: at once; while never good, or `clusterDue`, or not good since an unblock: every 15,000 ms. While blocked it is the
+  only job, every 60,000 ms: the governor refuses it until 15 minutes are over, then it is the probe that finds the
+  provider open again. No other job runs before the first good check.
+- clock (`chainTime`, P0 'clock'; every reading goes to `time.note`): 300,000 ms after a 'time' reading; after `none`
+  15,000 ms while no 'time' reading ever came, else 60,000 ms. After 'ahead-of-feed' one try 3,000 ms later (C12), then as
+  after any `none`. The retry costs one getSlot: chainTime answers 'ahead-of-feed' before it asks for the block time.
+- rent: 165, 170, 0, each try 15,000 ms after the last rent try of any size; asked again at 86,400,000 ms old; given out
+  while under 90,000,000 ms old, then null. `rentFor(165)` is `wsolHelperRent()`; any other size is null.
+- A denial's finite `retryAtMs` moves that kind's next try to it, at most 60,000 ms ahead and never sooner than the rule above.
+
+**The P3 plan.** `ready` = a good cluster check and not blocked. A due page goes before pools.
+- pages: a cycle begins every 120,000 ms (counted from the last cycle's start; a late one begins at once, none is made
+  up): marker at markerLimit(), signer at 100 no sooner than 15,000 ms after the marker's end, fee account at 100
+  15,000 ms after the signer's. Features: marker 'audit', the others 'anchors'.
+- At the marker's end: `auditOf` with the feed's slot and state of that moment; the segment is kept 1,200,000 ms. After the
+  fee account's end: the two ratios, `baselines.audit` when one is known, and one AuditResult for the next signal step.
+- pools: `pendingPools()` not empty and 5,000 ms since the last pools read: one `accounts` call at P3 'crowdflow', then
+  `learnPools` (a missing account: owner and data null; any failure: 'failed').
+
+**The page that is too large.** s.19 "Page sizes at limit 1,000" (2026-12-22): 8 pages of 223,617 to 224,713 bytes, 85.3 to
+85.7% of the method's 262,144-byte cap; 6 to 33 failed entries a page, no memo, the longest entry 269 bytes. So a page
+goes over only if almost every entry failed or many carry memos. The cap stays. `markerLimit()` is a ladder 1,000, 500,
+250, 100: 'too-large' steps one down **for the next cycle** (no second try in this one) with the info alert
+`audit-page-too-large`; ten 'ok' marker pages running at a lower step step one up; 100 stays 100; 'failed' (denied, timed
+out) moves nothing. A smaller page reaches less far back, so the slots between audits stay unaudited and the windows with
+a gap there stay incomplete (s.20.9): fail closed, crowd flow only, no breaker. At 1,000 a page spanned 357 to 468 s on
+2026-12-22 and 180 to 247 s on 2026-12-20, both over the 120 s between audits.
+
+| Read | Rate | P and cap for it (10 s) | Bytes |
+|---|---|---|---|
+| getGenesisHash | 1 an hour; at worst 1 per 15 s | P0, 1 | under 1 KiB |
+| getSlot + getBlockTime | 1 each per 5 min; at worst 2 + 1 in 10 s | P0, 6 and 1 | under 1 KiB each |
+| getMinimumBalanceForRentExemption | 3 a day; at worst 1 per 15 s | P0, 1 | under 1 KiB |
+| getSignaturesForAddress | 3 per 2 min, never two within 15 s | P3, 1 | about 224 KB + 2 x 22 KB per 2 min |
+| getMultipleAccounts (pools) | at most 1 per 5 s | P3, 6 (20 less 8 and 6) | s.19: median 1, at most 9 new pools per 5 s |
+| getMultipleAccounts, getProgramAccounts (vets) | on demand, one vet at a time | P1 | as s.18.13; no simulation (P74) |
+| the stream | 4.2 notes/s, 29 KB/s (s.19) | its share of the data bucket | about 0.9 MB of 50 MB per 30 s |
+
+No getBlockHeight, no getTransaction, no `slot()` poll, no simulateTransaction in production until C93.
+
+**Memory and work, at most**: chain-health 720 samples (60 grants per 10 s for 2 minutes); TOKEN and venue counts in 30 and
+60 buckets; DECODE 60 buckets of 10 s; 12 segments of up to 1,000 {slot, seen}; the stream queue 5,000 notes; the limiter one
+time per key (keys: a fixed list, under 100); vet keys 300, then 'other'; the rest as s.20.17. The window sample reads at
+most 2,000 coins once a minute; its time with 2,000 coins and 15 minutes of legs is not measured: 3h-5 records it, and over
+250 ms is a finding for the architect.
+
+### 21.7 Alerts (C5, C9, C10, C11, C24, C52, C55, C56, C68, C103)
+
+- **Breakers**: `breaker-open:<name>` ('warn') when a cell goes from closed to open, `breaker-clear:<name>` ('info') when it
+  goes from quiet to closed; VENUE_CHANGED adds `:pump-curve` or `:pumpswap`. `<name>` is lower case with dashes
+  (`data-stale`). Not limited: a cycle lasts at least 5 minutes. Opening again during the quiet time is the same trip
+  (logged, no second message: entries never came back). A breaker open since the start sends `open` only if still open
+  after 900,000 ms, and `clear` only after an `open`. HealthLog gets every change, the start's too.
+- **CHAIN_ALERTS**: 'fatal': chain-p0-blind (key = its method, so at once for each), chain-wrong-cluster. 'bug':
+  chain-our-bug, chain-ticket-bug. 'warn': chain-blocked, chain-p0-denied, chain-limit-learned, chain-budget-80, chain-shape,
+  chain-rent-formula, chain-ws-flapping, chain-ws-sub-refused, chain-ws-share-recycle. 'info': chain-429, chain-unblocked,
+  chain-api-version, chain-stale, chain-ws-stall, chain-ws-oversize, chain-ws-unknown-sub, chain-ws-recycle,
+  chain-ws-logs-shed. 'count' (no message, D17): chain-ws-up and chain-ws-down (34 drops an hour in the sandbox;
+  chain-ws-flapping speaks for them), chain-shed-up and chain-shed-down (chain-budget-80 and chain-429), chain-ws-logs-back,
+  chain-time-none (CLOCK's own alert). Every event is counted, limited or not. A code not in the table (a cast): 'bug', sent as
+  `chain-event-unknown`, in no count.
+- **Logs missing**: stream live and `logs.live` < 1 for 30,000 ms: `logs-missing` ('warn'), and FOMO_SIGNAL through
+  `logsMissingSince`; for 60,000 ms and not `shedding`: `stream.recycle()`, at most once per 300,000 ms.
+- **Others**, each through the limiter: `stream-share-recycles` 'warn' when `shareRecycles` rose by 2 or more in 900,000 ms
+  (C56); `token-refusals:<method>` 'info' when that method has at least 5 'TOKEN' results in 1,800,000 ms and they are at
+  least half of its P0 to P2 results (C55); `vet-stuck` 'warn' when a vet has run 60,000 ms or more (C100);
+  `venue-events-newer:<venue>` 'info' at 5 `newer` in 600,000 ms; `flow-shared-suspects` 'info' when the sample finds any;
+  `sell-disabled` 'warn' (C103); `loop-stuck:<name>`; with positions open (C52): `slot-unknown-positions` 'warn' when the slot has been unknown for
+  over 30,000 ms, `slot-one-channel` 'warn' when exactly one channel reported in the last 30,000 ms; `entry-expired-slot-known`
+  'warn' on `entryRefusal('token-expired')` with currentSlot() known; `money-check-stale` 'warn' on the other kind.
+- Who sends: health, but for `loop-stuck`, `vet-stuck`, `flow-shared-suspects` and `audit-page-too-large`, which the data
+  plane sends (it holds their evidence). One limiter for both; its keys are AlertKey (21.2). A `chain-p0-blind` that names no
+  method has its code as key.
+- Limits: a second alert of one key within 600,000 ms is dropped and counted; at exactly 600,000 it goes. An alert sink that
+  throws sets the latch 'bug', as alertSafely does.
+
+### 21.8 Small changes to earlier parts (point 6)
+
+- **(i) A wild slot while the feed is unknown: fixed by the loop**, not in ingest/: no note is judged while F is null (21.3),
+  so H and W are only ever set by notes within 150 slots of a known feed. Notes that waited too long become `stale-note`
+  gaps (fail closed). ingest/'s own rule for F null stays, tested, and unreached.
+- **(ii) A trade event that does not decode: fixed in ingest/notes.ts.** GapCode gains `note-undecoded` (soft: not in
+  HARD_GAPS). For a note that succeeded, is not broken and not truncated (those two have a gap of their own), and has
+  `trade.undecodedLegs` > 0 or `trade.family` 'unknown': one point gap of count 1 at its slot, however many events, and
+  `counted` false, so the audit reads it as unseen. Its good legs still go out. DECODE's numbers do not change. Live cost
+  today: none (s.19: 0 of 2,334 undecoded; 0 unknown discriminators in 15,036 notes).
+  Not `decoded` < `legs`: that is also true of a completing buy (L6), which was read and not missed. L6 keeps it out of
+  every window on purpose (first-seen book only, counted in `legs.sizeIncomplete`), and a gap would make every coin's
+  windows incomplete for one coin's last curve buy.
+- **(iii) Tags in safety/vet.ts's types: left to 3i** (C112), whose write-time check needs the row types it adds.
+- safety/vet.ts: `curve-progress` {why: 'unreadable'} gains `mayhem: 0 | 1` from the same decoded curve (C100). The
+  {progressBps, limit} form is unchanged. No verdict changes; the numbers are no rule, so ruleVersionOf does not move.
+- app/data-plane.ts: createSafety also returns the probe's `selfTest`.
+- **D24**: chain/rpc.ts `MAX_SIGNATURES = 1_000`, with the texts "1 to 100" at rpc.ts lines 9 and 545 and the comment at 37,
+  client.ts line 205, decode.ts lines 527 and 533 (`rpc.ts:523`, `client.ts:195` and `decode.ts:422` are about account keys:
+  not touched); tests rpc-7h.test.ts lines 2, 57 to 64 and decode-7h.test.ts lines 168 and 169; CHAIN_DESIGN line 1535.
+  METHOD_TABLE does not change.
+
+**Vet counts** (C78, C89, C100, C103). Each verdict object is counted once (a WeakSet: the cache and joiners hand out the
+same one). For each check that did not pass, the key is its code, then those of its numbers `program`, `source`, `read`,
+`why`, `refused`, `type`, `code`, `mayhem` that are there, in this order, joined with ':'; a text must match
+`/^[a-z0-9-]{1,40}$/`, a number be a whole one from 0 to 4,294,967,295, else 'odd'. `tlv-malformed:header` gets `:357` when the
+same verdict's 'token-program' check passed with bytes 357. Busy verdicts count as `busy:<busy>`. `probe-no-holder` adds
+`unfit:<why>` for each of its other numbers but `why`, `examined`, `tried`, `attempts`. `lossBps` and `moveBps`: count and highest, clamped to -10,000 to 10,000.
+runningMs = now - max(the last settle, the oldest unsettled call), null with none.
+
+### 21.9 The read-only shadow (point 7, C115)
+
+`startReadOnlyShadow` is in app/engine.ts, because only that file may make the time guard. It builds the guard, the slot
+feed, a memory-only entry latch, an alert sink that keeps codes and counts, and createDataPlane, and starts it. It opens no
+database and touches no file; it makes no authority, token, redeemer or executor, so there is nothing that could place an
+order, and `openPositions` is 0. Vets, at most `maxVets`: the first 3 coins as soon as the stream shows them (to see
+'too-young'), then every 60 s one coin the stream has known for 240,000 ms: the curve (curvePda), and on `curve-complete` the
+canonical pool (canonicalPoolPda, WSOL). A coin is vetted once.
+
+`report()` is the ShadowReport of 21.2, numbers and fixed codes only; `chain.simulations` **must be 0** (P74). Never a coin,
+a pool, a tag, a slot or a signature. Rates (notes/s) are for the reader to divide.
+
+Who: the main session, after R4, for 30 minutes, with a scratchpad script outside src/ that builds chain/http.ts's transport,
+chain/ws-socket.ts's factory and core/clock.ts's clocks for PUBLIC_MAINNET and prints `report()`. Needs: HTTPS and WSS to
+api.mainnet-beta.solana.com; no key, no login, no write to fomo-bot/data. The counts go to STATUS. In this sandbox the
+connection drops about every 2 minutes (s.19), so its breaker times say nothing about the VPS (C110).
+
+### 21.10 How it runs
+
+```mermaid
+sequenceDiagram
+  participant E as engine or shadow
+  participant D as data plane loops
+  participant C as read client
+  participant H as health
+  E->>D: start()
+  D->>C: P0: verifyCluster, chainTime, rent 165, 170, 0 (15 s apart)
+  C-->>H: outcome per request; events
+  D->>H: tick 250 ms: ingested(counts); health 1 s: step()
+  D->>C: P3: marker, +15 s signer, +15 s fee account; pools at most every 5 s
+  D->>H: 10 s: signal(fomo.step(audit, baselines))
+```
+```mermaid
+sequenceDiagram
+  participant T as approveBuyTx or the buy gate
+  participant H as health.breakers()
+  participant G as time guard
+  T->>H: breakers()
+  H->>H: beats, stream state, slot age, new outcomes
+  H->>G: verdict(clock.now())
+  H-->>T: open (until null) or quiet (until) breakers
+  T->>T: entryBlocks: any one refuses the buy; exits never call this
+```
+
+**Failure modes**
+
+| What fails | Detected by | What the bot does |
+|---|---|---|
+| the stream drops, stalls or stops | state, slot age 5 s | DATA_STALE; back 60 s + 5 min after it is healthy |
+| a loop throws, dies or the process freezes | `threw`, beats 5 s old | DATA_STALE, alert; the loop goes on |
+| the PC sleeps | old beats, or the guard's drift | DATA_STALE, or a HALT for the owner (C120) |
+| a clock step of over 2 s | the guard, at the call | CLOCK at once (C13) |
+| the node errs or times out | over 20% of P0 to P2 in 2 min | RPC_ERRORS |
+| our budget refuses a P0 read | the outcome | RPC_ERRORS, alert |
+| our budget refuses a P1 read | the vet's error verdict | no entry for that coin; tallied (P123) |
+| HTTP 403 | `chain-blocked` | PROVIDER_BLOCKED; one probe a minute after 15 min; then CLUSTER until re-checked |
+| another cluster | the genesis hash | CLUSTER until a restart, 'fatal' alert |
+| a venue is redeployed | the vet's deploy check | VENUE_CHANGED until a reviewed restart; its verdicts voided |
+| unknown events, a newer layout, our builder wrong | stream counts, notes | VENUE_CHANGED; before C93 until a restart |
+| P3 reads shed, denied or too large | the tally, the ladder | nothing opens; audits age, windows stay incomplete |
+| the logs subscription is missing | `live` < 1 | alert at 30 s, recycle at 60 s, FOMO_SIGNAL |
+| rent never read | null | T1 refuses 'rent-unknown'; vets fail 'read-failed' |
+| the settings change | the rule version, every 10 s | every cached verdict voided |
+| the alert sink throws | the limiter | latch 'bug': entries off until a restart |
+| health itself throws | breakers()'s own catch | DATA_STALE, all |
+
+### 21.11 Points, conditions, what is unverified
+
+Design points against what they replace (looser than RISK_POLICY, caps.ts or an accepted condition: **none**):
+- P122: outcomes reported by the client, no wrapper. Equal.
+- **P123 (flagged)**: P1 and P2 denials outside the error share. Equal to RISK_POLICY s.8 and FAILURE_RULES' own comment;
+  narrower than s.5.4's words. Counting them would let our own budget close entries while the chain is fine.
+- P124: 5 minutes of quiet after every breaker. Equal to RISK_POLICY s.7, stricter than s.5.4.
+- P125: VENUE_CHANGED clears after 30 green minutes; a deploy change not at all in a process. Stricter than s.5.4 and C91.
+- P126: five breakers open at the start. Stricter. P127: the beats. Stricter.
+- P128: P0 jobs one at a time and spaced. Equal. P129: the anchor reads 15 s apart. Equal in number; makes them possible.
+- P130: the page ladder. Equal (fail closed). P131: `note-undecoded`. Stricter. P132: no note judged without a feed. Stricter.
+- P133: snapshots on demand and in a minute sample, not every 5 s: no reader exists before Phase 4 (s.5.3's 5 s is then the
+  strategy's choice). Equal.
+- **P134 (flagged)**: six chain events are counted without a message (D17), each covered by another alert. Equal in effect.
+- P135: one message per trip and per clear; the start's only after 15 minutes. Equal to RISK_POLICY s.8, read with D17.
+- P136: A4 lets app/data-plane.ts import app/pool-reader.ts: one more importer, itself importable only by the same two. Equal.
+- P137: chainTime asked again after 60 s when a reading fails (s.5.4: 5 min). Equal; more readings, none less strict.
+- P138: the engine makes `rent` itself and joins `breakers`. Stricter: no caller can wire "no breaker".
+- P139: the shadow starts from app/engine.ts. Equal: the guard's rule stays.
+- **P140 (flagged)**: DATA_STALE trips at once when the stream is not 'live', and at once when the feed has no slot (2 s
+  after its last new one); RISK_POLICY s.8 says 5 s without a slot. Stricter. What it costs: each reconnect, however short
+  (its wait is at least 1 s, so a 250 ms tick sees it), and each such pause keeps entries off until 6 minutes after it
+  ended. At the sandbox's 34 drops an hour that is nearly always. C115's shadow and the soak count it
+  (`health.breakers['data-stale']`'s openMs and quietMs against runMs, and `stream.reconnects`: a reconnect while quiet is
+  no new trip) before anyone proposes otherwise.
+
+Conditions:
+
+| # | How |
+|---|---|
+| C5, C9, C11 | met by 21.7: every event mapped, limited and counted; `chain-p0-blind` at once. One breaker name from both the plane and the `breakers` option: both entries kept, the union applies (21.4, the join) |
+| C6, C7, C10 | met by 21.4: classifyFailure, CLUSTER, the stream's `chain-our-bug` |
+| C8 | met by 21.6: rent per size for a day, no getBlockHeight, the plan's P0 property |
+| C12, C13, C16 | met by 21.4 and 21.6: cadence, retry, note, CLOCK at the call; the count of 'ahead-of-feed' in the report. C15 stays carried |
+| C20 | met: no getTransaction in 3h-5's two-hour run |
+| C24, C35 | met by 21.7 and STREAM_LOGS (once: STREAM_RULES already refuses an address twice) |
+| C48, C49 | met by 21.4: P3 and P4 only tallied |
+| C51 | carried to part 2: the process entry; 3h gives it `breakers`, `log`, `data.start` |
+| C52 | the first two alerts met by 21.7; for the last two the rule is built and tested, the callers carried to part 2 (C119): nothing in 3h asks T1 |
+| C55, C56, C100 | met by 21.7 and 21.8 |
+| C58 | met in 3h-6's commit: the RISK_POLICY row below |
+| C66 | was met in 3c-1 |
+| C68, C78, C89 | met by 21.8 and the pool reader's counts in the report; the numbers come with the shadow |
+| C86 | carried to Phase 5, as its row says |
+| C91 | met but for one part: createSafety wired, notes, voidAll, clearing for (b), (c), (d); clearing a deploy change carried to Phase 4 with C93 (C118), because no probe can run there today |
+| C103 | met by 21.4, 21.7, 21.8 (clamped, `holders-too-many` by its code). Unfit whys of a result that is not `probe-no-holder` are not in the CheckResult: carried to Phase 4 with C93, before the first probe runs |
+| C106 | met by 21.2 |
+| C111 | met by 21.2, 21.3, 21.6, 21.7, but /status: `report()` has the counts, the text is part 2's (C119) |
+| C115 | 21.9 builds it; the main session runs it after R4 |
+| s.19.23's | crypto unitInterval as `random`; the vet's client a view; VENUE_CHANGED inside T1's blocks (approve-tx reads breakers() for its snapshot); the no-holder rate in the soak |
+
+| New | Condition | Step |
+|---|---|---|
+| C117 | the 2 s slot poll (CHAIN_DESIGN s.8) goes through the P0 plan, which skips polls so that getSlot stays at 6 per 10 s with a clock try and its retry; the P0 property run with it | part 2 |
+| C118 | D4 (8)'s clearing of a deploy change: a reviewed way for the watch to try a new slot and for a probe to run on it | Phase 4, with C93 |
+| C119 | part 2 joins TELEGRAM_DOWN and RESOURCES, wires HealthLog to the decision log, calls `entryRefusal`, and shows `report()` in /status | part 2 |
+| C120 | how the monotonic clock behaves while the machine sleeps: read in Node's docs, then tried on the owner's PC; the Phase 7 guide says how to keep the machine awake | before the first run on the owner's PC |
+
+UNVERIFIED, and how checked: sleep (C120); the VPS's drop rate (C110) and so how much of the day DATA_STALE leaves open; how
+often the public node errs on P0 to P2 reads (the shadow's trips; no minimum sample makes RPC_ERRORS touchy); FOMO's rate
+over a full day; memos on marker pages (none in 8,000); timer lateness on a small VPS (the report).
+
+**Owner questions**: none. D24 answered the one 3h needed, and no limit moves.
+
+For the owner, in plain words: "This step gives the bot its pulse. It checks every second that its data is fresh, that the
+clock is right and that the free data server answers, and it refuses to buy when any of that is in doubt. Selling is never
+blocked by these checks. After every start it waits about 10 minutes before a buy could be allowed, and after each problem
+5 more minutes. If the connection drops as often as it does on our test machine, the bot would be waiting most of the time;
+how often it drops on your server is something we measure before any strategy runs. It still cannot trade."
+
+**Edits older text needs**: this file's older sections carry their markers ("s.21"). Left, made
+in 3h-6: RISK_POLICY s.8, a new row: "| CLUSTER | the provider's genesis hash not yet confirmed as mainnet in this run; its hourly
+re-check 10 min overdue; no re-check since a block lifted; another cluster's hash | all entries | the next good check;
+another cluster's hash: a restart |".
+
+### 21.12 The split of 3h, and the tests to write first
+
+Each part: tests first by an agent who sees only this section, one commit, its own planted-bug run, both reviewers (D14).
+
+| Part | Files | Needs |
+|---|---|---|
+| 3h-0 | chain/rpc.ts and D24's texts and tests (21.8) | - |
+| 3h-1 | chain/client.ts (`outcomes`); ingest/gaps.ts, ingest/notes.ts (`note-undecoded`); safety/vet.ts (`mayhem`); createSafety's `selfTest` | - |
+| 3h-2 | app/loops.ts, app/chain-health.ts, app/health.ts (cells, breakers) | 3h-1 |
+| 3h-3 | app/health-alerts.ts, app/vet-tally.ts, health.ts's alerts and counts | 3h-2 |
+| 3h-4 | app/data-jobs.ts | - |
+| 3h-5 | app/data-plane.ts (createDataPlane, the loops' steps, the report) | 3h-0 to 3h-4 |
+| 3h-6 | app/engine.ts (wiring, startReadOnlyShadow), RISK_POLICY's row, C13's test | 3h-5 |
+
+**Architecture rules** (each with canaries): A4 entries: app/health.ts, app/chain-health.ts, app/health-alerts.ts,
+app/vet-tally.ts, app/data-jobs.ts and app/loops.ts only from app/data-plane.ts (health.ts may import chain-health.ts and
+health-alerts.ts); app/pool-reader.ts also from app/data-plane.ts. **A16**: outside chain/, createReadClient,
+createStreamClient and createBudgetGovernor are named only in app/data-plane.ts (canaries: a call, an alias, a namespace
+import, a re-export). A12 entries: loops.ts and data-jobs.ts import nothing at run time (types, and fomo/audit.ts's
+AUDIT_RULES for data-jobs.ts); chain-health.ts chain/client.ts only. A3 and C60 unchanged: data-plane.ts passes them as is.
+
+**3h-0**: 1,000 accepted and on the wire, 1,001, 0 and 1.5 a TypeError before any request (P: 100 left; `<` for `<=`); an answer
+of `limit` entries decodes, one more is refused; METHOD_TABLE's row for the method pinned: 3, 2, 0, 5,000, 262,144.
+
+**3h-1**
+- Outcomes: exactly one per request, per closed gate (failure 'unverified' or 'wrong-cluster', bytes 0), per builder
+  refusal ('our-bug'), per denial; a good chainTime makes two (getSlot, getBlockTime), 'unjudged' none, 'ahead-of-feed' one;
+  the failure is the one the caller got (P: only failures reported; the gate forgotten; the outcome sent before the slot
+  check, so 'stale' reads as answered); a sink that throws changes no result (P).
+- `note-undecoded`: 1 of 2 trade events undecoded: one gap, count 1, holding the note's slot; `delivered` 'uncounted'; the
+  good leg in its window (P: hard; counted left true). An unknown discriminator and no trade: one gap, 'uncounted' (P: only
+  undecodedLegs read). Controls that give none: a completing buy, its coin in the first-seen book, no leg in a window (L6),
+  `delivered` 'counted' (P: decoded < legs used); an unknown discriminator beside a decoded trade, 'counted' (P: the venue's
+  unknown count used); a failed note, with an undecoded event and with an unknown one (P: also for failed notes); a broken
+  and a truncated note, which keep their own single gap (P: a second one). DECODE's sums as before in every case.
+- `mayhem` 0 and 1 on 'unreadable' only. selfTest: 'not-green' with no probe run.
+
+**3h-2**, with a fake clock and hand-fired timers
+- Loops: the rules of 21.3 one by one: no second step while a promise is pending (P: setInterval's overlap); one step after 10
+  missed periods (P: catch-up); a throw and a rejection each call `threw` once and the next timer is set (P: the loop ends);
+  the beat not moved by a throw (P); stop during a pending step (P: a timer set after stop); start twice.
+- chain-health: 1 failure of 5 is not over the share, 2 of 9 is (P: >=); a result exactly 120,000 ms old is out, 1 ms younger
+  in; 'TOKEN' and P1 and P2 'denied' in neither number (P each); a P0 'denied' alone: rpcBad (P); any P3 or P4 failure of
+  every kind: evidence unchanged except `bug` for 'our-bug' (property, over all failure kinds; P). TOKEN: 4 no, 5 of 10 yes,
+  5 of 11 no.
+- Cells, each breaker of 21.4: bad at t: open at t + clearMs - 1, quiet at t + clearMs with `until` = wall + 300,000, last ms
+  of quiet, gone after (P: until missing; quiet counted from the trip; `>` for `>=`). Slot age 4,999 ok, 5,000 stale. Beats
+  the same. RPC_ERRORS: a counted failure under the share, while open, restarts the 5 minutes; while quiet it does nothing.
+- DATA_STALE from the tick: one `ingested` with `feedKnown` false, or `streamLive` false, and every source good again before
+  the next step: open for 60 s, then quiet (P: only the step's look counts). Scopes: each breaker's as 21.4's literals.
+- counts(): 21.2's shapes, field by field; a re-opening while quiet adds no trip; openMs and quietMs between two steps.
+- CLOCK read at the call: the guard turns bad between two steps, `breakers()` shows it with no step (P: the step's copy used).
+- CLUSTER: open before the first clusterOk; after `chain-unblocked` until the next one (P); due 599,999 no, 600,000 yes;
+  `chain-wrong-cluster` for good, later clusterOk calls included (P).
+- VENUE_CHANGED: each of the four reasons; only its venue (P: both); 4 unknown no, 5 yes, the fifth at 600,000 ms after the
+  first no; green for 30 minutes clears (c), one 'not-green' refresh starts again (P); a deploy change never (P); voidVenue
+  once per opening.
+- DECODE: 2,000 bps under opens, 1,999 not; no baseline, 0 legs or 74% live: not judged; not judged keeps an open one open.
+- breakers(): every source throwing in turn gives DATA_STALE and no throw (P); the first call after construction has the
+  five of 21.5; frozen; every `until` is null or passes entryBlocks (property: the real entryBlocks takes every answer).
+- Property: any sequence of events in any order: no P3 or P4 outcome and no missing audit ever changes breakers()' answer (P).
+
+**3h-3**
+- CHAIN_ALERTS has every ChainEventCode with 21.7's class; each event counted even when limited. Limiter at 599,999 and
+  600,000; two methods' chain-p0-blind both go (P: limited by code); a sink that throws sets the latch.
+- Breaker alerts: one open, one clear per cycle; none for a re-opening in quiet; the start's at 900,000 ms (P: at once).
+- Each other alert of 21.7 at its edge; recycle at 60,000 ms, not while shedding (P), the second one 300,000 ms later;
+  shareRecycles 2 in 900,000; openPositions null treated as open (P).
+- Tally: the same object through the cache counts once (P); every key form of 21.8; 'odd'; the 357 case with 356 and 358 as
+  controls; key 301 is 'other'; clamps; runningMs with two waiting vets. Leak test: verdicts with addresses and tags in every
+  text field leave none in counts() (P).
+
+**3h-4**
+- The P0 plan by table: every wait at its edge; nothing but cluster before the first good check and while blocked (P); one
+  retry after 'ahead-of-feed', a second one waits 15 or 60 s (P: endless 3 s retries); rent 24 h and 25 h edges.
+- **Property (C8)**: 48 simulated hours, random results, blocks and denials, through the **real** governor: the plan's own reads
+  never meet 'method-cap' or 'total-cap' (P: rent sizes 5 s apart; the clock retry spaced as rent).
+- The P3 plan: spacing 15,000 from the end of each; never two getSignaturesForAddress grants refused by the real governor
+  (P: the three together); a late cycle not made up; pages before pools; the ladder: down once per too-large, never under
+  100, up after 10 in a row, a 'failed' between resets nothing but does not count as good.
+
+**3h-5**, the real client, stream, governor and safety over a fake transport and socket
+- Two hours on a fake clock with the fixtures of s.20: only the methods of 21.6 on the wire: no getTransaction (C20, P), no
+  getBlockHeight, no simulateTransaction (P74); no P0 denial. One logsSubscribe per connection with FOMO's marker (P: twice).
+- Feed null: no note taken from the queue, the next tick with a feed gets them all (P: drained and judged), at that drain's
+  time; a null that one tick alone saw leaves DATA_STALE open (P132).
+- report(): 21.2's shape; an open gap that closes counts once (P: twice); stream.bytes the sum of the messages' bytes.
+- One book: a coin the stream shows passes 'age' after 3 minutes (C111). The marker page is audited with the slot of its own
+  end; one AuditResult per cycle, given to one signal step (P: given again every step).
+- A settings change voids the cache within 10 s; a tick that throws: DATA_STALE, 'bug' alert, the next tick runs.
+- C106: the objects handed to the vet, pool reader and loops have no `simulate` and no `transaction` at run time.
+- stop(): no timer left, the socket closed, a late answer changes nothing. report(): assertNoAddress, assertNoSecrets and a
+  22-character tag scan on its JSON (P: a coin's address as a key).
+
+**3h-6**
+- **C13 (hard)**: engine deps with every breaker closed: approveBuyTx approves. The wall clock steps 2,001 ms and at once
+  approveBuyTx refuses, stage 'blocked', reasons with 'breaker:clock', nothing issued (P: 2,000 refuses too, or the verdict
+  cached). The buy gate stops a second attempt the same way.
+- The exit tests of 21.5 (P: a breaker read in the exit path). The joined `breakers`: both lists there (P: the option
+  replaces the plane's); the option reporting a DATA_STALE that is over while the plane's is open, and the other way round:
+  two entries, the entry refused (P: merged by name); a throw in it: the plane's list and one DATA_STALE.
+- Order: no request and no timer before start(); a createDataPlane that throws closes the database; close() stops first.
+- The shadow: no file made (a temp folder watched), no database; maxVets 0, 40, and 41 a TypeError; the curve first, the pool
+  only on `curve-complete`; the leak scan on report(); its object has no `deps`, `redeemer` or `issuer`.

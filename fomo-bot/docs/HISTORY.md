@@ -824,3 +824,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
   touching it" now uses what the live stream really showed. Recorded streams, replayed at normal and ten times the speed,
   with messages repeated or out of order, give the same counts. And a test proves that nothing we hand on for writing
   down holds anyone's address. Next comes the part that switches the live reading on.
+- Dec 22, step 3h, the plan: giving the bot its pulse. The plan says what the bot checks every second (is the data fresh,
+  is the clock right, does the free data server answer, was a trading program changed), when that stops new buys, and how
+  long it waits after each problem (at least 5 minutes, and about 10 minutes after every start). Selling is never blocked
+  by these checks. One finding to watch: on our test machine the connection drops about 34 times an hour, and at that rate
+  the bot would be waiting nearly all the time. How often it drops on the real server is measured before anything else.
