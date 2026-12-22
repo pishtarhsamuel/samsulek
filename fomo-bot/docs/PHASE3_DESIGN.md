@@ -102,7 +102,8 @@ fixtures carry it as a label.
 2. Every line and branch of the new and changed files covered, as in Phase 2; typecheck and the lockfile check
    clean; the root checks pass. No new dependency.
 3. Replay: the scrubbed FOMO fixtures through ingest, fomo and the aggregator at 1x and 10x on a fake clock give
-   identical snapshots; every event twice and shuffled within 20 slots gives identical snapshots.
+   identical snapshots; every event twice and shuffled within 20 slots gives identical snapshots (3g-7, R153: past 10
+   slots a note is `late` by s.20.2 step 5, so there `lateTrades` and the acceleration follow the order it came in).
 4. Every safety fixture of s.7 gets its expected verdict and reason code.
 5. A 30-minute read-only shadow of the data plane from a scratchpad script against the public endpoint (keyless,
    nothing written to fomo-bot/data): notes per second, bytes, decode rate, coverage, P3 reads granted and shed, and
@@ -6104,7 +6105,8 @@ Corrections found while 3g-4 was drafted (main session, 2026-12-21; before its t
   complete. Live 0 of 2,334 (VERIFIED_FACTS s.19), so a gap for it would cost nothing today and close crowd flow the
   moment pump.fun changes the event.
 - For 3i (3g-5's tester): A15 keeps storage/ from naming a file whose types hold tags, but safety/vet.ts's `creatorKey`
-  is a tag and storage/ may name safety/ types. C112's write-time check, or a rule on types, has to cover it.
+  is a tag and storage/ may name safety/ types. C112's write-time check, or a rule on types, has to cover it. And
+  assertNoAddress alone does not (3g-7's tester): a tag has 22 characters, the address scan starts at 32.
 
 Conditions met here: C25 (s.20.2 step 6), C27 (s.20.3), C28 (s.20.2 step 7), C30 (s.20.2 step 2), C35 (STREAM_LOGS,
 3g's half), C61 (3g's property, s.20.12; 3i's half stays), C63 (s.20.4 step 1), C74 (L2, L7, L8); U22 settled
@@ -6305,7 +6307,8 @@ parts use only the earlier parts' types and the fixture helpers.
 - Property: no input sequence makes `open` false while `dropRateMeasured` is false.
 
 **3g-7, tests first**:
-- createSafety: a real FirstSeenBook is wired into the vet (a recording book receives the vet's mint lookup) (P:
+- createSafety: a real FirstSeenBook is wired into the vet (seen by what the vets answer: a recording book would be
+  refused, as no subclass is a book) (P:
   NEVER_SEEN still wired); a literal with the same members, a proxy, null: TypeError at construction (P: accepted);
   NEVER_SEEN still exported (P: removed).
 - P74 extended: with the real book having seen every fixture mint 180,000 ms ago, every production vet rejects at
@@ -6521,3 +6524,35 @@ Built as s.20.1 and s.20.10 say:
 **Checks of 3g-4 to 3g-6 together** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly
 this commit: 5,690 tests, 5,689 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67%
 lines (notes.ts 99.65%, one guard no trade can reach; the other four 100%); root pytest, ruff, mypy, guard-hook tests.
+
+### 20.26 As built in step 3g-7 (2026-12-22; UNREVIEWED, to review R4)
+
+Built as s.20.1, s.20.11, s.20.12 and s.20.19 say; with it the 3g code is complete:
+1. **Changes**: **app/data-plane.ts** only: SafetyWiring gains `firstSeen: FirstSeenBook`; createSafety reads it once,
+   throws a TypeError that names it unless `FirstSeenBook.isBook`, before anything is built, and hands that book to the
+   vet in place of NEVER_SEEN, which stays exported for tests.
+2. **Main-session choice**: the draft wrapped the book in a view without `see`; dropped for the design's text (the book
+   itself): the vet's type shows only the reading member, the book is frozen, and A14 keeps `see` to the stream reader.
+3. **Readings** R150 to R159 are all accepted. Those that say more than the design did: a replay ten times faster gives
+   the same snapshots for notes that arrive where both loops drain; for the rest a gap reaches further back and a coin
+   looks up to one drain younger, never the other way (R152); the 20-slot shuffle (R153, s.2.3 item 3 corrected); a
+   window of a payload that reads as a number under 39 digits is not searched for as decimals, since a real amount can
+   equal it (R156); every text in what 3g hands on is one of its codes (R157); the 1 ms edge of the expiry is P114's
+   (R158).
+4. **Tests first**: by the test-engineer from s.20 without the new code (D14); on the tree before the wiring 10 of the 42
+   data-plane tests failed, all for the missing wiring. No assertion was loosened: four now ask for the book where they
+   asked for NEVER_SEEN or for the old list of members, and NEVER_SEEN's export is required where it was allowed. New:
+   tests/property/ingest/replay.property.test.ts (9, against a slow second implementation, so that two wrong replays
+   cannot agree), no-address.property.test.ts (10: C61, seven of them canaries), tests/unit/ingest/reader-expiry.test.ts
+   (4), leak-scan.ts, replay-fixtures.ts. C61's notes make no `dedupe-overflow` and no `mint-evicted` gap (they need
+   20,000 notes and 2,000 coins).
+5. **Planted bugs** (scratchpad mut-3g7w.py, mut-3g7r.py, on the real code): the wiring 12, all caught; the pipeline
+   against the replay, expiry and C61 tests: 9, 8 caught there and the ninth (a pool asked for again on every
+   trade, which no replay can see) by notes.test.ts.
+6. **What it means today**: a coin the stream has seen for 3 minutes now passes 'age' and stops at 'cost-rule' (the kept
+   rent is unknown, C93), still before the probe, so P74 holds: no simulated sale is sent in production. Nothing builds
+   the safety service yet; 3h's engine will, with one book for it and the reader, on one clock (C111).
+
+**Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit: 5,720
+tests, 5,719 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67% lines (data-plane.ts
+100%); root pytest, ruff, mypy, guard-hook tests.

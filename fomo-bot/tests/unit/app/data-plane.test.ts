@@ -67,6 +67,22 @@
 //   microLamportsPerCu() (their u64 check), every count a safe integer from 1 up (reserveCapsInEffect's count check);
 //   each case also asserts reserveCapsInEffect does not throw on it. Half the cases are near and below the hard values
 //   (so the raise to them is exercised and the budget fits), half span the whole ranges (most of those overflow).
+//
+// Step 3g-7 (PHASE3_DESIGN s.20.1's data-plane block, s.20.11 "Wiring", s.20.19; P74, P91, P92): the wiring gains
+// `firstSeen`, the stream's FirstSeenBook, which replaces NEVER_SEEN in the service's deps; createSafety refuses, with a
+// TypeError at construction, anything that is not a real book; NEVER_SEEN stays exported and is wired nowhere. A coin the
+// stream has seen for max(risk.tokenAgeMs, 180,000 ms) now passes 'age' and is rejected at 'cost-rule'
+// (`kept-rent-unknown`, C93), still before the probe (P74). Written before the change (D14). Every test above that found
+// NEVER_SEEN wired now hands in an empty real book, which answers the same (null): its assertions stand as they were.
+// Planted bugs: NEVER_SEEN still wired; a look-alike, a proxy or a subclass accepted; NEVER_SEEN removed; the probe
+// reached; the age limit off by one.
+// - R150 (3g-7) the refusal comes before anything is built or called. That nothing is called is seen by behaviour (no
+//   member of the wiring gets a call of any kind); that nothing is built is pinned from the parsed source, since the
+//   service's parts are built with no effect a test could see: createSafety itself asks FirstSeenBook.isBook of the
+//   wiring's `firstSeen`, before its first `create...` call. The message names the member (`firstSeen`), so that a
+//   TypeError thrown for any other reason does not pass for the refusal.
+// - R151 (3g-7) SafetyWiring.firstSeen's type is FirstSeenBook as written, never the vet's own FirstSeen (which any
+//   literal fits): the type check is the first of the two locks, isBook the second.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -85,6 +101,7 @@ import { DEFAULT_TUNABLES, type Tunables } from '../../../src/config/tunables.ts
 import type { Address } from '../../../src/core/solana.ts';
 import { lamports, microLamportsPerCu, type Lamports } from '../../../src/core/units.ts';
 import { positionExitBudget, reserveCapsInEffect, type ReserveCaps } from '../../../src/risk/reserve.ts';
+import { FirstSeenBook } from '../../../src/fomo/first-seen.ts';
 import { DEPLOY_SLOTS } from '../../../src/safety/deploy.ts';
 import type { VetVerdict } from '../../../src/safety/vet.ts';
 import { checkResult } from '../../../src/safety/policy.ts';
@@ -322,14 +339,14 @@ function wiringMembers(sf: ts.SourceFile): Map<string, string> {
 }
 
 describe('app/data-plane.ts: the file (R21, R22)', () => {
-  it('exports createSafety, entryCostOf, entryVerdictOf, ruleVersionOf, and at most NEVER_SEEN beside them (P: a stub probe exported)', () => {
+  // (3g-7, s.20.1: NEVER_SEEN "stays exported": required now, where it was only allowed)
+  it('exports createSafety, entryCostOf, entryVerdictOf, ruleVersionOf and NEVER_SEEN, nothing else (P: a stub probe exported; NEVER_SEEN removed)', () => {
     const names = Object.keys(planeFile).sort();
     const core = ['createSafety', 'entryCostOf', 'entryVerdictOf', 'ruleVersionOf'];
     assert.ok(core.every((n) => names.includes(n)), show(names));
-    assert.ok(
-      names.every((n) => core.includes(n) || n === 'NEVER_SEEN'),
-      show(names),
-    );
+    assert.deepEqual(names, ['NEVER_SEEN', ...core]);
+    assert.ok(Object.isFrozen(planeFile.NEVER_SEEN));
+    assert.equal(planeFile.NEVER_SEEN.firstSeenMono(world().mint), null, 'it has seen no coin, ever');
   });
 
   // (3f-4, s.19.13: NOT_BUILT's two uses become createProbe's; NOT_BUILT itself must now be absent)
@@ -350,7 +367,8 @@ describe('app/data-plane.ts: the file (R21, R22)', () => {
   // (main session, after the planted-bug run: every vet through createSafety stops at 'age' today, so a kept rent of
   // 0 wired in place of COST_RULES' could not be seen by behaviour; the wiring itself is pinned here)
   // (3f-4: `probe` is now createProbe's result, R26; shorthand properties are read too)
-  it('createSafety\'s service gets firstSeen NEVER_SEEN, probe the createProbe result, the paper pricer and COST_RULES\' kept rent, each a constant of this file (P: a stub kept rent, NOT_BUILT kept, a stub probe)', () => {
+  // (3g-7: `firstSeen` is now the wiring's book, s.20.11, and NEVER_SEEN appears nowhere in createSafety)
+  it('createSafety\'s service gets firstSeen the wiring\'s book, probe the createProbe result, the paper pricer and COST_RULES\' kept rent, the last two constants of this file (P: NEVER_SEEN still wired, or kept as a fallback; a stub kept rent, NOT_BUILT kept, a stub probe)', () => {
     const sf = parsedSource();
     const consts = new Map<string, string>();
     for (const n of nodesOf(sf)) {
@@ -367,10 +385,11 @@ describe('app/data-plane.ts: the file (R21, R22)', () => {
     // (3f-4) exactly VetDeps less voidVenues (the service adds it): no wiring member beyond them reaches the vet
     assert.deepEqual([...w.keys()].sort(), ['client', 'deploy', 'firstSeen', 'keptRent', 'mono', 'notes', 'pricer', 'probe', 'rent', 'tagger', 'wall']);
     assert.deepEqual(
-      [w.get('firstSeen')?.getText(sf), w.get('pricer')?.getText(sf), w.get('keptRent')?.getText(sf)],
-      ['NEVER_SEEN', 'PAPER_PRICER', 'COST_KEPT_RENT'],
+      [fieldOf(s, w.get('firstSeen')), w.get('pricer')?.getText(sf), w.get('keptRent')?.getText(sf)],
+      ['firstSeen', 'PAPER_PRICER', 'COST_KEPT_RENT'],
       show([...w.keys()]),
     );
+    assert.ok(!nodesOf(s.body).some((n) => ts.isIdentifier(n) && n.text === 'NEVER_SEEN'), 'createSafety does not name NEVER_SEEN');
     const probes = callsOf(sf, 'createProbe');
     assert.equal(probes.length, 1, 'one probe is built in the file');
     assert.equal(valueOf(s, w.get('probe')), probes[0], `probe: ${w.get('probe')?.getText(sf) ?? 'absent'}`);
@@ -446,7 +465,8 @@ describe('app/data-plane.ts: the file (R21, R22)', () => {
     assert.equal(uses[0], depsOfCall(s, 'createProbe').get('client'));
   });
 
-  it('SafetyWiring: the narrow client unchanged, probeClient with simulate, random, and ProbeNotes added to the notes (R27, s.19.1; P: simulate in the narrow client, probeClient without it)', () => {
+  // (3g-7: one member more, `firstSeen`, R151)
+  it('SafetyWiring: the narrow client unchanged, probeClient with simulate, random, ProbeNotes added to the notes, and firstSeen the FirstSeenBook of fomo/first-seen.ts (R27, R151, s.19.1, s.20.1; P: simulate in the narrow client, probeClient without it; firstSeen typed as the vet\'s FirstSeen, which a literal fits)', () => {
     const sf = parsedSource();
     const m = wiringMembers(sf);
     assert.equal(m.get('client'), "Pick<ReadClient,'accounts'|'programAccounts'>");
@@ -454,9 +474,27 @@ describe('app/data-plane.ts: the file (R21, R22)', () => {
     assert.equal(m.get('random'), 'UnitInterval');
     assert.equal(m.get('notes'), 'DeployNotes&ProbeNotes&VenueNotes');
     assert.equal(m.get('tunables'), 'method');
-    assert.deepEqual([...m.keys()].sort(), ['client', 'mono', 'notes', 'probeClient', 'random', 'rent', 'tagger', 'tunables', 'wall']);
+    assert.equal(m.get('firstSeen'), 'FirstSeenBook');
+    assert.ok(valueImports(sf, '../fomo/first-seen.ts').has('FirstSeenBook'), 'the class itself, imported by name (isBook is asked at run time)');
+    assert.deepEqual([...m.keys()].sort(), ['client', 'firstSeen', 'mono', 'notes', 'probeClient', 'random', 'rent', 'tagger', 'tunables', 'wall']);
     const fromProbe = allImports(sf, '../safety/probe.ts');
     assert.ok(fromProbe.has('UnitInterval') && fromProbe.has('ProbeNotes'), show([...fromProbe]));
+  });
+
+  it('createSafety asks FirstSeenBook.isBook of the wiring\'s firstSeen before its first create... call (R150, s.20.11; P: the check after the service is built, or asked of another member)', () => {
+    const sf = parsedSource();
+    const s = createSafetyOf(sf);
+    const calls = nodesOf(s.body).filter((n): n is ts.CallExpression => ts.isCallExpression(n));
+    const asked = calls.filter((c) => c.expression.getText(sf) === 'FirstSeenBook.isBook');
+    assert.equal(asked.length, 1, 'asked once');
+    const ask = asked[0] as ts.CallExpression;
+    assert.equal(ask.arguments.length, 1);
+    assert.equal(fieldOf(s, ask.arguments[0]), 'firstSeen');
+    const makers = calls.filter((c) => ts.isIdentifier(c.expression) && c.expression.text.startsWith('create'));
+    assert.deepEqual([...new Set(makers.map((c) => c.expression.getText(sf)))].sort(), ['createDeployWatch', 'createProbe', 'createSafetyService', 'createVerdictCache']);
+    for (const c of makers) {
+      assert.ok(ask.pos < c.pos, `isBook is asked before ${c.expression.getText(sf)}`);
+    }
   });
 });
 
@@ -849,17 +887,34 @@ interface Plane {
   readonly draws: { n: number };
   readonly reads: Map<string | symbol, number>;
   readonly readsAtBuild: ReadonlyMap<string | symbol, number>;
+  /** 3g-7: the wiring's real first-seen book, on the vet's own hand clock (`clocks.mono`); empty at first. */
+  readonly book: FirstSeenBook;
 }
 
 /**
  * createSafety over worlds (one recording client), today's rents, a test tagger; clocks the test moves. 3f-4: a
  * separate recording probe client, a random source and ProbeNotes; the wiring is an unannotated object (R28) seen
- * through a Proxy that counts each member read (R29).
+ * through a Proxy that counts each member read (R29). 3g-7: a real first-seen book.
  */
 function plane(worlds: World[]): Plane {
+  const { wiring, ...parts } = wiringOf(worlds);
+  const reads = new Map<string | symbol, number>();
+  const counted = new Proxy(wiring, {
+    get: (t, k, r) => {
+      reads.set(k, (reads.get(k) ?? 0) + 1);
+      return Reflect.get(t, k, r) as unknown;
+    },
+  });
+  const service = createSafety(counted);
+  return { ...parts, service, worlds, reads, readsAtBuild: new Map(reads) };
+}
+
+/** plane's wiring and its recorders, before createSafety gets it (3g-7: the refused wirings are made of the same parts). */
+function wiringOf(worlds: World[]) {
   const merged = new Map(worlds.flatMap((w) => [...w.chain]));
   const rec = recorder({ ...(worlds[0] as World), chain: merged });
   const clocks = { mono: 50_000_000, wall: WALL_NOW };
+  const book = new FirstSeenBook({ nowMs: (): number => clocks.mono });
   const notes: unknown[][] = [];
   const tunables = { value: DEFAULT_TUNABLES };
   const probe = probeClientRec();
@@ -875,6 +930,7 @@ function plane(worlds: World[]): Plane {
     },
     mono: { nowMs: (): number => clocks.mono },
     wall: { now: (): number => clocks.wall },
+    firstSeen: book,
     rent: { rentFor: (bytes: number): Lamports | null => (bytes === 0 ? lamports(329_600n) : bytes === 165 ? RENT_165 : bytes === 170 ? RENT_170 : null) },
     tagger: testTagger(),
     tunables: (): Tunables => tunables.value,
@@ -885,19 +941,12 @@ function plane(worlds: World[]): Plane {
       sellDisabled: (venue: unknown): void => void notes.push(['sellDisabled', venue]),
     },
   };
-  const reads = new Map<string | symbol, number>();
-  const counted = new Proxy(wiring, {
-    get: (t, k, r) => {
-      reads.set(k, (reads.get(k) ?? 0) + 1);
-      return Reflect.get(t, k, r) as unknown;
-    },
-  });
-  const service = createSafety(counted);
-  return { service, rec, clocks, notes, tunables, worlds, probe, draws, reads, readsAtBuild: new Map(reads) };
+  return { wiring, rec, clocks, notes, tunables, probe, draws, book };
 }
 
 describe('createSafety (s.18.1, s.18.9; P44, P57)', () => {
-  it('NEVER_SEEN is wired: every default fixture, which passes with a stub, rejects too-young {why: unseen}, with no holder read (P: a stub first-seen wired)', async () => {
+  // (3g-7: NEVER_SEEN is wired no more; an empty book, as after a restart, answers the same: no assertion changed)
+  it('an empty first-seen book is wired: every default fixture, which passes with a stub, rejects too-young {why: unseen}, with no holder read (P: a stub first-seen wired)', async () => {
     const worlds = [world({ venue: 'pump-curve', program: 'spl', index: 0 }), world({ venue: 'pump-curve', program: 'token-2022', index: 1 }), world({ venue: 'pumpswap', program: 'spl', index: 2 }), world({ venue: 'pumpswap', program: 'token-2022', index: 3 })];
     const p = plane(worlds);
     for (const w of worlds) {
@@ -982,22 +1031,23 @@ describe('createSafety (s.18.1, s.18.9; P44, P57)', () => {
   });
 });
 
-describe('createSafety with the probe wired (3f-4: s.19.13, P74, C106)', () => {
-  /** Both venues and token programs, the cashback flag 0 and 1: each passes every stage before G with a stub probe. */
-  const fixtures = (): World[] => {
-    const out: World[] = [];
-    let index = 0;
-    for (const venue of ['pump-curve', 'pumpswap'] as const) {
-      for (const program of ['spl', 'token-2022'] as const) {
-        for (const cashback of [0, 1]) {
-          out.push(world({ venue, program, index, curve: { cashback }, pool: { cashback } }));
-          index += 1;
-        }
+/** Both venues and token programs, the cashback flag 0 and 1: each passes every stage before G with a stub probe. */
+const fixtures = (): World[] => {
+  const out: World[] = [];
+  let index = 0;
+  for (const venue of ['pump-curve', 'pumpswap'] as const) {
+    for (const program of ['spl', 'token-2022'] as const) {
+      for (const cashback of [0, 1]) {
+        out.push(world({ venue, program, index, curve: { cashback }, pool: { cashback } }));
+        index += 1;
       }
     }
-    return out;
-  };
+  }
+  return out;
+};
 
+describe('createSafety with the probe wired (3f-4: s.19.13, P74, C106)', () => {
+  // (3g-7: with an empty book; the same with every coin seen is "P74 extended" below)
   it('P74: over the fixtures every vet rejects too-young before stage G, the probe client gets no call of any kind and random no draw, while the narrow client gets the vet\'s reads (R32; P: the probe moved before stage A, the clients swapped)', async () => {
     const worlds = fixtures();
     const p = plane(worlds);
@@ -1021,10 +1071,11 @@ describe('createSafety with the probe wired (3f-4: s.19.13, P74, C106)', () => {
     assert.equal(p.rec.calls.filter((c) => c.kind === 'pool').length, worlds.filter((w) => w.venue === 'pumpswap').length);
   });
 
-  it('createSafety reads each wiring member but tunables exactly once, when it runs (probeClient and random included), no vet reads one again, and no member SafetyWiring does not declare (R29; P: probeClient never read, a member read twice, a test seam picked up)', async () => {
+  // (3g-7: firstSeen among them: read twice, a getter could show isBook a real book and hand the vet another)
+  it('createSafety reads each wiring member but tunables exactly once, when it runs (probeClient, random and firstSeen included), no vet reads one again, and no member SafetyWiring does not declare (R29; P: probeClient never read, a member read twice, a test seam picked up)', async () => {
     const worlds = fixtures().slice(0, 4);
     const p = plane(worlds);
-    const once = ['client', 'probeClient', 'random', 'mono', 'wall', 'rent', 'tagger', 'notes'];
+    const once = ['client', 'probeClient', 'random', 'mono', 'wall', 'rent', 'tagger', 'notes', 'firstSeen'];
     for (const k of once) {
       assert.equal(p.readsAtBuild.get(k), 1, `${k} read ${p.readsAtBuild.get(k) ?? 0} times by createSafety`);
     }
@@ -1041,5 +1092,196 @@ describe('createSafety with the probe wired (3f-4: s.19.13, P74, C106)', () => {
       [...p.reads.keys()].filter((k) => typeof k !== 'string' || !declared.has(k)).map(String),
       [],
     );
+  });
+});
+
+describe('createSafety with the stream\'s first-seen book (3g-7: s.20.11, P44, P74, P91, P92)', () => {
+  const LIMIT = 180_000;
+  /** The checks of a vet that stops at the cost rule, in order (s.18.4): nothing after it ran. */
+  const UP_TO_COST = ['deploy', 'venue', 'token-program', 'extensions', 'authorities', 'metadata', 'mayhem', 'age', 'liquidity', 'cost-rule'];
+
+  /** A plane whose book saw each of `seen`'s coins exactly `agoMs` before the clock stands where the vets run. */
+  function seenAgo(worlds: World[], agoMs: number, seen: readonly World[] = worlds): Plane {
+    const p = plane(worlds);
+    for (const w of seen) {
+      p.book.see(w.mint);
+    }
+    p.clocks.mono += agoMs;
+    return p;
+  }
+  async function vetOf(p: Plane, w: World): Promise<VetVerdict> {
+    const v = await p.service.vet(w.request);
+    assert.ok(typeof v === 'object', show(v));
+    return v;
+  }
+  const numbersOf = (v: VetVerdict, name: string): unknown => v.checks.find((c) => c.name === name)?.numbers;
+
+  /** Every check passed but the last, the cost rule, for the kept rent nobody knows yet (C93); no holder read, no probe. */
+  function stopsAtCost(v: VetVerdict, ageMs: number, limitMs: number, what: string): void {
+    assert.deepEqual([v.verdict, v.reason], ['reject', 'cost-rule'], `${what}: ${show(v.checks)}`);
+    assert.deepEqual(v.checks.map((c) => c.name), UP_TO_COST, what);
+    assert.ok(v.checks.slice(0, -1).every((c) => c.result === 'pass'), `${what}: ${show(v.checks)}`);
+    assert.deepEqual(v.checks.at(-1), checkResult('cost-rule', 'reject', 'cost-rule', { why: 'kept-rent-unknown' }), what);
+    assert.deepEqual(numbersOf(v, 'age'), { ageMs, limitMs }, what);
+    assert.deepEqual({ ...v.probe }, { ...NONE_SUMMARY }, `${what}: the probe never ran`);
+  }
+  function stopsAtAge(v: VetVerdict, numbers: object, what: string): void {
+    assert.deepEqual([v.verdict, v.reason], ['reject', 'too-young'], `${what}: ${show(v.checks)}`);
+    assert.deepEqual(numbersOf(v, 'age'), numbers, what);
+    assert.ok(!v.checks.some((c) => c.name === 'cost-rule' || c.name === 'sell-probe'), `${what}: ${show(v.checks)}`);
+    assert.deepEqual({ ...v.probe }, { ...NONE_SUMMARY }, `${what}: the probe never ran`);
+  }
+  /** The probe client got no call of any kind, the holder draw was not used, and no holder was read. */
+  function probeUntouched(p: Plane): void {
+    assert.deepEqual(p.probe.calls, [], 'no accounts, no simulate: nothing through the probe client');
+    assert.equal(p.draws.n, 0);
+    assert.ok(!p.rec.calls.some((c) => c.method === 'programAccounts'), 'no holder read');
+    assert.deepEqual(p.notes.filter((n) => n[0] === 'builderSuspect' || n[0] === 'sellDisabled'), []);
+  }
+
+  it('the vet asks the wiring\'s own book for the coin it vets: the coin the stream has seen passes \'age\', the one it has not is too-young {why: unseen} (P: NEVER_SEEN still wired; every coin answered alike)', async () => {
+    for (const venue of ['pump-curve', 'pumpswap'] as const) {
+      const known = world({ venue, index: 0 });
+      const unknown = world({ venue, index: 1 });
+      const p = seenAgo([known, unknown], LIMIT, [known]);
+      stopsAtCost(await vetOf(p, known), LIMIT, LIMIT, `${venue}, seen`);
+      stopsAtAge(await vetOf(p, unknown), { why: 'unseen', limitMs: LIMIT }, `${venue}, unseen`);
+    }
+  });
+
+  it('the book is the stream\'s, live: a coin first seen after createSafety ran ages from that moment, and a later look keeps its first time (P: a copy of the book taken at construction; the last look taken)', async () => {
+    const worlds = [world({ index: 0 }), world({ index: 1 }), world({ index: 2 })] as const;
+    const p = plane([...worlds]);
+    p.clocks.mono += 1_000_000;
+    p.book.see(worlds[0].mint);
+    p.book.see(worlds[1].mint);
+    p.clocks.mono += LIMIT - 1;
+    p.book.see(worlds[0].mint); // traded again
+    p.book.see(worlds[2].mint);
+    stopsAtAge(await vetOf(p, worlds[1]), { why: 'young', ageMs: LIMIT - 1, limitMs: LIMIT }, '1 ms short');
+    p.clocks.mono += 1;
+    stopsAtCost(await vetOf(p, worlds[0]), LIMIT, LIMIT, 'aged from the first look');
+    stopsAtAge(await vetOf(p, worlds[2]), { why: 'young', ageMs: 1, limitMs: LIMIT }, 'seen 1 ms ago');
+  });
+
+  it('P74 extended: every fixture coin seen exactly 180,000 ms ago, every vet passes \'age\' and rejects at the cost rule (kept-rent-unknown, C93); the probe client gets no call (P: the probe reached; the limit off by one)', async () => {
+    const worlds = fixtures();
+    const p = seenAgo(worlds, LIMIT);
+    for (const w of worlds) {
+      stopsAtCost(await vetOf(p, w), LIMIT, LIMIT, `${w.venue} ${w.program}`);
+    }
+    probeUntouched(p);
+  });
+
+  it('P74 extended: seen 179,999 ms ago every vet rejects at \'age\' (young), and with an empty book too (unseen); the probe client gets no call (P: the limit off by one)', async () => {
+    const worlds = fixtures();
+    const young = seenAgo(worlds, LIMIT - 1);
+    const empty = seenAgo(worlds, LIMIT, []);
+    for (const w of worlds) {
+      const what = `${w.venue} ${w.program}`;
+      stopsAtAge(await vetOf(young, w), { why: 'young', ageMs: LIMIT - 1, limitMs: LIMIT }, what);
+      stopsAtAge(await vetOf(empty, w), { why: 'unseen', limitMs: LIMIT }, what);
+    }
+    probeUntouched(young);
+    probeUntouched(empty);
+  });
+
+  it('a risk.tokenAgeMs above 180,000 ms moves the edge to it, to the millisecond; one below moves nothing (s.20.11: max(risk.tokenAgeMs, 180,000 ms))', async () => {
+    for (const w of [world({ venue: 'pump-curve' }), world({ venue: 'pumpswap' })]) {
+      for (const [tokenAgeMs, limitMs] of [
+        [180_001, 180_001],
+        [600_000, 600_000],
+        [60_000, LIMIT],
+        [0, LIMIT],
+      ] as const) {
+        const what = `${w.venue}, ${String(tokenAgeMs)} ms`;
+        const old = seenAgo([w], limitMs);
+        const young = seenAgo([w], limitMs - 1);
+        for (const p of [old, young]) {
+          p.tunables.value = tunablesWith({ risk: { tokenAgeMs } });
+        }
+        stopsAtCost(await vetOf(old, w), limitMs, limitMs, what);
+        stopsAtAge(await vetOf(young, w), { why: 'young', ageMs: limitMs - 1, limitMs }, what);
+        probeUntouched(old);
+      }
+    }
+  });
+
+  it('anything but a real book is a TypeError at construction, naming firstSeen, before anything is called (P92, R150; P: a look-alike, a proxy or a subclass accepted; the refusal left to the first vet)', async () => {
+    const w = world();
+    /** A book that would call every coin old: what a forged one is for. */
+    const old = (_mint: Address): number | null => 0;
+    const lookalike = { see: (_mint: Address): void => undefined, firstSeenMono: old, size: (): number => 1 };
+    class Older extends FirstSeenBook {
+      override firstSeenMono(mint: Address): number | null {
+        return old(mint);
+      }
+    }
+    class Plain extends FirstSeenBook {}
+    const clock = { nowMs: (): number => 0 };
+    const hostile = new Proxy(new FirstSeenBook(clock), {
+      get: () => {
+        throw new Error('hostile get');
+      },
+      has: () => {
+        throw new Error('hostile has');
+      },
+      getPrototypeOf: () => {
+        throw new Error('hostile prototype');
+      },
+    });
+    const forged: readonly (readonly [string, unknown])[] = [
+      ['a literal with the same members', lookalike],
+      ['the same, frozen, on the class\'s prototype', Object.freeze(Object.assign(Object.create(FirstSeenBook.prototype) as object, lookalike))],
+      ['NEVER_SEEN itself', planeFile.NEVER_SEEN],
+      ['a proxy of a real book', new Proxy(new FirstSeenBook(clock), {})],
+      ['a proxy that throws', hostile],
+      ['a subclass that answers an earlier time', new Older(clock)],
+      ['a subclass that changes nothing', new Plain(clock)],
+      ['the class itself', FirstSeenBook],
+      ['null', null],
+      ['undefined', undefined],
+      ['a number', 0],
+      ['a function', old],
+    ];
+    for (const [what, firstSeen] of forged) {
+      const parts = wiringOf([w]);
+      const called: string[] = [];
+      const watched = <T extends object>(name: string, target: T): T =>
+        new Proxy(target, {
+          get: (t, k, r) => {
+            called.push(`${name}.${String(k)}`);
+            return Reflect.get(t, k, r) as unknown;
+          },
+        });
+      const { wiring } = parts;
+      const bad = {
+        ...wiring,
+        client: watched('client', wiring.client),
+        probeClient: watched('probeClient', wiring.probeClient),
+        random: watched('random', wiring.random),
+        mono: watched('mono', wiring.mono),
+        wall: watched('wall', wiring.wall),
+        rent: watched('rent', wiring.rent),
+        tagger: watched('tagger', wiring.tagger),
+        notes: watched('notes', wiring.notes),
+        tunables: (): Tunables => {
+          called.push('tunables');
+          return DEFAULT_TUNABLES;
+        },
+        firstSeen: firstSeen as FirstSeenBook,
+      };
+      assert.throws(
+        () => createSafety(bad),
+        (e: unknown) => e instanceof TypeError && /firstSeen/i.test(e.message),
+        what,
+      );
+      assert.deepEqual(called, [], `${what}: nothing of the wiring was reached into`);
+      assert.deepEqual([parts.rec.calls, parts.probe.calls, parts.notes, parts.draws.n], [[], [], [], 0], what);
+    }
+    // the control: the same wiring with a real book is taken (a const, not a fresh literal: R28)
+    const { wiring } = wiringOf([w]);
+    const real = { ...wiring, firstSeen: new FirstSeenBook(clock) };
+    assert.equal(typeof createSafety(real).vet, 'function');
   });
 });

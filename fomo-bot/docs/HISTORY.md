@@ -820,3 +820,7 @@ blocks; nothing can trade, and no key or account exists anywhere.
   almost nothing was. It also learns FOMO's usual pace and warns when it looks wrong. That warning is on by design until
   we have measured, on the machine the bot will run on, how much of the stream gets lost. The tests found six mistakes in
   the first version of the code and four weak spots in the plan; all are fixed. Nothing uses these parts yet.
+- Dec 22, part 3g-7: joining the pieces. The safety check's rule "we must have watched a coin for 3 minutes before
+  touching it" now uses what the live stream really showed. Recorded streams, replayed at normal and ten times the speed,
+  with messages repeated or out of order, give the same counts. And a test proves that nothing we hand on for writing
+  down holds anyone's address. Next comes the part that switches the live reading on.

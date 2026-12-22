@@ -1,8 +1,9 @@
-// The data plane's safety wiring (PHASE3_DESIGN s.18.1, s.18.8, s.18.9, s.19.13; 3e-3 creates this file, 3f-4 wires
-// the probe, 3h adds the rest). RESTRICTED (A4): app/engine.ts and cli/ only. createSafety fixes NEVER_SEEN, the paper
-// pricer and COST_RULES' kept rent here and builds the probe itself on the wiring's probeClient: no probe or first-seen
-// source is handed in, so no caller can wire a pass probe or a first-seen source into production (P57, C98). Every
-// production vet still rejects before the probe (P74: 'too-young' until 3g, 'cost-rule' until C93).
+// The data plane's safety wiring (PHASE3_DESIGN s.18.1, s.18.8, s.18.9, s.19.13, s.20.11; 3e-3 creates this file, 3f-4
+// wires the probe, 3g-7 the first-seen book, 3h adds the rest). RESTRICTED (A4): app/engine.ts and cli/ only.
+// createSafety fixes the paper pricer and COST_RULES' kept rent here and builds the probe itself on the wiring's
+// probeClient: no probe is handed in, so no caller can wire a pass probe into production (P57, C98). Its first-seen
+// source is a real FirstSeenBook or nothing is built (P91): a book stamps its own clock, so no caller can make a coin
+// look older. Every production vet still rejects before the probe (P74: at 'cost-rule', until C93).
 import { createHash } from 'node:crypto';
 import type { ReadClient } from '../chain/client.ts';
 import { HARD_CAPS } from '../config/caps.ts';
@@ -12,6 +13,7 @@ import { base58Exact } from '../core/encode.ts';
 import type { Tagger } from '../core/tags.ts';
 import { lamports, type Lamports } from '../core/units.ts';
 import { exactQuote, type PoolRead } from '../execution/paper-model.ts';
+import { FirstSeenBook } from '../fomo/first-seen.ts';
 import { attemptCost, reserveCapsInEffect, type ReserveCaps } from '../risk/reserve.ts';
 import { CACHE_RULES, createSafetyService, createVerdictCache, type SafetyService } from '../safety/cache.ts';
 import { COST_RULES, costAt, type Pricer } from '../safety/cost.ts';
@@ -32,6 +34,8 @@ export interface SafetyWiring {
   readonly client: Pick<ReadClient, 'accounts' | 'programAccounts'>;
   /** The probe's view, the only field here whose type holds simulate (C60; 3h hands the ReadClient here only, C106). */
   readonly probeClient: Pick<ReadClient, 'accounts' | 'simulate'>;
+  /** The stream's book, the one ingest/notes.ts writes, on the same clock as `mono` (C111). */
+  readonly firstSeen: FirstSeenBook;
   readonly mono: MonoClock;
   readonly wall: WallClock;
   readonly rent: AccountRent;
@@ -42,7 +46,7 @@ export interface SafetyWiring {
   readonly notes: VenueNotes & DeployNotes & ProbeNotes;
 }
 
-/** 3e has no first-seen source (3g wires the stream's): every coin is unseen, so every vet rejects 'too-young'. */
+/** No first-seen source at all: every coin is unseen, so every vet rejects 'too-young'. Tests only since 3g-7. */
 export const NEVER_SEEN: FirstSeen = Object.freeze({ firstSeenMono: (): null => null });
 
 /** The paper model's pricing, the one the fill and T1's quote use (P50, C98). */
@@ -96,11 +100,15 @@ export function ruleVersionOf(t: Tunables): string {
 }
 
 /**
- * The safety service as production runs it (s.18.9, s.19.13): NEVER_SEEN, the paper pricer and the kept rent fixed
- * here, the probe built here on probeClient (the narrow client goes to the vet and the deploy watch only).
+ * The safety service as production runs it (s.18.9, s.19.13, s.20.11): the paper pricer and the kept rent fixed here,
+ * the probe built here on probeClient (the narrow client goes to the vet and the deploy watch only). A TypeError unless
+ * `firstSeen` is a real book (the vet's type shows only its reading member, and A14 keeps `see` to the stream reader).
  */
 export function createSafety(w: SafetyWiring): SafetyService {
-  const { client, probeClient, mono, wall, rent, tagger, random, notes } = w; // each read once
+  const { client, probeClient, firstSeen, mono, wall, rent, tagger, random, notes } = w; // each read once
+  if (!FirstSeenBook.isBook(firstSeen)) {
+    throw new TypeError('createSafety needs firstSeen to be the FirstSeenBook the stream reader writes');
+  }
   const tunables = w.tunables.bind(w);
   const cache = createVerdictCache();
   const deploy = createDeployWatch({
@@ -120,7 +128,7 @@ export function createSafety(w: SafetyWiring): SafetyService {
     },
   });
   const probe = createProbe({ client: probeClient, rent, pricer: PAPER_PRICER, random, mono, notes });
-  return createSafetyService({ client, deploy, firstSeen: NEVER_SEEN, mono, wall, rent, tagger, notes, probe, pricer: PAPER_PRICER, keptRent: COST_KEPT_RENT }, rules, cache);
+  return createSafetyService({ client, deploy, firstSeen, mono, wall, rent, tagger, notes, probe, pricer: PAPER_PRICER, keptRent: COST_KEPT_RENT }, rules, cache);
 }
 
 const WSOL = 'So11111111111111111111111111111111111111112';

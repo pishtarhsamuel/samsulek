@@ -2023,6 +2023,18 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      the signal while the drop rate is unmeasured.
    - Planted bugs: 84 on the real code, all caught.
 
+   Done in step 3g-7 (s.20.26; UNREVIEWED, to review R4): the first-seen wiring, the replay, C61 (readings R150 to R159):
+   - tests/unit/app/data-plane.test.ts (42): the vet answers from the stream's own book, live; anything but a real book is
+     a TypeError before anything is built; every fixture coin seen 180,000 ms ago stops at 'cost-rule', at 179,999 ms at
+     'age', and the probe's client gets no call (P74).
+   - tests/property/ingest/replay.property.test.ts (9): recordings at 1x and 10x, every note twice, shuffled, lossy ones,
+     each against a slow second implementation.
+   - tests/property/ingest/no-address.property.test.ts (10): C61: nothing 3g hands on holds a third party's bytes in any
+     form of s.5.9, a tag, or a text that is no code of 3g's.
+   - tests/unit/ingest/reader-expiry.test.ts (4): user tags and signature tags leave on time with no new note (D13).
+   - Planted bugs on the real code: 12 in the wiring, all caught; in the pipeline 9, 8 caught there and the ninth (a pool asked for again on every
+   trade, which no replay can see) by notes.test.ts.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |
