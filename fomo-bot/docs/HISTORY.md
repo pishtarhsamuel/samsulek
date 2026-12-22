@@ -832,3 +832,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Dec 22, part 3h-0: the check for lost trades may now look back 1,000 FOMO transactions at a time, as the owner agreed.
 - Dec 22, part 3h-1: every question the bot asks the data server now leaves a short note (answered or not, and why), which
   the coming health checks will count. And a trade we saw but could not read now counts as missed, not as "nothing there".
+- Dec 22, part 3h-4: a timetable for the bot's questions to the free data server (is this the right chain, what time is it,
+  what does an account cost, which FOMO trades did we miss). Two simulated days with random trouble never broke a limit.

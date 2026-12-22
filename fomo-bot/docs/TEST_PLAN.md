@@ -2050,6 +2050,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/unit/app/data-plane.test.ts (+4), tests/unit/safety/vet-reads.test.ts (+1).
    - Planted bugs: 53 on the real code, all caught (two after a main-session test for createSafety's voids).
 
+   Done in step 3h-4 (s.21.15; UNREVIEWED, to review R4): what is read next (readings R180 to R196):
+   - tests/unit/app/data-jobs.test.ts (53): every wait of the two plans at its edge, the ladder, the rent's age.
+   - tests/property/app/data-jobs.property.test.ts (7): C8, 48 simulated hours of random results, blocks and denials through the
+     real governor: the plans' own reads never meet a cap.
+   - import-graph.test.ts: A4 and A12 for data-jobs.ts, AUDIT_RULES by name only.
+   - Planted bugs: 62 on the real code, all caught (one after a main-session test for a rent of 0).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

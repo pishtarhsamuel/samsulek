@@ -6906,7 +6906,9 @@ the 10 s after each kind of P0 job, while the P3 loop holds a request.
 **The P3 plan.** `ready` = a good cluster check and not blocked. A due page goes before pools.
 - pages: a cycle begins every 120,000 ms (counted from the last cycle's start; a late one begins at once, none is made
   up): marker at markerLimit(), signer at 100 no sooner than 15,000 ms after the marker's end, fee account at 100
-  15,000 ms after the signer's. Features: marker 'audit', the others 'anchors'.
+  15,000 ms after the signer's. Features: marker 'audit', the others 'anchors'. A cycle still running when the next is due
+  is finished first, and the next marker too waits 15,000 ms after the last page's end (3h-4, R190: without it the
+  governor refuses a marker that follows a late page).
 - At the marker's end: `auditOf` with the feed's slot and state of that moment; the segment is kept 1,200,000 ms. After the
   fee account's end: the two ratios, `baselines.audit` when one is known, and one AuditResult for the next signal step.
 - pools: `pendingPools()` not empty and 5,000 ms since the last pools read: one `accounts` call at P3 'crowdflow', then
@@ -7293,3 +7295,33 @@ Built as s.21.2 and s.21.8 say:
 
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 5,778 tests, 5,777 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.68% lines; root pytest, ruff, mypy, guard-hook tests.
+
+### 21.15 As built in step 3h-4 (2026-12-22; UNREVIEWED, to review R4)
+
+Built as s.21.2 and s.21.6 say:
+1. **Changes**: **app/data-jobs.ts** (new): `createP0Plan` with P0_RULES, `createP3Plan` with P3_RULES, `createRentBook`. It
+   imports AUDIT_RULES at run time and nothing else. A4 and A12 entries in import-graph.test.ts, and the second row of
+   NAMED_IMPORTS_ONLY.
+2. **Main-session choices**: `next` of the P0 plan changes nothing (the job stays due until its `done`); the P3 plan's `next`
+   notes a cycle's start when it gives out the marker. A rent of 0 is not kept: it would make every buy look cheaper than
+   it is. The ladder's first step is AUDIT_RULES.markerLimit.
+3. **Readings** R180 to R196 are all accepted. Those that say more than the design did: a clock try that failed waits like
+   `none` (R180); one quick retry per ordinary try (R181); a failed 165 is asked again before 170, since no buy is possible
+   without it (R182); a null, infinite or past retry time changes nothing (R187); the ladder's ten are counted anew after
+   every step (R193); an unreadable clock is no rent (R195). R190 is now in s.21.6. R196 stays open: where a block ends
+   while a denial still holds the cluster check back, both timings are accepted.
+4. **For 3h-5**: `done` must be called for every job, also when the read threw, or the plan gives the same job again every
+   second and meets the method's cap (R194).
+5. **For R4**, from the 48-hour runs: a header limit learned from the node of 5 or less for getSignaturesForAddress leaves P3 no
+   grant for the whole run, and one of 2 or 3 for getSlot refuses the quick clock retry; pools' reads are refused while
+   exits and vets use getMultipleAccounts. All three fail closed: no audit, no early clock reading, a `pool-unresolved` gap.
+6. **Tests first**: by the test-engineer from s.21 without the new code (D14). New: tests/unit/app/data-jobs.test.ts (52),
+   tests/property/app/data-jobs.property.test.ts (7: C8, 48 simulated hours through the real governor), 2 canaries. On the
+   first run of the code 57 of the 59 passed; the two left were real: a rent book with no clock was not refused, and one
+   whose clock throws threw at its reader (T1 would have caught it and refused the buy).
+7. **Planted bugs** (scratchpad mut-3h4.py, on the real code): 62. 61 caught at first; the one left (a rent of 0 kept) had no
+   test and now has one: 62 of 62.
+8. **What it means today**: nothing asks the plans yet; 3h-5's loops will.
+
+**Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
+5,840 tests, 5,839 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67% lines; root pytest, ruff, mypy, guard-hook tests.

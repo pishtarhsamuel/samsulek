@@ -209,6 +209,9 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => rel === 'app/data-plane.ts' || rel === 'app/engine.ts',
     who: 'app/data-plane.ts and app/engine.ts (one first-seen book per process, wired into the vet; s.20.1, A4)',
   },
+  // step 3h-4 (PHASE3_DESIGN s.21.12, A4): what the reading loops ask next and the rents they learned are made once, by
+  // the data plane; the engine gets the rents through it, never the book
+  'app/data-jobs.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (one set of read plans per process; s.21.12, A4)' },
 };
 /**
  * Files that may import at runtime only the files listed (types are fine): the 2x shadow (step 8i, invariant 23) runs a
@@ -392,15 +395,23 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: [],
     why: 'the anchors take pages and times and import nothing at run time (s.20.1, A12)',
   },
+  // step 3h-4 (PHASE3_DESIGN s.21.12, A12): the read plans are handed every time and the rents' clock; of fomo/audit.ts
+  // they take AUDIT_RULES only (NAMED_IMPORTS_ONLY), for the marker page's first limit
+  'app/data-jobs.ts': {
+    files: ['fomo/audit.ts'],
+    why: 'the read plans say what to ask next and read nothing: no client, no governor, no clock (s.21.12, A12)',
+  },
 };
 /**
  * Where A12 allows a file but only some of its values (step 3g-3, PHASE3_DESIGN s.20.1's import table: fomo/trades.ts
- * takes "isOnCurve only" from venues/pda.ts). By a static named import: no default, namespace, bare or dynamic import,
+ * takes "isOnCurve only" from venues/pda.ts; step 3h-4, s.21.12: app/data-jobs.ts takes AUDIT_RULES only from
+ * fomo/audit.ts). By a static named import: no default, namespace, bare or dynamic import,
  * no other value and no re-export (an alias of a listed name and types are fine). Keys and targets are lower case (a
  * look-alike name in another case is held to the same list).
  */
 const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   'fomo/trades.ts': { 'venues/pda.ts': ['isOnCurve'] },
+  'app/data-jobs.ts': { 'fomo/audit.ts': ['AUDIT_RULES'] },
 };
 
 /**
@@ -6649,7 +6660,11 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
       [rel, "import { findPda } from '../venues/PDA.ts';\nexport const f = findPda;", only], // case of the target
       ['fomo/Trades.ts', "import { findPda } from '../venues/pda.ts';\nexport const f = findPda;", only], // a look-alike importer
     ]);
-    assert.deepEqual(NAMED_IMPORTS_ONLY, { 'fomo/trades.ts': { 'venues/pda.ts': ['isOnCurve'] } }, 'one file, one target, one name');
+    assert.deepEqual(
+      NAMED_IMPORTS_ONLY,
+      { 'fomo/trades.ts': { 'venues/pda.ts': ['isOnCurve'] }, 'app/data-jobs.ts': { 'fomo/audit.ts': ['AUDIT_RULES'] } },
+      'two files, each with one target and one name (the second: step 3h-4, its canaries below)',
+    );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
       [rel, "import { isOnCurve as onCurve } from '../venues/pda.ts';\nexport const f = onCurve;"],
@@ -6750,6 +6765,99 @@ describe('architecture: step 3g-5 (PHASE3_DESIGN s.20.1 and s.20.19: the stream 
       ['storage/x.ts', "import type { Address } from '../core/solana.ts';\nexport type T = Address;"],
       ['fomo/flow.ts', "import type { Tag } from '../core/tags.ts';\nexport type T = Tag;"],
       ['app/x.ts', "import type { FlowWindow } from '../fomo/flow.ts';\nexport type T = FlowWindow;"],
+    ]);
+  });
+});
+
+describe('architecture: step 3h-4 (PHASE3_DESIGN s.21.2 and s.21.12: the read plans and the rent book)', () => {
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+  const rel = 'app/data-jobs.ts';
+
+  it('CANARY: A4, app/data-jobs.ts only from app/data-plane.ts at run time, by a static import, handed on by none', () => {
+    const only = 'app/data-jobs.ts may be imported at runtime only by app/data-plane.ts';
+    const PLAN = "import { createP0Plan } from './data-jobs.ts';\nexport const f = createP0Plan;";
+    flaggedFor([
+      // the engine takes the rents from the data plane; the process entry, the files beside it and a second loop never make a plan
+      ['app/engine.ts', "import { createRentBook } from './data-jobs.ts';\nexport const f = createRentBook;", only],
+      ['cli/x.ts', "import { createP3Plan } from '../app/data-jobs.ts';\nexport const f = createP3Plan;", only],
+      ['app/loops.ts', PLAN, only],
+      ['app/health.ts', PLAN, only],
+      ['app/x.ts', PLAN, only],
+      // the other forms, from a file that may not: a namespace, a default, a bare import, a dynamic one, a re-export, `type X, Y`
+      ['app/x.ts', "import * as jobs from './data-jobs.ts';\nexport const f = jobs;", only],
+      ['app/x.ts', "import jobs from './data-jobs.ts';\nexport const f = jobs;", only],
+      ['app/x.ts', "import './data-jobs.ts';", only],
+      ['app/x.ts', "export const load = async (): Promise<unknown> => import('./data-jobs.ts');", only],
+      ['app/x.ts', "export { createP0Plan } from './data-jobs.ts';", only],
+      ['app/x.ts', "import { type P0Plan, createP0Plan } from './data-jobs.ts';\nexport const f = createP0Plan;\nexport type P = P0Plan;", only],
+      // a look-alike importer and a case variant of the target
+      ['app/Data-plane.ts', PLAN, only],
+      ['app/data-plane2.ts', PLAN, only],
+      ['app/x.ts', "import { createP0Plan } from './Data-jobs.ts';\nexport const f = createP0Plan;", 'app/Data-jobs.ts may be imported at runtime only by app/data-plane.ts'], // the rule names the target as written
+      // the one importer may not hand it on
+      ['app/data-plane.ts', "export { createP0Plan } from './data-jobs.ts';", only],
+      ['app/data-plane.ts', "export * from './data-jobs.ts';", only],
+      ['app/data-plane.ts', "export const load = async (): Promise<unknown> => import('./data-jobs.ts');", 'with a static import'],
+    ]);
+    allows([
+      ['app/data-plane.ts', "import { createP0Plan, createP3Plan, createRentBook } from './data-jobs.ts';\nexport const f = [createP0Plan, createP3Plan, createRentBook];"],
+      ['app/engine.ts', "import type { RentBook } from './data-jobs.ts';\nexport type B = RentBook;"],
+      ['app/x.ts', "export type { P0Job, P3Job } from './data-jobs.ts';"],
+    ]);
+  });
+
+  it('CANARY: A12, app/data-jobs.ts imports at run time AUDIT_RULES from fomo/audit.ts, by name, and nothing else (types are free); no clock of its own', () => {
+    const runs = 'may import at runtime only fomo/audit.ts';
+    const named = 'takes only AUDIT_RULES from fomo/audit.ts';
+    flaggedFor([
+      // what the plans may be tempted by: the client, the governor and its table, the clock, the audit's neighbours, app/
+      [rel, "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs],
+      [rel, "import { createBudgetGovernor } from '../chain/budget.ts';\nexport const f = createBudgetGovernor;", runs],
+      [rel, "import { METHOD_TABLE } from '../chain/limits.ts';\nexport const f = METHOD_TABLE;", runs],
+      [rel, "import { systemMono } from '../core/clock.ts';\nexport const f = systemMono;", runs],
+      [rel, "import { lamports } from '../core/units.ts';\nexport const f = lamports;", runs],
+      [rel, "import { createBaselines } from '../fomo/anchors.ts';\nexport const f = createBaselines;", runs],
+      [rel, "import { createLoop } from './loops.ts';\nexport const f = createLoop;", runs],
+      [rel, "import { createHash } from 'node:crypto';\nexport const f = createHash;", runs],
+      [rel, "import * as limits from '../chain/limits.ts';\nexport const f = limits;", runs],
+      [rel, "import '../chain/limits.ts';", runs],
+      [rel, "export { METHOD_TABLE } from '../chain/limits.ts';", runs],
+      [rel, "export const load = async (): Promise<unknown> => import('../chain/client.ts');", runs],
+      [rel, "import { type RentSource } from './approve-tx.ts';\nexport type R = RentSource;", runs], // survives type stripping
+      ['app/Data-jobs.ts', "import { METHOD_TABLE } from '../chain/limits.ts';\nexport const f = METHOD_TABLE;", runs], // a look-alike name
+      // of the allowed file: no other value, no whole module, nothing handed on
+      [rel, "import { auditOf } from '../fomo/audit.ts';\nexport const f = auditOf;", named],
+      [rel, "import { AUDIT_RULES, auditOf } from '../fomo/audit.ts';\nexport const f = [AUDIT_RULES, auditOf];", named],
+      [rel, "import { COMPLETENESS_RULES as AUDIT_RULES } from '../fomo/audit.ts';\nexport const f = AUDIT_RULES;", named],
+      [rel, "import * as audit from '../fomo/audit.ts';\nexport const f = audit.AUDIT_RULES;", named],
+      [rel, "import audit from '../fomo/audit.ts';\nexport const f = audit;", named],
+      [rel, "import '../fomo/audit.ts';", named],
+      [rel, "export { AUDIT_RULES } from '../fomo/audit.ts';", named],
+      [rel, "export const load = async (): Promise<unknown> => import('../fomo/audit.ts');", named],
+      ['app/Data-jobs.ts', "import { auditOf } from '../fomo/audit.ts';\nexport const f = auditOf;", named],
+      // every call takes the time (s.21.2): the clocks are refused here as everywhere
+      [rel, 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
+      [rel, 'export const n = performance.now();', 'performance'],
+    ]);
+    assert.deepEqual(RUNTIME_IMPORTS_ONLY[rel]?.files, ['fomo/audit.ts'], "s.21.12's list, no more");
+    allows([
+      [
+        rel,
+        [
+          "import { AUDIT_RULES } from '../fomo/audit.ts';",
+          "import type { MonoClock } from '../core/clock.ts';",
+          "import type { Lamports } from '../core/units.ts';",
+          "import type { RentSource } from './approve-tx.ts';",
+          "import type { AccountRent } from './entry-step.ts';",
+          'export const f = AUDIT_RULES.markerLimit;',
+          'export type T = [MonoClock, Lamports, RentSource, AccountRent];',
+        ].join('\n'),
+      ],
+      [rel, 'export const f = 1_000;'], // the import is allowed, not demanded
     ]);
   });
 });
