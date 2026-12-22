@@ -319,6 +319,7 @@ All breakers stop entries only; exits continue. Every trip and clear is logged a
 | RPC_ERRORS | errors over 20% in 2 min, or a P0 request denied | all entries | 5 min clean |
 | PROVIDER_BLOCKED | HTTP 403 | all entries | retry after 15 min |
 | PRICE_DIVERGENCE | reserve price vs Jupiter over 3% for 2 min | that token | 5 min agreement |
+| CLUSTER | the provider's genesis hash not yet confirmed as mainnet in this run; its hourly re-check 10 min overdue; no re-check since a block lifted; another cluster's hash | all entries | the next good check; another cluster's hash: a restart |
 | VENUE_CHANGED | program redeploy, unknown discriminator or account size, fee layout change | that venue | self-test passes 30 min (paper); owner tap (live) |
 | CLOCK | wall clock against the monotonic clock: drift over 2 s (over 10 s: HALT); against block time: over 60 s (D16: block time moves in whole seconds and runs seconds behind), HALT only when a second, separate reading at least 60 s later, of a later block, within 30 min of the first, is also over 60 s (D18; review AC; the first one alone stops entries for those 30 min, good readings or not) | all entries | drift under 1 s for 5 min; one skewed block-time reading: 30 min, then a fresh good reading; HALT: owner |
 | SEND_FAILURES (live) | 3 failed landings in a row for a strategy; 5 across strategies in 1 h | that strategy to paper; all live entries | owner |

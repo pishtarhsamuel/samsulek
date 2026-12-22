@@ -984,7 +984,7 @@ per position per 5 minutes): both fit the P0 reserves above. P1 is never shed; i
   (s.19) A12 entries for safety/probe.ts, safety/probe-tx.ts and venues/events.ts; A13's second edge,
   safety/probe.ts to ingest/logs.ts; C60's rule in A3: s.19.12.
   (s.21) A4 widened (app/pool-reader.ts also by app/data-plane.ts; 3h's new files), A12 entries, A16 (who may make the
-  chain clients): s.21.12.
+  chain clients): s.21.12; A17 (what the read-only shadow may name; one data plane): s.21.19.
 
 ## 11. The split
 
@@ -7428,6 +7428,48 @@ Built as s.21.2, s.21.3 and s.21.6 say, with one sentence of s.21.3 made exact (
 
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 6,122 tests, 6,121 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.
+
+### 21.19 As built in step 3h-6 (2026-12-22; UNREVIEWED, to review R4 part 2)
+
+Built as s.21.5 and s.21.9 say:
+1. **Changes**: **app/engine.ts** alone. `openEngine` makes the one data plane (it does not start it), gives the authority the
+   plane's breakers joined with the option's (a list in a row, never merged by name; when the option throws or
+   gives no list, DATA_STALE on everything is added) and the plane's rent, and `close()` stops the plane before the database closes, also when stopping
+   throws. New options `data` and `log`; the option `rent` is gone. `startReadOnlyShadow` as s.21.9 says.
+2. **Readings**: R310 to R330 (in the tests' headers) are all accepted. Those that decide something: R313 a refused buy
+   writes its refusal and nothing else; R316 a wrong entry in the option's list is passed on, and T1 refuses the buy; R317 open and
+   exiting positions count as open for the plane's money loop; R318 a sale needs a known slot, whatever the plane does; R320 after
+   close() the plane sends nothing by itself; R328 a shadow coin whose vet threw or was 'busy' is not asked again; R329 `maxVets`
+   counts vet calls, a pool's included.
+3. **What the tests found**: in the first code: `data`'s endpoint was taken without its three texts; an option `breakers` that throws left the
+   list without a word of it; the shadow's looks waited for a running vet, its first three coins for the next look, and a coin that
+   left and came back was new again; after stop() a vet still on its way could ask on, raise an alert and change the report. In the
+   design of an older step: item 8.
+4. **Tests first**: by the test-engineer from the text above without the new code (D14). New files: tests/unit/app/engine-data.test.ts, shadow.test.ts and engine-world.ts. By the main session: **A17**,
+   tests/architecture/shadow-rules.test.ts, with canaries: startReadOnlyShadow may name only what stands on a list (no storage, no
+   authority, no run file, no global with a way out), only app/engine.ts and cli/ may name it, and createDataPlane is called in
+   app/engine.ts only, once by the engine and once by the shadow (P138).
+5. **Planted bugs** (scratchpad mut-3h6.py, on the real code): 41. All are caught, one of them ("three young coins a look, not three in all") by a test written for it.
+6. **What it means today**: an engine that is opened cannot approve a buy until someone starts its plane and the plane has been
+   healthy for ten minutes. Nothing starts it yet: the command that does is Phase 4's. No sale waits for the plane.
+7. **RISK_POLICY s.8** gains the row CLUSTER (a new stop on entries; nothing looser).
+8. **C121, before the first paper trade** (found by the tests; step 8e's design, not 3h's): a paper order whose inputs are 200 ms old
+   or more never fills at real chain speed, buys and sells alike. ENGINE_DESIGN s.17 takes the quote's slot at the decision, when
+   the inputs' age D has already passed, then asks for a pool state at quote + ceil((D + n x 2,000) / 400) slots but waits only
+   n x 2,000 ms: that state does not exist yet, so each attempt ends `read-failed`. The unit tests hide it: their pool answers at
+   any slot. Proposed: the floor counts from the quote what is really waited after it, ceil(k x n x 2,000 / 400). The fill is then
+   still never earlier than the wait. R4 part 2's risk-guardian decides; tests first, then the code.
+9. **C122, for the exit loop (Phase 4)**: s.21.5's "exits never ask any of this" holds for the breakers and the latch, but a sale does
+   need two things: a known slot (none while both channels are down, or for about 1 s after a clock step), and a client whose
+   cluster was confirmed once in this run (asked at the start and every 15 s until it is). And a pool read that comes back newer
+   than the slot the step asked first is `stale-read` for a sale too. The loop must ask again at once, and tell the owner when a
+   sale stays impossible.
+10. **For R4 part 2 to weigh**: C13's refusal cannot be seen as `blocked` after a clock step over 2,000 ms, because the slot is too old
+   by then as well ('slot-unknown'); nothing is approved either way. A shadow vet that runs at the plane's first look at the
+   settings ends 'busy' and its coin is spent (counts only).
+
+**Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
+6,309 tests, 6,308 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.68% lines; root pytest, ruff, mypy, guard-hook tests.
 
 ### 21.20 R4 part 1's fix round (design, 2026-12-22; tests first, then code)
 

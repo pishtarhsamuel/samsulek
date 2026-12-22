@@ -2079,6 +2079,11 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/property/app/data-plane.property.test.ts: any run of notes, slots and failures.
    - Planted bugs: 88 on the real code.
 
+   Done in step 3h-6 (s.21.19; UNREVIEWED, to review R4 part 2), readings from R310:
+   - the engine: one plane, its breakers joined with the option's, no buy before ten healthy minutes, sales never held, close().
+   - the read-only shadow: what it asks, whom it vets and when, that it stops, that it holds nothing that could trade.
+   - Planted bugs: 41 on the real code.
+
    Done in R4 part 1's fix round (s.21.20; UNREVIEWED, to review R4 part 2), readings from R350:
    - the tests of audit, anchors, trades, flow, notes, gaps, health, data-jobs and vet-tally follow P141 to P151, each limit one
      step before and on it; the reviewers' two cases (500 of 500 unseen without a gap; a silent first hour) are pinned.

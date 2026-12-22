@@ -844,3 +844,6 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Dec 22, the reviewers' fixes: the bot now notices trades the data server never sent, stops at the first strange event of a
   trading program, learns what is normal only from good hours, ignores look-alike pools, and cannot be drowned by a flood of
   messages (a flood used to be able to block it for 21 seconds; now for about a fifth of a second).
+- Dec 22, part 3h-6: the eyes joined to the engine. The bot's engine may now approve a buy only while its watching part has been
+  healthy for ten minutes; selling never waits for that. There is also a trial run that only watches and counts: it has no
+  wallet, no storage and no way to place an order.

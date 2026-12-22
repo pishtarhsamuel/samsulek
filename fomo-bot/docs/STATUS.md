@@ -146,11 +146,13 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    something is wrong, at most once per 10 minutes for the same thing): planted bugs 123, all caught, s.21.17.
 27. **Step 3h-5** (app/data-plane.ts: the one part that watches the chain and says whether the bot may trust what it sees; it
    joins the timers, the free server's budget, the breakers and the counts): planted bugs 88, all caught, s.21.18.
+28. **Step 3h-6** (app/engine.ts: the engine now holds the data plane and buys only while it is healthy; and a read-only trial
+   run that can watch but not trade): planted bugs 41, all caught, s.21.19. **3h's code is complete.**
 - **Review R4, part 1** (ran early, over 8bca383..8da5396, 2026-12-22): both reviewers APPROVED WITH FINDINGS (REVIEWS.md): 1 HIGH (trades the
   node never sent could go unnoticed), 4 MEDIUM, the rest LOW. Nothing trades on this yet. The fix round is designed (PHASE3_DESIGN
   s.21.20, every change stricter) and is built: planted bugs 112, none left that changes anything. Its review is R4 part 2.
 Next: **3h's code** (the health loops and the engine's wiring, C111), in seven parts, each with its tests first (s.21.12):
-3h-0 to 3h-5 and R4 part 1's fix round are done; now 3h-6 (the engine, the shadow); then review R4 part 2 (3h-5,
+all seven and R4 part 1's fix round are done; now review R4 part 2 (3h-5,
 the fix round, 3h-6; same two reviewers) and the 30-minute shadow, then 3i, 3j and R5, which close Phase 3.
 Asked by the owner on 2026-12-22: when 3h is built and R4 has passed, tell them it is time to switch the session's model and
 give the commands again (they want a cheaper main model with a stronger advisor). The agents in .claude/agents/ inherit the
