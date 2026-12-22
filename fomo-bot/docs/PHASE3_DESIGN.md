@@ -6790,7 +6790,7 @@ stream, and is final.
 | Loop | Every | One step |
 |---|---|---|
 | tick (sync) | 250 ms | feed slot F = currentSlot(). F known: `ingest.tick({notes: drainLogs(500), stats, asked: 1, feedSlot: F, monoMs})`. **F null: the same call with `notes: []`, and the notes stay in the stream's queue** (P132). Then `health.ingested(counts, state is 'live', F known)`, and the minute's sums |
-| health (sync) | 1 s | `health.step()`. Every 10 s also: the FOMO_SIGNAL step, `decodeBaseline`, and `ruleVersionOf(tunables())`: changed -> `safety.voidAll()` (C91). Every 60 s also: `baselines.minute`, and the window sample of 21.9 |
+| health (sync) | 1 s | `health.step()`. Every 10 s also (the first 10 s after the start: 3h-5, R270): the FOMO_SIGNAL step, `decodeBaseline`, and `ruleVersionOf(tunables())`: changed -> `safety.voidAll()` (C91). Every 60 s also: `baselines.minute`, and the window sample of 21.9 |
 | p0 (async) | 1 s | at most one job of the P0 plan |
 | p3 (async) | 1 s | at most one job of the P3 plan |
 
@@ -7395,6 +7395,38 @@ Built as s.21.2, s.21.7 and s.21.8 say, with three sentences of s.21.7 and s.21.
 
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 6,068 tests, 6,067 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.
+
+### 21.18 As built in step 3h-5 (2026-12-22; UNREVIEWED, to review R4 part 2)
+
+Built as s.21.2, s.21.3 and s.21.6 say, with one sentence of s.21.3 made exact (when the first signal step comes):
+1. **Changes**: **app/data-plane.ts** gains `createDataPlane` and `PLANE_RULES`: one governor, stream, read client, health, set of
+   books, rent book, safety service, tally and pool reader, and the four loops. **app/health.ts** loses a field that said the
+   same as another. Two architecture rules: only app/data-plane.ts imports app/pool-reader.ts (P136), and outside chain/ only it
+   may make a read client, a stream client or a governor (A16), so there is never a second budget beside the first.
+2. **Readings** R270 to R282 (in the tests' headers) are all accepted. Those that decide something: R271 a read that throws is
+   a failed job (`done` is still called, R194) and a throw of its loop; R272 settings that cannot be read are a throw of the
+   health loop, so DATA_STALE; R273 after a block lifts, P3 waits for the next good cluster check; R274 `crowd()` answers from
+   the flow book, null once nothing came for 910 s; R275 `auditAgeMs` runs from the end of the marker's page of the last audit
+   that had a coverage; R276 the whole client is named once, as `probeClient` (C106); R281 a note held back while the feed was
+   null is booked at the later drain (P132).
+3. **Left as it is**: the first marker page goes out about 1 s after the start, before any slot is known, so its audit says
+   'feed-unknown' and the next comes 2 minutes later. A rule to wait would only save those 2 minutes of the at least 15 that
+   the longest window needs anyway.
+4. **What the tests found** in the first code, fixed: the first signal step came at the very first look, not after 10 s.
+5. **Measured**: one window sample over 2,000 coins and 4,000 to 16,000 legs takes 35 to 109 ms, under the tick's 250 ms
+   (s.21.6 asks for the number). Most of a quiet tick is the gap ledger's ring moving its whole list; s.21.20 makes it cheaper.
+6. **Tests first**: by the test-engineer from s.21 without the new code (D14). New: tests/unit/app/data-plane-loops.test.ts,
+   data-plane-report.test.ts (two hours on a fake clock through the real client, stream, governor and safety, over a fake
+   transport and socket), their shared fake world, tests/property/app/data-plane.property.test.ts, and canaries for the two rules.
+   Two tests and one line are the main session's, written for the planted bugs that survived.
+7. **Planted bugs** (scratchpad mut-3h5.py, on the real code): 88. Three survived at first and have a test now: a start after a stop, the hourly cluster check that is never due, and a tick that hides a dead stream from health.
+8. **For R4 part 2 to weigh**: a vet that is still running at `stop()` ends by itself and is not waited for (no test); while the
+   provider blocks us, refused cluster tries count as P0 denials, so RPC_ERRORS opens beside PROVIDER_BLOCKED (stricter);
+   `report().health`'s open times go on after `stop()` while `runMs` stands still.
+9. **What it means today**: nothing starts it yet. 3h-6 gives it to the engine and to the read-only shadow.
+
+**Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
+6,122 tests, 6,121 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.
 
 ### 21.20 R4 part 1's fix round (design, 2026-12-22; tests first, then code)
 

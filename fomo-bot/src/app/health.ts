@@ -138,8 +138,6 @@ interface Cell {
   badAt: number;
   /** The evidence was bad at the last look. */
   bad: boolean;
-  /** Open at the last look, or tripped since: a touch counts. */
-  open: boolean;
   why: string;
   /** The last change noted; `news` holds those that nobody heard yet. */
   told: CellState;
@@ -223,7 +221,6 @@ export function createHealth(s: HealthSources): Health {
     clearMs,
     badAt: start === 'open' ? born : Number.NEGATIVE_INFINITY,
     bad: start === 'open',
-    open: start === 'open',
     why: 'start',
     told: start,
     news: start === 'open' ? [{ to: 'open', why: 'start' }] : [],
@@ -253,7 +250,7 @@ export function createHealth(s: HealthSources): Health {
   const stateOf = (c: Cell, at: number): CellState => {
     const age = at - c.badAt;
     if (Number.isNaN(age)) {
-      return c.open ? 'open' : c.told;
+      return c.told;
     }
     if (c.bad || age < c.clearMs) {
       return 'open';
@@ -295,11 +292,10 @@ export function createHealth(s: HealthSources): Health {
     turn(c, 'open', why);
     count(c, at, c.bad);
     c.badAt = Math.max(c.badAt, at); // NaN stays NaN: open until a good clock looks again
-    c.open = true;
     c.why = why;
   };
   const touch = (c: Cell, at: number, why: string): void => {
-    if (c.open) {
+    if (c.told === 'open') {
       trip(c, at, why);
     }
   };
@@ -527,7 +523,6 @@ export function createHealth(s: HealthSources): Health {
     }
     for (const c of inOrder) {
       const to = stateOf(c, at);
-      c.open = to === 'open';
       turn(c, to, c.why);
       for (const n of c.news.splice(0)) {
         hear(c, n);

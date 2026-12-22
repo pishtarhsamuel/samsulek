@@ -2072,6 +2072,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/property/app/health-alerts.property.test.ts (4): any calls in any order; no address in the counts.
    - Planted bugs: 123 on the real code.
 
+   Done in step 3h-5 (s.21.18; UNREVIEWED, to review R4 part 2): the data plane (readings R270 to R282):
+   - tests/unit/app/data-plane-loops.test.ts: the four loops, held notes, one book, a settings change, throws, stop(), C106.
+   - tests/unit/app/data-plane-report.test.ts: report()'s every number, no address in it; two hours with only the allowed
+     methods on the wire, one subscription, no refused priority read.
+   - tests/property/app/data-plane.property.test.ts: any run of notes, slots and failures.
+   - Planted bugs: 88 on the real code.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

@@ -13,8 +13,8 @@
 // EVENT_RULES (C108). Written from the design text before the change (D14).
 //
 // Readings (vet-reads.test.ts's R1 to R9 apply); this file adds:
-// - R21 app/data-plane.ts exports at run time createSafety, entryCostOf, entryVerdictOf and ruleVersionOf, and at most
-//   NEVER_SEEN beside them (s.18.13 names it among the file's contents).
+// - R21 app/data-plane.ts exports at run time createSafety, entryCostOf, entryVerdictOf, ruleVersionOf and NEVER_SEEN
+//   (s.18.13 names it among the file's contents), and since step 3h-5 createDataPlane and PLANE_RULES (s.21.2).
 // - R22 what createSafety fixes inside and ruleVersionOf hashes cannot all be seen by behaviour (every vet stops at
 //   'age' first; the constants are frozen), so the file's source is parsed (the TypeScript parser, identifiers only,
 //   comments ignored): NOT_BUILT, exactQuote, COST_RULES and keptRentLamports appear, and each of the 12 constants of
@@ -350,11 +350,12 @@ function wiringMembers(sf: ts.SourceFile): Map<string, string> {
 
 describe('app/data-plane.ts: the file (R21, R22)', () => {
   // (3g-7, s.20.1: NEVER_SEEN "stays exported": required now, where it was only allowed)
-  it('exports createSafety, entryCostOf, entryVerdictOf, ruleVersionOf and NEVER_SEEN, nothing else (P: a stub probe exported; NEVER_SEEN removed)', () => {
+  // (3h-5, s.21.2: createDataPlane and PLANE_RULES; its tests are data-plane-loops.test.ts and data-plane-report.test.ts)
+  it('exports createSafety, entryCostOf, entryVerdictOf, ruleVersionOf, NEVER_SEEN, createDataPlane and PLANE_RULES, nothing else (P: a stub probe exported; NEVER_SEEN removed)', () => {
     const names = Object.keys(planeFile).sort();
-    const core = ['createSafety', 'entryCostOf', 'entryVerdictOf', 'ruleVersionOf'];
+    const core = ['createDataPlane', 'createSafety', 'entryCostOf', 'entryVerdictOf', 'ruleVersionOf'];
     assert.ok(core.every((n) => names.includes(n)), show(names));
-    assert.deepEqual(names, ['NEVER_SEEN', ...core]);
+    assert.deepEqual(names, ['NEVER_SEEN', 'PLANE_RULES', ...core]);
     assert.ok(Object.isFrozen(planeFile.NEVER_SEEN));
     assert.equal(planeFile.NEVER_SEEN.firstSeenMono(world().mint), null, 'it has seen no coin, ever');
   });

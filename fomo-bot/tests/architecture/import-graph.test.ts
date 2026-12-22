@@ -193,7 +193,10 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // addresses only where FOMO's activity is read (fomo/, ingest/) and wired (app/)
   'app/tags.ts': { allows: (rel) => rel === 'app/engine.ts' || rel.startsWith('cli/'), who: 'app/engine.ts and cli/ (one boot key per process, A4)' },
   'app/data-plane.ts': { allows: (rel) => rel === 'app/engine.ts' || rel.startsWith('cli/'), who: 'app/engine.ts and cli/ (one data plane per process, A4)' },
-  'app/pool-reader.ts': { allows: (rel) => rel === 'app/engine.ts' || rel.startsWith('cli/'), who: 'app/engine.ts and cli/ (one pool reader per process, A4)' },
+  'app/pool-reader.ts': {
+    allows: (rel) => rel === 'app/data-plane.ts' || rel === 'app/engine.ts' || rel.startsWith('cli/'),
+    who: 'app/data-plane.ts, app/engine.ts and cli/ (one pool reader per process, made by the data plane: P136, A4)',
+  },
   'safety/probe-tx.ts': { allows: (rel) => rel === 'safety/probe.ts', who: 'safety/probe.ts (the sell probe builds its unsigned transactions, A4)' },
   'fomo/addresses.ts': {
     allows: (rel) => rel.startsWith('fomo/') || rel.startsWith('ingest/') || rel.startsWith('app/'),
@@ -840,6 +843,11 @@ function clockProblem(node: ts.Identifier): string | null {
 /** A15 (step 3g-5): no tag is ever written, so no row type can be made from a file whose types hold one. */
 const A15_RULE = 'storage/ never names core/tags.ts, fomo/ or ingest/, types included: a row type that holds a tag cannot be written down (PHASE3_DESIGN s.20.1, A15)';
 
+/** A16 (step 3h-5): what reads the chain is made once, where the one budget is. */
+const CHAIN_MAKERS: ReadonlySet<string> = new Set(['createReadClient', 'createStreamClient', 'createBudgetGovernor']);
+const CHAIN_MAKER_FILE = 'app/data-plane.ts';
+const A16_RULE = 'outside chain/ only app/data-plane.ts names it, in a plain import and in calls: one client, one stream and one budget per process (PHASE3_DESIGN s.21.12, A16)';
+
 export function checkSource(rel: string, text: string): string[] {
   const problems: string[] = [];
   const folder = rel.split('/')[0] ?? '';
@@ -1324,6 +1332,13 @@ export function checkSource(rel: string, text: string): string[] {
         (ts.isBindingElement(node) && isScript(node.propertyName ?? node.name))
       ) {
         problems.push(`${rel}: only storage/migrations.ts runs multi-statement SQL (tx.script)`);
+      }
+    }
+    // A16: the makers of the read client, the stream and the budget; a name inside chain/'s own namespace import counts too
+    if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && CHAIN_MAKERS.has(node.text) && folder !== 'chain') {
+      const plainImport = ts.isImportSpecifier(node.parent) && node.parent.propertyName === undefined;
+      if (rel !== CHAIN_MAKER_FILE || !(plainImport || (ts.isIdentifier(node) && isDirectCallee(node)))) {
+        problems.push(`${rel}: ${node.text}: ${A16_RULE}`);
       }
     }
     // the authority is made in one place only (names compared exactly: this is our own code), and that
@@ -6246,7 +6261,10 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
     flaggedFor([
       ['app/paper-step.ts', "import { createTagger } from './tags.ts'; export const f = createTagger;", one],
       ['app/x.ts', "import { createDataPlane } from './data-plane.ts'; export const f = createDataPlane;", one],
-      ['app/entry-step.ts', "import { createPoolReader } from './pool-reader.ts'; export const f = createPoolReader;", one],
+      ['app/entry-step.ts', "import { createPoolReader } from './pool-reader.ts'; export const f = createPoolReader;", `${only} app/data-plane.ts, app/engine.ts and cli/`],
+      ['app/exit-step.ts', "import { createPoolReader } from './pool-reader.ts'; export const f = createPoolReader;", `${only} app/data-plane.ts, app/engine.ts and cli/`],
+      ['app/Data-plane.ts', "import { createPoolReader } from './pool-reader.ts'; export const f = createPoolReader;", `${only} app/data-plane.ts, app/engine.ts and cli/`],
+      ['app/data-plane.ts', "export { createPoolReader } from './pool-reader.ts';", only], // P136: it makes one, it hands no maker on
       ['app/Engine.ts', "import { createTagger } from './tags.ts'; export const f = createTagger;", one], // a look-alike importer
       ['app/x.ts', "import { createTagger } from './Tags.ts'; export const f = createTagger;", one], // case
       ['app/engine.ts', "export { createTagger } from './tags.ts';", only], // the allowed importer, but a re-export
@@ -6269,6 +6287,7 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
     allows([
       ['app/engine.ts', "import { createTagger } from './tags.ts'; import { createDataPlane } from './data-plane.ts'; import { createPoolReader } from './pool-reader.ts'; export const f = [createTagger, createDataPlane, createPoolReader];"],
       ['cli/x.ts', "import { createTagger } from '../app/tags.ts'; export const f = createTagger;"],
+      ['app/data-plane.ts', "import { createPoolReader } from './pool-reader.ts'; export const f = createPoolReader;"], // P136 (step 3h-5)
       ['safety/probe.ts', "import { buildSellTx } from './probe-tx.ts'; export const f = buildSellTx;"],
       ['safety/x.ts', "import type { ProbeTx } from './probe-tx.ts'; export type T = ProbeTx;"],
       ['safety/probe.ts', "import { buildSellTx, probeKeys } from './probe-tx.ts'; export const f = [buildSellTx, probeKeys];"],
@@ -7226,6 +7245,41 @@ describe('architecture: step 3h-2 (PHASE3_DESIGN s.21.2 and s.21.12: the loops, 
         [rel, "import type { MonoClock } from '../core/clock.ts';\nimport type { SafetyService } from '../safety/cache.ts';\nexport type T = [MonoClock, SafetyService];"],
         [rel, 'export const f = 600_000;'],
       ]);
+    }
+  });
+});
+
+describe('architecture: step 3h-5 (PHASE3_DESIGN s.21.12: one client, one stream and one budget per process)', () => {
+  it('CANARY: A16, outside chain/ the makers of the read client, the stream and the budget are named only in app/data-plane.ts, imported by their own names and only called', () => {
+    const rule = 'outside chain/ only app/data-plane.ts names it';
+    const from: Readonly<Record<string, string>> = { createReadClient: 'client', createStreamClient: 'ws', createBudgetGovernor: 'budget' };
+    for (const [name, file] of Object.entries(from)) {
+      const at = `../chain/${file}.ts`;
+      for (const rel of ['app/engine.ts', 'app/health.ts', 'app/x.ts', 'cli/x.ts', 'ingest/x.ts', 'app/Data-plane.ts']) {
+        flaggedFor([
+          [rel, `import { ${name} } from '${at}';\nexport const f = (o: never) => ${name}(o);`, rule], // a call
+          [rel, `import { ${name} as make } from '${at}';\nexport const f = make;`, rule], // an alias
+          [rel, `import * as m from '${at}';\nexport const f = m.${name};`, rule], // a namespace import
+          [rel, `import * as m from '${at}';\nexport const f = m['${name}'];`, rule],
+          [rel, `export { ${name} } from '${at}';`, rule], // a re-export
+        ]);
+      }
+      flaggedFor([
+        // the one file that may: never under another name, never handed on
+        ['app/data-plane.ts', `import { ${name} as make } from '${at}';\nexport const f = make;`, rule],
+        ['app/data-plane.ts', `import { ${name} } from '${at}';\nexport const f = ${name};`, rule],
+        ['app/data-plane.ts', `import { ${name} } from '${at}';\nexport { ${name} };`, rule],
+        ['app/data-plane.ts', `import * as m from '${at}';\nexport const f = (o: never) => m.${name}(o);`, rule],
+        ['app/data-plane.ts', `export { ${name} } from '${at}';`, rule],
+      ]);
+      const [inside = '', type = ''] = file === 'client' ? ['chain/x.ts', 'ReadClient'] : file === 'ws' ? ['chain/x.ts', 'StreamClient'] : ['chain/x.ts', 'BudgetGovernor'];
+      for (const [rel, text] of [
+        ['app/data-plane.ts', `import { ${name} } from '${at}';\nexport const f = (o: never): unknown => ${name}(o);`],
+        [inside, `import { ${name} } from './${file}.ts';\nexport const f = (o: never): unknown => ${name}(o);`],
+        ['app/x.ts', `import type { ${type} } from '${at}';\nexport type T = ${type};`],
+      ] as const) {
+        assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+      }
     }
   });
 });

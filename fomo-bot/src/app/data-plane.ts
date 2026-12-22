@@ -1,19 +1,37 @@
-// The data plane's safety wiring (PHASE3_DESIGN s.18.1, s.18.8, s.18.9, s.19.13, s.20.11; 3e-3 creates this file, 3f-4
-// wires the probe, 3g-7 the first-seen book, 3h adds the rest). RESTRICTED (A4): app/engine.ts and cli/ only.
+// The data plane (PHASE3_DESIGN s.18.1, s.18.8, s.18.9, s.19.13, s.20.11, s.21): what watches the chain, and what says
+// whether the bot may trust what it sees. 3e-3 creates this file, 3f-4 wires the probe, 3g-7 the first-seen book, 3h-5
+// createDataPlane: the one governor, stream, read client, health, books and loops. RESTRICTED (A4): app/engine.ts and cli/ only.
 // createSafety fixes the paper pricer and COST_RULES' kept rent here and builds the probe itself on the wiring's
 // probeClient: no probe is handed in, so no caller can wire a pass probe into production (P57, C98). Its first-seen
 // source is a real FirstSeenBook or nothing is built (P91): a book stamps its own clock, so no caller can make a coin
 // look older. Every production vet still rejects before the probe (P74: at 'cost-rule', until C93).
+// Four loops, each on its own timer chain (loops.ts): tick (the stream's notes into ingest), health (the breakers, the
+// FOMO signal, the settings), p0 (cluster, clock, rent) and p3 (the audit pages, new pools). Nothing here places an order.
 import { createHash } from 'node:crypto';
-import type { ReadClient } from '../chain/client.ts';
+import { createBudgetGovernor } from '../chain/budget.ts';
+import { createReadClient, type OutcomeSink, type ReadClient, type ReadOutcome, type SlotReporter } from '../chain/client.ts';
+import type { SigEntry } from '../chain/decode.ts';
+import type { ChainEvent, ChainEvents } from '../chain/events.ts';
+import type { HttpTransport } from '../chain/http.ts';
+import type { ProviderEndpoint } from '../chain/providers.ts';
+import type { ChainFailure } from '../chain/rpc.ts';
+import type { ChainTimeReading } from '../chain/time.ts';
+import { createStreamClient, type SocketFactory } from '../chain/ws.ts';
 import { HARD_CAPS } from '../config/caps.ts';
 import type { Tunables } from '../config/tunables.ts';
-import type { MonoClock, WallClock } from '../core/clock.ts';
+import type { MonoClock, Timers, WallClock } from '../core/clock.ts';
 import { base58Exact } from '../core/encode.ts';
+import type { Address, Slot } from '../core/solana.ts';
 import type { Tagger } from '../core/tags.ts';
-import { lamports, type Lamports } from '../core/units.ts';
-import { exactQuote, type PoolRead } from '../execution/paper-model.ts';
+import { lamports, type Bps, type Lamports } from '../core/units.ts';
+import { exactQuote, type PoolRead, type PoolReader } from '../execution/paper-model.ts';
+import { FOMO, STREAM_LOGS } from '../fomo/addresses.ts';
+import { anchorOf, createBaselines, createFomoSignal, ratioBps, type AnchorReading, type AuditResult, type FomoSignal } from '../fomo/anchors.ts';
+import { AUDIT_RULES, auditOf, type AuditSegment, type CompletenessWhy, type StreamAudit } from '../fomo/audit.ts';
 import { FirstSeenBook } from '../fomo/first-seen.ts';
+import { createFlowBook, type CrowdFlowSnapshot, type FlowLeg, type FlowSink } from '../fomo/flow.ts';
+import type { GapCode, GapEvent } from '../ingest/gaps.ts';
+import { createIngest, type IngestCounts, type PoolAnswer } from '../ingest/notes.ts';
 import { attemptCost, reserveCapsInEffect, type ReserveCaps } from '../risk/reserve.ts';
 import { CACHE_RULES, createSafetyService, createVerdictCache, type SafetyService } from '../safety/cache.ts';
 import { COST_RULES, costAt, type Pricer } from '../safety/cost.ts';
@@ -27,7 +45,18 @@ import { EVENT_RULES } from '../venues/events.ts';
 import { FEE_RULES } from '../venues/fees.ts';
 import { METAPLEX_RULES } from '../venues/metaplex.ts';
 import { PROGRAM_DATA_RULES } from '../venues/program-data.ts';
+import type { BreakerSource, RentSource } from './approve-tx.ts';
+import type { ChainCounts } from './chain-health.ts';
+import { createP0Plan, createP3Plan, createRentBook, type P0Job, type P0Result, type P3Job } from './data-jobs.ts';
 import type { AccountRent, EntryCost, SafetyVerdict } from './entry-step.ts';
+import type { AlertSink, EntryLatch } from './faults.ts';
+import { createAlertLimiter } from './health-alerts.ts';
+import { createHealth, type HealthCounts, type HealthLog } from './health.ts';
+import { createLoop, type Loop, type LoopName } from './loops.ts';
+import { createPoolReader, type PoolReadCounts } from './pool-reader.ts';
+import type { Clock, SlotFeed } from './slots.ts';
+import type { VerdictGuard } from './time-guard.ts';
+import { createVetTally, type VetCounts } from './vet-tally.ts';
 
 export interface SafetyWiring {
   /** The vet's and the deploy watch's view of the read client: no simulate (C60, C106). */
@@ -217,6 +246,637 @@ export function entryCostOf(tunables: () => Tunables): EntryCost {
       } catch {
         return null;
       }
+    },
+  });
+}
+
+// ---------------------------------------------------------------- the data plane (s.21)
+
+export interface DataPlaneOptions {
+  readonly endpoint: ProviderEndpoint;
+  readonly transport: HttpTransport;
+  readonly socket: SocketFactory;
+  readonly timers: Timers;
+  readonly mono: MonoClock;
+  /** The clock the time guard watches: chainTime's readings are taken on it. */
+  readonly rawWall: WallClock;
+  /** The guard's own clock, the bot's one clock for decisions. */
+  readonly clock: Clock;
+  readonly time: { readonly guard: VerdictGuard; note(r: ChainTimeReading): void };
+  readonly slotFeed: SlotFeed;
+  readonly latch: EntryLatch;
+  readonly alerts: AlertSink;
+  readonly log: HealthLog;
+  readonly tagger: Tagger;
+  readonly random: UnitInterval;
+  tunables(): Tunables;
+  openPositions(): number | null;
+}
+
+/** Numbers and fixed codes only: no coin, pool, tag, slot or signature (D13). All since construction. */
+export interface DataPlaneReport {
+  /** Since start(); 0 before it; it stands still after stop(). */
+  readonly runMs: number;
+  readonly chain: ChainCounts;
+  readonly health: HealthCounts;
+  readonly vets: VetCounts;
+  readonly pools: PoolReadCounts;
+  /** The sums over every tick and every pools answer. */
+  readonly ingest: IngestCounts;
+  /** The sum of `count`; an open gap once. 'mint-evicted' is made inside the flow book and never passes here. */
+  readonly gaps: Readonly<Record<Exclude<GapCode, 'mint-evicted'>, number>>;
+  readonly stream: { readonly bytes: number; readonly reconnects: number; readonly shareRecycles: number };
+  readonly audits: {
+    /** Those with a coverage. */
+    readonly done: number;
+    readonly skipped: Readonly<Record<NonNullable<StreamAudit['skipped']>, number>>;
+    /** Over the last 720 done; null: none. */
+    readonly lowestBps: number | null;
+    /** The lower of the middle two. */
+    readonly medianBps: number | null;
+    readonly markerLimit: number;
+  };
+  /** The minute sample: every coin's windows, by why each is or is not complete. */
+  readonly windows: Readonly<Record<1 | 5 | 15, Readonly<Record<CompletenessWhy, number>>>>;
+  readonly sharedSuspectsHighest: number;
+  /** The book's size now. */
+  readonly firstSeen: number;
+  /** chainTime's 'ahead-of-feed' (C16). */
+  readonly clockAheadOfFeed: number;
+  readonly loops: Readonly<Record<LoopName, { readonly steps: number; readonly throws: number; readonly latestMs: number }>>;
+  readonly alertsSuppressed: number;
+}
+
+export interface DataPlane {
+  /** The stream and the four loops; a second start, or one after stop, does nothing. */
+  start(): void;
+  /** Final. */
+  stop(): void;
+  readonly breakers: BreakerSource;
+  readonly rent: RentSource & AccountRent;
+  readonly safety: SafetyService;
+  readonly pools: PoolReader;
+  /** null: no trade of this coin in the last 15 minutes. */
+  crowd(mint: Address): CrowdFlowSnapshot | null;
+  mints(): readonly Address[];
+  entryRefusal(k: 'token-expired' | 'money-check-stale'): void;
+  report(): DataPlaneReport;
+}
+
+export const PLANE_RULES = Object.freeze({
+  tickMs: 250,
+  /** The health loop, and the two loops that read. */
+  secondMs: 1_000,
+  notesPerTick: 500,
+  /** The FOMO signal, the decode baseline and the settings. */
+  signalMs: 10_000,
+  sampleMs: 60_000,
+  /** A vet, or a step of a reading loop, that runs this long is told. */
+  stuckMs: 60_000,
+  auditsKept: 720,
+});
+
+const D = PLANE_RULES;
+const WHYS: Readonly<Record<CompletenessWhy, 0>> = Object.freeze({ 'gap-free': 0, audited: 0, pending: 0, 'hard-gap': 0, 'open-gap': 0, 'slot-unknown': 0, unaudited: 0, 'too-few': 0, 'coverage-low': 0 });
+const GAPS: DataPlaneReport['gaps'] = Object.freeze({
+  'seq-jump': 0,
+  'new-round': 0,
+  'new-generation': 0,
+  shed: 0,
+  malformed: 0,
+  'late-id': 0,
+  'queue-dropped': 0,
+  oversize: 0,
+  'logs-missing': 0,
+  'stream-down': 0,
+  'note-unreadable': 0,
+  'stale-note': 0,
+  'ahead-note': 0,
+  'note-broken': 0,
+  'note-truncated': 0,
+  'note-undecoded': 0,
+  'dedupe-overflow': 0,
+  'pool-unresolved': 0,
+});
+const SKIPS: DataPlaneReport['audits']['skipped'] = Object.freeze({ 'feed-unknown': 0, 'page-short': 0, 'stream-down': 0, unread: 0 });
+const FLOW_MINUTES = Object.freeze([1, 5, 15] as const);
+
+/** Adds every number of `more` to the same one of `sum`, however deep; both have the same shape. */
+function plus<T>(sum: T, more: T): T {
+  if (typeof sum === 'number') {
+    return (sum + (more as number)) as T;
+  }
+  return Object.freeze(Object.fromEntries(Object.entries(sum as object).map(([k, v]) => [k, plus(v as unknown, (more as Readonly<Record<string, unknown>>)[k])]))) as T;
+}
+
+const hasFns = (v: unknown, ...names: readonly string[]): boolean =>
+  typeof v === 'object' && v !== null && names.every((n) => typeof (v as Readonly<Record<string, unknown>>)[n] === 'function');
+
+/** When a denied read may be asked again; null for any other failure. */
+const retryOf = (f: ChainFailure): number | null => (f.kind === 'denied' ? f.retryAtMs : null);
+
+/**
+ * Everything that watches the chain, built once per process and joined here (s.21.2: the order is the design's). Nothing
+ * is asked and no timer runs before start(). A TypeError for a missing part; after that nothing here throws.
+ */
+export function createDataPlane(o: DataPlaneOptions): DataPlane {
+  const { endpoint, transport, socket, timers, mono, rawWall, clock, time, slotFeed, latch, alerts, log, tagger, random } = o; // each read once
+  if (
+    typeof endpoint !== 'object' ||
+    !hasFns(transport, 'post') ||
+    typeof socket !== 'function' ||
+    !hasFns(timers, 'after', 'timeoutSignal') ||
+    !hasFns(mono, 'nowMs') ||
+    !hasFns(rawWall, 'now') ||
+    !hasFns(clock, 'now') ||
+    !hasFns(time, 'note') ||
+    !hasFns(time.guard, 'verdict') ||
+    !hasFns(slotFeed, 'currentSlot', 'report') ||
+    !hasFns(latch, 'set') ||
+    !hasFns(alerts, 'alert') ||
+    !hasFns(log, 'change') ||
+    !hasFns(tagger, 'tag') ||
+    !hasFns(random, 'unitInterval') ||
+    !hasFns(o, 'tunables', 'openPositions')
+  ) {
+    throw new TypeError('the data plane needs an endpoint, a transport, a socket factory, timers, its clocks, the time guard, the slot feed, the latch, the alerts, the log, a tagger, a random source, the settings and the open positions');
+  }
+  const tunables = (): Tunables => o.tunables();
+
+  // ---------------------------------------------------------------- what the loops keep
+
+  let startedAt: number | null = null;
+  let stoppedAt: number | null = null;
+  let isBlocked = false;
+  /** The last cluster check was good, and none has been owed since. */
+  let clusterGood = false;
+  let streamBytes = 0;
+  let clockAheadOfFeed = 0;
+  let lastSignal: FomoSignal | null = null;
+  let baselineReady = false;
+  let newAudit: AuditResult | null = null;
+  let auditedAt: number | null = null;
+  let segments: readonly AuditSegment[] = [];
+  let lastUpper: Slot | null = null;
+  let coverages: readonly number[] = [];
+  let auditsDone = 0;
+  const skipped = { ...SKIPS };
+  let sharedSuspectsHighest = 0;
+  const windows = { 1: { ...WHYS }, 5: { ...WHYS }, 15: { ...WHYS } };
+  const isStopped = (): boolean => stoppedAt !== null;
+
+  // ---------------------------------------------------------------- the parts, in the design's order
+
+  const p0 = createP0Plan();
+  const p3 = createP3Plan();
+  const events: ChainEvents = Object.freeze({
+    event: (e: ChainEvent): void => {
+      if (isStopped()) {
+        return;
+      }
+      if (e.code === 'chain-blocked' || e.code === 'chain-unblocked') {
+        isBlocked = e.code === 'chain-blocked';
+        clusterGood = clusterGood && isBlocked; // once it is open again the cluster is asked anew
+        p0.blocked(isBlocked);
+      }
+      health.event(e);
+    },
+  });
+  const governor = createBudgetGovernor({ provider: endpoint.id, mono, events });
+  const limiter = createAlertLimiter({ mono, alerts, latch });
+  const health = createHealth({
+    mono,
+    clock,
+    guard: time.guard,
+    stream: Object.freeze({ stats: () => stream.stats(), recycle: () => stream.recycle() }),
+    slots: Object.freeze({ currentSlot: () => slotFeed.currentSlot() }),
+    clusterDue: () => client.needsClusterCheck(),
+    selfTest: (v) => vetting.selfTest(v),
+    voidVenue: (v) => {
+      vetting.voidVenue(v);
+    },
+    beats: () => ({ tick: loops.tick.beatMs(), health: loops.health.beatMs() }),
+    openPositions: () => o.openPositions(),
+    latch,
+    alerts,
+    log,
+    limiter,
+  });
+  const outcomes: OutcomeSink = Object.freeze({
+    outcome: (x: ReadOutcome): void => {
+      if (!isStopped()) {
+        health.outcomes.outcome(x);
+      }
+    },
+  });
+  const reporter: SlotReporter = Object.freeze({
+    report: (channel: 'stream' | 'http' | 'http-2', slot: unknown): void => {
+      health.reported(channel);
+      slotFeed.report(channel, slot);
+    },
+  });
+  const stream = createStreamClient({
+    endpoint,
+    socket,
+    timers,
+    mono,
+    jitter: () => random.unitInterval(),
+    slots: reporter,
+    budget: Object.freeze({
+      chargeStream: (bytes: number): boolean => {
+        streamBytes += bytes;
+        return governor.chargeStream(bytes);
+      },
+    }),
+    events,
+    logs: STREAM_LOGS,
+  });
+  const client: ReadClient = createReadClient({
+    endpoint,
+    transport,
+    budget: governor,
+    mono,
+    wall: rawWall,
+    slots: Object.freeze({ report: reporter.report, currentSlot: () => slotFeed.currentSlot() }),
+    stream: Object.freeze({ recycle: () => stream.recycle() }),
+    events,
+    outcomes,
+  });
+  // C106: the whole client goes to the probe only; every other part holds an object without `simulate` and `transaction`
+  const accounts: ReadClient['accounts'] = (keys, opts) => client.accounts(keys, opts);
+  const vetReads = Object.freeze({ accounts, programAccounts: ((q, opts) => client.programAccounts(q, opts)) satisfies ReadClient['programAccounts'] });
+  const poolReads = Object.freeze({ accounts });
+  const p0Reads: Pick<ReadClient, 'verifyCluster' | 'needsClusterCheck' | 'chainTime' | 'rentExemptMinimum'> = Object.freeze({
+    verifyCluster: () => client.verifyCluster(),
+    needsClusterCheck: () => client.needsClusterCheck(),
+    chainTime: (opts) => client.chainTime(opts),
+    rentExemptMinimum: (bytes, opts) => client.rentExemptMinimum(bytes, opts),
+  });
+  const p3Reads: Pick<ReadClient, 'recentSignatures'> = Object.freeze({ recentSignatures: (of, q, opts) => client.recentSignatures(of, q, opts) });
+
+  const firstSeen = new FirstSeenBook(mono);
+  const flow = createFlowBook();
+  const gaps = { ...GAPS };
+  const openGaps = new Set<string>();
+  const sink: FlowSink = Object.freeze({
+    add: (l: FlowLeg): void => {
+      flow.add(l);
+    },
+    gap: (g: GapEvent): void => {
+      flow.gap(g);
+      const key = `${g.code}:${g.fromMono}`;
+      const again = openGaps.has(key);
+      if (g.toMono === null) {
+        openGaps.add(key);
+      } else {
+        openGaps.delete(key);
+      }
+      if (!again && g.code !== 'mint-evicted') {
+        gaps[g.code] += g.count;
+      }
+    },
+    expire: (monoMs: number): void => {
+      flow.expire(monoMs);
+    },
+  });
+  const ingest = createIngest({ tagger, firstSeen, flow: sink });
+  const baselines = createBaselines();
+  const signal = createFomoSignal();
+  const rents = createRentBook({ mono });
+  const vetting = createSafety({ client: vetReads, probeClient: client, firstSeen, mono, wall: clock, rent: rents.rent, tagger, random, tunables, notes: health.notes });
+  const tally = createVetTally({ mono });
+  const safety = tally.wrap(vetting);
+  const pools = createPoolReader({ client: poolReads, timers, mono, venues: health.notes });
+
+  // ---------------------------------------------------------------- the tick
+
+  /** Every count since construction: an answer about no pool counts nothing and has every count's shape. */
+  let total: IngestCounts = ingest.learnPools([], 0);
+  let lastTickAt: number | null = null;
+  const newSums = (): { markerNotes: number; liveMs: number; legs: number; decoded: number } => ({ markerNotes: 0, liveMs: 0, legs: 0, decoded: 0 });
+  /** Since the last wall minute began. */
+  let minute = newSums();
+  /** Accepted marker notes since the last signal step. */
+  let markerNotes = 0;
+  const count = (c: IngestCounts): void => {
+    total = plus(total, c);
+  };
+
+  const tickStep = (): void => {
+    const at = mono.nowMs();
+    const feedSlot = slotFeed.currentSlot() as Slot | null;
+    // with no feed slot to judge them against, the notes stay in the stream's own queue (P132)
+    const notes = feedSlot === null ? [] : stream.drainLogs(D.notesPerTick);
+    const stats = stream.stats();
+    const live = stats.state === 'live';
+    const c = ingest.tick({ notes, stats, asked: STREAM_LOGS.length, feedSlot, monoMs: at });
+    health.ingested(c, live, feedSlot !== null);
+    count(c);
+    markerNotes += c.markerNotes;
+    minute.markerNotes += c.markerNotes;
+    minute.legs += c.decode.legs;
+    minute.decoded += c.decode.decoded;
+    minute.liveMs += live && lastTickAt !== null ? Math.max(0, at - lastTickAt) : 0;
+    lastTickAt = at;
+  };
+
+  // ---------------------------------------------------------------- the health loop
+
+  let version = '';
+  let logsMissingSince: number | null = null;
+  /** The last signal step and the last sample, or the first look: both are counted from the start. */
+  let signalAt: number | null = null;
+  let sampledAt: number | null = null;
+  let minuteOf: number | null = null;
+
+  const snapshotOf = (mint: Address, at: number): CrowdFlowSnapshot | null =>
+    flow.snapshot(mint, at, {
+      ring: ingest.ledger().ring(),
+      segments,
+      pendingSince: ingest.oldestPendingMono(),
+      firstSeenMono: firstSeen.firstSeenMono(mint),
+      evidence: Object.freeze({ fomoSignalOpen: lastSignal === null || lastSignal.open, baselineReady, auditAgeMs: auditedAt === null ? null : at - auditedAt }),
+    });
+  const sample = (at: number): void => {
+    for (const mint of flow.mints()) {
+      for (const w of snapshotOf(mint, at)?.windows ?? []) {
+        windows[w.minutes][w.why] += 1;
+      }
+    }
+    const suspects = flow.sharedSuspects(at);
+    sharedSuspectsHighest = Math.max(sharedSuspectsHighest, suspects);
+    if (suspects > 0) {
+      limiter.send({ code: 'flow-shared-suspects', severity: 'info' });
+    }
+  };
+  const signalStep = (at: number, live: boolean): void => {
+    const base = baselines.current(clock.now());
+    baselineReady = base.ready;
+    health.decodeBaseline(base.decodeShareBps);
+    const s = signal.step({ monoMs: at, streamLive: live, markerNotes, logsMissingSince, baselines: base, audit: newAudit });
+    markerNotes = 0;
+    newAudit = null; // one audit is given to one step
+    lastSignal = s;
+    health.signal(s);
+    const now = ruleVersionOf(tunables());
+    if (now !== version) {
+      version = now;
+      vetting.voidAll(); // the settings changed (C91), or this is the first look at them
+    }
+  };
+  const healthStep = (): void => {
+    health.step();
+    const at = mono.nowMs();
+    const stats = stream.stats();
+    const live = stats.state === 'live';
+    logsMissingSince = live && stats.logs.live < STREAM_LOGS.length ? (logsMissingSince ?? at) : null;
+    for (const name of ['p0', 'p3'] as const) {
+      const busy = loops[name].busySinceMs();
+      if (busy !== null && at - busy >= D.stuckMs) {
+        limiter.send({ code: `loop-stuck:${name}`, severity: 'warn' });
+      }
+    }
+    const vet = tally.runningMs();
+    if (vet !== null && vet >= D.stuckMs) {
+      limiter.send({ code: 'vet-stuck', severity: 'warn' });
+    }
+    // a wall minute that ended goes in before anything asks for the baselines of a later hour
+    const wallMinute = Math.floor(clock.now() / 60_000);
+    if (minuteOf !== null && wallMinute !== minuteOf) {
+      baselines.minute(minuteOf * 60_000, { markerNotes: minute.markerNotes, liveMs: minute.liveMs, decode: { legs: minute.legs, decoded: minute.decoded } });
+    }
+    if (wallMinute !== minuteOf) {
+      minuteOf = wallMinute;
+      minute = newSums();
+    }
+    signalAt ??= at;
+    sampledAt ??= at;
+    if (at - sampledAt >= D.sampleMs) {
+      sampledAt = at;
+      sample(at);
+    }
+    if (at - signalAt >= D.signalMs) {
+      signalAt = at;
+      signalStep(at, live);
+    }
+  };
+
+  // ---------------------------------------------------------------- the reads
+
+  /** One P0 job; `done` hears its end whatever happens, or the plan would give it again at once. */
+  const runP0 = async (job: P0Job): Promise<{ readonly r: P0Result; readonly retryAt: number | null }> => {
+    if (job.kind === 'cluster') {
+      const r = await p0Reads.verifyCluster();
+      if (r.ok && !isStopped()) {
+        clusterGood = true;
+        health.clusterOk();
+      }
+      return r.ok ? { r: 'ok', retryAt: null } : { r: 'failed', retryAt: retryOf(r.failure) };
+    }
+    if (job.kind === 'rent') {
+      const r = await p0Reads.rentExemptMinimum(job.bytes, { priority: 'P0', feature: 'rent' });
+      if (r.ok && !isStopped()) {
+        rents.learn(job.bytes, r.value);
+      }
+      return r.ok ? { r: 'ok', retryAt: null } : { r: 'failed', retryAt: retryOf(r.failure) };
+    }
+    const reading = await p0Reads.chainTime({ priority: 'P0', feature: 'clock' });
+    if (isStopped()) {
+      return { r: 'none', retryAt: null };
+    }
+    time.note(reading);
+    if (reading.kind === 'time') {
+      return { r: 'ok', retryAt: null };
+    }
+    if (reading.why === 'ahead-of-feed') {
+      clockAheadOfFeed += 1;
+      return { r: 'ahead-of-feed', retryAt: null };
+    }
+    return reading.why === 'failed' ? { r: 'failed', retryAt: retryOf(reading.failure) } : { r: 'none', retryAt: null };
+  };
+  const p0Step = async (): Promise<void> => {
+    const job = p0.next(mono.nowMs(), p0Reads.needsClusterCheck());
+    if (job === null) {
+      return;
+    }
+    let end: { readonly r: P0Result; readonly retryAt: number | null } = { r: 'failed', retryAt: null };
+    try {
+      end = await runP0(job);
+    } finally {
+      p0.done(job, end.r, mono.nowMs(), end.retryAt);
+    }
+  };
+
+  const NO_PAGE: Readonly<Record<'marker' | 'signer' | 'fee-account', AnchorReading | null>> = Object.freeze({ marker: null, signer: null, 'fee-account': null });
+  /** The cycle now running: what its pages said. */
+  let cycle: { readonly readings: Record<'marker' | 'signer' | 'fee-account', AnchorReading | null>; audit: StreamAudit | null } = { readings: { ...NO_PAGE }, audit: null };
+
+  const auditPage = (page: readonly SigEntry[] | null, at: number): void => {
+    const { audit, segment } = auditOf({ page, feedSlot: slotFeed.currentSlot() as Slot | null, streamLive: stream.state() === 'live', previousUpper: lastUpper, monoMs: at }, { tagger, delivered: (tag) => ingest.delivered(tag) });
+    cycle.audit = audit;
+    segments = Object.freeze([...segments, ...(segment === null ? [] : [segment])].filter((s) => at - s.monoMs <= AUDIT_RULES.keepMs));
+    lastUpper = segment?.upperSlot ?? lastUpper;
+    if (audit.coverageBps !== null) {
+      auditsDone += 1;
+      auditedAt = at;
+      coverages = [...coverages, audit.coverageBps].slice(-D.auditsKept);
+    } else if (audit.skipped !== null) {
+      skipped[audit.skipped] += 1;
+    }
+  };
+  /** After the last page: the two ratios, and the one result the next signal step gets. */
+  const endCycle = (): void => {
+    const { marker, signer, 'fee-account': fee } = cycle.readings;
+    const ratios = { signerRatioBps: marker === null || signer === null ? null : ratioBps(marker, signer), feeRatioBps: marker === null || fee === null ? null : ratioBps(fee, marker) };
+    if (ratios.signerRatioBps !== null || ratios.feeRatioBps !== null) {
+      baselines.audit(clock.now(), ratios);
+    }
+    if (cycle.audit !== null) {
+      newAudit = Object.freeze({ stream: cycle.audit, ...ratios });
+    }
+  };
+  const PAGE_OF: Readonly<Record<'marker' | 'signer' | 'fee-account', Address>> = Object.freeze({ marker: FOMO.marker, signer: FOMO.signer, 'fee-account': FOMO.feeAccount });
+
+  const runP3 = async (job: P3Job): Promise<'ok' | 'too-large' | 'failed'> => {
+    if (job.kind === 'pools') {
+      const keys = ingest.pendingPools();
+      const r = await poolReads.accounts(keys, { priority: 'P3', feature: 'crowdflow' });
+      if (!isStopped()) {
+        const answer = r.ok ? keys.map((pool, i): PoolAnswer => ({ pool, owner: r.value[i]?.owner ?? null, data: r.value[i]?.data ?? null })) : 'failed';
+        count(ingest.learnPools(answer, mono.nowMs()));
+      }
+      return r.ok ? 'ok' : 'failed';
+    }
+    const { kind, limit } = job;
+    if (kind === 'marker') {
+      cycle = { readings: { ...NO_PAGE }, audit: null };
+    }
+    let page: readonly SigEntry[] | null = null;
+    let end: 'ok' | 'too-large' | 'failed' = 'failed';
+    try {
+      const r = await p3Reads.recentSignatures(PAGE_OF[kind], { limit }, { priority: 'P3', feature: kind === 'marker' ? 'audit' : 'anchors' });
+      page = r.ok ? r.value : null;
+      end = r.ok ? 'ok' : r.failure.kind === 'too-large' ? 'too-large' : 'failed';
+    } finally {
+      if (!isStopped()) {
+        const at = mono.nowMs();
+        cycle.readings[kind] = anchorOf(kind, page, at);
+        if (kind === 'marker') {
+          auditPage(page, at);
+        } else if (kind === 'fee-account') {
+          endCycle();
+        }
+      }
+    }
+    if (kind === 'marker' && end === 'too-large' && !isStopped()) {
+      limiter.send({ code: 'audit-page-too-large', severity: 'info' });
+    }
+    return end;
+  };
+  const p3Step = async (): Promise<void> => {
+    const job = p3.next(mono.nowMs(), { ready: clusterGood && !isBlocked, pendingPools: ingest.pendingPools().length });
+    if (job === null) {
+      return;
+    }
+    let end: 'ok' | 'too-large' | 'failed' = 'failed';
+    try {
+      end = await runP3(job);
+    } finally {
+      p3.done(job, end, mono.nowMs());
+    }
+  };
+
+  // ---------------------------------------------------------------- the loops
+
+  const loopOf = (name: LoopName, everyMs: number, step: () => void | Promise<void>): Loop =>
+    createLoop({
+      name,
+      everyMs,
+      timers,
+      mono,
+      step,
+      threw: (l) => {
+        health.threw(l);
+      },
+    });
+  const loops: Readonly<Record<LoopName, Loop>> = Object.freeze({
+    tick: loopOf('tick', D.tickMs, tickStep),
+    health: loopOf('health', D.secondMs, healthStep),
+    p0: loopOf('p0', D.secondMs, p0Step),
+    p3: loopOf('p3', D.secondMs, p3Step),
+  });
+
+  const monoNow = (): number => {
+    try {
+      return mono.nowMs();
+    } catch {
+      return Number.NaN;
+    }
+  };
+
+  return Object.freeze({
+    start: (): void => {
+      if (startedAt !== null || isStopped()) {
+        return;
+      }
+      startedAt = monoNow();
+      stream.start();
+      for (const l of Object.values(loops)) {
+        l.start();
+      }
+    },
+    stop: (): void => {
+      if (isStopped()) {
+        return;
+      }
+      stoppedAt = monoNow();
+      for (const l of Object.values(loops)) {
+        l.stop();
+      }
+      stream.stop();
+    },
+    breakers: Object.freeze({ breakers: health.breakers }),
+    rent: rents.rent,
+    safety,
+    pools: Object.freeze({ read: pools.read }),
+    crowd: (mint: Address): CrowdFlowSnapshot | null => {
+      try {
+        return snapshotOf(mint, mono.nowMs());
+      } catch {
+        return null; // no clock, no snapshot
+      }
+    },
+    mints: () => flow.mints(),
+    entryRefusal: (k: 'token-expired' | 'money-check-stale'): void => {
+      health.entryRefusal(k);
+    },
+    report: (): DataPlaneReport => {
+      const ran = startedAt === null ? 0 : (stoppedAt ?? monoNow()) - startedAt;
+      const sorted = [...coverages].sort((a, b) => a - b);
+      const stats = stream.stats();
+      return Object.freeze({
+        runMs: Number.isFinite(ran) ? ran : 0,
+        chain: health.chain(),
+        health: health.counts(),
+        vets: tally.counts(),
+        pools: pools.counts(),
+        ingest: total,
+        gaps: Object.freeze({ ...gaps }),
+        stream: Object.freeze({ bytes: streamBytes, reconnects: stats.reconnects, shareRecycles: stats.shareRecycles }),
+        audits: Object.freeze({
+          done: auditsDone,
+          skipped: Object.freeze({ ...skipped }),
+          lowestBps: sorted[0] ?? null,
+          medianBps: sorted[Math.floor((sorted.length - 1) / 2)] ?? null,
+          markerLimit: p3.markerLimit(),
+        }),
+        windows: Object.freeze(Object.fromEntries(FLOW_MINUTES.map((m) => [m, Object.freeze({ ...windows[m] })]))) as DataPlaneReport['windows'],
+        sharedSuspectsHighest,
+        firstSeen: firstSeen.size(),
+        clockAheadOfFeed,
+        loops: Object.freeze(Object.fromEntries(Object.entries(loops).map(([name, l]) => [name, l.stats()]))) as DataPlaneReport['loops'],
+        alertsSuppressed: limiter.suppressed(),
+      });
     },
   });
 }
