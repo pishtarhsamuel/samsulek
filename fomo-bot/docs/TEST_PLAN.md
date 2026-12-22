@@ -2057,6 +2057,14 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - import-graph.test.ts: A4 and A12 for data-jobs.ts, AUDIT_RULES by name only.
    - Planted bugs: 62 on the real code, all caught (one after a main-session test for a rent of 0).
 
+   Done in step 3h-2 (s.21.16; UNREVIEWED, to review R4): the loops and the breakers (readings R200 to R225):
+   - tests/unit/app/loops.test.ts (19): no overlap, no catch-up, a throw, a stop, the beat.
+   - tests/unit/app/chain-health.test.ts (21): the share at its edge, what is evidence and what is not, the counts.
+   - tests/unit/app/health.test.ts (48): the one rule of every breaker, failing sources and clocks, the latch, the log, counts().
+   - tests/unit/app/health-breakers.test.ts (44): what opens each breaker, one ms before and on time.
+   - tests/property/app/health.property.test.ts (6): any events in any order, against the real entryBlocks and a reference.
+   - Planted bugs: 148 on the real code, all caught (nine after main-session tests).
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

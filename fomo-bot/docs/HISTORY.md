@@ -834,3 +834,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   the coming health checks will count. And a trade we saw but could not read now counts as missed, not as "nothing there".
 - Dec 22, part 3h-4: a timetable for the bot's questions to the free data server (is this the right chain, what time is it,
   what does an account cost, which FOMO trades did we miss). Two simulated days with random trouble never broke a limit.
+- Dec 22, part 3h-2: the bot's safety switches. If its data is late, its clock is off, the data server blocks it or a program
+  it trades on changes, it stops buying at once, and starts again only after five calm minutes. Selling never waits for them.

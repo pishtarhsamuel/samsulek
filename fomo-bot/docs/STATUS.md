@@ -140,9 +140,10 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
    block the chain skipped is no error of the server.
 24. **Step 3h-4** (app/data-jobs.ts: what the bot asks the free data server next, spaced so that its limits are never met, and
    the rent it learned): 62 new tests, planted bugs 62 of 62, s.21.15.
+25. **Step 3h-2** (app/loops.ts, app/chain-health.ts, app/health.ts: the four timers, and the breakers that stop all buying when
+   the bot cannot trust what it sees): 144 new tests, planted bugs 148, all caught, s.21.16.
 Next: **3h's code** (the health loops and the engine's wiring, C111), in seven parts, each with its tests first (s.21.12):
-3h-0, 3h-1 and 3h-4 are done; 3h-2 (loops and breakers), 3h-3 (alerts and counts), 3h-5 (the data plane), 3h-6 (the engine,
-the shadow); then
+3h-0, 3h-1, 3h-2 and 3h-4 are done; 3h-3 (alerts and counts), 3h-5 (the data plane), 3h-6 (the engine, the shadow); then
 review R4 (3g and 3h) with its 30-minute shadow, then 3i, 3j and R5, which close Phase 3.
 Asked by the owner on 2026-12-22: when 3h is built and R4 has passed, tell them it is time to switch the session's model and
 give the commands again (they want a cheaper main model with a stronger advisor). The agents in .claude/agents/ inherit the

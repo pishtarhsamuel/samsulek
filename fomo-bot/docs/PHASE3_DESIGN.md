@@ -6809,7 +6809,7 @@ Rules of createLoop, all on injected clocks:
 - A step that ends after stop() sets no timer. A timer that fires after stop() does nothing.
 - An `after` that throws: `threw(name)`; that loop is dead, and its beat or the evidence it fed goes stale.
 
-**A throw in any loop** -> `health.threw`: DATA_STALE is touched (open for at least 60 s) and the alert
+**A throw in any loop** -> `health.threw`: DATA_STALE is tripped (open for at least 60 s) and the alert
 `health-loop-bug:<name>` ('bug', limited). A 'bug' alert, not the latch: s.8's row for a tick that throws. An `our-bug`
 result of the read client is the latch 'bug' (C6), at any priority.
 **Behind, dead or asleep**: `breakers()` reads the tick's and the health loop's beats itself: 5,000 ms old or more, or null
@@ -6828,7 +6828,9 @@ One rule for all. A breaker is a **cell** with `badAt` (the last time its eviden
 - then quiet for 300,000 ms: `until` = ceil(clock.now() + the quiet time left); an unreadable wall clock gives null;
 - then absent from the list.
 
-`trip` sets badAt = now whatever the state. `touch` sets it only while the cell is open. A clock that goes back keeps it open.
+`trip` sets badAt = now whatever the state. `touch` sets it only while the cell is open (at the last look, or tripped since:
+3h-2, R214). What is told (an event, a note, a tick, a signal) counts from the moment it was told, and what is told while
+no clock can be read counts from the first look that can (R210, R212). A clock that goes back keeps it open.
 `breakers()` and `step()` both call the same `refresh()`: it takes the new evidence and reads the live sources at that moment,
 so nothing waits for the next health step.
 
@@ -6841,7 +6843,7 @@ Scopes, as risk/blocks.ts's BreakerScope: "all" = `{kind: 'all'}`; "crowdflow" =
 | RPC_ERRORS, all | T: counted failures x 5 > counted results in (now - 120,000, now]; any P0 denial. t: any counted failure | 300,000 |
 | PROVIDER_BLOCKED, all | T while blocked: from `chain-blocked` to `chain-unblocked` | 0 |
 | CLUSTER, all | T while: no `clusterOk` in this run; `chain-wrong-cluster` seen (for good); no `clusterOk` since the last `chain-unblocked`; `clusterDue()` true for 600,000 ms or more | 0 |
-| CLOCK, all | T while VERDICT_ACTIONS[guard.verdict(clock.now())] is not 'none', **read at the call** (C13); a throw counts as bad | 0 |
+| CLOCK, all | T while guard.verdict(clock.now()) is not 'trusted' (the one verdict with the action 'none' in VERDICT_ACTIONS; 3h-2), **read at the call** (C13); a throw counts as bad | 0 |
 | VENUE_CHANGED, that venue | T: `deployChanged` (and then T at every refresh until the process ends); `layoutNewer`; `builderSuspect`; five or more `venue.unknown` of that venue in (now - 600,000, now]. t: `selfTest(venue)` not 'green' | 1,800,000 |
 | FOMO_SIGNAL, crowdflow | T while the last signal's `open`, or no signal yet | 0 |
 | DECODE, crowdflow | T: judged and low. t: not judged | 1,800,000 |
@@ -6862,7 +6864,9 @@ Scopes, as risk/blocks.ts's BreakerScope: "all" = `{kind: 'all'}`; "crowdflow" =
 - **No breaker waits on a P3 read** (C49): the audit reaches only FOMO_SIGNAL, whose own rules (s.20.10) clear audit reasons
   after 60 minutes without one.
 - `breakers()` never throws. If `refresh` throws or the monotonic clock is not finite, the answer is one DATA_STALE, all,
-  `until: null`, with the limited alert `health-bug` ('bug'). Order: BREAKER_NAMES; for VENUE_CHANGED pump-curve then pumpswap.
+  `until: null`, with the limited alert `health-bug` ('bug'), and it trips DATA_STALE (3h-2, R211: else entries would be
+  back at once, without the 5 minutes of RISK_POLICY s.7). An `our-bug` result sets the latch before the read's caller goes on
+  (R215: the gates read the latch before they ask `breakers()`). Order: BREAKER_NAMES; for VENUE_CHANGED pump-curve then pumpswap.
 - Not computed here: TELEGRAM_DOWN and RESOURCES (part 2 joins them through the `breakers` option, C119; the beats are a
   stricter part of RESOURCES), PRICE_DIVERGENCE (Phase 4), SEND_FAILURES (Phase 8).
 - **The join**: the engine's `breakers()` is the plane's list, then the option's, nothing merged or dropped. If the option
@@ -7325,3 +7329,34 @@ Built as s.21.2 and s.21.6 say:
 
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 5,840 tests, 5,839 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67% lines; root pytest, ruff, mypy, guard-hook tests.
+
+### 21.16 As built in step 3h-2 (2026-12-22; UNREVIEWED, to review R4)
+
+Built as s.21.2 to s.21.5 say, with four sentences of s.21.3 and s.21.4 made exact:
+1. **Changes** (all new): **app/loops.ts** (`createLoop`), **app/chain-health.ts** (`createChainHealth`, `isOurBug`),
+   **app/health.ts** (`createHealth`: the nine cells, `breakers()`, `counts()`). No alerts yet (3h-3), and nothing uses them yet.
+2. **Readings** R200 to R225 (in the tests' headers) are all accepted. Those that decide something: R201 a loop whose clock is
+   unreadable makes no beat, so its old beat goes stale; R204 an outcome no read client makes is our own bug; R205 a counted
+   failure no clock can place is bad on its own, an answer like it is not counted; R206 a P0 denial is also a result and a
+   failure of the share; R213 a time from the future is not fresh; R218 health is refused at construction (TypeError) when
+   the monotonic clock cannot be read; R222 the 10 minutes of DECODE run from health's construction; R225 after a clock went
+   back, an open breaker stays its whole time from the next look.
+3. **Main-session choices**: health.ts does not import VERDICT_ACTIONS: A4 keeps app/time-guard.ts to the engine, so 'trusted'
+   alone is good, and a test compares that with VERDICT_ACTIONS verdict by verdict. Windows are kept by exact times, not in
+   the buckets of s.21.2; DECODE's keeps running sums, so a look does not add up 2,400 ticks. The latch is set inside `outcome()`; if the latch throws, every later look tries again and answers
+   DATA_STALE until it holds.
+4. **What the tests found** in the first code, all fixed: an open FOMO signal that closed before the next look was forgotten; a
+   failure just before RPC_ERRORS ended did not keep it open; times from the future counted as fresh; the latch waited for
+   the next look; a wall clock giving null made an end; unknown events told while no clock could be read were lost; missing
+   parts were not refused.
+5. **Tests first**: by the test-engineer from s.21 without the new code (D14). New: tests/unit/app/loops.test.ts (19),
+   chain-health.test.ts (21), health.test.ts (48), health-breakers.test.ts (44), health-fixtures.ts,
+   tests/property/app/health.property.test.ts (6: the real entryBlocks takes every answer; bad evidence holds its whole time
+   through failing sources and clocks; DECODE against a reference), 6 canaries (A4 and A12 of the three files). Seven of the
+   tests are the main session's, written for planted bugs that survived.
+6. **Planted bugs** (scratchpad mut-3h2.py, on the real code): 148. Nine survived at first, all where a
+   clock could not be read, a sink failed once or a tick was longer than its window, and have a test now.
+7. **What it means today**: nothing calls health yet. 3h-5 makes one per process, and 3h-6 puts its list into the engine.
+
+**Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
+5,984 tests, 5,983 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.68% lines; root pytest, ruff, mypy, guard-hook tests.
