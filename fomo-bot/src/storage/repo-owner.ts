@@ -27,6 +27,9 @@ export const OWNER_AUDIT_ACTIONS = Object.freeze([
   'owner:off',
   'owner:paper',
   'owner:golive',
+  'owner:kill',
+  'owner:panic',
+  'owner:sell',
 ] as const);
 export type OwnerAuditAction = (typeof OWNER_AUDIT_ACTIONS)[number];
 
@@ -83,7 +86,21 @@ export function resumeHalt(tx: Tx, at: number, actor: OwnerActor, which: 'peak' 
 
 // ---------------------------------------------------------------- the pause
 
+const PAUSE = 'UPDATE flags SET paused = 1, paused_at = ?, updated_at = ? WHERE id = 1 AND paused = 0';
 const UNPAUSE = 'UPDATE flags SET paused = 0, paused_at = NULL, updated_at = ? WHERE id = 1 AND paused = 1';
+const PAUSING = Object.freeze(['pause', 'kill', 'panic'] as const);
+
+/** The owner's pause with the owner's row, which names the command that asked; false, and nothing written, when paused already. */
+export function pause(tx: Tx, at: number, actor: OwnerActor, command: (typeof PAUSING)[number]): boolean {
+  const atParam = msParam(at);
+  const by = oneOf(command, PAUSING, 'a command that pauses (pause, kill or panic)');
+  if (readFlags(tx).pausedAt !== null) {
+    return false;
+  }
+  appendOwnerAudit(tx, at, actor, 'owner:pause', { command: by });
+  expectChanges(tx.run(PAUSE, atParam, atParam), 1, 'setting the pause');
+  return true;
+}
 
 /** Clears the owner's pause with the owner's row; false, and nothing written, when there is none. */
 export function unpause(tx: Tx, at: number, actor: OwnerActor): boolean {

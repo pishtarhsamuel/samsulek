@@ -1,11 +1,14 @@
 // The owner's command parser (ENGINE_DESIGN s.7, s.17 8h; step 8h part 1): the text of a checked owner message in, one
 // command of s.7's list out, or a refusal with a code. Pure, strict and small: a command is `/name` in lower case,
 // then its arguments separated by single spaces, nothing before or after; no @suffix (private chats only), no other
-// command (the ones of later phases, /kill, /pause, /golive, /withdraw and the like, are unknown here: Telegram can
-// never reach them through this parser). /trades takes 1 to 10 (5 without one); /why an own order or position id by
+// command (the ones of later phases, /golive, /withdraw and the like, are unknown here: Telegram can never reach them
+// through this parser). /trades takes 1 to 10 (5 without one); /why an own order or position id by
 // its exact grammar (core/ids.ts); /set a tunable's name in its shape (the planner checks it is one) and a value of
 // digits only (no sign, dot, exponent or space), within u64; /cancel a tunable's name; /resume peak or streak.
 // Nothing refused carries the text. Written before src/telegram/commands.ts.
+// Step 3k-2 (PHASE3_DESIGN s.24.19): /pause, /kill, /panic (no argument), /sell with a position id, /resume pause. Reading:
+// - R513: their command objects are { kind: 'pause' }, { kind: 'kill' }, { kind: 'panic' }, { kind: 'sell', id } and { kind:
+//   'resume', which: 'pause' }: the specification names the commands and not the objects, and these follow the ones there are.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -71,27 +74,46 @@ describe('parseCommand: the commands of s.7, strictly', () => {
     refused('/set risk.perTradeBps 1 2', 'bad-args', 'set');
   });
 
-  it('/cancel: a tunable\'s name; /resume: peak or streak', () => {
+  it('/cancel: a tunable\'s name; /resume: peak, streak or pause', () => {
     assert.deepEqual(ok('/cancel risk.perTradeBps'), { ok: true, command: { kind: 'cancel', path: 'risk.perTradeBps' } });
     refused('/cancel', 'bad-args', 'cancel');
     refused('/cancel risk', 'bad-args', 'cancel');
     assert.deepEqual(ok('/resume peak'), { ok: true, command: { kind: 'resume', which: 'peak' } });
     assert.deepEqual(ok('/resume streak'), { ok: true, command: { kind: 'resume', which: 'streak' } });
-    for (const bad of ['', 'Peak', 'kill', 'halt', 'peak streak']) {
+    assert.deepEqual(ok('/resume pause'), { ok: true, command: { kind: 'resume', which: 'pause' } });
+    for (const bad of ['', 'Peak', 'Pause', 'kill', 'panic', 'halt', 'peak streak', 'pause peak', 'pauses']) {
       refused(`/resume ${bad}`.trimEnd(), 'bad-args', 'resume');
     }
   });
 
+  it('/pause, /kill and /panic take no argument; one with an argument is refused and is no stop command', () => {
+    for (const name of ['pause', 'kill', 'panic'] as const) {
+      assert.deepEqual(ok(`/${name}`), { ok: true, command: { kind: name } });
+      for (const extra of ['now', 'all', '1', POSITION, 'pause']) {
+        refused(`/${name} ${extra}`, 'bad-args', name);
+      }
+    }
+  });
+
+  it('/sell: one position id by its exact grammar, nothing else', () => {
+    assert.deepEqual(ok(`/sell ${POSITION}`), { ok: true, command: { kind: 'sell', id: POSITION } });
+    refused('/sell', 'bad-args', 'sell');
+    const body = POSITION.slice(3);
+    for (const bad of [ORDER, `cf_${body}`, `sd_${body}`, body, `${POSITION}0`, POSITION.slice(0, -1), POSITION.toUpperCase(), `ps_${body.toUpperCase()}`, `PS_${body}`, 'ps_1', 'all', '1', '*', `${POSITION} now`, `${POSITION} ${POSITION}`, `${POSITION},`]) {
+      refused(`/sell ${bad}`, 'bad-args', 'sell');
+    }
+  });
+
   it('the commands of later phases and every other name are unknown here', () => {
-    for (const name of ['kill', 'pause', 'unpause', 'golive', 'withdraw', 'off', 'paper', 'panic', 'sell', 'pair', 'approve', 'proposals', 'report', 'health', 'reset', 'confirm']) {
+    for (const name of ['unpause', 'stop', 'halt', 'killall', 'sellall', 'golive', 'withdraw', 'off', 'paper', 'pair', 'approve', 'proposals', 'report', 'health', 'reset', 'confirm']) {
       refused(`/${name}`, 'unknown');
       refused(`/${name} all`, 'unknown');
     }
-    assert.deepEqual([...COMMAND_NAMES].sort(), ['cancel', 'help', 'limits', 'pnl', 'positions', 'resume', 'rollback', 'set', 'start', 'status', 'strategies', 'trades', 'why']);
+    assert.deepEqual([...COMMAND_NAMES].sort(), ['cancel', 'help', 'kill', 'limits', 'panic', 'pause', 'pnl', 'positions', 'resume', 'rollback', 'sell', 'set', 'start', 'status', 'strategies', 'trades', 'why']);
   });
 
   it('only the exact form: lower case, single spaces, nothing around, no @suffix, no other character', () => {
-    for (const text of ['/Status', '/STATUS', '/status@fomo_bot', '/status ', ' /status', '/status\n', '/trades  5', '/trades\t5', '/set  a.b 1', '/st atus', '//status', '/', '/status ', '/stat\u0000us']) {
+    for (const text of ['/Status', '/STATUS', '/status@fomo_bot', '/status ', ' /status', '/status\n', '/trades  5', '/trades\t5', '/set  a.b 1', '/Kill', '/KILL', '/kill@fomo_bot', '/kill ', ' /kill', '/kill\n', '/kill\u00a0', 'kill', '/PANIC', '/panic!', '/st atus', '//status', '/', '/status ', '/stat\u0000us']) {
       const p = parseCommand(text);
       assert.ok(!p.ok, JSON.stringify(text));
     }
@@ -106,7 +128,7 @@ describe('parseCommand: the commands of s.7, strictly', () => {
   it('never throws, and a refusal never carries the text (property, 2,000 runs)', () => {
     const canary = 'CANARYownerTEXT';
     fc.assert(
-      fc.property(fc.string({ maxLength: 300 }), fc.constantFrom('', '/', '/set ', '/why ', '/trades ', '/resume '), (s, prefix) => {
+      fc.property(fc.string({ maxLength: 300 }), fc.constantFrom('', '/', '/set ', '/why ', '/trades ', '/resume ', '/sell ', '/kill ', '/panic '), (s, prefix) => {
         const text = `${prefix}${s}${canary}`;
         const p = parseCommand(text);
         return !JSON.stringify(p, (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v)).includes(canary);

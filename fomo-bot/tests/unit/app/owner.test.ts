@@ -13,6 +13,9 @@
 // - R483: "nothing of `u` is read" includes `in`, its keys and its prototype: no trap of a proxy runs, not only no getter.
 // - R484: refused also means no nonce is drawn; two refusals are two faults (the fault sink's own rules say how often the
 //   owner hears of them).
+// Step 3k-2 (s.24.19): the stop commands exist now (tests/unit/app/owner-stop.test.ts); a refused update also raises the
+// alert `owner-update-refused` (fatal); an update checked for another owner is refused before it is read. Reading:
+// - R514: the two alerts of a refusal ("as today, and the alert") may come in either order.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -237,9 +240,9 @@ describe('the read-only commands: read, reply, nothing else written', () => {
 });
 
 describe('refused and unknown commands: a usage reply, nothing done', () => {
-  it('s.7\'s never-possible commands do not exist: /kill, /pause, /golive, /paper, /off, /withdraw, /panic, /sell, /pair are unknown and change nothing', () => {
+  it('s.7\'s never-possible commands do not exist: /golive, /paper, /off, /withdraw, /pair, /unpause and the clearing of KILL are unknown and change nothing', () => {
     const w = ownerWorld();
-    for (const text of ['/kill', '/pause', '/golive momentum', '/paper momentum', '/off momentum', '/withdraw all', '/panic', '/sell ps_1', `/pair ${CODE}`, '/clearkill', 'hello']) {
+    for (const text of ['/golive momentum', '/paper momentum', '/off momentum', '/withdraw all', `/pair ${CODE}`, '/clearkill', '/unkill', '/unpause', '/resetHalt', 'hello']) {
       const before = dump(w.db);
       const out = run(w, textOf(text));
       assert.ok(out.code === 'refused:unknown' || out.code === 'refused:not-a-command', text);
@@ -527,7 +530,8 @@ describe('only an update the owner check made (PHASE3_DESIGN s.23.3): anything e
     assert.equal(dump(w.db), before, `${what}: no row of any table, no reply`);
     assert.equal(w.nonces, 1, `${what}: no nonce drawn`);
     assert.deepEqual(w.reports.map((r) => [r.site, r.fault.code, r.fault.scope, r.fault.bug]), [['owner', 'error:unexpected', 'latch', true]], what);
-    assert.deepEqual(w.alerts.seen, [{ code: 'error:unexpected', severity: 'bug', codes: ['owner'] }], `${what}: one alert`);
+    const raised = [...w.alerts.seen].sort((a, b) => (a.code < b.code ? -1 : 1));
+    assert.deepEqual(raised, [{ code: 'error:unexpected', severity: 'bug', codes: ['owner'] }, { code: 'owner-update-refused', severity: 'fatal' }], `${what}: the bug, and what it means for the owner (R514)`);
     assert.deepEqual(w.latch.blocked(), ['bug'], `${what}: entries latched`);
     const said = JSON.stringify(w.lines, (_k, x: unknown) => (typeof x === 'bigint' ? `${x}n` : x));
     assert.ok(!/entriesperday|q-forged|cf_|cmd:(?:set|tap|help)/i.test(said), `${what}: ${said}`);

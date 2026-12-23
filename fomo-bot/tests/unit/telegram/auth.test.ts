@@ -11,12 +11,15 @@
 // - R480: "not exported, and no function adds to them" is held by the whole list of the module's exports, so a new export
 //   is a reviewed change of that list.
 // - R481: they answer true or false itself, never another truthy value, and by a plain boolean signature (a type below).
+// Step 3k-2 (s.24.19, C132): isOwnerUpdate also asks for which owner, and takeOwnerUpdate says so once. Their own tests are at
+// the end of this file; here every call of isOwnerUpdate names the owner. Reading:
+// - R512: an owner id is compared as itself (===): a number, a text or an object that means the same id is another id.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fc from 'fast-check';
 import * as auth from '../../../src/telegram/auth.ts';
-import { PAIR_CODE_CHARS, checkOwner, isOwnerUpdate, isPairClaim, pairClaimOf, pairCodeFrom, pairCodeHash, sameHash, type OwnerCheck, type OwnerUpdate, type PairClaim } from '../../../src/telegram/auth.ts';
+import { PAIR_CODE_CHARS, checkOwner, isOwnerUpdate, isPairClaim, pairClaimOf, pairCodeFrom, pairCodeHash, sameHash, takeOwnerUpdate, type OwnerCheck, type OwnerUpdate, type PairClaim } from '../../../src/telegram/auth.ts';
 import { decodeUpdates, type DecodedUpdate } from '../../../src/telegram/updates.ts';
 
 const OWNER = 5_123_456_789n;
@@ -221,9 +224,9 @@ describe('the pairing claim (before any owner is paired)', () => {
 });
 
 /** What a function's type predicate promises, or never for a plain boolean. */
-type Promised<F> = F extends (v: unknown) => v is infer U ? U : never;
+type Promised<F> = F extends (v: unknown, ...rest: never[]) => v is infer U ? U : never;
 /** Compiles only while neither function is a type predicate (R481): a predicate would be a new way to make the type. */
-const PLAIN_BOOLEANS: [Promised<typeof isOwnerUpdate> | Promised<typeof isPairClaim>] extends [never] ? true : false = true;
+const PLAIN_BOOLEANS: [Promised<typeof isOwnerUpdate> | Promised<typeof takeOwnerUpdate> | Promised<typeof isPairClaim>] extends [never] ? true : false = true;
 
 describe('the runtime brand (PHASE3_DESIGN s.23.2): known by identity, one set per kind', () => {
   const CODE = 'abcdefgh2345';
@@ -245,7 +248,8 @@ describe('the runtime brand (PHASE3_DESIGN s.23.2): known by identity, one set p
   ];
   /** Neither function knows it, and neither throws. */
   const unknown = (v: unknown, what: string): void => {
-    assert.equal(isOwnerUpdate(v), false, `${what}: no update`);
+    assert.equal(isOwnerUpdate(v, OWNER), false, `${what}: no update`);
+    assert.equal(takeOwnerUpdate(v, OWNER), false, `${what}: nothing to take`);
     assert.equal(isPairClaim(v), false, `${what}: no claim`);
   };
 
@@ -253,7 +257,7 @@ describe('the runtime brand (PHASE3_DESIGN s.23.2): known by identity, one set p
     for (const [what, v] of made()) {
       const claim = what === 'a claim';
       for (let again = 0; again < 2; again += 1) {
-        assert.equal(isOwnerUpdate(v), !claim, what);
+        assert.equal(isOwnerUpdate(v, OWNER), !claim, what);
         assert.equal(isPairClaim(v), claim, what);
       }
     }
@@ -267,17 +271,17 @@ describe('the runtime brand (PHASE3_DESIGN s.23.2): known by identity, one set p
       fc.property(texts, fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom('c', 'x'), fc.bigInt({ min: 1n, max: 2n ** 42n - 1n }), (text, nonce, choice, from) => {
         const updates = [updateOf(message({ text })), updateOf(callback({ data: `${choice}:cf_${Buffer.from(nonce).toString('hex')}` }))];
         for (const u of updates) {
-          assert.deepEqual([isOwnerUpdate(u), isPairClaim(u)], [true, false]);
+          assert.deepEqual([isOwnerUpdate(u, OWNER), isPairClaim(u)], [true, false]);
           unknown({ ...u }, 'a copy');
           kept.push(u);
         }
         const claim = claimOf(from);
-        assert.deepEqual([isOwnerUpdate(claim), isPairClaim(claim)], [false, true]);
+        assert.deepEqual([isOwnerUpdate(claim, OWNER), isPairClaim(claim)], [false, true]);
         unknown(Object.freeze({ ...claim }), 'a frozen copy');
       }),
       { numRuns: 100 },
     );
-    assert.ok(kept.length >= 200 && kept.every((u) => isOwnerUpdate(u)), 'a later one never pushes an earlier one out');
+    assert.ok(kept.length >= 200 && kept.every((u) => isOwnerUpdate(u, OWNER)), 'a later one never pushes an earlier one out');
   });
 
   it('a copy, a spread, a proxy around a made one, an heir, a look-alike: false', () => {
@@ -348,16 +352,118 @@ describe('the runtime brand (PHASE3_DESIGN s.23.2): known by identity, one set p
   });
 
   it('the file hands out no set and no way to add to one: its exports are exactly these (R480)', () => {
-    assert.deepEqual(Object.keys(auth).sort(), ['PAIR_CODE_CHARS', 'checkOwner', 'isOwnerUpdate', 'isPairClaim', 'pairClaimOf', 'pairCodeFrom', 'pairCodeHash', 'sameHash']);
+    assert.deepEqual(Object.keys(auth).sort(), ['PAIR_CODE_CHARS', 'checkOwner', 'isOwnerUpdate', 'isPairClaim', 'pairClaimOf', 'pairCodeFrom', 'pairCodeHash', 'sameHash', 'takeOwnerUpdate']);
   });
 
-  it("the start flag keeps WeakSet's own methods as they are (the control of s.23.2's last line)", () => {
+  it("the start flag keeps WeakSet's and WeakMap's own methods as they are (the control of s.23.2's last line; the map since step 3k-2)", () => {
     const has = WeakSet.prototype.has;
     assert.throws(() => {
       WeakSet.prototype.has = (): boolean => true;
     }, TypeError);
     assert.equal(WeakSet.prototype.has, has);
+    const get = WeakMap.prototype.get;
+    assert.throws(() => {
+      WeakMap.prototype.get = (): unknown => OWNER;
+    }, TypeError);
+    assert.equal(WeakMap.prototype.get, get);
     unknown({ kind: 'text', text: '/status' }, 'still a look-alike');
+  });
+});
+
+describe('which owner an update was checked for, and once (C132; s.24.19)', () => {
+  const OTHER = OWNER + 1n;
+  const forOwner = (owner: bigint, u: DecodedUpdate): OwnerUpdate => {
+    const c = checkOwner(u, owner);
+    assert.ok(c.ok);
+    return c.update;
+  };
+  const made = (): readonly (readonly [string, OwnerUpdate])[] => [
+    ['a text', forOwner(OWNER, message())],
+    ['a confirming tap', forOwner(OWNER, callback())],
+    ['a cancelling tap', forOwner(OWNER, callback({ data: `x:${NONCE}` }))],
+  ];
+
+  it('true only for exactly that id: another person, zero, a number, a text, an object, nothing are false, and none of them uses the update up', () => {
+    const wrong: readonly unknown[] = [OTHER, OWNER - 1n, 0n, -OWNER, 1n, 2n ** 64n + OWNER, Number(OWNER), String(OWNER), `${OWNER}n`, Object(OWNER), { valueOf: () => OWNER }, [OWNER], null, undefined, true, Number.NaN];
+    for (const [what, u] of made()) {
+      for (const id of wrong) {
+        const name = `${what}, asked for ${typeof id} ${typeof id === 'object' ? '' : String(id)}`;
+        assert.equal(isOwnerUpdate(u, id as bigint), false, name);
+        assert.equal(takeOwnerUpdate(u, id as bigint), false, name);
+      }
+      assert.equal(isOwnerUpdate(u, OWNER), true, `${what}: still unused after every wrong id (P)`);
+      assert.equal(takeOwnerUpdate(u, OWNER), true, `${what}: a wrong id did not use it up (P)`);
+    }
+  });
+
+  it('taken once: the second time both are false, for this id and any other; asking first does not take it (P)', () => {
+    for (const [what, u] of made()) {
+      assert.deepEqual([isOwnerUpdate(u, OWNER), isOwnerUpdate(u, OWNER)], [true, true], what);
+      assert.equal(takeOwnerUpdate(u, OWNER), true, what);
+      for (const id of [OWNER, OTHER]) {
+        assert.deepEqual([takeOwnerUpdate(u, id), isOwnerUpdate(u, id), takeOwnerUpdate(u, id)], [false, false, false], what);
+      }
+    }
+  });
+
+  it('two updates of the same words are two: taking one leaves the other; a copy of one is none (P)', () => {
+    const [a, b] = [forOwner(OWNER, message({ text: '/kill' })), forOwner(OWNER, message({ text: '/kill' }))];
+    assert.deepEqual({ ...a }, { ...b });
+    assert.equal(takeOwnerUpdate(a, OWNER), true);
+    assert.deepEqual([isOwnerUpdate(a, OWNER), isOwnerUpdate(b, OWNER)], [false, true]);
+    for (const copy of [{ ...b }, Object.freeze({ ...b }), structuredClone(b), Object.create(b) as object, new Proxy(b, {})]) {
+      assert.deepEqual([isOwnerUpdate(copy, OWNER), takeOwnerUpdate(copy, OWNER)], [false, false]);
+    }
+    assert.equal(takeOwnerUpdate(b, OWNER), true, 'no copy used it up');
+  });
+
+  it('undefined twice, and anything that is no update with any id: false, never "both unknown, so equal" (P)', () => {
+    for (const v of [undefined, null, 0, 1n, '', OWNER, Symbol('u'), {}, [], () => 1, checkOwner(message(), OWNER), message()]) {
+      for (const id of [undefined, null, OWNER, v]) {
+        assert.equal(isOwnerUpdate(v, id as bigint), false);
+        assert.equal(takeOwnerUpdate(v, id as bigint), false);
+      }
+    }
+    fc.assert(
+      fc.property(fc.anything(), fc.anything(), (v, id) => {
+        assert.equal(isOwnerUpdate(v, id as bigint), false);
+        assert.equal(takeOwnerUpdate(v, id as bigint), false);
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it('the id it was checked for, whatever it is, and no other: over any two owners, in any order (property)', () => {
+    const ids = fc.bigInt({ min: 1n, max: 2n ** 42n - 1n });
+    fc.assert(
+      fc.property(ids, ids, fc.boolean(), (owner, other, asked) => {
+        const u = forOwner(owner, message({ from: owner, chat: owner, text: '/panic' }));
+        assert.equal(isOwnerUpdate(u, other), other === owner);
+        if (asked && other !== owner) {
+          assert.equal(takeOwnerUpdate(u, other), false);
+        }
+        assert.equal(takeOwnerUpdate(u, owner), true);
+        assert.deepEqual([isOwnerUpdate(u, owner), isOwnerUpdate(u, other), takeOwnerUpdate(u, owner)], [false, false, false]);
+      }),
+      { numRuns: 200 },
+    );
+  });
+
+  it('no trap of a proxy runs and no getter is read, in either argument', () => {
+    let reads = 0;
+    const trap = (): never => {
+      reads += 1;
+      throw new Error('a trap ran');
+    };
+    const watched = (): object => new Proxy({}, { get: trap, has: trap, ownKeys: trap, getPrototypeOf: trap, getOwnPropertyDescriptor: trap, isExtensible: trap });
+    const [u] = made()[0]?.slice(1) as [OwnerUpdate];
+    for (const f of [isOwnerUpdate, takeOwnerUpdate]) {
+      assert.equal(f(watched(), OWNER), false);
+      assert.equal(f(u, watched() as unknown as bigint), false);
+      assert.equal(f(watched(), watched() as unknown as bigint), false);
+    }
+    assert.equal(reads, 0);
+    assert.equal(takeOwnerUpdate(u, OWNER), true);
   });
 });
 

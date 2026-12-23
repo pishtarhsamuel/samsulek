@@ -14,7 +14,8 @@
 //   tried as a claim, and nothing else. The owner is told when a code is issued while paired; when a claim moves the bot,
 //   the old owner is told directly; nothing is ever said to anyone else.
 // - The dispatcher: the owner's checked updates go to app/owner.ts with the paired id they were checked against; every
-//   press is answered; 20 commands a minute, beyond them nothing is done and one "slow down" goes out a minute. Drops
+//   press is answered; 20 commands a minute, beyond them nothing is done and one "slow down" goes out a minute; a stop
+//   (/pause, /kill, /panic, /sell and their buttons) is never held back and never counted (P181). Drops
 //   are counted per code only and reported hourly (never an id, a name or a text).
 // - The outbox: the alert sink only pushes onto a bounded memory queue (500; the oldest of the least urgent goes first)
 //   and never throws; the mover formats each alert (an alert code that fails the code grammar or the text rule is
@@ -29,6 +30,7 @@
 // The loop's own alerts go into its own queue (so they reach the owner when Telegram does) and its events into
 // `telegram` decision lines (codes and counts only).
 import type { MonoClock, Timers } from '../core/clock.ts';
+import { isOwnId } from '../core/ids.ts';
 import { MESSAGE_MAX_CHARS, messageTextProblem } from '../core/redact.ts';
 import { isTimestamp } from '../core/time.ts';
 import { StorageError } from '../storage/sqlite.ts';
@@ -39,7 +41,7 @@ import type { BotOutcome, BotTransport, Button } from '../telegram/transport.ts'
 import { decodeUpdates, type DecodedUpdate } from '../telegram/updates.ts';
 import { telegramLine } from './decisions.ts';
 import { classify, type Alert, type AlertSeverity, type AlertSink } from './faults.ts';
-import { handleOwnerUpdate, type OwnerHandlerDeps } from './owner.ts';
+import { handleOwnerUpdate, isStopUpdate, type OwnerHandlerDeps } from './owner.ts';
 
 export const TELEGRAM_LOOP_RULES = Object.freeze({
   /** getUpdates asks for at most this many (s.7); 1 after a malformed batch or a body too large (s.29 item 2). */
@@ -92,6 +94,8 @@ export interface TelegramLoop {
   readonly sink: AlertSink;
   /** TELEGRAM_DOWN: new buys stop while it is open (D4 7); fresh without housekeeping, true once run() ended. */
   down(): boolean;
+  /** From the first good poll of this process on, until run() ended: the owner's commands arrive (PHASE3_DESIGN s.24.19). */
+  ready(): boolean;
   /** One poll and its batch; the wait before the next. */
   pollOnce(): Promise<number>;
   /** One message sent, if one is due; the wait before the next. */
@@ -113,6 +117,24 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 interface Queued {
   readonly code: string;
   readonly severity: AlertSeverity;
+  /** The one position it is about, or null. */
+  readonly position: string | null;
+}
+
+/** At most this many of an alert's codes are looked at for a position. */
+const MAX_CODES = 64;
+
+/** The first own position id among an alert's codes; null for none. */
+function positionIn(codes: unknown): string | null {
+  if (!Array.isArray(codes)) {
+    return null;
+  }
+  for (const c of codes.slice(0, MAX_CODES) as readonly unknown[]) {
+    if (typeof c === 'string' && isOwnId('position', c) && messageTextProblem(c) === null) {
+      return c;
+    }
+  }
+  return null;
 }
 
 export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
@@ -125,6 +147,7 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
   let downReason: DownReason | null = null;
   /** The last good poll; the start of the current run of good polls (null after a failure); a due message failing since. */
   let lastPollOk = mono.nowMs();
+  let everPolled = false;
   let pollUpSince: number | null = null;
   let sendFailingSince: number | null = null;
   let pollWarned = false;
@@ -172,9 +195,16 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
       const raw = typeof a === 'object' && a !== null ? (a as { readonly code?: unknown; readonly severity?: unknown }) : {};
       const code = raw.code;
       const severity = raw.severity;
+      let position: string | null = null;
+      try {
+        position = positionIn((raw as { readonly codes?: unknown }).codes);
+      } catch {
+        // hostile codes: the alert goes out without its position, never lost for it
+      }
       const item: Queued = Object.freeze({
         code: typeof code === 'string' ? code : '',
         severity: SEVERITIES.includes(severity as AlertSeverity) ? (severity as AlertSeverity) : 'bug',
+        position,
       });
       if (queue.length >= R.sinkMax) {
         let at = 0;
@@ -230,6 +260,7 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
     if (kind === 'poll') {
       pollFailures = 0;
       lastPollOk = now;
+      everPolled = true;
       pollWarned = false;
       if (pollUpSince === null) {
         pollUpSince = now;
@@ -347,7 +378,7 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
       }
       return;
     }
-    if (!allowCommand()) {
+    if (!isStopUpdate(db, p.ownerId, c.update) && !allowCommand()) {
       slowDown(at);
       if (c.update.kind === 'tap') {
         await answer(c.update.queryId);
@@ -512,11 +543,11 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
    */
   const moveAlerts = (): void => {
     if (overflowed > 0) {
-      queue.push({ code: 'alert-queue-overflow', severity: 'warn' });
+      queue.push({ code: 'alert-queue-overflow', severity: 'warn', position: null });
       overflowed = 0;
     }
     if (lostOnMove > 0) {
-      queue.push({ code: 'alert-move-failed', severity: 'warn' });
+      queue.push({ code: 'alert-move-failed', severity: 'warn', position: null });
       lostOnMove = 0;
     }
     let at: number;
@@ -540,7 +571,7 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
       const severity = a.severity;
       let own: boolean;
       try {
-        const text = alertText({ code, severity, count: 1 });
+        const text = alertText({ code, severity, count: 1, position: a.position });
         try {
           db.transaction((tx) => queueAlert(tx, at, { code, severity, text }));
           own = false;
@@ -685,5 +716,5 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
     }
   };
 
-  return Object.freeze({ sink, down: isDown, pollOnce, sendOnce, housekeep, run });
+  return Object.freeze({ sink, down: isDown, ready: () => everPolled && !runEnded, pollOnce, sendOnce, housekeep, run });
 }

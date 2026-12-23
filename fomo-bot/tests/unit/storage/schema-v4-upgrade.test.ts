@@ -3,13 +3,14 @@
 // from the last whole version; an unsound copy stops it; a newer or edited file is refused, by this code and by the old.
 // A fault at each write is in tests/property/storage/schema-v4-upgrade.property.test.ts; the boot's side is in
 // tests/unit/app/storage-boot.test.ts. Written before src/storage/schema-v4.ts.
+// Since migration 5 (s.24.19) these run the list of the version 4 build (OLD_LISTS[4]); the upgrade to 5 has its own file.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { MIGRATIONS, migrate, migrateWith, type Migration } from '../../../src/storage/migrations.ts';
+import { migrateWith, type MigrateOptions, type MigrateResult, type Migration } from '../../../src/storage/migrations.ts';
 import { SCHEMA_V4 } from '../../../src/storage/schema-v4.ts';
 import { openDb, type Db } from '../../../src/storage/sqlite.ts';
 import { count, dump, fileDb, removeDir, storageError, tamper, tempDir } from './helpers.ts';
@@ -17,6 +18,8 @@ import { OLD_LISTS, OLD_NOW, dumpOf, hookedDb, oldFile, oldPart, tablesOf, upgra
 
 const NEW_TABLES = ['flow_baselines', 'flow_minutes', 'safety_verdicts'];
 const OLD: readonly OldVersion[] = [1, 2, 3];
+/** What the build of version 4 did at its start. */
+const migrate = (db: Db, options: MigrateOptions): MigrateResult => migrateWith(db, OLD_LISTS[4], options);
 
 const copiesIn = (dir: string): string[] => readdirSync(dir).filter((f) => f.startsWith('pre-migration')).sort();
 /** The name of the copy an upgrade makes `s` seconds after the old file's time (2026-12-01 12:00:00 UTC). */
@@ -42,7 +45,7 @@ function onFile<T>(file: string, fn: (db: Db) => T): T {
 
 /** The whole file at version 4: the version rows, the new tables empty, all healthy, and the old part untouched. */
 function checkUpgraded(db: Db, before: string): void {
-  assert.deepEqual(db.all('SELECT version, name FROM schema_migrations ORDER BY version').map((r) => [r['version'], r['name']]), MIGRATIONS.map((m) => [BigInt(m.version), m.name]));
+  assert.deepEqual(db.all('SELECT version, name FROM schema_migrations ORDER BY version').map((r) => [r['version'], r['name']]), OLD_LISTS[4].map((m) => [BigInt(m.version), m.name]));
   assert.equal(tablesOf(db).length, 28);
   for (const t of NEW_TABLES) {
     assert.equal(count(db, t), 0n, t);
@@ -116,11 +119,11 @@ describe('the upgrade to version 4', () => {
       const newer = path.join(dir, 'newer.sqlite');
       onFile(file, (db) => db.vacuumInto(newer));
       tamper(newer, `INSERT INTO schema_migrations (version, name, sha256, applied_at, node_version, sqlite_version) VALUES (5, 'schema-v5', '${'ab'.repeat(32)}', ${OLD_NOW}, 'v26.13.0', '3.54.0')`);
-      refuse(MIGRATIONS, 'schema-newer', newer);
+      refuse(OLD_LISTS[4], 'schema-newer', newer);
       const edited = path.join(dir, 'edited.sqlite');
       onFile(file, (db) => db.vacuumInto(edited));
       tamper(edited, `DROP TRIGGER schema_migrations_no_update; UPDATE schema_migrations SET sha256 = '${'cd'.repeat(32)}' WHERE version = 4`);
-      refuse(MIGRATIONS, 'schema-edited', edited);
+      refuse(OLD_LISTS[4], 'schema-edited', edited);
     }));
 
   it('a copy that is not sound (no database, or a database at another version) stops it: no migration runs, the copy is kept as .unsound.sqlite; the next start makes a good one', () =>
@@ -168,13 +171,13 @@ function killedAt(dir: string, file: string, k: number): Promise<string> {
   writeFileSync(
     script,
     [
-      `import { migrate } from ${url('../../../src/storage/migrations.ts')};`,
-      `import { hookedDb, upgradeOptions } from ${url('./old-rows.ts')};`,
+      `import { migrateWith } from ${url('../../../src/storage/migrations.ts')};`,
+      `import { OLD_LISTS, hookedDb, upgradeOptions } from ${url('./old-rows.ts')};`,
       "import { writeSync } from 'node:fs';",
       `const db = hookedDb(${JSON.stringify(file)}, (n, what) => {`,
       `  if (n === ${k}) { writeSync(1, 'killed before ' + what); process.kill(process.pid, 'SIGKILL'); }`,
       '});',
-      `migrate(db, upgradeOptions(${JSON.stringify(dir)}));`,
+      `migrateWith(db, OLD_LISTS[4], upgradeOptions(${JSON.stringify(dir)}));`,
       "writeSync(1, 'finished');",
     ].join('\n'),
   );

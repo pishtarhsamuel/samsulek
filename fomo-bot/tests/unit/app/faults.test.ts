@@ -6,7 +6,7 @@
 // src/app/faults.ts.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { AppError, classify, createEntryLatch, createFaultSink, isSecretRefusal, type Alert, type Fault } from '../../../src/app/faults.ts';
+import { AppError, LATCH_REASONS, classify, createEntryLatch, createFaultSink, isSecretRefusal, type Alert, type Fault } from '../../../src/app/faults.ts';
 import { ConfigError } from '../../../src/config/tunables.ts';
 import { AmountError } from '../../../src/core/units.ts';
 import { RngError } from '../../../src/core/rng.ts';
@@ -204,6 +204,10 @@ describe('the entry latch', () => {
     assert.equal(latch.killSeen(), true);
     assert.throws(() => latch.set('whatever' as 'bug'), TypeError);
     assert.deepEqual(latch.blocked(), ['bug', 'storage']);
+    // the whole list of reasons: step 3k-2 adds 'pause-write-failed' (PHASE3_DESIGN s.24.19)
+    assert.deepEqual([...LATCH_REASONS].sort(), ['bug', 'decision-log', 'halt-write-failed', 'kill-write-failed', 'pause-write-failed', 'refusal-write-failed', 'storage', 'storage-busy']);
+    latch.set('pause-write-failed');
+    assert.deepEqual(latch.blocked(), ['bug', 'pause-write-failed', 'storage']);
     assert.ok(Object.isFrozen(latch));
   });
 });

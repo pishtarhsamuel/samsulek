@@ -3,6 +3,8 @@
 // is one of them, both on the way in (bad-param) and on the way out (bad-cell, naming the column).
 // A repository checks a command's preconditions before its first write, so a refusal leaves nothing
 // written even when a caller catches it.
+import { timingSafeEqual } from 'node:crypto';
+import { isOwnId } from '../core/ids.ts';
 import { assertNoAddress, assertNoSecrets } from '../core/redact.ts';
 import { codeCell, mintParam } from './codec.ts';
 import { StorageError, type Row } from './sqlite.ts';
@@ -38,6 +40,29 @@ export function cellOneOf<T extends string>(r: Row, col: string, list: readonly 
     throw new StorageError('bad-cell', `column ${col} does not hold one of its known values`);
   }
   return text as T;
+}
+
+/** Two texts of the same length compared in constant time (a different length is never equal). */
+export function sameText(a: string, b: string): boolean {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+/** A checked tap's three parts (telegram/auth.ts OwnerUpdate), each read once. */
+export function tapParts(tap: unknown): { readonly nonce: string; readonly choice: 'confirm' | 'cancel' } {
+  if (typeof tap !== 'object' || tap === null) {
+    throw new StorageError('bad-param', 'expected a checked button press');
+  }
+  const t = tap as { readonly kind?: unknown; readonly nonce?: unknown; readonly choice?: unknown };
+  if (t.kind !== 'tap') {
+    throw new StorageError('bad-param', 'expected a checked button press');
+  }
+  const nonce = t.nonce;
+  if (!isOwnId('nonce', nonce)) {
+    throw new StorageError('bad-param', 'expected an own confirmation nonce');
+  }
+  return { nonce, choice: oneOf(t.choice, ['confirm', 'cancel'] as const, 'confirm or cancel') };
 }
 
 /** The named fields of a record, each read once into a frozen copy; no other field is read. A missing one is refused. */

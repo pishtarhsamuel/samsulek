@@ -867,3 +867,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   that activity may count as a reason to buy, and one coin with made-up numbers can no longer cost it a whole minute of notes.
 - Dec 23, the plan for the last part of Phase 3: the program you start, the part that sells, and the Telegram stop commands. Its first
   step (3k-1) made paper sales slightly more pessimistic: selling in parts looked a little better than it would really be.
+- Dec 23, part 3k-2: the Telegram stop commands. /pause stops new buys at once. /kill and /panic also stop them at once and then ask you to
+  confirm: /kill can only be lifted at your PC, /panic sells everything. /sell sells one coin. The part that carries out the sales comes later.

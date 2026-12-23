@@ -2140,6 +2140,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in step 3k-2 (s.24.19), readings R512 to R542:
+   - schema-v5, schema-v5-upgrade, repo-requests, repo-owner-requests: migration 5 rule by rule in plain SQL; what a button does, in one transaction.
+   - owner-stop, owner-stop-faults, owner-stop-lost, telegram-loop-stop, format-stop: each command and button; a fault at every statement of every transaction, with what is latched and said; the words exactly.
+   - auth (one owner id, one use), and the property: no KILL, unpause or order without the owner's own row.
+   - Planted bugs: 123 and 17 in a trial version (one left, which changes nothing), 79 on the real code, all caught.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

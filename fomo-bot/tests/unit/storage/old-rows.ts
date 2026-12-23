@@ -1,5 +1,5 @@
-// A database file as an older build left it, with at least one row in every table of migrations 1 to 3, for the upgrade
-// tests of migration 4 (PHASE3_DESIGN s.22.2). Raw SQL through the wrapper, so each row passed its own CHECKs and
+// A database file as an older build left it, with at least one row in every table of migrations 1 to 4, for the upgrade
+// tests of migration 4 (PHASE3_DESIGN s.22.2) and of migration 5 (s.24.19). Raw SQL through the wrapper, so each row passed its own CHECKs and
 // triggers. Every id is synthetic.
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -7,15 +7,16 @@ import { MIGRATIONS, migrateWith, type MigrateOptions, type Migration } from '..
 import { SCHEMA_V1 } from '../../../src/storage/schema-v1.ts';
 import { SCHEMA_V2 } from '../../../src/storage/schema-v2.ts';
 import { SCHEMA_V3 } from '../../../src/storage/schema-v3.ts';
+import { SCHEMA_V4 } from '../../../src/storage/schema-v4.ts';
 import { wrapConnection, type Db, type Statement, type Tx } from '../../../src/storage/sqlite.ts';
 import { count, dump, fileDb, rawDb } from './helpers.ts';
 
 export const OLD_NOW = Date.UTC(2026, 11, 1, 12);
 const T = BigInt(OLD_NOW);
-export type OldVersion = 1 | 2 | 3;
+export type OldVersion = 1 | 2 | 3 | 4;
 /** The list an old build of each version knew. */
-export const OLD_LISTS: Readonly<Record<OldVersion, readonly Migration[]>> = Object.freeze({ 1: [SCHEMA_V1], 2: [SCHEMA_V1, SCHEMA_V2], 3: [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3] });
-const TABLE_COUNT: Readonly<Record<OldVersion, number>> = Object.freeze({ 1: 17, 2: 21, 3: 25 });
+export const OLD_LISTS: Readonly<Record<OldVersion, readonly Migration[]>> = Object.freeze({ 1: [SCHEMA_V1], 2: [SCHEMA_V1, SCHEMA_V2], 3: [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3], 4: [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4] });
+const TABLE_COUNT: Readonly<Record<OldVersion, number>> = Object.freeze({ 1: 17, 2: 21, 3: 25, 4: 28 });
 
 export const upgradeOptions = (dir: string, afterMs = 0, allowFresh = false): MigrateOptions => ({ now: () => OLD_NOW + afterMs, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh });
 
@@ -89,6 +90,19 @@ function rowsOfV3(tx: Tx): void {
   );
 }
 
+/** One coin's address, built here: 32 characters of base58 that name nothing. */
+const COIN = 'Mint'.repeat(10);
+
+function rowsOfV4(tx: Tx): void {
+  tx.run("INSERT INTO safety_verdicts (at, mint, venue, verdict, reason, failed_check) VALUES (?, ?, 'pumpswap', 'reject', 'top10-high', 'holders')", T, COIN);
+  tx.run(
+    "INSERT INTO flow_minutes (at, mint, minutes, coins, why, legs, buys, no_user_legs, sol_legs, distinct_buyers, distinct_sellers, left_out_legs, buy_lamports, sell_lamports) VALUES (?, ?, 1, 3, 'gap-free', 5, 4, 0, 5, 3, 1, 0, '900000000', '100000000')",
+    T,
+    COIN,
+  );
+  tx.run('INSERT INTO flow_baselines (hour, marker_per_min) VALUES (?, 12)', T - (T % 3_600_000n));
+}
+
 export const tablesOf = (db: Db): string[] => db.all("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").map((r) => String(r['name']));
 export const versionOf = (db: Db): unknown => db.get('SELECT max(version) AS v FROM schema_migrations')?.['v'];
 
@@ -99,7 +113,7 @@ export function oldFile(dir: string, version: OldVersion, more: (tx: Tx) => void
   try {
     migrateWith(db, OLD_LISTS[version], upgradeOptions(dir, 0, true));
     db.transaction((tx) => {
-      [rowsOfV1, rowsOfV2, rowsOfV3].slice(0, version).forEach((fill) => fill(tx));
+      [rowsOfV1, rowsOfV2, rowsOfV3, rowsOfV4].slice(0, version).forEach((fill) => fill(tx));
       more(tx);
     });
     const tables = tablesOf(db);

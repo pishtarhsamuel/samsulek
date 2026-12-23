@@ -8606,8 +8606,8 @@ part 2 proves on the owner's machine is the start, the loops, Telegram and the s
 | C122 | 3k-3, 3k-5 | its own owner messages, `slot-unknown` counted, no order at once after a failure, a stale read asked again soon, the canonical pool after a completed curve, the reader's reason |
 | C123 (exit half) | 3k-5 | the exits hand over real ages; the report itself is Phase 4's |
 | C130 | 3k-8 | the runbook's page "going back to older code" |
-| C131 | 3k-2 | s.24.6, last table |
-| C132 | 3k-2 | s.24.6 |
+| C131 | 3k-2, met | s.24.6, last table; s.24.19 |
+| C132 | 3k-2, met | s.24.6, s.24.19 |
 | s.21.20 `slot-one-channel` | 3k-6 | the poll is a second channel, so the alert does not stand |
 | ST s.17.6 `observeDayTx` 5 s, `applyDueTx` 1 min | 3k-7 | the run loop |
 | ST security on D11 (C13): no start before a real run lock | 3k-8 | the lock is taken first |
@@ -9186,3 +9186,167 @@ The Linux halves are proven here. The Windows halves are read in the sources and
 - **The console**: the runbook asks for Windows Terminal, and says not to click into a classic window: selected text can hold back output, and with it the bot.
 
 **For the risk-guardian also**: P196, the 60 s after a gap. **For the security-auditor also**: P194, P197.
+
+### 24.19 Step 3k-2 in detail: the stop commands (C47 in part, C131, C132)
+
+s.24.6 decides what each command does. This part fixes names, order and texts, and changes s.24.6 in five places (P198 to P202). Nothing here sells: the exit loop (3k-5) reads the orders.
+
+**Changed against s.24.6**
+
+- **P198, the pause first, alone.** The message /kill or /panic stores the pause in a transaction of its own, then opens the question in a second one. A fault in the question (the nonce, the reply, the outbox) can then not undo the stop. A crash between
+  the two leaves the pause: the same as Cancel.
+- **P199, two storage files.** storage/repo-requests.ts: what the engine may use (read, finish, prune); it imports no audit writer. storage/repo-owner-requests.ts: open and use; it writes the owner's rows, and only the owner's handler imports it. So the
+  engine cannot even load the code that confirms a request.
+- **P200, a used button** answers "already used", never "send the command again": people tap twice.
+- **P201, what a /panic covers** is stored: `covers_to` = the later of the button's time and the newest `opened_at` of the active positions. A clock that stepped back a second leaves no position out.
+- **P202, one changing question at a time.** An open `/resume pause` question and an open /set, /rollback or /resume peak|streak question close each other (`superseded`). Otherwise both could be open at 2 of 3, and 4 changes would pass in 10 minutes.
+  A kill, panic or sell question touches no open confirmation, and the other way round; it does replace any open question of its own table (one per chat).
+
+**storage/schema-v5.ts** (`SCHEMA_V5`, name `schema-v5`, one table, two unique indexes, triggers; no ALTER, no row; `SCHEMA_V5_COPIES` = kinds, outcomes, confirmMs 60,000, idMax)
+
+```
+owner_requests: id INTEGER PRIMARY KEY >= 1; kind; position_id -> positions(id); nonce (cf_ + 32 hex) UNIQUE; chat_id (a person's id);
+  created_at; expires_at; confirmed_at; covers_to; audit_id UNIQUE; finished_at; outcome      STRICT
+CHECK: (kind = 'sell') = (position_id set); expires_at = created_at + 60000; confirmed_at and audit_id both or neither; finished_at and outcome both or neither;
+  covers_to set exactly when kind = 'panic' and confirmed, and >= confirmed_at; 'expired' and 'cancelled' only unconfirmed; 'done' and 'gave-up' only confirmed;
+  'gave-up' only panic and sell; a confirmed kill or unpause is 'done' in the same write
+index owner_requests_one_question: (chat_id) where unconfirmed and unfinished
+index owner_requests_one_order: (kind, coalesce(position_id, '')) where confirmed and unfinished
+trigger owner_requests_open (INSERT): refused unless confirmed_at, covers_to, audit_id, finished_at and outcome are all null and chat_id is the paired owner
+trigger owner_requests_fixed (UPDATE): refused when the old row is finished; when id, kind, position_id, nonce, chat_id, created_at or expires_at changes; when confirmed_at, covers_to or audit_id changes after it was set;
+  when neither confirmed_at nor finished_at becomes set
+trigger owner_requests_confirmed (UPDATE, confirmed_at becomes set): refused unless created_at <= confirmed_at < expires_at, chat_id is still the paired owner, the newest audit row is 'owner:' || kind by 'owner-telegram', and audit_id is its id
+trigger owner_requests_kept (DELETE): refused while finished_at is null
+```
+
+**storage/repo-owner.ts**: the actions gain `owner:kill`, `owner:panic`, `owner:sell`. `pause(tx, at, actor, command: 'pause' | 'kill' | 'panic'): boolean`: the row `owner:pause` with detail `{ command }`, then the flag; false and nothing written when paused already.
+
+**storage/repo-owner-requests.ts**
+
+```ts
+export type RequestKind = 'kill' | 'panic' | 'sell' | 'unpause';
+/** Closes any open question of this table as superseded, then opens one. bad-param before any write: a nonce that is no own one, an owner who is not the paired one, a position id without 'sell' or the other way round. */
+export function openRequest(tx: Tx, at: number, ownerId: bigint, nonce: string, r: { readonly kind: RequestKind; readonly positionId: string | null }): void;
+/** The kept row this nonce names (every row compared, in constant time, no early exit); `open`: not confirmed, not finished. */
+export function requestByNonce(r: Reader, nonce: string): { readonly kind: RequestKind; readonly open: boolean } | null;
+export type RequestUse =
+  | { readonly kind: 'confirmed'; readonly request: 'kill'; readonly was: 'set' | 'already-set' }
+  | { readonly kind: 'confirmed'; readonly request: 'panic'; readonly positions: number }   // 0: nothing left to sell
+  | { readonly kind: 'confirmed'; readonly request: 'sell'; readonly positionId: string; readonly closed: boolean }
+  | { readonly kind: 'confirmed'; readonly request: 'unpause' }
+  | { readonly kind: 'cancelled' | 'expired' | 'already'; readonly request: RequestKind }
+  | { readonly kind: 'not-paused' } | { readonly kind: 'unknown' };
+export function useRequest(tx: Tx, at: number, ownerId: bigint, tap: Extract<OwnerUpdate, { kind: 'tap' }>): RequestUse;
+export function supersedeUnpause(tx: Tx, at: number): number;
+export function confirmedUnpauses(r: Reader, since: number): number;
+```
+
+`useRequest`, in this order: no kept row with the nonce: `unknown`. A confirmed row: `already`. A finished, unconfirmed row: `expired`. Out of its 60 seconds, another chat, or that chat no longer the paired owner: closed as expired, `expired`. Cancel: closed as cancelled. Confirm:
+- **kill**: row `owner:kill` with detail `{ request: id }`; the request confirmed, finished, `done` in one write; `setKill(tx, at, 'telegram')`. KILL already set: the same without a second KILL.
+- **panic**: row `owner:panic`; every confirmed, unfinished request (panic and sell) closed as `superseded`; the request confirmed with `covers_to`. With no active paper position (`opening`, `open`, `exiting`): `done` in the same write, `positions: 0`.
+- **sell**: row `owner:sell`; an older confirmed, unfinished sell of the same position closed as `superseded` (a running /panic stays); confirmed. The position is closed meanwhile: `done` in the same write, `closed: true`.
+- **unpause**: no pause: closed as cancelled, `not-paused`, no owner row. Else row `owner:unpause` (one row for both), the flag, confirmed and `done`. KILL, halts and orders are not touched.
+
+**storage/repo-requests.ts**
+
+```ts
+export function activeOrders(r: Reader): readonly { readonly id: number; readonly kind: 'panic' | 'sell'; readonly positionId: string | null; readonly confirmedAt: number }[]; // by id; frozen
+/** Confirmed, unfinished, and: a sell of exactly this position, or a panic with opened_at <= covers_to. A position that is not there: false. */
+export function requestCovers(r: Reader, requestId: number, positionId: string): boolean;
+/** Only a confirmed, unfinished panic or sell; anything else throws. */
+export function finishRequest(tx: Tx, at: number, requestId: number, outcome: 'done' | 'superseded' | 'gave-up'): void;
+/** First every question past its 60 seconds is closed as expired; then finished rows created over 30 days ago are deleted. An open order is never deleted, however old. */
+export function pruneRequests(tx: Tx, at: number): number;
+```
+
+**storage/repo-telegram.ts**: `queueReply` takes a nonce that is open in either table; `supersedeConfirmations(tx, at): number`; `AlertText` stays, and equal alerts are now those with the same code, severity **and text**, both for the count and for the 10 minutes.
+
+**telegram/auth.ts** (C132): `isOwnerUpdate(u, ownerId)`: true only for an update checkOwner made for exactly that id and not yet taken. `takeOwnerUpdate(u, ownerId)`: the same, true once; afterwards both are false for it. Never throw, read no field, for any two values
+(P: `undefined` for both must be false). A wrong id does not use it up.
+
+**telegram/commands.ts**: `/pause`, `/kill`, `/panic` (no argument), `/sell <position id>` (its exact grammar), `/resume peak|streak|pause`.
+
+**app/owner-stop.ts** (only app/owner.ts imports it): the stop commands and their buttons. **app/owner.ts**: takes the update first of all (`takeOwnerUpdate`); refused: as today, and the alert `owner-update-refused`, severity `fatal`. Exports `handleOwnerUpdate` and
+`isStopUpdate(r: Reader, ownerId: bigint, u: OwnerUpdate): boolean`: false for an update that is not that owner's; a text that parses as one of the four; a tap whose nonce names a kept kill, panic or sell row, open or not. A read that throws: true (a stop is never lost; the handler reports the fault). It writes nothing and uses nothing up.
+A tap asks `requestByNonce` first, then the confirmations.
+
+| Command or button | Order | Codes of the `owner` line |
+|---|---|---|
+| /pause | the pause; reply | `paused`, `already-paused` |
+| /kill | the pause (own transaction); question and reply in one | `confirm-open` |
+| /panic | the pause; then as /kill; no active paper position: reply only | `confirm-open`, `nothing-to-sell` |
+| /sell | the position is `open` or `exiting`: question and reply; else reply | `confirm-open`, `refused:no-position`, `refused:opening` |
+| /resume pause | no pause: reply; 3 in 10 minutes (confirmations and unpauses together): slow down; else closes an open confirmation, question and reply | `confirm-open`, `refused:not-paused`, `slow-down` |
+| /set, /rollback, /resume peak, streak | as today, the 3 count unpauses too, and an open unpause question is closed | as today |
+| the button | one transaction: `useRequest` | command `kill`, `panic`, `sell` or `resume`; `kill-set`, `kill-already-set`, `panic-on`, `nothing-to-sell`, `sell-on`, `already-closed`, `unpaused`, `refused:not-paused`, `tap:cancelled`, `tap:expired`, `tap:already` |
+
+After every write of an owner row the anchor moves (`anchorAfter`). After KILL is stored: `latch.markKill()`. A fault (never a throw out of the handler; reported at `owner`):
+- the pause of /pause, /kill or /panic fails: latch `pause-write-failed` (new reason), alert `pause-write-failed` (fatal), no question, the text below;
+- the question fails after the pause was stored: no latch; the text says that the pause holds;
+- the button of a kill fails: latch `kill-write-failed`, alert `kill-write-failed` (fatal), the text; `markKill` only when stored;
+- /sell, or the buttons of panic and sell: the text; an unpause: today's failed text.
+
+**telegram/format.ts** (every text through the message rule; exact words)
+
+| Text | Words |
+|---|---|
+| `pauseText(already)` | "Paused: no new buys. Selling goes on. /resume pause ends it." With `already`: "Already paused: no new buys. ..." (the rest the same) |
+| `confirmText` kill | "New buys are stopped now (paused). Set KILL too? Only the PC can lift it. It sells nothing; /panic sells." + the tap line |
+| panic, `{ positions, maxSlippageBps }` | "New buys are stopped now (paused). Sell all 2 open positions now, at up to 10% below the price seen?" ("Sell the 1 open position now" for one) + the tap line |
+| sell, `{ id, mint, maxSlippageBps }` | "Sell all of <id> <short mint> now, at up to 10% below the price seen?" + the tap line |
+| unpause | "End the pause? New buys may start again, unless something else stops them (/status)." + the tap line |
+| `stopRefusedText` | `nothing-to-sell`: "New buys are stopped (paused). There is nothing to sell." `no-position`: "No such open position. /positions shows the ids. Nothing changed." `opening`: "That position is still being bought. Try again in a minute. Nothing changed." `not-paused`: "There is no pause to end. Nothing changed." |
+| `stopOutcomeText(use)` kill | "KILL is set: no new buys until it is lifted at the PC. Nothing was sold: the exit rules go on, and /panic sells. The pause stays too." Already set: "KILL was set already. " + the same from "Nothing was sold" |
+| panic | "Selling everything that is open now: 2 positions. /positions shows what is left. New buys stay paused; /resume pause ends that." With 0: "There is nothing left to sell. New buys stay paused; /resume pause ends that." |
+| sell | "Selling <id> now. /positions shows it until it is sold." Closed: "That position is closed already: nothing to sell." |
+| unpause | "The pause is lifted. /status shows what else stops new buys." |
+| cancelled | kill: "Cancelled: no KILL is set by it. New buys stay paused; /resume pause ends that." panic: "Cancelled: nothing is sold by it. New buys stay paused; /resume pause ends that." sell: "Cancelled: nothing is sold by it." unpause: "Cancelled: the pause stays." |
+| expired | "This button has expired: send the command again. /status shows what is stopped." |
+| already | "This button was used already. /status shows what is stopped." |
+| `stopFailedText({ command, code, paused })` | pause: "/pause failed (<code>): it is NOT stored. New buys are stopped only until a restart. Send it again, or type fomo kill at the PC." kill: "/kill failed (<code>): KILL is NOT stored. " then paused: "New buys are paused. " or not: "New buys are stopped only until a restart. " then "Send it again, or type fomo kill at the PC." panic: "/panic failed (<code>): nothing is sold by it. " then the same middle, then "Send it again." sell: "/sell failed (<code>): nothing is sold by it. Send it again." |
+| alerts | `owner-update-refused`: "A message was refused. Nothing ran: no stop, no sale. To stop the bot, type fomo kill at the PC." `pause-write-failed`: "A pause could not be stored: new buys are stopped only until a restart. Send /pause again, or type fomo kill at the PC." `kill-write-failed`: "KILL could not be stored: new buys are stopped only until a restart. Type fomo kill at the PC." |
+| `alertText({ code, severity, count, position? })` | with a position a last line: "Position: <id> (/why shows it)" |
+| `helpText` | five more lines: /pause, /kill, /panic, /sell <position id>, /resume pause; the whole help still one message |
+
+The slippage is `HARD_CAPS`' emergency sell cap, handed in by app/owner-stop.ts; a whole percent, or a bad slot.
+
+**app/telegram-loop.ts**: `ready(): boolean`, true from the first good poll of this process on, false once `run()` ended (nothing uses it before 3k-7). Before the 20 a minute: `isStopUpdate`; true: handled whatever the count is, and not counted. The alert sink keeps the first of `codes` that is
+a position id by its grammar and passes the message rule; anything else in `codes` is dropped as today; an alert never fails because of its position.
+
+**Import rules**: repo-owner-requests.ts only from app/owner.ts and app/owner-stop.ts; repo-requests.ts only from app/approve-tx.ts, app/exit-loop.ts, app/run-loop.ts (the last two do not exist yet); app/owner-stop.ts only from app/owner.ts; repo-owner.ts also from
+repo-owner-requests.ts; repo-telegram.ts and format.ts also from app/owner-stop.ts where they are restricted; app/owner.ts takes `isOwnerUpdate` and `takeOwnerUpdate` from telegram/auth.ts and nothing else. SQL: only the two repositories write owner_requests; only repo-owner-requests.ts inserts or sets confirmed_at, covers_to, audit_id;
+only repo-requests.ts deletes. app/owner-stop.ts is held to the same transaction rules as app/owner.ts (C32).
+
+**Tests to write first** (P: a planted bug goes there)
+- schema-v5, each trigger, CHECK and index alone, by plain SQL: a confirm without the owner row (P), with an engine's or an older owner row (P), with another kind's row (P), at 59,999 and 60,000 ms (P), twice, by another chat, after a new pairing (P); an insert that is confirmed at once (P); a changed or reopened row; a delete of an open order (P);
+  a second order for one position (P). The upgrade from a filled version 4: nothing old changed.
+- repo: each line of `useRequest`; one transaction: a throw after each write leaves nothing (P); a KILL that is set already; a panic over older orders; covers_to with a clock behind (P), a position opened after the button is not covered (P); the prune at 30 days and one ms beside it, and an open order that is a year old (P).
+- auth: another id, a used update, a copy, `undefined` twice (P).
+- the handler: every row of the table; the pause stays after Cancel, after 60 seconds and after a fault in the question (P); /kill twice; /resume pause leaves KILL, a halt and a panic (P); 3 changes in 10 minutes in every mix with an unpause (P), then /panic runs (P); /sell of an unknown, closed, opening and a foreign-looking id; each fault, its latch, alert and text (P: a text that says "Nothing changed" after a pause);
+  a used button (P); the same update twice (P); another owner's id (P).
+- the loop: the 21st command in a minute: /kill runs, /status does not (P); a stop does not use up the 20 (P); TELEGRAM_DOWN open, a latched entry, KILL, a halt: each stop command still works (P); `ready` before and after the first good poll, and after a malformed one (P); the position slot: the first one, a hostile `codes`, two positions with one code are two messages (P).
+- every text, exactly, through the message rule; a canary per slot; the help under 1,000 characters.
+- architecture: each rule above, with its canaries; the counts of files and rules that the test holds.
+- property: random runs of commands, taps, faults, clock steps and engine calls against a small model of your own: never a KILL, an unpause or an order without its owner row; buying is never freed by anything but a confirmed `/resume pause`; at most one question and one panic open.
+
+**As built (2026-12-23).** Everything above, with these additions and corrections:
+
+- **A lost answer.** When a stop ran and only its answer could not be queued: "The answer to /<command> was lost (<code>). /status shows what is stopped." It claims nothing about what is stored.
+- **No time.** When the clock gives none, /pause, /kill and /panic store nothing: latch and fatal alert `pause-write-failed`, no reply.
+- **P207, a failed button and the pause.** Between the message and the button the owner may end the pause at the PC. So the handler reads the pause again. It holds: the answer says so, and only a failed Confirm of a kill latches (`kill-write-failed`).
+  It does not hold, or cannot be read: a failed kill or panic button latches `pause-write-failed` with its fatal alert, so the words "stopped only until a restart" are true. A failed Cancel of a kill whose pause holds raises no alarm.
+- `sameText` and `tapParts` live in storage/repo-util.ts; repo-owner-requests.ts takes `readOwnerId` alone from repo-telegram.ts, and app/owner-stop.ts takes `pause` from repo-owner.ts (both are import rules now).
+- Readings R512 to R542 (heads of the test files). The main ones: a live position does not count for /panic; KILL already set is marked again by the button; a press of a used stop button is still a stop for the 20 a minute; the id of a request can come back once everything older was pruned.
+
+**Accepted, for R6 to judge**: a tap whose first read fails has an unknown kind: the answer is today's "/tap failed ... Nothing changed" and nothing new latches (the pause of a kill or panic is stored by then). A busy database is not tried again beyond its own wait: the owner is told and sends it again.
+The parser stays exact: `/Kill` or `/kill now` is an unknown command, and says so. Replies to stops have no limit of their own; the outbox keeps its 500. A stop cannot arrive once polling has ended for good (401, 409): the alert names the PC (runbook, C130).
+
+**New conditions**
+- **C143** (before anything can write a `stuck` position): `readActivePositions` refuses every list that holds one, so /panic, /sell and /status would fail; and `stuck` must count as something to sell or be named.
+- **C144** (3k-5): /status shows an order of the owner's that is still running; the texts send the owner there.
+- **C145** (before live, Phase 8): the count of a /panic and `requestCovers` speak of paper positions only; decide the mode.
+
+Tests: 168 in ten new files and 18 in old ones, all by the test author but ten (seven in owner-stop-lost, the pin of migration 5, two in the repositories' files); three found real gaps in the texts, fixed in the code. Planted bugs: 123 and 17 on the author's trial version (one left, which a second rule refuses), 79 on the real code, all caught. C131 and C132 are met.
+
+Found on the way (not of this step): the full run failed once in tests/property/app/health.property.test.ts, by a random case of the 3h-2 test. The bot was right, the test's model was not: evidence told while no clock could be read counts from the first look that can,
+also when another part fails at that look. The model now says so; the case and 45,000 fresh ones pass.

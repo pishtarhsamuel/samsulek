@@ -159,7 +159,7 @@ describe('the boot: a healthy start', { skip: !POSIX }, () => {
     });
   });
 
-  it('a file the version 3 build left is upgraded by the start itself: the report says version 4 and nothing else is new; the old build then refuses the file (PHASE3_DESIGN s.22.2)', () => {
+  it('a file the version 3 build left is upgraded by the start itself: the report says the last version (5 since step 3k-2) and nothing else is new; the old build then refuses the file (PHASE3_DESIGN s.22.2)', () => {
     const v3 = MIGRATIONS.slice(0, 3);
     const options = { now: () => T, nodeVersion: 'v26.13.0', allowFresh: true };
     const old = (file: string): Db => {
@@ -177,10 +177,10 @@ describe('the boot: a healthy start', { skip: !POSIX }, () => {
         const chain = verifyAuditChain(db);
         assert.deepEqual(
           { ...report, halts: [...report.halts], abandoned: [...report.abandoned], openingsWithOrders: [...report.openingsWithOrders], warnings: [...report.warnings] },
-          { schemaVersion: 4, auditNewestId: chain.newestId, auditNewestHash: chain.newestHash, killOn: false, halts: [], abandoned: [], openingsWithOrders: [], warnings: ['no-audit-anchor'] },
+          { schemaVersion: 5, auditNewestId: chain.newestId, auditNewestHash: chain.newestHash, killOn: false, halts: [], abandoned: [], openingsWithOrders: [], warnings: ['no-audit-anchor'] },
         );
         assert.deepEqual(latch.blocked(), []);
-        assert.deepEqual(readdirSync(path.join(w.dir, 'db-copies')).map((f) => f.slice(0, 20)), ['pre-migration-v3-v4-']);
+        assert.deepEqual(readdirSync(path.join(w.dir, 'db-copies')).map((f) => f.slice(0, 20)), ['pre-migration-v3-v5-']);
         assert.throws(() => migrateWith(db, v3, { ...options, backupDir: w.dir }), (e: unknown) => (e as { code?: unknown }).code === 'schema-newer');
       } finally {
         db.close();

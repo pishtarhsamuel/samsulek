@@ -157,12 +157,12 @@ describe('the parts of a text: SOL, a short mint, an age, an id slot', () => {
 });
 
 describe('the read-only replies (s.7)', () => {
-  it('/help lists s.7\'s commands only', () => {
+  it('/help lists s.7\'s commands and the stop commands of step 3k-2 only', () => {
     const t = sendable(helpText());
-    for (const c of ['/status', '/positions', '/pnl', '/limits', '/strategies', '/trades', '/why', '/set', '/rollback', '/cancel', '/resume']) {
+    for (const c of ['/status', '/positions', '/pnl', '/limits', '/strategies', '/trades', '/why', '/set', '/rollback', '/cancel', '/resume', '/pause', '/kill', '/panic', '/sell']) {
       assert.ok(t.includes(c), c);
     }
-    for (const never of ['/kill', '/golive', '/withdraw', '/pause', '/panic', '/pair']) {
+    for (const never of ['/golive', '/withdraw', '/pair', '/unpause', '/clearkill']) {
       assert.ok(!t.includes(never), never);
     }
   });

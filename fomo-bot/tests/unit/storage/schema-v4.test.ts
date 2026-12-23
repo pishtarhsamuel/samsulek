@@ -198,14 +198,14 @@ function bareWords(sql: string): string[] {
 
 describe('migration 4: what it creates', () => {
   it('follows migration 3 and is recorded; three tables and three triggers, no index, no row', () => {
-    assert.deepEqual(MIGRATIONS, [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4]);
+    assert.deepEqual(MIGRATIONS.slice(0, 4), [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4]);
     assert.deepEqual([SCHEMA_V4.version, SCHEMA_V4.name], [4, 'schema-v4']);
     const rows = db.all('SELECT version, name, sha256 FROM schema_migrations ORDER BY version').map((r) => ({ ...r }));
     assert.deepEqual(rows, MIGRATIONS.map((m) => ({ version: BigInt(m.version), name: m.name, sha256: createHash('sha256').update(m.sql, 'utf8').digest('hex') })));
     // an index would show here, an automatic one (a rowid table's own primary key) included
     const added = db.all("SELECT type, name, tbl_name FROM sqlite_schema WHERE tbl_name IN ('safety_verdicts', 'flow_minutes', 'flow_baselines') ORDER BY type, name").map((r) => `${String(r['type'])} ${String(r['name'])}`);
     assert.deepEqual(added, ['table flow_baselines', 'table flow_minutes', 'table safety_verdicts', 'trigger flow_baselines_no_update', 'trigger flow_minutes_no_update', 'trigger safety_verdicts_no_update']);
-    assert.equal(db.get("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table'")?.['n'], 25n + 3n);
+    assert.equal(db.get("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table'")?.['n'], 25n + 3n + 1n); // the last one is migration 5's
     for (const t of TABLES) {
       assert.equal(count(db, t), 0n, t);
     }

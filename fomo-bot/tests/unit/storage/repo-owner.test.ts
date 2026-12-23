@@ -11,11 +11,12 @@ import { emptyEquityState, resumePeak, resumeStreak, type EquityState } from '..
 import { readDayState } from '../../../src/storage/repo-day.ts';
 import { writeDayState } from '../../../src/storage/repo-observe.ts';
 import { readFlags, readHalts, readModes, setHalt, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
-import { OWNER_AUDIT_ACTIONS, appendOwnerAudit, resumeHalt, setStrategyMode, unpause, type OwnerAuditAction } from '../../../src/storage/repo-owner.ts';
+import { OWNER_AUDIT_ACTIONS, appendOwnerAudit, pause, resumeHalt, setStrategyMode, unpause, type OwnerAuditAction } from '../../../src/storage/repo-owner.ts';
 import { SERVER_AUDIT_ACTIONS, appendServerAudit, clearKill, resetHalts, type ServerAuditAction } from '../../../src/storage/repo-server.ts';
 import { verifyAuditChain } from '../../../src/storage/repo-audit.ts';
 import type { Db } from '../../../src/storage/sqlite.ts';
-import { TEST_NOW, count, migratedDb, storageError } from './helpers.ts';
+import { TEST_NOW, count, dump, migratedDb, storageError } from './helpers.ts';
+import { FAULT_CODES, faulty } from '../app/faulty-db.ts';
 
 const T = TEST_NOW;
 
@@ -137,6 +138,69 @@ describe('the owner\'s writer: owner actions only, by the owner from Telegram or
       assert.equal(db.transaction((tx) => unpause(tx, T + 1, 'owner-telegram')), true);
       assert.equal(readFlags(db).pausedAt, null);
       assert.deepEqual(audits(db), ['engine engine:pause-set', 'owner-telegram owner:unpause']);
+    });
+  });
+
+  // step 3k-2 (docs/PHASE3_DESIGN.md s.24.19): the owner's own pause, stored before any question
+  it('the actions of the stop commands are there: owner:pause, owner:kill, owner:panic, owner:sell and owner:unpause', () => {
+    for (const action of ['owner:pause', 'owner:kill', 'owner:panic', 'owner:sell', 'owner:unpause'] as const) {
+      assert.ok(OWNER_AUDIT_ACTIONS.includes(action), action);
+    }
+  });
+
+  it('pause writes the owner\'s row naming the command, then the flag, once: paused already, it writes nothing and keeps the first time', () => {
+    for (const command of ['pause', 'kill', 'panic'] as const) {
+      withDb((db) => {
+        assert.equal(db.transaction((tx) => pause(tx, T, 'owner-telegram', command)), true);
+        assert.deepEqual(db.all('SELECT actor, action, detail_json FROM audit_log').map((r) => ({ ...r })), [{ actor: 'owner-telegram', action: 'owner:pause', detail_json: `{"command":"${command}"}` }]);
+        assert.equal(readFlags(db).pausedAt, T);
+        assert.equal(readFlags(db).kill, null);
+        const before = dump(db);
+        for (const again of ['pause', 'kill', 'panic'] as const) {
+          assert.equal(db.transaction((tx) => pause(tx, T + 5_000, 'owner-telegram', again)), false);
+        }
+        assert.equal(dump(db), before);
+        assert.equal(verifyAuditChain(db).rows, 1);
+      });
+    }
+  });
+
+  it('pause over the engine\'s own pause is no new one; KILL and a halt neither stop it nor change; at the server it names that channel', () => {
+    withDb((db) => {
+      db.transaction((tx) => setPaused(tx, T));
+      const before = dump(db);
+      assert.equal(db.transaction((tx) => pause(tx, T + 1, 'owner-telegram', 'pause')), false);
+      assert.equal(dump(db), before);
+    });
+    withDb((db) => {
+      db.transaction((tx) => setKill(tx, T, 'sentinel'));
+      db.transaction((tx) => setHalt(tx, 'disk-db', T));
+      const [kill, halts] = [readFlags(db).kill, readHalts(db)];
+      assert.equal(db.transaction((tx) => pause(tx, T + 1, 'owner-server', 'panic')), true);
+      assert.deepEqual([readFlags(db).kill, readHalts(db), readFlags(db).pausedAt], [kill, halts, T + 1]);
+      assert.equal(audits(db).at(-1), 'owner-server owner:pause');
+    });
+  });
+
+  it('pause refuses an actor, a command or a time that is none, before any write; a fault at any statement leaves nothing', () => {
+    withDb((db) => {
+      const before = dump(db);
+      for (const [at, actor, command] of [[T, 'engine', 'pause'], [T, 'ai', 'kill'], [T, 'owner', 'kill'], [T, 'owner-telegram', 'sell'], [T, 'owner-telegram', 'PAUSE'], [T, 'owner-telegram', null], [-1, 'owner-telegram', 'pause'], [1.5, 'owner-telegram', 'pause']] as const) {
+        storageError(() => db.transaction((tx) => pause(tx, at, actor as 'owner-telegram', command as 'pause')), 'bad-param');
+        assert.equal(dump(db), before);
+      }
+      const probe = migratedDb();
+      const counting = faulty(probe, 0, 'io');
+      counting.db.transaction((tx) => pause(tx, T, 'owner-telegram', 'kill'));
+      const total = counting.statements();
+      probe.close();
+      assert.ok(total >= 3);
+      for (let k = 1; k <= total; k += 1) {
+        for (const code of FAULT_CODES) {
+          storageError(() => faulty(db, k, code).db.transaction((tx) => pause(tx, T, 'owner-telegram', 'kill')), code);
+          assert.equal(dump(db), before, `statement ${k}, ${code}`);
+        }
+      }
     });
   });
 

@@ -2,12 +2,13 @@
 // one command of s.7's list out, or a refusal with a code. Pure.
 // - A command is `/name` in lower case, then its arguments separated by single spaces, nothing before or after; no
 //   `@bot` suffix (private chats only), at most MAX_COMMAND_CHARS characters (a longer text is not read at all).
-// - Only s.7's commands exist here: the read-only ones, /trades [n], /why id, /set path value, /rollback, /cancel path
-//   and /resume peak|streak (and /start, Telegram's first message, as /help). Every other name, the commands of later
-//   phases (/kill, /pause, /golive, /withdraw and the like) among them, is unknown: Telegram cannot reach them here.
+// - Only s.7's commands exist here: the read-only ones, /trades [n], /why id, /set path value, /rollback, /cancel path,
+//   /resume peak|streak|pause, the stop commands /pause, /kill, /panic and /sell id (PHASE3_DESIGN s.24.6), and /start
+//   (Telegram's first message, as /help). Every other name, the commands of later phases (/golive, /withdraw and the
+//   like) among them, is unknown: Telegram cannot reach them here.
 // - /trades takes 1 to 10 (5 without a number); /why an own order or position id by its exact grammar (core/ids.ts);
 //   /set and /cancel a tunable's name in its shape (`group.name`; the planner checks it is a tunable) and /set a value
-//   of digits only (no sign, dot, exponent or space) within u64; /resume peak or streak.
+//   of digits only (no sign, dot, exponent or space) within u64; /resume peak, streak or pause; /sell an own position id.
 // A refusal carries a code and the command's known name only, never the text.
 import { isOwnId } from '../core/ids.ts';
 
@@ -19,23 +20,26 @@ const TRADES_MAX = 10;
 const U64_MAX = 2n ** 64n - 1n;
 
 export type ReadOnlyName = 'help' | 'status' | 'positions' | 'pnl' | 'limits' | 'strategies';
-export type CommandName = ReadOnlyName | 'start' | 'trades' | 'why' | 'set' | 'rollback' | 'cancel' | 'resume';
+export type PausingName = 'pause' | 'kill' | 'panic';
+export type CommandName = ReadOnlyName | PausingName | 'start' | 'trades' | 'why' | 'set' | 'rollback' | 'cancel' | 'resume' | 'sell';
 
 export type Command =
   | { readonly kind: ReadOnlyName }
+  | { readonly kind: PausingName }
+  | { readonly kind: 'sell'; readonly id: string }
   | { readonly kind: 'trades'; readonly count: number }
   | { readonly kind: 'why'; readonly ref: { readonly kind: 'order' | 'position'; readonly id: string } }
   | { readonly kind: 'set'; readonly path: string; readonly value: bigint }
   | { readonly kind: 'rollback' }
   | { readonly kind: 'cancel'; readonly path: string }
-  | { readonly kind: 'resume'; readonly which: 'peak' | 'streak' };
+  | { readonly kind: 'resume'; readonly which: 'peak' | 'streak' | 'pause' };
 
 export type Parsed =
   | { readonly ok: true; readonly command: Command }
   | { readonly ok: false; readonly reason: 'not-a-command' | 'unknown' | 'bad-args'; readonly name: CommandName | null };
 
 const READ_ONLY: readonly ReadOnlyName[] = Object.freeze(['help', 'status', 'positions', 'pnl', 'limits', 'strategies']);
-export const COMMAND_NAMES: readonly CommandName[] = Object.freeze([...READ_ONLY, 'start', 'trades', 'why', 'set', 'rollback', 'cancel', 'resume']);
+export const COMMAND_NAMES: readonly CommandName[] = Object.freeze([...READ_ONLY, 'start', 'trades', 'why', 'set', 'rollback', 'cancel', 'resume', 'pause', 'kill', 'panic', 'sell']);
 
 /** `/name` and its arguments: lower-case letters, then single spaces between plain printable words. */
 const LINE = /^\/([a-z]+)((?: [!-~]+)*)$/;
@@ -61,6 +65,9 @@ function withArgs(name: CommandName, args: readonly string[]): Parsed {
     case 'strategies':
     case 'start':
     case 'rollback':
+    case 'pause':
+    case 'kill':
+    case 'panic':
       return args.length === 0 ? accept({ kind: name === 'start' ? 'help' : name }) : bad;
     case 'trades':
       if (args.length === 0) {
@@ -84,7 +91,9 @@ function withArgs(name: CommandName, args: readonly string[]): Parsed {
     case 'cancel':
       return args.length === 1 && isPath(first) ? accept({ kind: 'cancel', path: first }) : bad;
     case 'resume':
-      return args.length === 1 && (first === 'peak' || first === 'streak') ? accept({ kind: 'resume', which: first }) : bad;
+      return args.length === 1 && (first === 'peak' || first === 'streak' || first === 'pause') ? accept({ kind: 'resume', which: first }) : bad;
+    case 'sell':
+      return args.length === 1 && first !== undefined && isOwnId('position', first) ? accept({ kind: 'sell', id: first }) : bad;
   }
 }
 

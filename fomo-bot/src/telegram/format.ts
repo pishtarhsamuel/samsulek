@@ -162,6 +162,11 @@ export function helpText(): string {
       '/rollback - undo the last change (confirm)',
       '/cancel <name> - drop a waiting change',
       '/resume peak|streak - lift that halt (confirm)',
+      '/pause - stop new buys now',
+      '/resume pause - end the pause (confirm)',
+      '/kill - stop new buys; only the PC can undo it (confirm)',
+      '/panic - stop new buys and sell everything (confirm)',
+      '/sell <position id> - sell one position (confirm)',
     ],
     'help',
   );
@@ -471,11 +476,45 @@ export function notFoundText(kind: 'order' | 'position'): string {
 export type ConfirmView =
   | { readonly kind: 'set'; readonly path: string; readonly from: bigint | number; readonly to: bigint | number }
   | { readonly kind: 'rollback' }
-  | { readonly kind: 'resume'; readonly which: 'peak' | 'streak' };
+  | { readonly kind: 'resume'; readonly which: 'peak' | 'streak' }
+  | { readonly kind: 'kill' }
+  | { readonly kind: 'panic'; readonly positions: number; readonly maxSlippageBps: number }
+  | { readonly kind: 'sell'; readonly id: string; readonly mint: string; readonly maxSlippageBps: number }
+  | { readonly kind: 'unpause' };
 
 const TAP = 'Tap Confirm within 60 s, or Cancel.';
+const PAUSED_NOW = 'New buys are stopped now (paused).';
+
+/** How many positions: a whole number from `min`. */
+function countSlot(n: number, min: 0 | 1): string {
+  if (!Number.isSafeInteger(n) || n < min) {
+    throw new FormatError('bad-slot', 'a count');
+  }
+  return n.toString();
+}
+
+/** A slippage cap as a whole percent. */
+function percentSlot(bps: number): string {
+  if (!Number.isSafeInteger(bps) || bps < 100 || bps > 10_000 || bps % 100 !== 0) {
+    throw new FormatError('bad-slot', 'a whole percent');
+  }
+  return `${bps / 100}%`;
+}
 
 export function confirmText(a: ConfirmView): string {
+  if (a.kind === 'kill') {
+    return finish([`${PAUSED_NOW} Set KILL too? Only the PC can lift it. It sells nothing; /panic sells.`, TAP], 'confirm');
+  }
+  if (a.kind === 'panic') {
+    const what = a.positions === 1 ? 'the 1 open position' : `all ${countSlot(a.positions, 1)} open positions`;
+    return finish([`${PAUSED_NOW} Sell ${what} now, at up to ${percentSlot(a.maxSlippageBps)} below the price seen?`, TAP], 'confirm');
+  }
+  if (a.kind === 'sell') {
+    return finish([`Sell all of ${idSlot('position', a.id)} ${shortMint(a.mint)} now, at up to ${percentSlot(a.maxSlippageBps)} below the price seen?`, TAP], 'confirm');
+  }
+  if (a.kind === 'unpause') {
+    return finish(['End the pause? New buys may start again, unless something else stops them (/status).', TAP], 'confirm');
+  }
   if (a.kind === 'set') {
     return finish([`Set ${tunableSlot(a.path)} from ${num(a.from)} to ${num(a.to)}?`, TAP], 'confirm');
   }
@@ -559,6 +598,101 @@ export function resumeOutcomeText(o: ResumeOutcomeView): string {
   return finish([`/resume failed (${codeSlot(o.code)}). ${NOTHING_CHANGED}`], 'outcome');
 }
 
+// ---------------------------------------------------------------- the stop commands (PHASE3_DESIGN s.24.19)
+
+const PAUSE_STAYS = 'New buys stay paused; /resume pause ends that.';
+
+export function pauseText(already: boolean): string {
+  return finish([`${already ? 'Already paused' : 'Paused'}: no new buys. Selling goes on. /resume pause ends it.`], 'stop');
+}
+
+export type StopRefusal = 'nothing-to-sell' | 'no-position' | 'opening' | 'not-paused';
+
+const STOP_REFUSED: Readonly<Record<StopRefusal, string>> = Object.freeze({
+  'nothing-to-sell': 'New buys are stopped (paused). There is nothing to sell.', // a /panic paused first
+  'no-position': `No such open position. /positions shows the ids. ${NOTHING_CHANGED}`,
+  opening: `That position is still being bought. Try again in a minute. ${NOTHING_CHANGED}`,
+  'not-paused': `There is no pause to end. ${NOTHING_CHANGED}`,
+});
+
+export function stopRefusedText(reason: StopRefusal): string {
+  if (!Object.hasOwn(STOP_REFUSED, reason)) {
+    throw new FormatError('bad-slot', 'a reason');
+  }
+  return finish([STOP_REFUSED[reason]], 'stop');
+}
+
+/** What the button of a stop command did (storage/repo-owner-requests.ts RequestUse, but for an unknown button). */
+export type StopUseView =
+  | { readonly kind: 'confirmed'; readonly request: 'kill'; readonly was: 'set' | 'already-set' }
+  | { readonly kind: 'confirmed'; readonly request: 'panic'; readonly positions: number }
+  | { readonly kind: 'confirmed'; readonly request: 'sell'; readonly positionId: string; readonly closed: boolean }
+  | { readonly kind: 'confirmed'; readonly request: 'unpause' }
+  | { readonly kind: 'cancelled' | 'expired' | 'already'; readonly request: 'kill' | 'panic' | 'sell' | 'unpause' }
+  | { readonly kind: 'not-paused' };
+
+const STOP_CANCELLED = Object.freeze({
+  kill: `Cancelled: no KILL is set by it. ${PAUSE_STAYS}`,
+  panic: `Cancelled: nothing is sold by it. ${PAUSE_STAYS}`,
+  sell: 'Cancelled: nothing is sold by it.',
+  unpause: 'Cancelled: the pause stays.',
+} as const);
+
+function confirmedLine(u: Extract<StopUseView, { kind: 'confirmed' }>): string {
+  switch (u.request) {
+    case 'kill': {
+      const head = u.was === 'set' ? 'KILL is set: no new buys until it is lifted at the PC.' : 'KILL was set already.';
+      return `${head} Nothing was sold: the exit rules go on, and /panic sells. The pause stays too.`;
+    }
+    case 'panic':
+      return u.positions === 0
+        ? `There is nothing left to sell. ${PAUSE_STAYS}`
+        : `Selling everything that is open now: ${countSlot(u.positions, 0)} position${u.positions === 1 ? '' : 's'}. /positions shows what is left. ${PAUSE_STAYS}`;
+    case 'sell':
+      return u.closed ? 'That position is closed already: nothing to sell.' : `Selling ${idSlot('position', u.positionId)} now. /positions shows it until it is sold.`;
+    case 'unpause':
+      return 'The pause is lifted. /status shows what else stops new buys.';
+  }
+}
+
+export function stopOutcomeText(u: StopUseView): string {
+  switch (u.kind) {
+    case 'confirmed':
+      return finish([confirmedLine(u)], 'stop');
+    case 'cancelled':
+      return finish([STOP_CANCELLED[u.request]], 'stop');
+    case 'expired':
+      return finish(['This button has expired: send the command again. /status shows what is stopped.'], 'stop');
+    case 'already':
+      return finish(['This button was used already. /status shows what is stopped.'], 'stop');
+    case 'not-paused':
+      return stopRefusedText('not-paused');
+  }
+}
+
+/** A stop command that failed: what is not stored, and what still holds. `paused`: the pause of its first message is stored. */
+export function stopFailedText(f: { readonly command: 'pause' | 'kill' | 'panic' | 'sell'; readonly code: string; readonly paused: boolean }): string {
+  const head = `/${f.command} failed (${codeSlot(f.code)}):`;
+  const buys = f.paused ? 'New buys are paused.' : 'New buys are stopped only until a restart.';
+  switch (f.command) {
+    case 'pause':
+      return finish([`${head} it is NOT stored. New buys are stopped only until a restart. Send it again, or type fomo kill at the PC.`], 'stop');
+    case 'kill':
+      return finish([`${head} KILL is NOT stored. ${buys} Send it again, or type fomo kill at the PC.`], 'stop');
+    case 'panic':
+      return finish([`${head} nothing is sold by it. ${buys} Send it again.`], 'stop');
+    case 'sell':
+      return finish([`${head} nothing is sold by it. Send it again.`], 'stop');
+    default:
+      throw new FormatError('bad-slot', 'a stop command');
+  }
+}
+
+/** A stop command ran, and its answer could not be stored: no claim about what is stored. */
+export function stopReplyLostText(command: string, code: string): string {
+  return finish([`The answer to /${codeSlot(command)} was lost (${codeSlot(code)}). /status shows what is stopped.`], 'stop');
+}
+
 /** A command that failed on a fault (its code, never the error's text). */
 export function failedText(command: string, code: string): string {
   return finish([`/${codeSlot(command)} failed (${codeSlot(code)}). ${NOTHING_CHANGED}`], 'failed');
@@ -577,7 +711,8 @@ const USAGE: Readonly<Record<string, string>> = Object.freeze({
   why: '/why <order or position id>',
   set: '/set <group.name> <digits>',
   cancel: '/cancel <group.name>',
-  resume: '/resume peak or /resume streak',
+  resume: '/resume peak, /resume streak or /resume pause',
+  sell: '/sell <position id>',
 });
 
 export function refusalText(reason: 'not-a-command' | 'unknown' | 'bad-args', name: string | null): string {
@@ -606,6 +741,10 @@ const ALERTS: Readonly<Record<string, string>> = Object.freeze({
   'telegram-rate-limited': 'Telegram asked the bot to wait more than 10 minutes: new buys stop until it is reachable again.',
   'telegram-text-withheld': 'A reply was replaced by "text withheld": it failed the message rule.',
   'alert-queue-overflow': 'More than 500 alerts waited at once: the oldest of the least urgent were dropped.',
+  // the stop commands (PHASE3_DESIGN s.24.19)
+  'owner-update-refused': 'A message was refused. Nothing ran: no stop, no sale. To stop the bot, type fomo kill at the PC.',
+  'pause-write-failed': 'A pause could not be stored: new buys are stopped only until a restart. Send /pause again, or type fomo kill at the PC.',
+  'kill-write-failed': 'KILL could not be stored: new buys are stopped only until a restart. Type fomo kill at the PC.',
 });
 
 /** To the new owner, after a matching /pair (s.7). */
@@ -632,11 +771,14 @@ export function droppedText(counts: Readonly<Record<string, number>>): string {
   return finish([listLine('Ignored in the last hour:', items, MESSAGE_MAX_CHARS)], 'dropped');
 }
 
-export function alertText(a: { readonly code: string; readonly severity: string; readonly count: number }): string {
+/** `position`: the one position the alert is about, in its typed slot (PHASE3_DESIGN s.24.9). */
+export function alertText(a: { readonly code: string; readonly severity: string; readonly count: number; readonly position?: string | null }): string {
   const code = codeSlot(a.code);
   const count = a.count > 1 ? ` x${num(a.count)}` : '';
   const known = Object.hasOwn(ALERTS, code) ? ALERTS[code] : undefined;
-  return finish([`Alert (${codeSlot(a.severity)}): ${code}${count}`, ...(known === undefined ? [] : [known])], 'alert');
+  const position = a.position ?? null;
+  const about = position === null ? [] : [`Position: ${idSlot('position', position)} (/why shows it)`];
+  return finish([`Alert (${codeSlot(a.severity)}): ${code}${count}`, ...(known === undefined ? [] : [known]), ...about], 'alert');
 }
 
 /** What is sent instead of a text that failed (s.7): its kind and code, or the kind alone when the code fails too. */

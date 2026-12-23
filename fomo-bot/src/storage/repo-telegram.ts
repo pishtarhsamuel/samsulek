@@ -17,7 +17,6 @@
 //   most 500 wait (beyond: the oldest of the least urgent is dropped as overflow); handed out most urgent first;
 //   sent or dropped once. The prune deletes finished messages after 7 days and confirmations after a day.
 // Every refusal leaves nothing written: the checks come before the first write.
-import { timingSafeEqual } from 'node:crypto';
 import { hexOf } from '../core/encode.ts';
 import { isOwnId } from '../core/ids.ts';
 import { messageTextProblem } from '../core/redact.ts';
@@ -26,7 +25,7 @@ import type { OwnerUpdate, PairClaim } from '../telegram/auth.ts';
 import { appendAuditRow } from './audit-chain.ts';
 import { amountParam, codeCell, codeParam, hex64Cell, idCell, intCell, intParam, lamportsCell, msCell, msParam } from './codec.ts';
 import { isConfigPath } from './config-tree.ts';
-import { cellOneOf, expectChanges, oneOf, required } from './repo-util.ts';
+import { cellOneOf, expectChanges, oneOf, required, sameText, tapParts } from './repo-util.ts';
 import { SCHEMA_V3_COPIES } from './schema-v3.ts';
 import { StorageError, type Reader, type Row, type Tx } from './sqlite.ts';
 
@@ -34,7 +33,7 @@ const V3 = SCHEMA_V3_COPIES;
 const DAY_MS = 86_400_000;
 
 export const TELEGRAM_RULES = Object.freeze({
-  /** After an alert is sent, the next of its code and severity waits this long from that send (s.7). */
+  /** After an alert is sent, the next of its code, severity and text waits this long from that send (s.7). */
   coalesceMs: 600_000,
   /** At most this many messages wait (s.7). */
   maxQueued: 500,
@@ -57,13 +56,6 @@ function personParam(v: unknown, what: string): bigint {
 /** A nullable person id cell (owner_id, chat_id). */
 function personCellOrNull(r: Row, col: string): bigint | null {
   return Object.hasOwn(r, col) && r[col] === null ? null : BigInt(intCell(r, col, 1, ID_MAX));
-}
-
-/** Two texts of the same length compared in constant time (a different length is never equal). */
-function sameText(a: string, b: string): boolean {
-  const x = new TextEncoder().encode(a);
-  const y = new TextEncoder().encode(b);
-  return x.length === y.length && timingSafeEqual(x, y);
 }
 
 // ---------------------------------------------------------------- the paired owner and the pairing claim
@@ -259,20 +251,9 @@ export function openConfirmation(tx: Tx, at: number, ownerId: bigint, nonce: str
   expectChanges(tx.run(OPEN, nonce, chat, kind, path, value, which, atParam, expiresParam), 1, 'the confirmation');
 }
 
-/** The checked tap's three parts, each read once. */
-function tapParts(tap: unknown): { readonly nonce: string; readonly choice: 'confirm' | 'cancel' } {
-  if (typeof tap !== 'object' || tap === null) {
-    throw bad('a checked button press');
-  }
-  const t = tap as { readonly kind?: unknown; readonly nonce?: unknown; readonly choice?: unknown };
-  if (t.kind !== 'tap') {
-    throw bad('a checked button press');
-  }
-  const nonce = t.nonce;
-  if (!isOwnId('nonce', nonce)) {
-    throw bad('an own confirmation nonce');
-  }
-  return { nonce, choice: oneOf(t.choice, ['confirm', 'cancel'] as const, 'confirm or cancel') };
+/** The open confirmation closed, if any: a /resume pause question replaces it (PHASE3_DESIGN s.24.19, P202). How many: 0 or 1. */
+export function supersedeConfirmations(tx: Tx, at: number): number {
+  return tx.run(SUPERSEDE, msParam(at));
 }
 
 /**
@@ -381,12 +362,13 @@ const LEAST_URGENT =
   "SELECT id FROM outbox WHERE sent_at IS NULL AND dropped_at IS NULL ORDER BY CASE WHEN severity = 'info' THEN 0 WHEN kind = 'reply' THEN 1 WHEN severity = 'warn' THEN 2 WHEN severity = 'bug' THEN 3 ELSE 4 END, id LIMIT 1";
 const DROP = 'UPDATE outbox SET dropped_at = ?, drop_reason = ? WHERE id = ? AND sent_at IS NULL AND dropped_at IS NULL';
 const WAITING_ALERT =
-  "SELECT id, count FROM outbox WHERE kind = 'alert' AND code = ? AND severity = ? AND sent_at IS NULL AND dropped_at IS NULL ORDER BY id DESC LIMIT 1";
+  "SELECT id, count FROM outbox WHERE kind = 'alert' AND code = ? AND severity = ? AND text = ? AND sent_at IS NULL AND dropped_at IS NULL ORDER BY id DESC LIMIT 1";
 const COUNT_UP = 'UPDATE outbox SET count = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL AND dropped_at IS NULL';
-const LAST_SENT = "SELECT max(sent_at) AS at FROM outbox WHERE kind = 'alert' AND code = ? AND severity = ? AND sent_at IS NOT NULL";
+const LAST_SENT = "SELECT max(sent_at) AS at FROM outbox WHERE kind = 'alert' AND code = ? AND severity = ? AND text = ? AND sent_at IS NOT NULL";
 const INSERT =
   'INSERT INTO outbox (kind, severity, code, text, count, confirm_nonce, created_at, send_after, updated_at, sent_at, dropped_at, drop_reason) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, NULL, NULL, NULL)';
-const CONFIRMATION_OPEN = 'SELECT count(*) AS n FROM confirmations WHERE nonce = ? AND closed_at IS NULL';
+const CONFIRMATION_OPEN =
+  'SELECT (SELECT count(*) FROM confirmations WHERE nonce = ? AND closed_at IS NULL) + (SELECT count(*) FROM owner_requests WHERE nonce = ? AND confirmed_at IS NULL AND finished_at IS NULL) AS n';
 
 /** Room for one more: at most maxQueued wait, so the oldest of the least urgent is dropped as overflow. */
 function makeRoom(tx: Tx, atParam: bigint): void {
@@ -397,7 +379,7 @@ function makeRoom(tx: Tx, atParam: bigint): void {
   }
 }
 
-/** An alert, coalesced into the waiting one of its code and severity, or queued (s.7). */
+/** An alert, coalesced into the waiting one with its code, severity and text (so two positions are two messages), or queued (s.7). */
 export function queueAlert(tx: Tx, at: number, alert: AlertText): 'queued' | 'coalesced' {
   const atParam = msParam(at);
   if (typeof alert !== 'object' || alert === null) {
@@ -407,14 +389,14 @@ export function queueAlert(tx: Tx, at: number, alert: AlertText): 'queued' | 'co
   const code = codeParam(rawCode);
   const severity = oneOf(rawSeverity, V3.severities, 'a severity (info, warn, bug or fatal)');
   const text = textParam(rawText);
-  const waiting = tx.get(WAITING_ALERT, code, severity);
+  const waiting = tx.get(WAITING_ALERT, code, severity, text);
   if (waiting !== undefined) {
     const id = intCell(waiting, 'id', 1, Number.MAX_SAFE_INTEGER);
     const next = Math.min(intCell(waiting, 'count', 1, V3.maxCount) + 1, V3.maxCount);
     expectChanges(tx.run(COUNT_UP, intParam(next), atParam, intParam(id)), 1, 'counting an alert');
     return 'coalesced';
   }
-  const last = required(tx.get(LAST_SENT, code, severity), 'the last send');
+  const last = required(tx.get(LAST_SENT, code, severity, text), 'the last send');
   const lastSent = last['at'] === null ? null : msCell(last, 'at');
   const sendAfter = lastSent === null ? at : Math.max(at, lastSent + TELEGRAM_RULES.coalesceMs);
   const sendAfterParam = msParam(sendAfter);
@@ -423,7 +405,7 @@ export function queueAlert(tx: Tx, at: number, alert: AlertText): 'queued' | 'co
   return 'queued';
 }
 
-/** A reply to the owner's command, due now, never coalesced; it may carry an open confirmation's buttons. */
+/** A reply to the owner's command, due now, never coalesced; it may carry the buttons of an open confirmation or stop request. */
 export function queueReply(tx: Tx, at: number, reply: ReplyText): void {
   const atParam = msParam(at);
   if (typeof reply !== 'object' || reply === null) {
@@ -436,7 +418,7 @@ export function queueReply(tx: Tx, at: number, reply: ReplyText): void {
     if (!isOwnId('nonce', confirmNonce)) {
       throw bad('an own confirmation nonce, or null');
     }
-    if (intCell(required(tx.get(CONFIRMATION_OPEN, confirmNonce), 'the confirmation'), 'n', 0, 1) !== 1) {
+    if (intCell(required(tx.get(CONFIRMATION_OPEN, confirmNonce, confirmNonce), 'the confirmation'), 'n', 0, 1) !== 1) {
       throw bad('the nonce of an open confirmation');
     }
   }

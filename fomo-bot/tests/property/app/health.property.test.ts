@@ -505,6 +505,14 @@ function model(from: 'start' | 'calm'): {
         settle(w.mono);
       }
       if (fails(w)) {
+        // it may still have looked before (or without) reaching the part that fails: what waited for a clock counts from here at
+        // the earliest (found 2026-12-23 by a random run: a failing latch and nothing to latch)
+        if (readable(w)) {
+          for (const key of waiting) {
+            put(w, key);
+          }
+          waiting.clear();
+        }
         // whether this refresh failed is the code's business: what its answer says open is evidence for later (s.7)
         for (const b of answer ?? []) {
           if (b.until === null) {

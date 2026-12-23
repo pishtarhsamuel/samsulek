@@ -28,9 +28,12 @@ import {
   readOwnerId,
   readPairing,
   storeOffset,
+  supersedeConfirmations,
   useConfirmation,
   type ConfirmAction,
 } from '../../../src/storage/repo-telegram.ts';
+import { openRequest, useRequest } from '../../../src/storage/repo-owner-requests.ts';
+import { overDb, position } from './requests-world.ts';
 import { verifyAuditChain } from '../../../src/storage/repo-audit.ts';
 import { SCHEMA_V3_COPIES } from '../../../src/storage/schema-v3.ts';
 import type { Db } from '../../../src/storage/sqlite.ts';
@@ -365,6 +368,30 @@ describe('confirmations: the paired owner\'s chat, one action, single use, 60 se
     });
   });
 
+  it('supersedeConfirmations closes the open one as superseded, says how many, and leaves the closed ones and the owner\'s requests (step 3k-2, P202)', () => {
+    withDb((db) => {
+      paired(db);
+      const supersede = (at: number): number => db.transaction((tx) => supersedeConfirmations(tx, at));
+      assert.equal(supersede(T), 0);
+      open(db, NONCE(1));
+      use(db, NONCE(1), T + 10_001);
+      open(db, NONCE(2), { kind: 'rollback' }, T + 20_000);
+      db.transaction((tx) => openRequest(tx, T + 20_000, OWNER, NONCE(50), { kind: 'kill', positionId: null }));
+      const request = db.all('SELECT * FROM owner_requests');
+      const chain = count(db, 'audit_log');
+      assert.equal(supersede(T + 20_005), 1);
+      assert.deepEqual(outcomes(db), ['confirmed', 'superseded']);
+      assert.equal(db.get('SELECT closed_at FROM confirmations WHERE nonce = ?', NONCE(2))?.['closed_at'], BigInt(T + 20_005));
+      assert.deepEqual(db.all('SELECT * FROM owner_requests'), request);
+      assert.equal(count(db, 'audit_log'), chain);
+      const before = dump(db);
+      assert.deepEqual(use(db, NONCE(2), T + 20_006), { kind: 'unknown' });
+      assert.equal(supersede(T + 20_007), 0);
+      assert.equal(dump(db), before);
+      refusedUnchanged(db, 'bad-param', () => supersede(-1));
+    });
+  });
+
   it('refuses to open, with nothing written: nobody paired, another owner id, a bad nonce, a bad action', () => {
     withDb((db) => {
       refusedUnchanged(db, 'bad-param', () => open(db, NONCE(1))); // nobody is paired
@@ -459,6 +486,55 @@ describe('the outbox: texts checked again, alerts coalesced, at most 500 queued,
       reply(db, 'r1', T + 30 * MIN);
       reply(db, 'r1', T + 30 * MIN);
       assert.equal(readOutboxCounts(db).queued, 2);
+    });
+  });
+
+  it('one code, severity and text: another text (another position) is another message, counted and held for itself (step 3k-2, P)', () => {
+    withDb((db) => {
+      const [a, b] = ['Exit blocked.\nPosition: one', 'Exit blocked.\nPosition: two'];
+      const send = (at: number): string | null => {
+        const row = nextToSend(db, at);
+        if (row === null) {
+          return null;
+        }
+        db.transaction((tx) => markSent(tx, at, row.id));
+        return `${row.text.slice(-3)}x${row.count}`;
+      };
+      assert.equal(alert(db, 'exit-blocked', T, 'warn', a), 'queued');
+      assert.equal(alert(db, 'exit-blocked', T + 1, 'warn', b), 'queued');
+      assert.equal(alert(db, 'exit-blocked', T + 2, 'warn', b), 'coalesced');
+      assert.equal(alert(db, 'exit-blocked', T + 3, 'warn', a), 'coalesced');
+      assert.equal(alert(db, 'exit-blocked', T + 4, 'warn', b), 'coalesced');
+      assert.deepEqual([send(T + 1_000), send(T + 1_000), send(T + 1_000)], ['onex2', 'twox3', null]);
+      // the ten minutes after a send hold only the same text; a new one goes out at once
+      assert.equal(alert(db, 'exit-blocked', T + 2_000, 'warn', a), 'queued');
+      assert.equal(alert(db, 'exit-blocked', T + 2_000, 'warn', 'Exit blocked.\nPosition: new'), 'queued');
+      assert.deepEqual([send(T + 2_000), send(T + 2_000)], ['newx1', null]);
+      assert.equal(send(T + 1_000 + 10 * MIN - 1), null);
+      assert.equal(send(T + 1_000 + 10 * MIN), 'onex1');
+    });
+  });
+
+  it('a reply carries the nonce of an open question of either table, and of nothing else (step 3k-2)', () => {
+    withDb((db) => {
+      paired(db);
+      db.transaction((tx) => openRequest(tx, T + 10_000, OWNER, NONCE(50), { kind: 'kill', positionId: null }));
+      reply(db, 'kill', T + 10_000, 'Set KILL too?', NONCE(50));
+      open(db, NONCE(1));
+      reply(db, 'reply-set', T + 10_000, 'Set it?', NONCE(1));
+      assert.deepEqual([nextToSend(db, T + 10_000)?.confirmNonce, count(db, 'outbox')], [NONCE(50), 2n]);
+      refusedUnchanged(db, 'bad-param', () => reply(db, 'kill', T + 10_000, 'Set KILL too?', NONCE(51))); // in neither table
+      const press = tapOf(NONCE(50));
+      assert.equal(db.transaction((tx) => useRequest(tx, T + 10_001, OWNER, press)).kind, 'confirmed');
+      refusedUnchanged(db, 'bad-param', () => reply(db, 'kill', T + 10_002, 'Set KILL too?', NONCE(50))); // used
+      use(db, NONCE(1), T + 10_003);
+      refusedUnchanged(db, 'bad-param', () => reply(db, 'reply-set', T + 10_004, 'Set it?', NONCE(1)));
+      // an order that still runs is no open question either: no second pair of buttons for it
+      position(overDb(db), 1);
+      db.transaction((tx) => openRequest(tx, T + 20_000, OWNER, NONCE(52), { kind: 'panic', positionId: null }));
+      const panic = tapOf(NONCE(52));
+      assert.deepEqual(db.transaction((tx) => useRequest(tx, T + 20_001, OWNER, panic)), { kind: 'confirmed', request: 'panic', positions: 1 });
+      refusedUnchanged(db, 'bad-param', () => reply(db, 'panic', T + 20_002, 'Sell all?', NONCE(52)));
     });
   });
 

@@ -78,7 +78,7 @@ describe('the recorder of the engine', { skip: !POSIX }, () => {
         }
         assert.deepEqual([Object.keys(e.records), Object.isFrozen(e.records)], [['counts'], true], 'R477');
         assert.deepEqual(e.records.counts(), out.counts());
-        assert.equal(e.report.schemaVersion, 4, 'the boot is on migration 4');
+        assert.equal(e.report.schemaVersion, 5, 'the boot is on the last migration (5 since step 3k-2)');
         await Promise.resolve();
       } finally {
         e.close();
@@ -271,7 +271,7 @@ describe('a second start on the same file', { skip: !POSIX }, () => {
       try {
         w.join(two.data);
         two.data.start();
-        assert.equal(two.report.schemaVersion, 4);
+        assert.equal(two.report.schemaVersion, 5);
         await w.net.advance(60_000);
         assert.deepEqual([ready(two), two.records.counts().hours, count(two.deps.db, 'flow_baselines')], [true, 0, 2n]);
       } finally {

@@ -1,12 +1,13 @@
 // The owner's handler (ENGINE_DESIGN s.7, s.17 8h, s.22.2, s.22.4, s.28.2, s.31; step 8h part 2). Only its one wiring file,
-// app/telegram-loop.ts, may import it (the architecture rule), and it exports handleOwnerUpdate only: what reaches it was
-// made by the owner check (telegram/auth.ts, the only maker of an OwnerUpdate), and the loop passes the paired id it
-// checked the update against.
-// - A text is parsed (telegram/commands.ts: s.7's commands only; /kill, /pause, /golive, /withdraw and the like are
-//   unknown here). The read-only commands read in one transaction and reply.
+// app/telegram-loop.ts, may import it (the architecture rule): handleOwnerUpdate, and isStopUpdate for the loop's limit.
+// What reaches it was made by the owner check (telegram/auth.ts, the only maker of an OwnerUpdate) for the paired id the
+// loop passes, and it takes each update once, before anything else (C132).
+// - A text is parsed (telegram/commands.ts: the known commands only; /golive, /withdraw and the like are unknown here).
+//   The read-only commands read in one transaction and reply. /pause, /kill, /panic, /sell and /resume pause, and their
+//   buttons, are app/owner-stop.ts's (PHASE3_DESIGN s.24.19).
 // - /set, /rollback and /resume open a confirmation (a nonce from the Rng, bound by the store to the paired owner's chat
 //   and exactly this action, 60 s by the guarded clock) in the same transaction as the reply that carries its two
-//   buttons; at most 3 confirmed actions per 10 minutes: beyond, "slow down" and nothing is opened. One confirmation is
+//   buttons; at most 3 confirmed changes per 10 minutes, an unpause among them: beyond, "slow down" and nothing is opened. One confirmation is
 //   open at a time (a new one supersedes it), so the count cannot grow before its press: the check at the command is the
 //   one that matters.
 // - A press uses its confirmation in its own transaction first (the store compares the nonce in constant time, once),
@@ -22,9 +23,10 @@ import { readActivePositions, readBook, readPosition, readAccount } from '../sto
 import { readDayState } from '../storage/repo-day.ts';
 import { readOrderExplanation, readPositionOrders, readTrades } from '../storage/repo-explain.ts';
 import { activeBans, entriesOn, readFlags, readHalts, readModes } from '../storage/repo-flags.ts';
-import { confirmedSince, openConfirmation, queueReply, readOutboxCounts, useConfirmation, type ConfirmAction } from '../storage/repo-telegram.ts';
+import { requestByNonce, supersedeUnpause } from '../storage/repo-owner-requests.ts';
+import { openConfirmation, queueReply, readOutboxCounts, useConfirmation, type ConfirmAction } from '../storage/repo-telegram.ts';
 import type { Reader } from '../storage/sqlite.ts';
-import { isOwnerUpdate, type OwnerUpdate } from '../telegram/auth.ts';
+import { isOwnerUpdate, takeOwnerUpdate, type OwnerUpdate } from '../telegram/auth.ts';
 import { parseCommand, type Command } from '../telegram/commands.ts';
 import {
   FormatError,
@@ -40,6 +42,7 @@ import {
   resumeOutcomeText,
   slowDownText,
   statusText,
+  stopReplyLostText,
   strategiesText,
   tapText,
   tradesText,
@@ -57,12 +60,13 @@ import { alertSafely } from './approve-tx.ts';
 import { readConfigState } from './config-tx.ts';
 import { ownerLine, type CountingDecisionWriter } from './decisions.ts';
 import { classify } from './faults.ts';
+import { CHANGE_RULES, changesSince, stopCommand, stopNotStored, stopTap, type StopCommand, type StopDone } from './owner-stop.ts';
 import { cancelPendingTx, resumeTx, rollbackTx, setTx, type OwnerConfigOutcome, type OwnerDeps, type ResumeOutcome } from './owner-tx.ts';
 
 export const OWNER_RULES = Object.freeze({
-  /** s.7: at most this many confirmed actions in the window. */
-  confirmedPerWindow: 3,
-  confirmedWindowMs: 600_000,
+  /** s.7: at most this many confirmed changes in the window. */
+  confirmedPerWindow: CHANGE_RULES.perWindow,
+  confirmedWindowMs: CHANGE_RULES.windowMs,
   /** /why of a position reads at most this many of its newest orders. */
   whyOrders: 60,
 });
@@ -90,15 +94,15 @@ export interface OwnerHandled {
 const LIMIT_GROUPS: ReadonlySet<string> = new Set(['risk', 'exits', 'paper']);
 
 /** What a step did: the reply still to queue (text built lazily, so a formatter refusal is caught once), or none. */
-interface Done {
-  readonly code: string;
-  readonly reply: (() => string) | null;
+interface Done extends StopDone {
   readonly set?: { readonly path: string; readonly value: bigint };
 }
 
 /** The command's name while it is handled: the reply's code, the line's and the failed text's. */
 interface Ctx {
   command: string;
+  /** A stop command or its button ran: what it stored stays, so a reply that fails afterwards never says "nothing changed". */
+  stopRan: boolean;
 }
 
 const queued = (code: string, set?: Done['set']): Done => (set === undefined ? { code, reply: null } : { code, reply: null, set });
@@ -189,15 +193,15 @@ function positionView(r: Reader, id: string): WhyPositionView | null {
 
 // ---------------------------------------------------------------- the commands
 
-/** A confirmation and its reply in one transaction, unless 3 were confirmed in the window. */
+/** A confirmation and its reply in one transaction, unless 3 were confirmed in the window; it closes an open unpause question (P202). */
 function confirm(deps: OwnerHandlerDeps, ownerId: bigint, now: number, ctx: Ctx, action: ConfirmAction, view: ConfirmView, set?: Done['set']): Done {
   const text = confirmText(view); // a refusal (FormatError) leaves before anything is opened
   const nonce = deps.ids.nonceId();
-  const since = now - OWNER_RULES.confirmedWindowMs;
   const opened = deps.db.transaction((tx) => {
-    if (confirmedSince(tx, since) >= OWNER_RULES.confirmedPerWindow) {
+    if (changesSince(tx, now) >= OWNER_RULES.confirmedPerWindow) {
       return false;
     }
+    supersedeUnpause(tx, now);
     openConfirmation(tx, now, ownerId, nonce, action);
     queueReply(tx, now, { code: ctx.command, text, confirmNonce: nonce });
     return true;
@@ -207,6 +211,13 @@ function confirm(deps: OwnerHandlerDeps, ownerId: bigint, now: number, ctx: Ctx,
 
 const configCode = (o: OwnerConfigOutcome): string => (o.kind === 'done' ? 'done' : o.kind === 'refused' ? `refused:${o.reason}` : o.code);
 const resumeCode = (o: ResumeOutcome): string => (o.kind === 'resumed' ? 'resumed' : o.kind === 'refused' ? `refused:${o.reason}` : o.code);
+
+/** A stop command: app/owner-stop.ts does and answers it. */
+function stop(deps: OwnerHandlerDeps, ownerId: bigint, now: number, ctx: Ctx, c: StopCommand): Done {
+  const d = stopCommand(deps, ownerId, now, c);
+  ctx.stopRan = true;
+  return d;
+}
 
 function onCommand(deps: OwnerHandlerDeps, ownerId: bigint, now: number, ctx: Ctx, c: Command): Done {
   ctx.command = c.kind;
@@ -257,7 +268,16 @@ function onCommand(deps: OwnerHandlerDeps, ownerId: bigint, now: number, ctx: Ct
     }
     case 'rollback':
       return confirm(deps, ownerId, now, ctx, { kind: 'rollback' }, { kind: 'rollback' });
+    case 'pause':
+    case 'kill':
+    case 'panic':
+      return stop(deps, ownerId, now, ctx, { kind: c.kind });
+    case 'sell':
+      return stop(deps, ownerId, now, ctx, { kind: 'sell', positionId: c.id });
     case 'resume':
+      if (c.which === 'pause') {
+        return stop(deps, ownerId, now, ctx, { kind: 'unpause' });
+      }
       return confirm(deps, ownerId, now, ctx, { kind: 'resume', which: c.which }, { kind: 'resume', which: c.which });
     case 'cancel': {
       const o = cancelPendingTx(deps, 'owner-telegram', c.path);
@@ -266,9 +286,16 @@ function onCommand(deps: OwnerHandlerDeps, ownerId: bigint, now: number, ctx: Ct
   }
 }
 
-/** A press: its confirmation used first, in its own transaction; then exactly the stored action. */
+/** A press: a stop request's button first; else its confirmation used, in its own transaction, then exactly the stored action. */
 function onTap(deps: OwnerHandlerDeps, ownerId: bigint, now: number, ctx: Ctx, tap: Extract<OwnerUpdate, { kind: 'tap' }>): Done {
   ctx.command = 'tap';
+  const request = requestByNonce(deps.db, tap.nonce);
+  if (request !== null) {
+    ctx.command = request.kind === 'unpause' ? 'resume' : request.kind;
+    const d = stopTap(deps, ownerId, now, request.kind, tap);
+    ctx.stopRan = true;
+    return d;
+  }
   const use = deps.db.transaction((tx) => useConfirmation(tx, now, ownerId, tap));
   if (use.kind !== 'confirmed') {
     const kind = use.kind;
@@ -304,7 +331,7 @@ function failed(deps: OwnerHandlerDeps, now: number | null, ctx: Ctx, e: unknown
   deps.faults.report('owner', f);
   if (now !== null) {
     try {
-      const text = failedText(ctx.command, f.code);
+      const text = ctx.stopRan ? stopReplyLostText(ctx.command, f.code) : failedText(ctx.command, f.code);
       deps.db.transaction((tx) => queueReply(tx, now, { code: ctx.command, text, confirmNonce: null }));
     } catch {
       // the database itself failed: the fault above is the report; the loop goes on
@@ -328,18 +355,47 @@ function afterThrow(deps: OwnerHandlerDeps, now: number | null, ctx: Ctx, e: unk
   }
 }
 
+/** Whether this text is one of the three commands that pause first. */
+function isPausing(u: OwnerUpdate): boolean {
+  const p = u.kind === 'text' ? parseCommand(u.text) : null;
+  return p !== null && p.ok && (p.command.kind === 'pause' || p.command.kind === 'kill' || p.command.kind === 'panic');
+}
+
+/**
+ * Whether this update is a stop of the owner's (/pause, /kill, /panic, /sell or the button of one of the last three, used
+ * or not): the loop's 20 a minute never holds it back (P181). It writes nothing and uses nothing up; a read that throws
+ * counts as a stop, so none is lost.
+ */
+export function isStopUpdate(r: Reader, ownerId: bigint, u: OwnerUpdate): boolean {
+  if (!isOwnerUpdate(u, ownerId)) {
+    return false;
+  }
+  if (u.kind === 'text') {
+    const p = parseCommand(u.text);
+    return isPausing(u) || (p.ok && p.command.kind === 'sell');
+  }
+  try {
+    const request = requestByNonce(r, u.nonce);
+    return request !== null && request.kind !== 'unpause';
+  } catch {
+    return true;
+  }
+}
+
 /**
  * One checked update from the owner (paired as `ownerId`): one reply queued, never a throw. An update the owner check did
- * not make is a bug and runs nothing: no field of it is read, nothing is written, no reply (PHASE3_DESIGN s.23.3).
+ * not make for this owner, or one handled before, is a bug and runs nothing: no field of it is read, nothing is written, no
+ * reply (PHASE3_DESIGN s.23.3); the owner hears of it by a fatal alert, for it may have been a stop (C131).
  */
 export function handleOwnerUpdate(deps: OwnerHandlerDeps, ownerId: bigint, u: OwnerUpdate): OwnerHandled {
-  if (!isOwnerUpdate(u)) {
+  if (!takeOwnerUpdate(u, ownerId)) {
     const f = classify(new TypeError('an update the owner check did not make'));
     deps.faults.report('owner', f);
+    alertSafely(deps.alerts, deps.latch, { code: 'owner-update-refused', severity: 'fatal' });
     return Object.freeze({ code: f.code, answerQuery: null });
   }
   const answerQuery = u.kind === 'tap' ? u.queryId : null;
-  const ctx: Ctx = { command: 'command' };
+  const ctx: Ctx = { command: 'command', stopRan: false };
   let now: number | null = null;
   let code: string;
   let set: Done['set'];
@@ -354,6 +410,9 @@ export function handleOwnerUpdate(deps: OwnerHandlerDeps, ownerId: bigint, u: Ow
     }
     code = done.code;
   } catch (e) {
+    if (now === null && isPausing(u)) {
+      stopNotStored(deps, 'pause-write-failed'); // no time, so no pause could be stored: entries stop until the restart
+    }
     code = afterThrow(deps, now, ctx, e);
   }
   if (now !== null) {

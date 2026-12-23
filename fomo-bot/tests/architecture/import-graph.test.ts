@@ -37,6 +37,11 @@
 //   is put in, as (e) judges a cast, and a real list of checked updates keeps passing, also through a generic pick.
 // - R494: the global object is never named at run time in src/, not even to read a member: two older passing cases
 //   (`globalThis.encodeURIComponent`, `globalThis.JSON`) are bad cases now. In a type it is erased and stays fine.
+// Step 3k-2 (PHASE3_DESIGN s.24.19), readings:
+// - R541: app/owner-stop.ts may import storage/repo-owner.ts too: s.24.19 gives it the pause of the message, and its list of
+//   importers names only the new repository. telegram/format.ts is under no such list today, so nothing is added for it.
+// - R542: "sets confirmed_at, covers_to, audit_id" is an UPDATE that assigns one of them; a SET that cannot be read column by
+//   column, or sets one twice, is refused in both files. The two repositories' reads are free.
 // - R495: a bare name is a global unless the same file binds it at run time; a `declare` line, an interface or a binding in
 //   another file does not make it a local one.
 import { describe, it } from 'node:test';
@@ -134,13 +139,24 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // Telegram's records (step 8g part 2, ENGINE_DESIGN s.1.1): the claim, the offset, the confirmations and the outbox
   // only from the Telegram loop and the owner's handler; a new pairing code only from the server's terminal
   'storage/repo-telegram.ts': {
-    allows: (rel) => rel === 'app/telegram-loop.ts' || rel === 'app/owner.ts',
-    who: 'app/telegram-loop.ts and app/owner.ts (step 8h)',
+    allows: (rel) => ['app/telegram-loop.ts', 'app/owner.ts', 'app/owner-stop.ts', 'storage/repo-owner-requests.ts'].includes(rel),
+    who: 'app/telegram-loop.ts and app/owner.ts (step 8h), app/owner-stop.ts and storage/repo-owner-requests.ts (readOwnerId only; s.24.19)',
   },
+  // step 3k-2 (PHASE3_DESIGN s.24.19, P199): what confirms a request of the owner is out of the engine's reach; what the
+  // engine may do with one (read, finish, prune) is a file of its own, which holds no audit writer
+  'storage/repo-owner-requests.ts': {
+    allows: (rel) => rel === 'app/owner.ts' || rel === 'app/owner-stop.ts',
+    who: "app/owner.ts and app/owner-stop.ts (the owner's own questions and buttons, s.24.19)",
+  },
+  'storage/repo-requests.ts': {
+    allows: (rel) => rel === 'app/approve-tx.ts' || rel === 'app/exit-loop.ts' || rel === 'app/run-loop.ts',
+    who: 'app/approve-tx.ts, app/exit-loop.ts and app/run-loop.ts (the orders the engine carries out, s.24.19)',
+  },
+  'app/owner-stop.ts': { allows: (rel) => rel === 'app/owner.ts', who: 'app/owner.ts (after the owner check, s.24.19)' },
   'storage/repo-pairing.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (`fomo pair` at the server)' },
   'storage/repo-owner.ts': {
-    allows: (rel) => rel === 'app/owner.ts' || rel === 'app/owner-tx.ts' || rel.startsWith('cli/'),
-    who: 'app/owner.ts (Telegram, after the owner check), app/owner-tx.ts (the owner\'s transactions) and cli/',
+    allows: (rel) => ['app/owner.ts', 'app/owner-tx.ts', 'app/owner-stop.ts', 'storage/repo-owner-requests.ts'].includes(rel) || rel.startsWith('cli/'),
+    who: 'app/owner.ts (Telegram, after the owner check), app/owner-tx.ts (the owner\'s transactions), app/owner-stop.ts and storage/repo-owner-requests.ts (the stop commands, s.24.19) and cli/',
   },
   // the owner's transactions write the owner's rows, so they are restricted like the writer itself
   // (6e-4, STORAGE_DESIGN s.17.3): if any app/ file could call them, the engine could forge an owner command
@@ -206,11 +222,12 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // the loop; the loop itself only from the process entry
   'telegram/transport.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry holds the token)' },
   'telegram/updates.ts': { allows: (rel) => rel === 'app/telegram-loop.ts', who: 'app/telegram-loop.ts (the poller, step 8h)' },
-  // step 3j (PHASE3_DESIGN s.23.3): the owner's handler asks isOwnerUpdate itself, and takes nothing else of it
+  // step 3j (PHASE3_DESIGN s.23.3), widened by step 3k-2 (s.24.19): the owner's handler asks isOwnerUpdate and takeOwnerUpdate
+  // itself, and takes nothing else of it
   // (NAMED_IMPORTS_ONLY): the check, the claim and the code functions stay the loop's
   'telegram/auth.ts': {
     allows: (rel) => rel === 'app/telegram-loop.ts' || rel === 'app/owner.ts',
-    who: 'app/telegram-loop.ts (the poller, step 8h) and app/owner.ts (isOwnerUpdate only, s.23.3)',
+    who: 'app/telegram-loop.ts (the poller, step 8h) and app/owner.ts (isOwnerUpdate and takeOwnerUpdate only, s.23.3 and s.24.19)',
   },
   'app/telegram-loop.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry starts Telegram)' },
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
@@ -534,8 +551,8 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
  * Where A12 allows a file but only some of its values (step 3g-3, PHASE3_DESIGN s.20.1's import table: fomo/trades.ts
  * takes "isOnCurve only" from venues/pda.ts; step 3h-4, s.21.12: app/data-jobs.ts takes AUDIT_RULES only from
  * fomo/audit.ts, and since s.21.20 rentFormula only from chain/decode.ts; step 3h-2: app/chain-health.ts classifyFailure only from chain/client.ts, app/health.ts isMillis only
- * from core/time.ts and BREAKER_NAMES only from risk/blocks.ts; step 3j, s.23.3: app/owner.ts isOwnerUpdate only from
- * telegram/auth.ts). By a static named import: no default, namespace, bare or
+ * from core/time.ts and BREAKER_NAMES only from risk/blocks.ts; steps 3j and 3k-2, s.23.3 and s.24.19: app/owner.ts isOwnerUpdate
+ * and takeOwnerUpdate only from telegram/auth.ts, storage/repo-owner-requests.ts readOwnerId only from storage/repo-telegram.ts). By a static named import: no default, namespace, bare or
  * dynamic import, no other value and no re-export (an alias of a listed name and types are fine). Keys and targets are
  * lower case (a look-alike name in another case is held to the same list).
  */
@@ -545,7 +562,9 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   'app/data-jobs.ts': { 'chain/decode.ts': ['rentFormula'], 'fomo/audit.ts': ['AUDIT_RULES'] },
   'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
   'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
-  'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate'] },
+  'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate', 'takeOwnerUpdate'] },
+  // step 3k-2: the owner's requests ask who the paired owner is, and reach nothing else of Telegram's records
+  'storage/repo-owner-requests.ts': { 'storage/repo-telegram.ts': ['readOwnerId'] },
 };
 
 /**
@@ -1777,6 +1796,33 @@ const SET_CODE_SETS: readonly (readonly [string, string])[] = [
   ['code_audit_id', '?'],
   ['updated_at', '?'],
 ];
+/**
+ * The owner's requests (migration 5; PHASE3_DESIGN s.24.19, step 3k-2): a question is opened and confirmed only by the file
+ * that writes the owner's rows; the engine's file ends orders, closes old questions and prunes, and confirms nothing.
+ */
+const OWNER_REQUESTS_FILE = 'storage/repo-owner-requests.ts';
+const REQUESTS_FILE = 'storage/repo-requests.ts';
+const CONFIRM_COLUMNS: readonly string[] = ['confirmed_at', 'covers_to', 'audit_id'];
+function requestWriteProblems(rel: string, w: SqlWrite): string[] {
+  if (rel !== OWNER_REQUESTS_FILE && rel !== REQUESTS_FILE) {
+    return [`${rel}: only repo-owner-requests.ts and repo-requests.ts write owner_requests (s.24.19)`];
+  }
+  if (w.kind === 'insert') {
+    return rel === OWNER_REQUESTS_FILE ? [] : [`${rel}: only repo-owner-requests.ts opens a request of the owner (INSERT; s.24.19)`];
+  }
+  if (w.kind === 'delete') {
+    return rel === REQUESTS_FILE ? [] : [`${rel}: only repo-requests.ts deletes requests of the owner (its prune; s.24.19)`];
+  }
+  const out: string[] = [];
+  const named = w.sets.flatMap((s) => (s.column === null ? [] : [s.column]));
+  if (named.length !== w.sets.length || new Set(named).size !== named.length) {
+    out.push(`${rel}: set each column of owner_requests on its own, once`);
+  }
+  if (rel !== OWNER_REQUESTS_FILE && named.some((c) => CONFIRM_COLUMNS.includes(c))) {
+    out.push(`${rel}: only repo-owner-requests.ts confirms a request of the owner (${CONFIRM_COLUMNS.join(', ')}; s.24.19)`);
+  }
+  return out;
+}
 const OUTBOX_UPDATES: readonly string[] = ['count', 'updated_at', 'sent_at', 'dropped_at', 'drop_reason'];
 
 /** The statement sets exactly these columns, each once, to exactly these values. */
@@ -1999,6 +2045,8 @@ function writeProblems(rel: string, sql: string): string[] {
       }
     } else if (TELEGRAM_TABLES.has(w.table)) {
       out.push(...telegramWriteProblems(rel, w));
+    } else if (w.table === 'owner_requests') {
+      out.push(...requestWriteProblems(rel, w));
     } else if (w.table === 'positions') {
       if (rel === SETTLE_FILE) {
         out.push(...settleMoveProblems(rel, w));
@@ -4062,6 +4110,11 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     // step 3j (PHASE3_DESIGN s.23.3): the handler asks isOwnerUpdate itself, and may take no other value (NAMED_IMPORTS_ONLY)
     assert.deepEqual(importersOf('telegram/auth.ts'), ['app/owner.ts', 'app/telegram-loop.ts']);
     assert.deepEqual(importersOf('app/config-tx.ts'), ['app/owner-tx.ts', 'app/owner.ts'], 'the scan sees a real import');
+    // step 3k-2 (PHASE3_DESIGN s.24.19): the stop commands only from the handler, and the code that confirms a request only
+    // from those two
+    assert.deepEqual(importersOf('app/owner-stop.ts'), ['app/owner.ts']);
+    const confirmers = importersOf('storage/repo-owner-requests.ts');
+    assert.ok(confirmers.includes('app/owner-stop.ts') && confirmers.every((rel) => rel === 'app/owner-stop.ts' || rel === 'app/owner.ts'), confirmers.join());
   });
 
   it('CANARY: the 2x shadow step imports at runtime only what runs and stores a shadow: never the planner, T1, T2, T3, a token or the books (step 8i, invariant 23)', () => {
@@ -4699,6 +4752,30 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['telegram/x.ts', "import { setTx } from '../app/owner-tx.ts'; export function f(): void { setTx(); }", `${only} app/owner.ts`],
       ['app/owner.ts', "export { setTx } from './owner-tx.ts';", only], // an allowed importer, but a re-export
       ['app/owner-tx.ts', "import { clearKill } from '../storage/repo-server.ts'; export function f(): void { clearKill(); }", `${only} cli/`], // never the server's writers
+      // step 3k-2 (PHASE3_DESIGN s.24.19, P199): the engine cannot load the code that confirms a request
+      ...['app/engine.ts', 'app/approve-tx.ts', 'app/exit-loop.ts', 'app/run-loop.ts', 'app/telegram-loop.ts', 'app/owner-tx.ts', 'app/Owner-stop.ts', 'cli/x.ts'].map(
+        (rel): [string, string, string] => [rel, `import { useRequest } from '../storage/repo-owner-requests.ts'; export function f(): void { useRequest(); }`, `${only} app/owner.ts and app/owner-stop.ts`],
+      ),
+      ['storage/repo-requests.ts', "import { useRequest } from './repo-owner-requests.ts'; export function f(): void { useRequest(); }", `${only} app/owner.ts and app/owner-stop.ts`],
+      ['app/engine.ts', "import { openRequest } from '../storage/Repo-Owner-Requests.ts'; export function f(): void { openRequest(); }", `${only} app/owner.ts and app/owner-stop.ts`], // case
+      ['app/owner-stop.ts', "export { useRequest } from '../storage/repo-owner-requests.ts';", only], // an allowed importer, but a re-export
+      ['app/owner.ts', "export const load = async (): Promise<unknown> => import('../storage/repo-owner-requests.ts');", only],
+      ...['app/engine.ts', 'app/owner.ts', 'app/owner-stop.ts', 'app/telegram-loop.ts', 'storage/repo-owner-requests.ts', 'cli/x.ts'].map(
+        (rel): [string, string, string] => [rel, `import { finishRequest } from '${rel.startsWith('storage/') ? './' : '../storage/'}repo-requests.ts'; export function f(): void { finishRequest(); }`, `${only} app/approve-tx.ts, app/exit-loop.ts and app/run-loop.ts`],
+      ),
+      ['app/run-loop.ts', "export * from '../storage/repo-requests.ts';", only],
+      ...['app/engine.ts', 'app/telegram-loop.ts', 'app/owner-tx.ts', 'app/run-loop.ts'].map(
+        (rel): [string, string, string] => [rel, "import { onStopCommand } from './owner-stop.ts'; export function f(): void { onStopCommand(); }", `${only} app/owner.ts (after the owner check`],
+      ),
+      ['cli/x.ts', "import { onStopCommand } from '../app/owner-stop.ts'; export function f(): void { onStopCommand(); }", `${only} app/owner.ts (after the owner check`],
+      ['app/owner.ts', "export { onStopCommand } from './owner-stop.ts';", only],
+      // the engine's file of the requests holds no writer of the owner's rows, nor of the chain
+      ['storage/repo-requests.ts', "import { appendOwnerAudit } from './repo-owner.ts'; export function f(): void { appendOwnerAudit(); }", only],
+      ['storage/repo-requests.ts', "import { appendAuditRow } from './audit-chain.ts'; export function f(): void { appendAuditRow(); }", only],
+      ['storage/repo-owner-requests.ts', "import { appendAuditRow } from './audit-chain.ts'; export function f(): void { appendAuditRow(); }", only], // through repo-owner.ts only
+      ['app/owner-stop.ts', "import { clearKill } from '../storage/repo-server.ts'; export function f(): void { clearKill(); }", `${only} cli/`], // a stop never clears KILL
+      ['app/owner-stop.ts', "import { setTx } from './owner-tx.ts'; export function f(): void { setTx(); }", `${only} app/owner.ts`],
+      ['app/run-loop.ts', "import { queueReply } from '../storage/repo-telegram.ts'; export function f(): void { queueReply(); }", `${only} app/telegram-loop.ts`],
     ]);
     // the typed rule (below) checks that what is imported is only called; these are the import rules alone
     const fine: [string, string][] = [
@@ -4732,6 +4809,14 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/owner.ts', "import { setTx } from './owner-tx.ts'; export function onSet(): void { setTx(); }"],
       ['app/telegram-loop.ts', "import { handleOwnerUpdate } from './owner.ts'; export function f(): void { handleOwnerUpdate(); }"],
       ['cli/config.ts', "import { rollbackTx } from '../app/owner-tx.ts'; export function f(): void { rollbackTx(); }"],
+      // step 3k-2 (s.24.19): each allowed importer passes; types are free
+      ['app/owner.ts', "import { requestByNonce } from '../storage/repo-owner-requests.ts'; import { onStopCommand } from './owner-stop.ts'; export function f(): void { requestByNonce(); onStopCommand(); }"],
+      ['app/owner-stop.ts', "import { useRequest } from '../storage/repo-owner-requests.ts'; import { pause } from '../storage/repo-owner.ts'; import { queueReply } from '../storage/repo-telegram.ts'; import { pauseText } from '../telegram/format.ts'; export function f(): void { pause(); useRequest(); queueReply(); pauseText(); }"],
+      ['app/approve-tx.ts', "import { requestCovers } from '../storage/repo-requests.ts'; export function f(): void { requestCovers(); }"],
+      ['app/exit-loop.ts', "import { activeOrders, finishRequest } from '../storage/repo-requests.ts'; export function f(): void { activeOrders(); finishRequest(); }"],
+      ['app/run-loop.ts', "import { pruneRequests } from '../storage/repo-requests.ts'; export function f(): void { pruneRequests(); }"],
+      ['storage/repo-owner-requests.ts', "import { appendOwnerAudit, unpause } from './repo-owner.ts'; import { readOwnerId } from './repo-telegram.ts'; export function f(): void { readOwnerId(); appendOwnerAudit(); unpause(); }"],
+      ['app/engine.ts', "import type { RequestKind } from '../storage/repo-owner-requests.ts'; export const x = (k: RequestKind): RequestKind => k;"],
       ['app/x.ts', "import type { OwnerConfigOutcome } from './owner-tx.ts'; export const x = (o: OwnerConfigOutcome): OwnerConfigOutcome => o;"],
       ['app/x.ts', "import { newId } from '../core/rng.ts'; export function f(): string { return newId('token'); }"],
       ['app/faults.ts', "import { RngError } from '../core/rng.ts'; export const isRng = (e: unknown): boolean => e instanceof RngError;"],
@@ -5017,6 +5102,49 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-settle.ts', "UPDATE positions SET status = 'closed', closed_at = ?, max_spend = NULL, realized = ?, updated_at = ? WHERE id = ? AND status = 'opening'"],
       ['storage/repo-settle.ts', "UPDATE positions SET status = 'exiting', tips = ?, updated_at = ? WHERE id = ? AND status = 'exiting' AND tips = ?"],
       ['storage/repo-settle.ts', "UPDATE positions SET status = 'closed', closed_at = ?, rent_locked = ?, updated_at = ? WHERE id = ? AND status = 'exiting'"],
+    ];
+    for (const [rel, sql] of fine) {
+      assert.deepEqual(writeProblems(rel, sql), [], `${rel}: ${sql}`);
+    }
+  });
+
+  it('CANARY: only the two repositories write owner_requests; only the owner\'s one opens and confirms; only the engine\'s one deletes (step 3k-2, s.24.19)', () => {
+    const own = 'storage/repo-owner-requests.ts';
+    const engine = 'storage/repo-requests.ts';
+    const other = 'only repo-owner-requests.ts and repo-requests.ts write owner_requests';
+    const confirms = 'only repo-owner-requests.ts confirms a request';
+    const bad: readonly (readonly [string, string, string])[] = [
+      ...['storage/repo-owner.ts', 'storage/repo-telegram.ts', 'storage/repo-flags.ts', 'storage/repo-server.ts', 'storage/repo-x.ts', 'storage/Repo-Owner-Requests.ts'].flatMap((rel) => [
+        [rel, 'INSERT INTO owner_requests (kind) VALUES (?)', other] as const,
+        [rel, 'UPDATE owner_requests SET finished_at = ?, outcome = ? WHERE id = ?', other] as const,
+        [rel, 'DELETE FROM owner_requests WHERE created_at < ?', other] as const,
+      ]),
+      [engine, 'INSERT INTO owner_requests (kind, nonce) VALUES (?, ?)', 'only repo-owner-requests.ts opens a request'],
+      [engine, 'insert into "main"."owner_requests" (kind) values (?)', 'only repo-owner-requests.ts opens a request'],
+      [engine, 'UPDATE owner_requests SET confirmed_at = ? WHERE id = ?', confirms],
+      [engine, 'UPDATE owner_requests SET finished_at = ?, covers_to = ? WHERE id = ?', confirms],
+      [engine, 'UPDATE owner_requests AS q SET audit_id = ? WHERE q.id = ?', confirms],
+      [engine, 'UPDATE owner_requests SET "confirmed_at" = coalesce(confirmed_at, ?) WHERE id = ?', confirms],
+      [engine, 'WITH q AS (SELECT id FROM owner_requests) UPDATE owner_requests SET confirmed_at = 1 WHERE id IN (SELECT id FROM q)', confirms],
+      [engine, 'UPDATE owner_requests SET (confirmed_at, audit_id) = (?, ?) WHERE id = ?', 'set each column of owner_requests on its own, once'],
+      [engine, 'UPDATE owner_requests SET outcome = ?, outcome = ? WHERE id = ?', 'set each column of owner_requests on its own, once'],
+      [own, 'UPDATE owner_requests SET (confirmed_at, audit_id) = (?, ?) WHERE id = ?', 'set each column of owner_requests on its own, once'],
+      [own, 'DELETE FROM owner_requests WHERE id = ?', 'only repo-requests.ts deletes requests'],
+      [own, 'DELETE FROM owner_requests', 'only repo-requests.ts deletes requests'],
+    ];
+    for (const [rel, sql, why] of bad) {
+      const problems = writeProblems(rel, sql);
+      assert.ok(problems.some((p) => p.startsWith(`${rel}: `) && p.includes(why)), `${rel}: ${sql} -> ${problems.join(' | ')}`);
+    }
+    const fine: readonly (readonly [string, string])[] = [
+      [own, 'INSERT INTO owner_requests (kind, position_id, nonce, chat_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)'],
+      [own, 'UPDATE owner_requests SET confirmed_at = ?, covers_to = ?, audit_id = ?, finished_at = ?, outcome = ? WHERE id = ? AND confirmed_at IS NULL AND finished_at IS NULL'],
+      [own, "UPDATE owner_requests SET finished_at = ?, outcome = 'superseded' WHERE confirmed_at IS NULL AND finished_at IS NULL"],
+      [engine, "UPDATE owner_requests SET finished_at = ?, outcome = ? WHERE id = ? AND kind IN ('panic', 'sell') AND confirmed_at IS NOT NULL AND finished_at IS NULL"],
+      [engine, "UPDATE owner_requests SET finished_at = ?, outcome = 'expired' WHERE confirmed_at IS NULL AND finished_at IS NULL AND expires_at <= ?"],
+      [engine, 'DELETE FROM owner_requests WHERE finished_at IS NOT NULL AND created_at < ?'],
+      [engine, 'SELECT id, confirmed_at, covers_to FROM owner_requests WHERE finished_at IS NULL'],
+      ['storage/repo-telegram.ts', 'SELECT count(*) AS n FROM owner_requests WHERE nonce = ? AND confirmed_at IS NULL AND finished_at IS NULL'],
     ];
     for (const [rel, sql] of fine) {
       assert.deepEqual(writeProblems(rel, sql), [], `${rel}: ${sql}`);
@@ -5371,6 +5499,8 @@ describe('architecture: the approval transactions of step 6d-2 (STORAGE_DESIGN s
     const handedOn = 'is handed on inside a transaction callback to a function that calls it where the rule cannot follow it';
     const bad: Record<string, readonly [string, ...string[]]> = {
       'app/c1.ts': [`${HEAD}export const f = (db: Db): number => db.transaction(() => { try { return 1; } catch { return 2; } });`, tryIn],
+      // step 3k-2: the stop commands are held like every app/ file
+      'app/owner-stop.ts': [`${HEAD}export const f = (db: Db): number => db.transaction((tx) => { try { return tx.run('UPDATE t SET x = 1'); } catch { return 0; } });`, tryIn],
       'app/c2.ts': [`${HEAD}export const f = (db: Db): number => db.transaction(() => { const g = (): number => { try { return 1; } catch { return 2; } }; return g(); });`, tryIn],
       'app/c3.ts': [`${HEAD}const step = (tx: Tx): number => tx.run('UPDATE t SET x = 1');\nexport const f = (db: Db): number => db.transaction(step);`, 'a transaction callback is written in place'],
       'app/c4.ts': [`${HEAD}const helper = (): number => { try { return 1; } catch { return 2; } };\nexport const f = (db: Db): number => db.transaction(() => helper());`, `${tryIn} (followed from app/c4.ts)`],
@@ -5724,7 +5854,7 @@ export function globalWriteProblems(program: ts.Program, srcRoot: string): Globa
  * to never. What it refuses although it makes nothing: an empty collection of checked updates (`new Map<string,
  * OwnerUpdate>()`), a promise that resolves to one through its executor, `us.every(isTap)` of a real list, and a generic
  * function handed over as the callback that passes one on (write the arrow). Behind it stands the runtime brand (PHASE3_DESIGN s.23.2):
- * telegram/auth.ts keeps every update it made in a WeakSet, and app/owner.ts refuses any other. With RESTRICTED_FILES, only
+ * telegram/auth.ts keeps every update it made with the owner id it was checked for (step 3k-2), and app/owner.ts refuses any other. With RESTRICTED_FILES, only
  * app/telegram-loop.ts calls the check at all.
  */
 export function checkedUpdateProblems(program: ts.Program, srcRoot: string): CheckedUpdateResult {
@@ -6034,7 +6164,7 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       ['cli/x.ts', "export { createBotTransport } from '../telegram/transport.ts';", only],
       ['cli/x.ts', "export const t = async (): Promise<unknown> => (await import('../telegram/transport.ts')).createBotTransport;", only],
       // since step 3j app/owner.ts may import the file, for one name: the check stays refused there, by that rule
-      ['app/owner.ts', "import { checkOwner } from '../telegram/auth.ts'; export function f(): void { checkOwner(); }", 'takes only isOwnerUpdate from telegram/auth.ts'],
+      ['app/owner.ts', "import { checkOwner } from '../telegram/auth.ts'; export function f(): void { checkOwner(); }", 'takes only isOwnerUpdate, takeOwnerUpdate from telegram/auth.ts'],
       ['cli/x.ts', "import { pairClaimOf } from '../telegram/auth.ts'; export function f(): void { pairClaimOf(); }", `${only} app/telegram-loop.ts`],
       ['telegram/x.ts', "import { checkOwner } from './auth.ts'; export function f(): void { checkOwner(); }", `${only} app/telegram-loop.ts`],
       ['app/x.ts', "import { decodeUpdates } from '../telegram/updates.ts'; export function f(): void { decodeUpdates(); }", `${only} app/telegram-loop.ts`],
@@ -6053,8 +6183,37 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
     }
   });
 
-  it('CANARY: app/owner.ts takes isOwnerUpdate alone from telegram/auth.ts, by a static named import, and hands it on to no one; no other file but the loop takes anything (s.23.3)', () => {
-    const owner = 'takes only isOwnerUpdate from telegram/auth.ts';
+  it("CANARY: storage/repo-owner-requests.ts takes readOwnerId alone from storage/repo-telegram.ts, so it reaches no confirmation, no pairing and no outbox (step 3k-2)", () => {
+    const rel = 'storage/repo-owner-requests.ts';
+    const alone = 'takes only readOwnerId from storage/repo-telegram.ts';
+    const only = 'storage/repo-telegram.ts may be imported at runtime only by app/telegram-loop.ts';
+    const bad: [string, string, string][] = [
+      [rel, "import { readOwnerId, queueReply } from './repo-telegram.ts';\nexport const f = [readOwnerId, queueReply];", alone],
+      [rel, "import { claimPairing as readOwnerId } from './repo-telegram.ts';\nexport const f = readOwnerId;", alone],
+      [rel, "import * as records from './repo-telegram.ts';\nexport const f = records.readOwnerId;", alone],
+      [rel, "import records from './repo-telegram.ts';\nexport const f = records;", alone],
+      [rel, "import './repo-telegram.ts';", alone],
+      [rel, "export { readOwnerId } from './repo-telegram.ts';", only],
+      [rel, "export const load = async (): Promise<unknown> => import('./repo-telegram.ts');", only],
+      ['storage/repo-requests.ts', "import { readOwnerId } from './repo-telegram.ts';\nexport const f = readOwnerId;", only],
+      ['storage/repo-owner.ts', "import { readOwnerId } from './repo-telegram.ts';\nexport const f = readOwnerId;", only],
+      ['storage/Repo-owner-requests.ts', "import { readOwnerId } from './repo-telegram.ts';\nexport const f = readOwnerId;", only], // a look-alike importer
+    ];
+    for (const name of ['readPairing', 'openConfirmation', 'useConfirmation', 'supersedeConfirmations', 'queueAlert', 'claimPairing', 'storeOffset']) {
+      bad.push([rel, `import { ${name} } from './repo-telegram.ts';\nexport const f = ${name};`, alone]);
+    }
+    flaggedFor(bad);
+    for (const text of [
+      "import { readOwnerId } from './repo-telegram.ts';\nexport const f = readOwnerId;",
+      "import { readOwnerId as paired } from './repo-telegram.ts';\nexport const f = paired;",
+      "import { readOwnerId, type ConfirmAction } from './repo-telegram.ts';\nexport const f = readOwnerId;\nexport type A = ConfirmAction;",
+    ]) {
+      assert.deepEqual(checkSource(rel, text), [], text);
+    }
+  });
+
+  it('CANARY: app/owner.ts takes isOwnerUpdate and takeOwnerUpdate alone from telegram/auth.ts, by a static named import, and hands them on to no one; no other file but the loop takes anything (s.23.3, s.24.19)', () => {
+    const owner = 'takes only isOwnerUpdate, takeOwnerUpdate from telegram/auth.ts';
     const only = 'telegram/auth.ts may be imported at runtime only by app/telegram-loop.ts';
     const bad: [string, string, string][] = [
       ['app/owner.ts', "import { isOwnerUpdate, checkOwner } from '../telegram/auth.ts';\nexport const f = [isOwnerUpdate, checkOwner];", owner], // beside it
@@ -6072,6 +6231,9 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       ['app/Owner.ts', "import { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = isOwnerUpdate;", only], // a look-alike importer
       ['app/engine.ts', "import { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = isOwnerUpdate;", only],
       ['app/owner-tx.ts', "import { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = isOwnerUpdate;", only],
+      ['app/owner.ts', "import { checkOwner as takeOwnerUpdate } from '../telegram/auth.ts';\nexport const f = takeOwnerUpdate;", owner],
+      ['app/owner-stop.ts', "import { takeOwnerUpdate } from '../telegram/auth.ts';\nexport const f = takeOwnerUpdate;", only], // the handler takes it, once, before the stop commands see it
+      ['storage/repo-owner-requests.ts', "import { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = isOwnerUpdate;", only],
       ['cli/x.ts', "import { isPairClaim } from '../telegram/auth.ts';\nexport const f = isPairClaim;", only],
       ['telegram/commands.ts', "import { isOwnerUpdate } from './auth.ts';\nexport const f = isOwnerUpdate;", only],
       // the store may not reach telegram/ at all: the loop asks for it
@@ -6085,6 +6247,9 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       ['app/owner.ts', "import { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = (v: unknown): boolean => isOwnerUpdate(v);"],
       ['app/owner.ts', "import { isOwnerUpdate, type OwnerUpdate } from '../telegram/auth.ts';\nexport const f = (v: OwnerUpdate): boolean => isOwnerUpdate(v);"],
       ['app/owner.ts', "import { isOwnerUpdate as made } from '../telegram/auth.ts';\nexport const f = (v: unknown): boolean => made(v);"],
+      ['app/owner.ts', "import { isOwnerUpdate, takeOwnerUpdate, type OwnerUpdate } from '../telegram/auth.ts';\nexport const f = (v: OwnerUpdate): boolean => isOwnerUpdate(v) && takeOwnerUpdate(v);"],
+      ['app/owner-stop.ts', "import type { OwnerUpdate } from '../telegram/auth.ts';\nexport type U = OwnerUpdate;"],
+      ['storage/repo-owner-requests.ts', "import type { OwnerUpdate } from '../telegram/auth.ts';\nexport type U = OwnerUpdate;"],
       ['app/telegram-loop.ts', "import { checkOwner, isPairClaim, pairClaimOf } from '../telegram/auth.ts';\nexport const c = [checkOwner, isPairClaim, pairClaimOf];"],
     ] as const) {
       assert.deepEqual(checkSource(rel, text), [], `${rel}: ${text}`);
@@ -7801,9 +7966,10 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
         'app/data-jobs.ts': { 'chain/decode.ts': ['rentFormula'], 'fomo/audit.ts': ['AUDIT_RULES'] },
         'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
         'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
-        'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate'] },
+        'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate', 'takeOwnerUpdate'] },
+        'storage/repo-owner-requests.ts': { 'storage/repo-telegram.ts': ['readOwnerId'] },
       },
-      'six files, nine targets (the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the last: step 3j, its canary with the Telegram files)',
+      'seven files, ten targets (the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the last two: steps 3j and 3k-2, their canaries with the Telegram files)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],

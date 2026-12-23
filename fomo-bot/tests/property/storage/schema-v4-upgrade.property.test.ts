@@ -2,12 +2,13 @@
 // SQLite answers at whichever write, the file stays whole at the last finished version, every old row and object as it
 // was, nothing of the failed migration in it, and the same handle or a new start finishes the upgrade. Every write of
 // migration 4 with every kind of fault, then random files, starting versions, writes and full disks. Real files, so
-// fewer runs than the pure properties. Written before src/storage/schema-v4.ts.
+// fewer runs than the pure properties. Written before src/storage/schema-v4.ts. Since migration 5 it runs the list of the
+// version 4 build (OLD_LISTS[4]).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { U64_MAX } from '../../../src/core/units.ts';
-import { migrate, migrateWith } from '../../../src/storage/migrations.ts';
+import { migrateWith } from '../../../src/storage/migrations.ts';
 import { StorageError, type Db, type Tx } from '../../../src/storage/sqlite.ts';
 import { dump, fileDb, removeDir, tempDir } from '../../unit/storage/helpers.ts';
 import { OLD_LISTS, OLD_NOW, dumpOf, hookedDb, oldFile, oldPart, sqliteFault, tablesOf, upgradeOptions, versionOf, type OldVersion } from '../../unit/storage/old-rows.ts';
@@ -44,7 +45,7 @@ function upgradeWithFault(c: Case): boolean {
     );
     let error: unknown = null;
     try {
-      migrate(db, upgradeOptions(dir));
+      migrateWith(db, OLD_LISTS[4], upgradeOptions(dir));
     } catch (e) {
       error = e;
     } finally {
@@ -71,7 +72,7 @@ function upgradeWithFault(c: Case): boolean {
       assert.deepEqual(tablesOf(again).filter((t) => NEW_TABLES.includes(t)), [], 'nothing of migration 4');
       assert.deepEqual([...again.quickCheck(), ...again.foreignKeyCheck()], []);
       assert.deepEqual(migrateWith(again, OLD_LISTS[whole as OldVersion], upgradeOptions(dir, 1_000)), { from: whole, to: whole, backup: null }, 'the old build opens it');
-      assert.equal(migrate(again, upgradeOptions(dir, 2_000)).from, whole);
+      assert.equal(migrateWith(again, OLD_LISTS[4], upgradeOptions(dir, 2_000)).from, whole);
       assert.equal(versionOf(again), 4n);
       assert.equal(oldPart(left, dump(again)), left);
     } finally {
