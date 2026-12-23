@@ -8536,3 +8536,593 @@ R480 to R492 stand in the test files. What came out on the way:
   the loop's 20-a-minute limit.
 - **C132** (R5 part 2, security 2, LOW; before any command that acts without a confirmation: /pause, /kill, /sell, /panic): each checked update keeps the id of the owner it was checked for (a WeakMap
   in telegram/auth.ts), the handler asks `isOwnerUpdate(u, ownerId)`, and an update can be used once.
+
+## 24. Part 2 in detail: the process entry, the run loop, the exit loop and the stop commands (steps 3k-1 to 3k-9)
+
+Written 2026-12-23 against commit 262171d, UNREVIEWED until R6. Scope: s.2.2, first bullet. Not here: strategies and T1's buy caller (Phase 4), anything live, Docker and the server
+(Phase 7). Paper only. Owner questions: one (s.24.15).
+
+### 24.1 In plain English
+
+Until now every part of the bot has been built and tested alone. Nothing starts it. This step adds the program the owner starts, the clock work that keeps it honest, the part that sells, and
+the owner's stop buttons.
+
+- **The start** checks the machine, the files and the books, and only then connects to anything. Any doubt: it does not start and says why.
+- **The run loop** compares the books with themselves, watches the KILL file, counts equity and watches the machine.
+- **The exit loop** prices each open position every 5 seconds and sells when a rule says so. Kill, halt, pause and breakers never stop it.
+- **/pause, /kill, /panic, /sell** work also when the bot has been told too many things in one minute.
+
+It still cannot buy. No code calls T1 for a buy (Phase 4), and C93 refuses every vet before the probe. So in the first run there is no position, and the exit loop has nothing to do. **What
+part 2 proves on the owner's machine is the start, the loops, Telegram and the stop. The selling is proven in tests only.**
+
+### 24.2 Where a text and the code differ (the code counts)
+
+| # | The text says | The code as built | What part 2 does |
+|---|---|---|---|
+| 1 | `fomo pair`, `fomo kill`, `fomo reset-halt`, a run lock and a setup exist or are assumed (RISK_POLICY s.8, STORAGE s.16.6) | there is no src/cli/ at all; the boot only checks `runLock.held === true` and refuses an unprepared database | builds them (3k-8): without them the bot cannot start, and a KILL could never be lifted |
+| 2 | ENGINE s.36.1: entries wait for the first good poll | `lastPollOk` starts at the creation, so `down()` is false right after a start | a new `ready()` on the Telegram loop; TELEGRAM_DOWN stays open until it is true |
+| 3 | RISK_POLICY s.9: an owner's exit is not bound by the fee budget | risk/recheck.ts knows `{kind:'owner'}`; app/approve-tx.ts takes 'automatic' only and returns `auto-exits-stopped` before it looks at the origin | T1 takes an owner order, proven by a stored row (s.24.7) |
+| 4 | KILL can come from Telegram | storage has the source 'telegram'; `persistKillTx` takes 'sentinel' and 'cli' only | the stop transaction writes it (s.24.6) |
+| 5 | RISK_POLICY s.9: an unsellable position is `stuck` | no such status in the ledger; one row with it makes every book read throw | not written in part 2 (P188): it lives in memory and in an alert, its value falls to 0 by the age of its mark |
+| 6 | ARCHITECTURE s.8: /pause and /resume are a pair | /resume takes `peak` or `streak` only; nothing in Telegram ends a pause | `/resume pause`, with the button (the table already asks for one) |
+| 7 | ARCHITECTURE s.8: /panic and /kill are confirmed; C132 speaks of commands that act without a confirmation | neither is built; /sell is missing in the table | s.24.6 decides; the table gets a /sell row |
+| 8 | ARCHITECTURE s.11 and ENGINE s.7: a 409 from Telegram ends the process | the loop stops polling and stops entries, the process goes on | stays as the code has it (P186): exits run without Telegram, so ending the process would only stop them |
+| 9 | ARCHITECTURE s.12: a failed exit is sent again "at the next tick" | C122 forbids it | s.24.8's waits |
+| 10 | RISK_POLICY s.9: `exit-blocked` counts what blocks a sale | exit-step.ts's BLOCKED leaves out `slot-unknown` and `read-error` | both are added |
+| 11 | an alert names its codes (interface `Alert`) | the Telegram sink keeps `code` and `severity`: the owner never learns which position | one position id is kept (s.24.9) |
+| 12 | D4 (11): paper on the owner's PC runs in Docker Desktop | the boot refuses a Docker Desktop bind mount, and Docker is Phase 7 | the owner question |
+| 13 | STORAGE s.17.7: the jump check at the server comes in Phase 3 | only `confirmJumpTx` exists | Phase 4, C134: without a position equity cannot jump |
+| 14 | ARCHITECTURE s.2: equity every minute, one batched mark read | `observeDayTx` is made for 5 s; the pool reader reads one pool | 5 s, one read per position |
+| 15 | root CLAUDE.md rule 3: kill "stops the bot" | RISK_POLICY s.8 and s.9 (owner-approved): KILL stops buys, exits go on | KILL does not end the process. To end it: Ctrl+C |
+| 16 | the held probe runs at P0 (s.5.7) | limits.ts: `getProgramAccounts` is never P0 | the holder list at P1, the simulation at P0 |
+| 17 | the start command | package.json has none, and its test script lacks `--disable-sigusr1`, which core/runtime-check.ts requires of the bot | fomo.cmd gives all three flags; the test script stays (nothing there runs the check on itself) |
+
+### 24.3 Every condition, its step and how it is met
+
+| # | Step | How it is met |
+|---|---|---|
+| C2, C81 | 3k-3, 3k-4 | the reader's new `readWhy` gives `judged`; an unjudged read is no mark; a negative age or an 'ahead' slot is no mark |
+| C1, C54 (CD s.17 r2, s.25 r2) | 3k-4 | `mark.at` = guarded now minus (feed slot - context slot) x 400 ms; never the receipt time |
+| C36 | 3k-9 | the exact hook changes are in s.24.12; made only through the owner's approval prompt, before the first run that writes a real data folder |
+| C37, C54 (ST risk 7) | all | nothing writes `stuck`; a test greps the SQL of src/ for it and finds the schema's list only |
+| C40, C41, C73 | 3k-3, 3k-5 | s.24.8: the pool comes from the position's own landed orders, or is the canonical pool of its mint; checked in the exit step and again in T1 |
+| C42 | 3k-8 | chain/http.ts, chain/ws-socket.ts and telegram/transport.ts: `cli/start.ts` by name, no longer all of cli/ |
+| C43 | 3k-7, 3k-8 | the boot order (s.24.5); one shared `running` set; the loop catches every rejection; `recoverAtBoot` is called once, before the exit loop exists, and throws a TypeError if `running` is not empty |
+| C44 | 3k-7, 3k-8 | app/log-wiring.ts in RESTRICTED_FILES (cli/start.ts only); the boot line has the count of future-dated day files; one alert per process when a rotation is skipped, naming the fix |
+| C45 | 3k-7 | the 6 s bound exists; the run loop alerts once for an order held over 5 minutes (`order-held-long`) |
+| C46 | 3k-5 | `inputsAsOf` = the mark's `at`, or the guarded now for a rule without a mark; a spent budget waits for the next Athens day or an owner's order |
+| C47 | 3k-2, 3k-3; R6 | own review round; the stop path reads neither TELEGRAM_DOWN nor the 3-per-10 count; typed slots with a canary each; 409 is not fatal (P186) |
+| C51 | 3k-7, 3k-8 | runtime check first; token from the environment, deleted, transport at once; entries wait for `ready()`; restart counter; `idle()` with a limit; `ShadowRunner.start` from app/paper-step.ts only; exit code never imports the Telegram loop |
+| C53 | 3k-3, 3k-7 | the entry step gets a required `observe()` which it calls on the line before `approveBuyTx`; the run loop hands in the real one, on the engine's guard; `config-clock-behind` at most once an hour |
+| C54 (ST risks 6, A) | 3k-6, 3k-7 | C117's slot poll, always on, not only while a position is open; reads stay 'processed' or 'confirmed'; tests with the stream a few slots ahead and with a stream gone for over 15 s |
+| C54 (ST risk 8; review U) | 3k-3, 3k-5 | the owner's sale runs with a spent budget (test); no new order at once; a shortest wait per position (test) |
+| C54 (ST risk C) | 3k-5 | a feed 150 slots behind refuses every token: the message `exits-blind-slot`; no way around it |
+| C104 | 3k-6 | the held probe, never awaited by an exit |
+| C105 | 3k-6 | a coin over about 6,500 holders gives a list too large: `unclear`, nothing changes |
+| C113 (C85) | 3k-1 | own step, first of all |
+| C117 | 3k-6 | a `slot` job in the P0 plan |
+| C119 | 3k-7 | TELEGRAM_DOWN and RESOURCES through `breakers`; HealthLog to the decision log; `entryRefusal` called by the wrapper Phase 4 must use; /status shows `report()` and `records.counts()` |
+| C120, C124, U47, U48 | 3k-9 | the first runs on the owner's machine (s.24.13) |
+| C122 | 3k-3, 3k-5 | its own owner messages, `slot-unknown` counted, no order at once after a failure, a stale read asked again soon, the canonical pool after a completed curve, the reader's reason |
+| C123 (exit half) | 3k-5 | the exits hand over real ages; the report itself is Phase 4's |
+| C130 | 3k-8 | the runbook's page "going back to older code" |
+| C131 | 3k-2 | s.24.6, last table |
+| C132 | 3k-2 | s.24.6 |
+| s.21.20 `slot-one-channel` | 3k-6 | the poll is a second channel, so the alert does not stand |
+| ST s.17.6 `observeDayTx` 5 s, `applyDueTx` 1 min | 3k-7 | the run loop |
+| ST security on D11 (C13): no start before a real run lock | 3k-8 | the lock is taken first |
+
+**They wait for Phase 4:** C93, C118 (what a buy needs), C99 (T1's buy caller), C110, C114, C133 (crowd flow), C127 (prices of rejected coins), C129 (the verdict's numbers in the entry's own inputs), the report half of C123. **Why:** they
+concern buys or results, and no buy exists here. **Later still:** C126 (Phase 5's reports), C128 (the step that builds the backup), C15 (a second provider). New ones: s.24.16.
+
+### 24.4 The files
+
+| File | New | What | Who may import it |
+|---|---|---|---|
+| cli/start.ts | yes | the process entry: composes, starts, stops. No rule of its own | nobody |
+| cli/setup.ts, pair.ts, kill.ts, reset-halt.ts | yes | the owner's commands at the machine, one program each | nobody |
+| cli/terminal.ts | yes | arguments (exact list, no abbreviations), the TTY check, the typed code | cli/ |
+| storage/run-lock.ts | yes | the single-instance lock | cli/start.ts, cli/setup.ts, cli/reset-halt.ts |
+| storage/schema-v5.ts, storage/repo-requests.ts | yes | the owner's requests (s.24.6) | migrations.ts; app/owner.ts, app/approve-tx.ts, app/exit-loop.ts (reads), storage/repo-telegram.ts (one read) |
+| exits/universal.ts | yes | the rules, pure | app/exit-loop.ts |
+| app/marks.ts | yes | the book of marks | app/exit-loop.ts, cli/start.ts |
+| app/exit-pool.ts | yes | which pool a position may be sold in | app/exit-loop.ts, exit-step.ts, approve-tx.ts |
+| app/exit-loop.ts | yes | the exit loop | cli/start.ts |
+| app/run-loop.ts | yes | the run loop | cli/start.ts |
+| app/late.ts, app/log-wiring.ts | yes | alerts and lines before their sinks exist; the decision log and its lines | cli/start.ts |
+| app/loops.ts | changed | `createLoop<N extends string>`; `LoopName` stays the plane's four | + app/run-loop.ts, app/exit-loop.ts |
+| app/approve-tx.ts, exit-step.ts, entry-step.ts, pool-reader.ts, paper-step.ts, owner.ts, telegram-loop.ts, data-plane.ts, data-jobs.ts, engine.ts, run-files.ts, telegram/auth.ts, commands.ts, format.ts, safety/probe.ts, execution/paper-model.ts, ops/decision-log.ts | changed | below | as today |
+
+No npm package is added.
+
+**Interfaces (types only).**
+
+```ts
+// storage/run-lock.ts
+export interface RunLock { readonly held: true; release(): void }
+/** null: another process holds it. Throws a StorageError when the file cannot be used. */
+export function takeRunLock(file: string): RunLock | null;
+
+// app/late.ts: until bind(), at most 200 kept (the oldest first), the rest counted; bind() hands them on once; never throws
+export interface Late<T> { readonly sink: T; bind(real: T): { readonly lost: number } }
+export function lateAlerts(also: (a: Alert) => void /* the console: codes only */): Late<AlertSink>;
+export function lateHealthLog(): Late<HealthLog>;
+
+// app/pool-reader.ts: `read` stays as it is; one call beside it, same bound, same counts
+export type PoolReadWhy = { readonly read: PoolRead; readonly judged: boolean } | { readonly code: PoolReadCode };
+export interface ReasonedPoolReader extends PoolReader { readWhy(want: ReadTarget, minSlot: Slot, priority: 'P0' | 'P1' | 'P3'): Promise<PoolReadWhy> }
+
+// app/exit-pool.ts
+export interface ExitPoolRecord { readonly venue: Venue; readonly pool: string; readonly mint: string; readonly migrated: boolean }
+/** The pool of the newest LANDED order of the position; `migrated`: a curve position whose newest landed order was in the canonical pool. */
+export function exitPoolRecord(r: Reader, positionId: string): ExitPoolRecord | null;
+/** True for the record's pool; for a curve record also for canonicalPoolPda(mint, WSOL) on 'pumpswap'. Nothing else. */
+export function exitPoolAllowed(rec: ExitPoolRecord, pool: ApprovedPool): boolean;
+
+// app/marks.ts (MarkReader is approve-tx.ts's)
+export type NoMark = PoolReadCode | 'unjudged' | 'ahead' | 'slot-unknown' | 'no-quote' | 'overlay-error' | 'position-moved' | 'cannot-sell';
+export interface MarkBook extends MarkReader {
+  /** One result for one position; `quoteReserve` feeds the liquidity rule. */
+  took(positionId: string, m: { readonly mark: Mark; readonly quoteReserve: bigint; readonly mono: number } | { readonly none: NoMark; readonly mono: number }): void;
+  view(positionId: string): MarkView | null;
+  keep(positionIds: ReadonlySet<string>): void;
+}
+export interface MarkView { readonly mark: Mark | null; readonly lastNone: NoMark | null; readonly reserveHigh60s: bigint | null; readonly reserveNow: bigint | null; readonly goodMono: number | null }
+
+// exits/universal.ts (pure: no clock, no import but core/ and types)
+export interface HeldFacts {
+  readonly status: 'open' | 'exiting';
+  readonly costBasis: bigint; readonly openedAt: number; readonly now: number;
+  /** Null: no mark that counts (none, other token amount, or in the future). */
+  readonly value: bigint | null;
+  /** On the monotonic clock: since the last good mark, or since the loop saw the position first. */
+  readonly unmarkedMs: number;
+  readonly reserveNow: bigint | null; readonly reserveHigh60s: bigint | null;
+  readonly owner: { readonly kind: 'panic' | 'sell'; readonly requestId: number } | null;
+}
+export interface ExitCall { readonly urgency: 'normal' | 'protective' | 'emergency'; readonly reason: 'owner-panic' | 'owner-sell' | 'liquidity-drop' | 'hard-stop' | 'marks-stale' | 'time-stop' | 'close-rest' }
+export function exitCall(f: HeldFacts, t: Pick<Tunables['exits'], 'hardStopBps' | 'timeStopMin' | 'timeStopMinGainBps'>): ExitCall | null;
+
+// app/approve-tx.ts
+export type ExitOrigin = { readonly kind: 'automatic'; readonly sellSimPassed: boolean } | { readonly kind: 'owner'; readonly requestId: number };
+
+// app/exit-loop.ts
+export interface ExitLoopDeps {
+  readonly engine: EngineDeps; readonly pools: ReasonedPoolReader; readonly steps: ExitStepDeps;
+  readonly paper: PaperStepDeps; readonly marks: MarkBook;
+  /** Fire and forget; never awaited by a sale. */
+  readonly held: (p: HeldRequest) => Promise<HeldOutcome>;
+  /** What the plane knows, to name why nothing can be sold. */
+  readonly why: () => 'provider-blocked' | 'cluster' | 'slot' | null;
+  readonly mono: MonoClock; readonly timers: Timers;
+}
+export interface ExitLoop {
+  start(): void;
+  /** No new read or order; the orders already running go on. */
+  stop(): void;
+  running(): number;
+  report(): { readonly marked: number; readonly orders: number; readonly waiting: Readonly<Record<string, number>>; readonly cannotSell: readonly string[] };
+}
+
+// safety/probe.ts, handed on by createSafety and DataPlane
+export interface HeldRequest { readonly mint: string; readonly venue: ProbeVenue; readonly pool: string; readonly tokens: bigint }
+export interface HeldOutcome { readonly kind: 'sells' | 'honeypot' | 'unclear'; readonly code: string }
+
+// app/run-loop.ts
+export interface RunLoop {
+  start(): void; stop(): void;
+  readonly breakers: BreakerSource;             // TELEGRAM_DOWN, RESOURCES
+  /** The one way to a buy in Phase 4: observes, then the entry step, in the same tick as T1 (C53). */
+  observe(): void;
+  running(): ReadonlySet<string>;
+}
+```
+
+### 24.5 The start, step by step
+
+```mermaid
+sequenceDiagram
+  participant O as Owner
+  participant C as cli/start.ts
+  participant L as run lock
+  participant E as engine (boot)
+  participant X as exit loop
+  participant T as Telegram loop
+  O->>C: fomo start
+  C->>C: 1 runtimeRefusals (exit 78)
+  C->>C: 2 arguments, LIVE refused, 3 token taken out of the environment
+  C->>L: 4 take (exit 2 when held)
+  C->>C: 5 restart counter, 6 late sinks, marks, breakers
+  C->>E: 7 startPaperEngine (every boot check)
+  C->>E: 8 decision log and boot line, 9 recoverAtBoot
+  C->>E: 10 the plane starts
+  C->>X: 11 exit loop, then the run loop
+  C->>T: 12 Telegram; late alerts are handed on
+  T-->>O: 13 "Started (paper)"
+  Note over C,T: buys stay refused until the first good poll and every breaker is closed
+```
+
+1. `runtimeRefusals`, before anything is read. A refusal prints `refusalText` and exits with 78. No module does anything on import (a test loads every file of src/ and counts files, timers and requests).
+2. The arguments: `--data <absolute path>` and nothing else. The variable `LIVE` set to anything: refused, exit 78. There is no `--mode`: a live start does not exist in the code.
+3. The token: read from `FOMO_BOT_TOKEN`, deleted from `process.env`, checked for its shape (a fixed message if wrong), given to `createBotTransport` at once, kept in no other variable. The runtime check runs
+   again after this. **No token**: the bot starts without Telegram, says so on the console, and TELEGRAM_DOWN stays open for good, so it can never buy (P176).
+4. The run lock, `run/lock.sqlite` in the data folder. Held by another process: exit 2, "already running". No such folder: "run fomo setup first".
+5. The restart counter: `run/starts.json`, the start times of the last 30 minutes. Written to a second file and renamed. Unreadable: counted as too many (RESOURCES open for 10 minutes, one alert).
+6. `lateAlerts` (it also prints each code on the console), `lateHealthLog`, the marks book, the breakers. TELEGRAM_DOWN is open from here on.
+7. `startPaperEngine`: every check of s.16.6. A BootError: its code on the console, exit 2. The same `mono` goes to everything.
+8. The decision log on the guarded clock, its health lines bound, one `boot` line: schema version, warnings, halts, KILL, future-dated day files, starts in 30 minutes.
+9. `recoverAtBoot`, once. 'halted': the halt is set, exits go on. 'error': one alert, and the start goes on; the orders it could not settle still count as in flight, so nothing is sold twice, and the reconciler fails
+   them after its 120 seconds.
+10. `engine.data.start()`: the first request leaves the machine here.
+11. The exit loop, then the run loop. Its first turn observes, applies due changes and reconciles.
+12. The Telegram loop: made, bound to the late alerts, `run()` started. A rejection of `run()` is caught, alerted on the console and in the log, and `down()` is true from then on.
+13. The alert `bot-started`.
+
+**A throw anywhere from 7 to 12**: what was started is stopped in the order of s.24.10, exit 1. The handlers for an uncaught error and an unhandled rejection are set after step 1. They print one fixed code, never the error's
+text (it could hold the token's address), latch entries and run the stop.
+
+**The other commands** (each: `runtimeRefusals` first; exact arguments; ASCII; no network):
+
+| Command | What it does | Refuses when |
+|---|---|---|
+| `fomo setup` | makes the folders, the database (`allowFresh`), config version 1 and the paper account. Prints the paper amount, wants it typed again, and says that it cannot be changed later (D7) | the database exists; not a TTY; the boot's path rules fail |
+| `fomo pair` | writes a code's hash, shows the code | not a TTY; not set up. It works while the bot runs |
+| `fomo kill` | makes the KILL file. Needs no lock, no database and no TTY. The bot sees it within a second, or at its next start | the run folder does not exist |
+| `fomo reset-halt [--clear-kill]` | takes the run lock, shows every halt and KILL in words, wants a code typed that it just drew, then `resetHalts` or `clearKill` or both, then deletes the KILL file | the bot runs; not a TTY; nothing is set; `resetHalts` refuses (a held jump) |
+
+`reset-halt` deletes the file only after the COMMIT. If it dies in between, the next start sets KILL again: safe, and doing it once more helps. `fomo.cmd` holds the three Node flags and the default data folder.
+`fomo.cmd` is a .cmd because Windows runs it without a change of the PowerShell policy.
+
+### 24.6 The stop commands
+
+**Decided (P177 to P182).**
+
+| | /pause | /kill | /panic | /sell <position id> | /resume pause |
+|---|---|---|---|---|---|
+| Button | no | yes | yes | yes | yes |
+| What the message alone does | stops new buys, stored | **stops new buys, stored** (a pause), then asks | **the same**, then asks | nothing yet | nothing yet |
+| What the button does | - | stores KILL, source `telegram` | stores the order "sell everything that is open now" | stores the order "sell this one" | ends the pause; not KILL, not a halt, not a panic |
+| Sells | no | **no** | every position opened before the button, all of it, as `emergency` (10% cap) | that one, all of it, as `protective` (10% cap) | no |
+| Survives a restart | yes | yes | yes, until every such position is closed or the order gave up | the same | - |
+| What ends it | /resume pause | only `fomo reset-halt --clear-kill` at the machine | itself; the pause stays | itself | - |
+| 20 a minute | does not count | does not count | does not count | does not count | counts |
+| 3 confirmed in 10 minutes | no | no | no | no | counts |
+| Works when TELEGRAM_DOWN is open | yes, if the message arrives | yes | yes | yes | yes |
+
+- **Why a button for /kill and /panic, and a pause at once.** ARCHITECTURE s.8 asks for the confirmation: /kill can be undone only at the machine, and /panic sells at up to 10% slippage. But a stop that waits for a second message
+  may come too late. So the first message already stops buying. After "Cancel" or 60 seconds the pause stays, and the text says so. This only tightens.
+- **/kill sells nothing**, and the reply says so and names /panic. After KILL the exit rules go on (RISK_POLICY s.9). `/kill` and then `/panic` is root rule 3's `kill --flatten`.
+- **A buy in flight** stops at its next attempt: the buy gate reads pause and KILL before each one. One that already landed is a position, and /panic covers it when it was opened before the button.
+- **/panic with nothing open**: the pause, and "nothing to sell"; no request stays open.
+- **A second /panic or /sell** while one runs: a new request; the older open one ends as `superseded` if the new one covers the same position. /panic beats /sell.
+- **/sell of an unknown, closed or opening position**: a fixed text, nothing stored.
+
+**What is stored: migration 5** (add only; `confirmations` cannot take a new action without being rebuilt).
+
+```sql
+owner_requests (
+  id INTEGER PRIMARY KEY, kind 'kill'|'panic'|'sell'|'unpause',
+  position_id NULL unless kind = 'sell' (foreign key), nonce, chat_id, created_at, expires_at (= created_at + 60,000),
+  confirmed_at NULL, audit_id NULL, finished_at NULL,
+  outcome NULL|'expired'|'cancelled'|'superseded'|'done'|'gave-up'
+) STRICT
+```
+
+- One open question per chat (a partial unique index, as for `confirmations`). A /set question does not push out a /kill question, and the other way round.
+- Triggers: a row opens only for the paired owner. `confirmed_at` is set once, inside the 60 seconds, by the paired owner, and only when the newest audit row is that kind's owner row (`owner:kill`, `owner:panic`, `owner:sell`,
+  `owner:unpause`), which `audit_id` names. **So the engine cannot confirm a request for itself.** No row is ever changed back or deleted while open; closed ones are pruned after 30 days.
+- The button and its effect are **one transaction**: owner row, `confirmed_at`, then KILL or the pause (each with its own row, as migration 1 and 2 ask). A crash leaves all of it or nothing.
+- /panic's row and the pause are written together. The exit loop reads open, confirmed requests each second.
+- `queueReply` accepts a nonce that is open in either table. A tap looks here first, then in `confirmations`.
+
+```ts
+// storage/repo-requests.ts
+export function openRequest(tx: Tx, at: number, ownerId: bigint, nonce: string, r: { readonly kind: RequestKind; readonly positionId: string | null }): void;
+export function useRequest(tx: Tx, at: number, ownerId: bigint, tap: { readonly nonce: string; readonly confirm: boolean }): RequestUse; // 'confirmed' | 'cancelled' | 'expired' | 'unknown'
+export function activeOrders(r: Reader): readonly { readonly id: number; readonly kind: 'panic' | 'sell'; readonly positionId: string | null; readonly confirmedAt: number }[];
+export function requestCovers(r: Reader, requestId: number, positionId: string): boolean;
+export function finishRequest(tx: Tx, at: number, requestId: number, outcome: 'done' | 'superseded' | 'gave-up'): void;
+```
+
+**C132.** telegram/auth.ts keeps a WeakMap from each update to the owner id it was checked for. `isOwnerUpdate(u, ownerId)` compares both; `takeOwnerUpdate(u, ownerId)` does the same and answers true **once**. The handler
+uses the second, first of all. app/owner.ts may import these two names and nothing else.
+
+**The 20 a minute (C131 c).** Before the limit the Telegram loop asks `isStopUpdate(db, u)` (exported by app/owner.ts): a text that parses as /pause, /kill, /panic or /sell, or a tap whose nonce is in `owner_requests` with
+kind kill, panic or sell. Such an update is handled whatever the count is, and does not add to it. `/resume pause` and its tap are ordinary.
+
+**A refusal, and what it means (C131 a, b).** The handler refuses an update it cannot prove. It writes nothing, latches entries as today, and raises the new alert `owner-update-refused` with a fixed text: "A message was refused.
+Nothing ran: no stop, no sale. To stop the bot, type fomo kill at the PC." The alert goes to the paired owner only.
+
+| Refused | What still holds |
+|---|---|
+| /pause | the entry latch stops buys **until a restart**; no pause is stored. Send it again, or `fomo kill` |
+| /kill | the same; no KILL is stored, so after a restart buys could come back. `fomo kill` |
+| /panic, /sell | **nothing is sold by it.** The rules of s.24.8 go on. There is no sale at the PC: send it again, or start the bot again and send it |
+| the button of any of them | the pause of the first message is stored; the question runs out after 60 seconds |
+
+If the database refuses the write of a stop command: buys are latched in memory (`kill-write-failed` for /kill), and the reply or the console says that it is **not stored** and names `fomo kill`.
+
+### 24.7 Origin and pool: what T1 now checks itself
+
+- **An owner order is proven, not claimed.** `{kind:'owner', requestId}`: T1 asks `requestCovers` inside its transaction. It is true only for a confirmed, unfinished request of kind 'sell' for this position, or of kind 'panic' with
+  the position opened at or before `confirmed_at`. False: not-run `owner-order-missing`, a bug alert, no exit number used. So a mistake in the loop cannot lift the budget.
+- The early budget stop (`budget.left === 0n || budget.stopped`) applies only to `automatic`. risk/recheck.ts already leaves the budget, the 2-day stop and the sell simulation out for an owner. It is not changed.
+- **The pool is checked in T1 too**: `exitPoolAllowed(exitPoolRecord(tx, id), market.pool)`, else not-run `wrong-pool` with a bug alert.
+- An owner's order ends for a position after **10 settled orders without a landing** since `confirmed_at`, counted from the stored fills, so a restart does not start the count again (P182). Then the outcome is `gave-up`, the owner is told, and the position
+  is back with the automatic rules and their budget. RISK_POLICY sets no limit here, so this is stricter: 10 orders cost at most 10 x 3 x 125,000 = 3,750,000 lamports.
+
+### 24.8 The exit loop
+
+One loop, every 1 s, and its step never waits: reads and orders run beside it, one read and one order per position. So a read that hangs, or an order that takes a minute, holds up no other position.
+
+```mermaid
+sequenceDiagram
+  participant X as exit loop (1 s)
+  participant P as pool reader (P0)
+  participant U as exits/universal
+  participant S as exit step
+  participant T1 as T1
+  participant R as paper step (T2, run, T3)
+  X->>X: positions, open owner orders, tunables (one read transaction)
+  X-)P: a mark read, every 5 s per position
+  P--)X: read and judged, or the reason
+  X->>U: exitCall(facts)
+  U-->>X: urgency and reason, or none
+  X->>X: is an order running? is the wait over?
+  X->>S: signal, pool of the record
+  S->>P: its own fresh read
+  S->>T1: plan
+  T1-->>S: approved, refused or not-run
+  S-->>X: outcome
+  X->>R: when approved: use, run, book
+  R-->>X: landed, failed, expired: sets the next wait
+```
+
+**Marks.** Every 5 s a read of the position's pool at P0. The value is what a sale of all its tokens would bring now: `exactOut` with our own overlay, less the venue fee and one exit's network fee. It becomes a mark only when the read was `judged`,
+its age by slots is not negative, and the position still holds the same number of tokens. Any other result is counted by its reason and changes nothing.
+
+**Which pool.** The pool of the newest landed order. When the reader says `curve-complete`: at once the canonical pool of the mint on PumpSwap (computed each time, never stored). If a landed order was already there, that is the record. Never a pool the
+loop was told by anyone.
+
+**The rules** (exits/universal.ts), first match wins:
+
+| # | When | Urgency | From |
+|---|---|---|---|
+| 1 | an owner order covers it: /panic, then /sell | emergency; protective | s.24.6 |
+| 2 | status `exiting` (all sold, the account still open) | normal, `close-rest` | today's planner |
+| 3 | the pool's SOL is over 30% below its highest of the last 60 s | emergency | ARCHITECTURE s.12 |
+| 4 | value at or below cost less `hardStopBps` (35%) | protective | RISK_POLICY limit 25 |
+| 5 | no good mark for over 60 s | protective: it sells at the next fresh read, never on an old price | RISK_POLICY s.9 |
+| 6 | held `timeStopMin` (30) and the gain is under `timeStopMinGainBps` (10%), or unknown | normal | RISK_POLICY limit 26 |
+
+Each sells everything. Take profit, the trailing stop, a creator's sale and a changed mint need Phase 4 (C134): they need the entry's facts, and no position can exist before.
+
+**Origin.** Rule 1: `owner`. All others: `automatic`, with `sellSimPassed` from the held probe's memory: true at the start, false after `honeypot`, true again after `sells`; `unclear` changes nothing. While it is false the loop does not ask T1 for
+an automatic exit (it would be refused and use up an exit number), the position gets no new mark (so it is worth 0 for the stops after 5 minutes), and the owner is told once: `exit-honeypot`. The owner's own order still goes.
+
+**The held probe.** 60 s after the loop first saw the position, then every 5 minutes, one at a time. It simulates a sale of exactly the tokens held. `honeypot` counts only while `selfTest(venue)` is green. Never awaited by a sale. The holder list at P1, the
+simulation at P0.
+
+**When it asks again** (per position, by the monotonic clock, in memory; a restart begins at zero, and its first order comes at the earliest 10 s after the start):
+
+| What happened | Next try | Counts toward `exit-blocked` |
+|---|---|---|
+| `slot-unknown`, `stale-read`, `pool-read-failed`, `read-error` | after 2 s | yes |
+| the reader said `curve-complete` | at once, once, on the canonical pool; then 2 s | yes |
+| `overlay-error`, `no-quote`, `step-error`, `wrong-read`, `bad-read` | after 15 s | yes |
+| a failed or expired order | after 15 s, then 30 s, then 60 s each; back to 15 s after a landing | yes |
+| refused by risk (`plan:...`) | after 60 s | yes |
+| `exit-fee-budget`, `auto-exits-stopped` | the next Athens day; an owner's order at once | yes, once a day |
+| `sell-sim-not-passed` | when the probe says `sells` | told by `exit-honeypot` |
+| an order of this position is still in flight (also after no fill, a T3 that did not book) | when the reconciler settled it; looked at every 5 s, no order sent | after 5 minutes |
+| `position-not-sellable` | the position is read again; no order | no |
+
+A more urgent reason, or an owner's order, may shorten a wait to 15 s from the last order, never below it.
+
+**When nothing can be sold at all.** With a position open and no good mark for 60 s, one message per cause, again every 30 minutes, and one when it is over (`exits-see-again`):
+
+| Alert | Cause | Text (short) |
+|---|---|---|
+| `exits-blind-provider` | a 403 | "The data server blocks the bot for about 15 minutes. It cannot sell until then. Restarting makes it worse." |
+| `exits-blind-cluster` | the cluster is not confirmed, or it is another one | "The data server did not prove which chain it is on. The bot cannot sell. If this stays for 10 minutes, restart it." |
+| `exits-blind-slot` | the feed is silent, or a new channel is over 150 slots behind | "The chain's clock is not visible. Paper sales stop until it is." |
+| `exits-blind-pool` | the pool cannot be read; its code is in the log | "This coin's pool cannot be read. The bot keeps trying." |
+
+**The rest after a sale.** When all tokens are gone but the account is open: `close-account`, by the same way. The pool cannot be read: it stays `exiting`, the rent stays booked as locked, one alert a day, a try every 5 minutes. Nothing is written off by itself.
+
+### 24.9 The run loop, and what the owner sees
+
+One loop, every 1 s, all synchronous; each job in its own try, so one that throws stops no other.
+
+| Job | Every | Notes |
+|---|---|---|
+| the KILL file | 1 s | present: `markKill`, then `persistKillTx('sentinel')` until stored |
+| `observeDayTx` through `createDayWatch` | 5 s | also `observe()`, right before every buy (C53) |
+| orders held over 5 minutes | 1 s | one alert per order; nothing is done to it: the run ends by itself, and the reconciler leaves it alone |
+| loop lateness | 1 s | over 5 s late for 30 s: RESOURCES until 10 minutes are normal |
+| owner requests | 1 s | a /panic with no position left, or a /sell whose position is closed: `done` |
+| `applyDueTx` | 60 s | paper has nothing due today; `config-clock-behind` at most hourly |
+| openings without an order | 60 s | only when over 120 s old: `abandonOpeningTx` |
+| `reconcilePaperTx` | 5 min | with the shared `running`; also 130 s after a failed `recoverAtBoot` |
+| free disk space | 5 min | under 300 MB: the disk-db halt (RISK_POLICY s.8) |
+| `pruneBans`, old requests | 24 h | |
+
+- **RESOURCES** also opens when there were more than 3 restarts in 30 minutes, for 10 minutes after the start. **TELEGRAM_DOWN** = not `ready()`, or `down()`, or either throws.
+- **Lines**: a `health` kind for breaker changes, and builders for `boot` and `flag`, in app/decisions.ts and ops/decision-log.ts. Codes and numbers only.
+- **An alert may name one position.** The Telegram queue takes the first of `codes` that is a position id by its grammar; format.ts gives it a typed slot ("position: <id>, see /why"). Equal alerts are counted per code and position.
+  app/paper-step.ts adds the position id to its three trade alerts. Everything else in `codes` is dropped, as today.
+- **/status** gains: open breakers with their names, waiting stop orders, positions that cannot be sold now, "chain seen: yes or no", the recorder's `paused`, `slow`, `impossible` and `notLater`, and the restarts. Cut to 1,000 characters by `fitted`: flags and halts first.
+- **/help** gains five lines.
+
+### 24.10 The stop
+
+Ctrl+C, SIGTERM, or the first fatal fault:
+
+1. No new buy (`RESOURCES` open), no new exit order, no new read. The run loop stops.
+2. Running orders get at most 20 s. One that does not end stays 'submitted'; the next start books its worst case (C67). A second Ctrl+C, or a fatal fault of the database, skips this wait.
+3. `shadow.idle()`, at most 5 s. No exit path waits for it.
+4. `bot-stopped` with the reason's code: a last send of at most 5 s, then the shutdown signal ends the Telegram loop.
+5. `engine.close()`: the plane, the records, the database. The run lock goes last.
+6. Exit 0 after Ctrl+C; 1 after a fault. The bot never starts itself again in part 2.
+
+**Open positions stay open while the bot is off.** Nobody watches them. The message says how many there are and names /panic for next time. Closing the window, a power cut or Windows Update is a crash: s.24.5 step 9 handles it.
+
+### 24.11 Failure modes
+
+| What fails | What the bot does | What the owner sees |
+|---|---|---|
+| the runtime is not clean, `LIVE` is set, a wrong argument | no start, exit 78 | the reason on the console |
+| a second start | exit 2; the first is not touched | "already running" |
+| the lock file is broken | exit 2 (never "free") | `run-lock` |
+| the books or the audit chain do not hold | no start, **no exit either** | `boot:...` and the runbook's page for it |
+| the token is missing | starts, can never buy | `telegram-off` on the console |
+| the token is refused, or a second copy polls (409) | no polling, no buys; exits go on | `telegram-unauthorized`, or `telegram-conflict` with what to do |
+| Telegram cannot be reached | exits go on; after 30 minutes no buys; alerts wait in the outbox | nothing, until it is back; `fomo kill` works |
+| `recoverAtBoot` errs | goes on; no double sale; the reconciler does it | `recover-failed` |
+| the books disagree with themselves | the paper-ledger halt; exits go on | `paper-reconcile` |
+| one exit order fails or expires | waits, s.24.8 | `paper-sell` with its position; five in a row: `exit-blocked` |
+| the day's exit fee budget is spent | automatic exits stop until the next Athens day | `exit-fee-budget`, with /sell as the way |
+| a 403, a wrong cluster, a silent feed | no sale is possible; entries closed | the messages of s.24.8 |
+| a mark read hangs | ends after 6 s; other positions go on | nothing, or `exits-blind-pool` |
+| the data server lies about a price | the next marks and the step's own fresh read judge again; a lie that lasts can cause a bad sale within the 10% cap, or hide a stop. One server only (C15) | nothing: a known limit |
+| the held probe is wrong | "honeypot": automatic exits of that coin wait; /sell works. "sells": orders fail inside the budget | `exit-honeypot`, or `exit-blocked` |
+| the exit loop's step throws | the next step runs a second later; five in a row: a bug alert and the entry latch | `exit-loop-failed` |
+| the database is busy or full | T3's retries, then submitted for the reconciler; full: the disk halt | `settle-busy`, `disk-db` |
+| the process dies | the next start: worst case booked, a /panic goes on, KILL and the pause hold | `paper-orders-restarted`, `bot-started` |
+| it dies again and again | more than 3 restarts in 30 minutes: no buys for 10 minutes | `restart-loop` |
+| the PC sleeps | on waking: marks are stale, so protective exits; the clock guard judges the jump and may halt | `loop-late`, `CLOCK`. U52 first |
+| the KILL file cannot be read | counted as present (run-files.ts) | KILL is set; only the machine lifts it |
+
+### 24.12 The guard hook (C36): exact changes, none made here
+
+The conditions are REVIEWS.md's of 2026-11-08, A1 to A5. All are in `.claude/hooks/guard.py` and tests/test_guard_hook.py, one commit, with the owner's approval prompt. **Each only blocks more, but A5.**
+
+| # | Change | Why now |
+|---|---|---|
+| A1 | in `check_shell`: when the command names `fomo-bot` or runs inside it, a write that names `data`, `data/...` or `./data` as a path, or the bare name `KILL`, is refused. The path check gets rid of `/./` and `x/../` first, and the Edit and Write check too | `cd fomo-bot && rm -rf data` passes today |
+| A2 | `SHELL_WRITE_HINT_RE` also knows Node's `writeFile`, `appendFile`, `createWriteStream`, `rmSync`, `cpSync`, `renameSync`, `mkdirSync`, `copyFile`, `truncate`, and `sqlite3` | `node -e` writes are not seen today |
+| A3 | `PROTECTED_IN_SHELL_RE` also matches the bare names `caps.ts` and `go-live-checklist.md` beside a write | the same after a `cd` |
+| A4, the part due now | `FOMO_OWNER_ONLY_RE` also refuses `fomo` or `fomo.cmd` with `setup`, `start`, `pair` or `reset-halt`, and `cli/pair.ts` and `cli/reset-halt.ts` run by node. `fomo kill` stays allowed (root rule: Claude may stop the bot) | these programs exist only now. The /srv, /etc and docker parts of A4 stay due before any key exists |
+| new | node with `cli/start.ts` or `cli/setup.ts` counts as a write: refused with a path under `fomo-bot/data` or `fomo-bot\data`, allowed with a temp folder | the sandbox runs of 3k-9 need it |
+| new | `.claude/settings.json`: `Read(./fomo-bot/data/**)` beside today's Edit rule | the database holds the owner's Telegram id |
+| A5 | false positives: only those with a test that shows a harmless command refused today | optional |
+
+The owner's data folder is `%LOCALAPPDATA%\fomo-bot\data`: under the user profile, outside OneDrive (D5), outside the checkout, and today's pattern `fomo-bot[/\\]+data` already covers it when it is written out.
+
+### 24.13 What this sandbox cannot prove, and the first run
+
+| Not provable here | Why | What stands in for it |
+|---|---|---|
+| hours on the live stream | the container drops the connection | the tests' fake chain (s.24.14); a short run of start.ts on a temp folder without a token; then the owner's PC |
+| Windows: the lock, Ctrl+C, the window's close button, paths, sleep, fetch and WebSocket | Linux only | U50 to U54, on the owner's PC, each with a line that says pass or fail |
+| the real Telegram | no token may be here | the tests' fake; the first run |
+| a sale of a real position | no position can exist in production | the drill: tests on a file database with a position made through T1 to T3 with the tests' kept rent, then every rule, stop command and restart against a fake chain |
+
+**The first run on the owner's PC (paper; the owner types everything).** The runbook, docs/RUNBOOK.md, gives each command and what must appear. In order:
+
+1. Node 26.13.0 from nodejs.org; `node --version`. No npm package is needed to run.
+2. A **new** Telegram bot from BotFather, used for this only.
+3. `fomo.cmd check` (built in 3k-9): a program that uses a temp folder only and tests U50 to U53. It prints codes. A failure ends the preparation.
+4. `fomo.cmd setup`. The paper amount is asked here; proposed: 0.55 SOL (RISK_POLICY's figure).
+5. In the same window: `$env:FOMO_BOT_TOKEN = Read-Host "Token"`, so that the token is not in the command history. The token never goes into a file or into this chat. The window is closed afterwards.
+6. `fomo.cmd start`; `fomo.cmd pair` in a second window; /pair in Telegram.
+7. The stop test: /status, /pause, /resume pause, /kill with Cancel, /panic with Confirm ("nothing to sell"), /kill with Confirm, Ctrl+C, `fomo.cmd start` (KILL still on), Ctrl+C, `fomo.cmd reset-halt --clear-kill`.
+8. 30 minutes with /status at the start and the end: C124 (U47, U48: lost seconds of the stream, the recorder's pauses).
+9. One sleep of the PC for 5 minutes (C120, U52). Then a night without sleep.
+
+It cannot buy in any of this. The PC being off is normal and does no harm while there is no position.
+
+**Going back to older code (C130), a page of the runbook**: stop the bot; keep the newer database file under another name; put the copy from before the migration back; look at halts and positions by hand, because everything written since is missing; then start.
+
+### 24.14 The split
+
+M: a step on the money path (both reviewers before the next M step is used). Tests first, by someone who sees only this text (D14). P: planted bugs aimed there.
+
+| Step | M | What and files | Tests to write first |
+|---|---|---|---|
+| 3k-1 | M | **C113.** A note in ENGINE s.4, then execution/paper-model.ts `overlayOf`: a sale takes out of the pool what the formula gave, not only what we got after the competition's share. The stored fill has only our part, rounded down, so the full amount is taken as `ceil((output + 1) x 10,000 / (10,000 - c))` with c the largest share the config allows: never less than the truth. The same for the haircut when the plan's fee is above the read's (it is taken off the output too): the author checks that the bound covers it | C98's property over random part sales: the overlay never leaves more SOL in the pool than the exact replay (P); 0 and the largest share (P); one sale: no change; the shadow at 2x |
+| 3k-2 | M | **The stop commands.** schema-v5, repo-requests, auth (C132), commands, format, owner, telegram-loop (`isStopUpdate`, `ready`, the position slot) | each trigger alone, by plain SQL (P: confirm without the owner row, after 60 s, twice, by another chat); one transaction: a throw after each write leaves nothing (P); the 21st command in a minute: /kill runs, /status not (P); 3 confirmed changes, then /panic (P); TELEGRAM_DOWN open (P); Cancel leaves the pause (P); a used update again, another owner's id (P); /resume pause leaves KILL, halts and a panic (P); every text through the message rule; a canary per slot; migration from a filled version 4 |
+| 3k-3 | M | **What T1 and the exit step check.** approve-tx (origin, pool), exit-pool, exit-step (codes, the reader's reason, BLOCKED), pool-reader `readWhy`, entry-step `observe`, paper-step's alerts | an owner origin without a row, with an unconfirmed, finished or other position's row, a position opened after the /panic: not-run, no exit number (P); a spent budget: automatic refused, owner approved (P); the budget after an owner sale counts its fees (P); each foreign pool, a non-canonical one, the canonical one for a PumpSwap record (P); `read` answers as before for all 17 codes; `observe` runs before T1 in the same tick, a throw there: no buy (P) |
+| **R6** | | both reviewers over 3k-1 to 3k-3 | |
+| 3k-4 | M | exits/universal.ts, app/marks.ts | every rule at its edge and one unit beside it (P); the order of the rules (P); unknown value with each rule (P: read as 0 or as profit); a mark with other tokens, in the future, unjudged, ahead (P); the age by slots, not by receipt (P); property: with more loss or more age the answer never gets less urgent |
+| 3k-5 | M | app/exit-loop.ts, loops.ts | the drill of s.24.13; each row of the "asks again" table, time by a fake clock (P: at once after a failure, a wait lost, two orders at once, a day counted in UTC); one position's hanging read, the three others sold (P); a sale while `down()` is true, under KILL, halt, pause, every breaker and a latched entry (P); /panic, a kill of the process at each point, a restart: all sold, none twice (P); 10 failed owner orders, over a restart (P); a curve that finished while the bot was off (P); a coin gone from every pool; the import rule: no path from the exit loop to telegram-loop or shadow `idle` |
+| 3k-6 | | the held probe (probe.ts, createSafety, the plane); C117's slot job (data-jobs) | exactly the tokens held (P); `honeypot` with a self-test that is not green changes nothing (P); too many holders; no sale waits for it (P); the P0 property with the slot job: getSlot at most 6 in any 10 s, a clock try never starved (P); stream gone for 20 s: the slot is known |
+| **R7** | | both over 3k-4 to 3k-6: the largest round | |
+| 3k-7 | M | app/run-loop.ts, late.ts, log-wiring.ts, decisions and decision-log kinds, engine.ts (hands on `held`, `readWhy`) | each job throws, the others run (P); the KILL file seen in 1 s and stored after a busy database (P); an order of `running` is never failed by the reconciler (P); RESOURCES at 5 s, 30 s, 3 and 4 restarts (P); TELEGRAM_DOWN before the first poll and on a throw (P); 201 early alerts; two hundred lines before the log |
+| 3k-8 | | storage/run-lock.ts, cli/ (five programs and terminal.ts), fomo.cmd, run-files (the KILL file, starts.json, free space), the runbook, the import rules by name | as child processes on temp folders: every refusal and its exit code before any file or request (P: order); two starts, a kill -9 and a start (P); the token in no output, line, file or later `process.env` (P); `LIVE` set (P); reset-halt while the bot runs, without a TTY, with a wrong code, dying between COMMIT and the file (P); setup twice; the stop: with an order that never ends, a second Ctrl+C; canaries for every narrowed import |
+| **R8** | | both over 3k-7 and 3k-8, and the hook change's diff. **No run on a real data folder before it is closed** | |
+| 3k-9 | | the hook (s.24.12, with the owner's prompt); `fomo.cmd check`; one hour of start.ts in the sandbox on a temp folder without a token; then the owner's first run | tests/test_guard_hook.py: each row of s.24.12 both ways; every test of today still passes |
+
+3k-1 stands alone and could be built first of all. 3k-2 and 3k-3 touch different files but for approve-tx's use of repo-requests: 3k-2 goes first.
+
+**Reads.** getMultipleAccounts: a mark every 5 s for at most 4 positions = 8 in 10 s, of 20 (P0 may use all 20). The rest is for the exit orders' own reads, the vets and the pools. A PumpSwap pool's first read costs 2.
+getSlot: 5 in 10 s, of 6; a clock try takes the place of a poll. Held probes: per position 1 getProgramAccounts and up to 4 simulations in 5 minutes.
+
+### 24.15 The owner's question, and what the owner should know
+
+**The question: may the first paper runs on your PC go without Docker Desktop, directly in Windows?** You agreed earlier (decision D4, point 11) that paper on your PC runs in Docker Desktop. The bot's start check refuses the way Docker Desktop usually shares a
+Windows folder, because a database there can break; and the Docker files come only in Phase 7. **Recommended: yes**, for these first runs only. The bot needs only Node, no other packages, and holds no key. What you give up: Docker's
+wall between the bot and your other files. What limits that: it is our own code with no foreign packages, a separate Telegram bot, a data folder of its own. If you say no, the first run waits for Phase 7's container files.
+
+For the owner to know, no decision needed:
+
+- /kill and /panic stop buying with your first message and ask once more before the rest. /kill does not sell. /panic does, at up to 10% below the price seen, and it goes on after a restart.
+- A KILL can be lifted only at the PC. A pause can be lifted in Telegram.
+- When the data server blocks the bot, or the PC sleeps or is off, nothing can be sold. No button changes that.
+- `fomo setup` fixes the paper amount for good (D7).
+- The question of s.12 about creator bans that survive a restart stays for Phase 4.
+
+### 24.16 Decisions, new conditions, facts to verify
+
+**Decisions, for both reviewers** (R: riskiest):
+
+- P175 (R): `sellSimPassed` is true at the start and after a restart, until a probe says `honeypot`. The other way round (false until a probe passed) a probe that cannot run would stop every stop-loss. The cost of being wrong is bounded by the day's fee budget.
+- P176: no token: the bot runs and can never buy. It makes a sandbox run possible without any secret.
+- P177: /kill and /panic pause at the first message, and that stays after Cancel.
+- P178: `/resume pause` with a button, for paper. ARCHITECTURE s.8 has it so; live's 24 hours are Phase 8's.
+- P179: one new table holds the question and the order, not a rebuilt `confirmations`.
+- P180 (R): the button and its effect in one transaction, unlike /set (two). The audit order inside it: owner row, request, engine row for KILL.
+- P181: stop commands have no limit of their own. The update batch (20) and Telegram's own pace bound them.
+- P182: an owner's order gives up after 10 settled orders without a landing.
+- P183 (R): T1 proves an owner's order from the stored row; the loop's word is not enough.
+- P184: marks and exits in one loop with a step that never waits. A loop per position was rejected: more timers, the same effect.
+- P185 (R): the rule for stale marks after a restart counts from the time the loop first saw the position, on the monotonic clock. So after a start every position has 60 s to get a mark before it is sold as protective.
+- P186: a 409 is not fatal, also now. ENGINE s.7 and ARCHITECTURE s.11 are corrected.
+- P187: rule 3 judges the pool's SOL against its high of 60 s in our own memory. A normal large sale on a small curve can trigger it: an exit too early, never too late.
+- P188: `stuck` is not written. Everything RISK_POLICY asks of it (value 0 after 5 minutes, a probe every 5 minutes, steps for the owner) happens without it. Live needs it: C137.
+- P189 (R): the run lock is an exclusive transaction on a small SQLite file of its own, held for the life of the process. Node has no file lock. The operating system frees it when the process dies (U50). A file with a process number was rejected: after a crash it lies.
+- P190: the first runs have no FeeSource: `p75` is always null. The planner then bids the most allowed and the executor adds its extra failures: paper looks worse than real. chain/client.ts has the call; the wiring is C135.
+- P191: `reset-halt` needs the bot stopped. The entry latch in memory would outlive a reset otherwise.
+- P192: closing the window is treated as a crash, not as a stop.
+- P193: the hook lets Claude run `fomo kill`, not the other commands.
+
+**Conditions**
+
+| # | Condition | Due |
+|---|---|---|
+| C134 | before the first buy: take profit and the trailing stop; the mint read again every 60 s (a freeze or mint authority that comes back: emergency); a creator's sale and the creator ban (with the owner's answer, s.12); the jump check at the server (STORAGE s.17.7) | Phase 4 |
+| C135 | a real FeeSource (p75 per pool, 30 s, at P1, null when unsure), before paper results are read as a judgement | Phase 4 |
+| C136 | the hook changes of s.24.12 are in and tested before start.ts or setup.ts runs on any folder but a temp one | 3k-9 |
+| C137 | before live: `stuck` with its settlement pairs (C37), and the owner's manual steps; an owner's order against the chain's balance; a way to sell without Telegram | Phase 8 |
+| C138 | Phase 4's buy caller goes through `RunLoop.observe` and calls `entryRefusal`; the import rule names its one file | Phase 4 |
+| C139 | U50 to U54 pass on the owner's PC (`fomo.cmd check`) before `fomo.cmd setup` | 3k-9 |
+| C140 | in a container the lock, the signals (SIGTERM and its waiting time against s.24.10's 30 s) and the restart rule are checked again; a restart rule must not hide a crash loop | Phase 7 |
+| C141 | Phase 4's report shows how long positions had no mark, by reason, and exits by rule: rule 3 and rule 5 can cost money for no reason of the market | Phase 4 |
+
+**Facts to verify first** (none may be assumed; VERIFIED_FACTS gets each answer)
+
+| # | Fact | Who | How | Until then |
+|---|---|---|---|---|
+| U50 | an exclusive SQLite transaction keeps a second process out, and is free at once after the first is killed; on Linux, and on Windows (NTFS) | researcher: SQLite's docs, a try here; the owner's PC for Windows | two processes and a kill | 3k-8 is not final; if it fails, no start on Windows |
+| U51 | what Node 26.13.0 does on Windows at Ctrl+C, a second one, the window's close button and a shutdown | researcher: Node's docs; the owner's PC | `fomo.cmd check` | everything but Ctrl+C counts as a crash (P192) |
+| U52 | the monotonic clock and timers while Windows sleeps (C120) | the same | a 5 minute sleep | the PC does not sleep during a run |
+| U53 | fetch and WebSocket on Windows against the public node and Telegram's address (no token: the request's shape only) | the owner's PC | `fomo.cmd check` | VERIFIED_FACTS says UNVERIFIED |
+| U54 | the boot's Windows paths (s.16.12 V4): `realpath`'s drive letter, `%LOCALAPPDATA%`, OneDrive's variables, free space by `statfs` | the owner's PC | the same | a wrong guess refuses the start |
+| U55 | deleting a name from `process.env` on Windows and Linux takes it out of what the process and its children see; what stays readable from outside | researcher: Node's docs, a try here | | the runbook says: close the window |
+| U56 | the creator the held probe needs can be taken from the pool or curve account (no position stores one, and ingest/pools.ts compares creators and drops them, D13, so the probe has to read the account itself; the address stays in memory for that one probe) | execution-engineer, in 3k-6, from the decoders | a fixture for each venue | else the held probe is `unclear` for that venue |
+
+**For the risk-guardian**: P175, P182, P185, P187, the waits of s.24.8, rule 5 after a restart, 3k-1's rounding; that nothing in s.24.9 can lift a flag; that no limit moved (none did: 35%, 10%, 30 minutes, 3,375,000 are read, not set).
+**For the security-auditor**: P180, P183, P189, migration 5's triggers, the token's way through start.ts, what the console may print, `isStopUpdate` as a way past the limit, the narrowed import rules, s.24.12.
+
+**Older texts to correct when this is built**: ARCHITECTURE s.8 (a /sell row, `/resume pause`, the pause at the first message), s.11 (409, the lock), s.12 (the next tick); ENGINE s.7 (409, the command list); RISK_POLICY s.9 (one sentence: the 10 orders of P182;
+"then pauses" becomes "pauses first"); CLAUDE.md of fomo-bot needs nothing.
