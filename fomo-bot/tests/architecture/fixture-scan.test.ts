@@ -110,6 +110,7 @@ const ALLOWED_HEX: Readonly<Record<string, string>> = Object.freeze({
   '5f3c8cd49cbfcc718d4dc4d53cc3f52a08ed751556af5a838a5121ec117ed864': 'the sha256 of migration 1 (SCHEMA_V1)',
   '9d07c7094edd71f84b69454c10ff95fea0fb6ee4da24e36abeeadb57a63c3c23': 'the sha256 of migration 2 (PINNED_V2)',
   '0ed0f9b99ef56ff8602d88c118b89ac01408c897ef42b3036313910ee3846102': 'the sha256 of migration 3 (PINNED_V3)',
+  'fa0493311253f42f2406b78ac379b9079beb42392c791c67af1fb8358fc878f2': 'the sha256 of migration 4 (PINNED_V4)',
 });
 
 function hexRuns(text: string): string[] {

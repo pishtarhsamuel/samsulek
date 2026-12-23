@@ -12,6 +12,7 @@
 // without it '12<NUL>abc' would pass the digit checks; the same test also refuses any non-ASCII.
 import { types } from 'node:util';
 import { isDay } from '../core/day.ts';
+import { base58Exact } from '../core/encode.ts';
 import { isIdText } from '../core/ids.ts';
 import { secretKinds } from '../core/redact.ts';
 import { MAX_TIMESTAMP_MS, isTimestamp } from '../core/time.ts';
@@ -258,6 +259,14 @@ export function idParam(v: string): string {
   return noSecret(checkedParam(v, isIdText, 'an id (1-128 of A-Z a-z 0-9 _ -)'), 'an id');
 }
 
+/**
+ * A coin's own address: the canonical base58 of exactly 32 bytes. It is not searched for secrets, unlike an id: a coin's
+ * maker chooses these letters, and a coin that spells "secret" must not be able to stop the bot (PHASE3_DESIGN P165).
+ */
+export function mintParam(v: string): string {
+  return checkedParam(v, (t) => base58Exact(t, 32) !== null, 'a mint (the base58 of 32 bytes)');
+}
+
 /** Reasons are codes, never prose: free text cannot be stored at all. */
 export function codeParam(v: string): string {
   return noSecret(checkedParam(v, isCodeText, 'a code (1-64 of a-z 0-9 : . _ -)'), 'a code');
@@ -446,6 +455,12 @@ export function int(c: string, min: number, max: number): string {
 export function id(c: string): string {
   const n = column(c);
   return `(${ascii(n)} AND length(${n}) BETWEEN 1 AND 128 AND ${n} NOT GLOB '*[^A-Za-z0-9_-]*')`;
+}
+
+/** 32 to 44 base58 characters: looser than mintParam on purpose, because SQL cannot decode base58. */
+export function mint(c: string): string {
+  const n = column(c);
+  return `(${ascii(n)} AND length(${n}) BETWEEN 32 AND 44 AND ${n} NOT GLOB '*[^1-9A-HJ-NP-Za-km-z]*')`;
 }
 
 /** = isCodeText. */

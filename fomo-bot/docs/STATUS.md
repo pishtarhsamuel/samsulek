@@ -162,7 +162,10 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
   anything; both reviewers confirmed it (REVIEWS.md). **3h and R4 are done.**
 - **Step 3i** (storage of what Phase 3 sees) is designed: PHASE3_DESIGN s.22, no owner question, unreviewed until R5. **3i-0 is done** (C125,
   s.21.23: a test follows the read-only trial's imports all the way; planted bugs 14 and 97, all caught).
-Next: **3i-1 to 3i-5** (s.22.11: the tables, the two repositories, the writer, the wiring, the measurements; tests first each), then **3j
+- **3i-1 is done** (2026-12-23): migration 4, the three tables of s.22.2, with the upgrade from every older version tested, killed halfway
+  included (planted bugs 543 and 28, none left that changes anything). A month of rows makes a file of about 200 MB; the start's check of it
+  took 6.8 s here and must be measured again on the bot's machine (U47, with C124).
+Next: **3i-2 to 3i-5** (s.22.11: the two repositories, the writer, the wiring, the measurements left; tests first each), then **3j
 and R5**, which close Phase 3. For the owner's step summaries: paper orders wait about a second longer an attempt, so that no result can
 use a price from before the decision, and paper orders lost to failed reads are counted beside every result (C123).
 The model question of 2026-12-22 is settled (2026-12-23): the owner stays on the stronger model. The two reviewers inherit the session's

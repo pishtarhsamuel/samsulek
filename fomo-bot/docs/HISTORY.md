@@ -855,3 +855,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Dec 23, step 3i, the plan and its first part: the bot will write down what each safety check said and how the ten busiest coins
   were traded, as notes for later tuning, never as permission to buy. No person's address is kept. First, a stricter test now
   makes sure that the parts behind the watch-only trial can never reach the bot's storage.
+- Dec 23, part 3i-1: the three new tables in the bot's database, and a safe upgrade of an existing one: a copy is made first, and a
+  power cut in the middle leaves the old file whole. A full month of these notes takes about 200 MB of disk.

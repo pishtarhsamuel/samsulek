@@ -4,10 +4,12 @@
 // is: random text with leading zeros, signs, spaces, exponents, Unicode digits, NUL characters and
 // lengths around the limits, and random 64-bit integers around every bound. JSON is the one
 // exception, on purpose (review P): its CHECK is a looser tripwire, and the reader takes only the
-// writer's own form, so there the property is an implication plus a round trip.
+// writer's own form, so there the property is an implication plus a round trip. A mint is another (PHASE3_DESIGN
+// s.22.3): SQL cannot decode base58, so its CHECK takes every address and more, and mintParam only addresses.
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
+import { base58Exact, base58Of } from '../../../src/core/encode.ts';
 import { MAX_TIMESTAMP_MS } from '../../../src/core/time.ts';
 import { U64_MAX } from '../../../src/core/units.ts';
 import {
@@ -29,6 +31,8 @@ import {
   jsonParam,
   lamportsCell,
   lamportsCellOrNull,
+  mint,
+  mintParam,
   ms,
   msCell,
   msCellOrNull,
@@ -294,6 +298,48 @@ describe('codec and SQL agree (invariant 7)', () => {
       }),
     );
     assert.ok(written.ok >= 500, JSON.stringify(written));
+  });
+
+  it('mint: every canonical address passes the column and mintParam; the column takes exactly 32 to 44 base58 characters, mintParam exactly 32 bytes', () => {
+    const p: Pair = { name: 'mint_v', kind: 'TEXT', fragment: mint('v'), read: () => null, nullable: false, valid: fc.constant('') };
+    db.transaction((tx) => tx.script(`CREATE TABLE ${p.name} (v TEXT NOT NULL CHECK ${p.fragment}) STRICT;`));
+    const writes = (v: string): boolean => {
+      try {
+        assert.equal(mintParam(v), v);
+        return true;
+      } catch (e) {
+        assert.ok(e instanceof StorageError && e.code === 'bad-param', `unexpected ${String(e)}`);
+        assert.ok(v.length < 8 || !e.message.includes(v), 'the value is never repeated');
+        return false;
+      }
+    };
+    // leading zero bytes too: they make the short addresses
+    const key = fc.tuple(fc.nat({ max: 32 }), fc.uint8Array({ minLength: 32, maxLength: 32 })).map(([zeros, b]) => b.map((x, i) => (i < zeros ? 0 : x)));
+    fc.assert(
+      fc.property(fc.oneof(fc.uint8Array({ minLength: 32, maxLength: 32 }), key), (b) => {
+        const v = base58Of(b);
+        assert.ok(sqlAccepts(p, v) && writes(v), `an address of ${v.length} characters`);
+      }),
+    );
+    const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+    const near = fc.oneof(
+      fc.string({ unit: charsFrom(BASE58), minLength: 30, maxLength: 46 }),
+      fc.string({ unit: fc.oneof({ weight: 60, arbitrary: charsFrom(BASE58) }, { weight: 1, arbitrary: charsFrom('0OIl -_+/.\u0000\u00e9') }), minLength: 31, maxLength: 45 }),
+      fc.uint8Array({ minLength: 30, maxLength: 34 }).map((b) => base58Of(b)),
+      nearText,
+    );
+    const seen = { both: 0, sqlOnly: 0, refused: 0 };
+    fc.assert(
+      fc.property(near, (v) => {
+        const sql = sqlAccepts(p, v);
+        const written = writes(v);
+        assert.equal(sql, v.length >= 32 && v.length <= 44 && [...v].every((ch) => BASE58.includes(ch)), JSON.stringify(v));
+        assert.equal(written, base58Exact(v, 32) !== null, JSON.stringify(v));
+        assert.ok(sql || !written, 'the column takes whatever mintParam writes');
+        seen[written ? 'both' : sql ? 'sqlOnly' : 'refused'] += 1;
+      }),
+    );
+    assert.ok(seen.both >= 30 && seen.sqlOnly >= 100 && seen.refused >= 100, JSON.stringify(seen));
   });
 
   it('u64NotAbove: one canonical amount is no larger than another exactly when the numbers say so (a buy order\'s input and its max spend)', () => {

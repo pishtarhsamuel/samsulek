@@ -32,6 +32,8 @@ import {
   jsonParam,
   lamportsCell,
   lamportsCellOrNull,
+  mint,
+  mintParam,
   ms,
   msCell,
   msCellOrNull,
@@ -49,6 +51,9 @@ import {
   u64OrNull,
 } from '../../../src/storage/codec.ts';
 import type { Row, SqlCell } from '../../../src/storage/sqlite.ts';
+import { base58Exact, base58Of } from '../../../src/core/encode.ts';
+import { secretKinds } from '../../../src/core/redact.ts';
+import { mintOf } from '../ingest/pool-fixtures.ts';
 import { memDb, storageError } from './helpers.ts';
 
 const row = (cell: SqlCell): Row => Object.freeze({ v: cell });
@@ -351,9 +356,86 @@ describe('JSON columns: plain data in, plain data out, never a secret (step 6c)'
   });
 });
 
+/** An address with the word written into its middle: still the base58 of 32 bytes. */
+const mintWith = (word: string): string => `${mintOf(2).slice(0, 12)}${word}${mintOf(2).slice(12 + word.length)}`;
+
+describe('mint: a coin address, by itself (PHASE3_DESIGN s.22.3)', () => {
+  const db = memDb();
+  db.transaction((tx) => tx.script(`CREATE TABLE m (v TEXT NOT NULL CHECK ${mint('v')}) STRICT`));
+  const takes = (v: SqlCell): boolean => {
+    try {
+      return db.transaction((tx) => tx.run('INSERT INTO m (v) VALUES (?)', v)) === 1;
+    } catch (e) {
+      storageError(() => {
+        throw e;
+      }, 'constraint');
+      return false;
+    }
+  };
+
+  it('the fragment takes 32 to 44 base58 characters and nothing else; mintParam gives an address back as it is', () => {
+    const zero = '1'.repeat(32); // 32 zero bytes: the shortest address
+    const longest = base58Of(new Uint8Array(32).fill(255));
+    assert.equal(longest.length, 44);
+    for (const good of [zero, longest, mintOf(0), mintOf(1)]) {
+      assert.ok(takes(good), good);
+      assert.equal(mintParam(good), good);
+    }
+    const m = mintOf(1);
+    const inside = (ch: string): string => `${m.slice(0, 20)}${ch}${m.slice(21)}`;
+    const bad: SqlCell[] = [
+      ...['0', 'O', 'I', 'l', ' ', '\u0000', '-', '_', '+', '/', '.', '\n', '\u00e9', '\u{1d7ce}'].map(inside),
+      ` ${m}`,
+      `${m} `,
+      `${m}\n`,
+      ` ${m.slice(1)}`,
+      `${m.slice(0, -1)} `,
+      `${m.slice(0, 43)}\u0000`,
+      `${m}\u0000`,
+      '',
+      m.slice(0, 31),
+      '2'.repeat(31),
+      '2'.repeat(45),
+      `${longest}2`,
+      5n,
+      10n ** 18n,
+      Uint8Array.from(m, (ch) => ch.charCodeAt(0)),
+      null,
+    ];
+    for (const [i, v] of bad.entries()) {
+      assert.ok(!takes(v), `case ${i}`);
+      storageError(() => mintParam(v as string), 'bad-param');
+    }
+  });
+
+  it('mintParam takes exactly 32 bytes: 32 to 44 characters that decode to fewer or more are refused, though the fragment takes them; the value is never repeated', () => {
+    const bytes = (n: number, fill: number): string => base58Of(new Uint8Array(n).fill(fill));
+    const wrong = [bytes(31, 255), bytes(33, 1), bytes(24, 200), '1'.repeat(33), '1'.repeat(44), '2'.repeat(32), 'z'.repeat(44), `1${mintOf(0)}`.slice(0, 44)];
+    for (const v of wrong) {
+      assert.ok(v.length >= 32 && v.length <= 44 && base58Exact(v, 32) === null, `the case is one: ${v.length}`);
+      assert.ok(takes(v), 'SQL cannot decode base58');
+      const e = storageError(() => mintParam(v), 'bad-param');
+      assert.ok(!e.message.includes(v.slice(0, 8)));
+    }
+    for (const v of [undefined, null, 5, 5n, {}, [mintOf(1)], new String(mintOf(1)), Uint8Array.of(1)]) {
+      storageError(() => mintParam(v as string), 'bad-param');
+    }
+  });
+
+  it('a coin whose address spells a secret word is stored like any other (P165): mintParam does not search for secrets, idParam does', () => {
+    for (const word of ['secret', 'SECRET', 'apikey', 'ApiKey', 'mnemonic', 'password']) {
+      const m = mintWith(word);
+      assert.ok(base58Exact(m, 32) !== null && secretKinds(m).length > 0, word);
+      assert.equal(mintParam(m), m);
+      assert.ok(takes(m), word);
+      storageError(() => idParam(m), 'bad-param'); // T1's rule stays: it does not buy such a coin
+    }
+  });
+});
+
 describe('SQL CHECK fragments', () => {
   it('are built from a plain lower-case column name only (no SQL can be smuggled in through a fragment)', () => {
-    for (const make of [u64, u64OrNull, signed, ms, msOrNull, slot, bool, id, code, day, hex64, json, (c: string) => u64AtMost(c, 70_000_000n)]) {
+    for (const make of [u64, u64OrNull, signed, ms, msOrNull, slot, bool, id, code, day, hex64, json, mint, (c: string) => u64AtMost(c, 70_000_000n)]) {
       assert.match(make('amount_in'), /amount_in/);
       for (const bad of ['', 'Amount', '1a', 'a b', "a') OR 1=1 --", 'a;b', 'x'.repeat(64)]) {
         storageError(() => make(bad), 'bad-sql');
@@ -369,7 +451,7 @@ describe('SQL CHECK fragments', () => {
   });
 
   it('are plain ASCII on one line and the timestamp bound comes from core/time', () => {
-    for (const make of [u64, u64OrNull, signed, ms, msOrNull, slot, bool, id, code, day, hex64, json, (c: string) => u64AtMost(c, 70_000_000n)]) {
+    for (const make of [u64, u64OrNull, signed, ms, msOrNull, slot, bool, id, code, day, hex64, json, mint, (c: string) => u64AtMost(c, 70_000_000n)]) {
       assert.match(make('c'), /^[\x20-\x7e]+$/);
     }
     assert.ok(ms('c').includes(String(MAX_TIMESTAMP_MS)));
@@ -390,6 +472,7 @@ describe('SQL CHECK fragments', () => {
         [code('v'), "'5'", textWrong],
         [day('v'), "'2026-11-13'", textWrong],
         [hex64('v'), `'${HEX}'`, textWrong],
+        [mint('v'), `'${mintOf(1)}'`, [...textWrong, `CAST('${mintOf(1)}' AS BLOB)`]],
         [ms('v'), '5', integerWrong],
         [slot('v'), '5', integerWrong],
         [bool('v'), '1', integerWrong],

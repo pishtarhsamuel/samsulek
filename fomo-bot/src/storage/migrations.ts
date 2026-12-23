@@ -19,6 +19,7 @@ import { code, codeCell, codeParam, hex64, hex64Cell, hex64Param, intCell, intPa
 import { SCHEMA_V1 } from './schema-v1.ts';
 import { SCHEMA_V2 } from './schema-v2.ts';
 import { SCHEMA_V3 } from './schema-v3.ts';
+import { SCHEMA_V4 } from './schema-v4.ts';
 import { StorageError, openDb, type Db } from './sqlite.ts';
 
 export interface Migration {
@@ -46,7 +47,7 @@ export interface MigrateResult {
 }
 
 /** The bot's migrations, 1..N in order, frozen; each one's SQL is pinned by sha256 in a test. */
-export const MIGRATIONS: readonly Migration[] = Object.freeze([SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]);
+export const MIGRATIONS: readonly Migration[] = Object.freeze([SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4]);
 
 export const VERSION_TABLE_SQL: string = [
   'CREATE TABLE schema_migrations (',

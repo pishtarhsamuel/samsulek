@@ -73,12 +73,18 @@ export function rawDb(file: string, options: { readonly readOnly?: boolean } = {
 
 const bigintText = (_key: string, value: unknown): unknown => (typeof value === 'bigint' ? `${value}n` : value);
 
-/** Every schema object and every row of every table, in a stable order: equal dumps mean equal databases. */
+/**
+ * Every schema object and every row of every table, in a stable order: equal dumps mean equal databases. A table made
+ * WITHOUT ROWID (migration 4's flow_minutes) has no rowid to order by, so its rows are ordered by their own text.
+ */
 export function dump(db: Db): string {
   const schema = db.all("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name");
-  const tables = db.all("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name");
+  const tables = db.all("SELECT name, sql FROM sqlite_schema WHERE type = 'table' ORDER BY name");
   const rows = tables.map((t) => {
     const name = String(t['name']);
+    if (/\bWITHOUT\s+ROWID\b/i.test(String(t['sql']))) {
+      return [name, db.all(`SELECT * FROM "${name}"`).map((r) => JSON.stringify(r, bigintText)).sort()];
+    }
     return [name, db.all(`SELECT * FROM "${name}" ORDER BY rowid`)];
   });
   return JSON.stringify({ schema, rows }, bigintText);

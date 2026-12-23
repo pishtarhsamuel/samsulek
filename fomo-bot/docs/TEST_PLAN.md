@@ -2100,6 +2100,17 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - the emptied curve (P157) in the reader, the vet, the counts and the shadow.
    - Planted bugs: 91 on the real code.
 
+   Done in step 3i-0 (C125, s.21.23), readings R410 to R414:
+   - tests/architecture/shadow-rules.test.ts: every run-time import of the shadow's files followed to the end, over a src/ given as text (each
+     refused folder, file, import form and path) and over the real one. tests/unit/core/storage-error.test.ts: the one error class.
+   - Planted bugs: 97 in a trial copy, 14 on the real code.
+
+   Done in step 3i-1 (s.22.2, s.22.13; to be reviewed in R5), readings R420 to R431:
+   - tests/unit/storage/schema-v4.test.ts: each column at its edges by direct SQL, each CHECK between columns both ways, the copies against their
+     sources, a tag in every text column, the pinned hash.
+   - schema-v4-upgrade (unit and property): from versions 1, 2 and 3 with a row in every table; a fault or a kill at each write; a full disk.
+   - Planted bugs: 543 in a trial version, 28 on the real code.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

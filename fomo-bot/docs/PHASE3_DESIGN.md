@@ -7979,9 +7979,11 @@ CREATE TABLE flow_baselines (
   signer_ratio_bps, fee_ratio_bps  -- INTEGER, null or 0 to 1,000,000
 ) STRICT
 ```
-Real SQL has a CHECK where a remark stands here; scripts carry no comments. `flow_baselines.hour` is NOT NULL too.
+Real SQL has a CHECK where a remark stands here; scripts carry no comments. `flow_baselines.hour` is NOT NULL too, which does nothing: SQLite
+gives a null INTEGER PRIMARY KEY the next number, and only the whole-hour CHECK refuses that.
 Each table has one trigger, `<table>_no_update`: BEFORE UPDATE, abort. Messages: 'a safety verdict is never changed', 'a flow row is
 never changed', 'a baseline hour is never changed'. A DELETE has no trigger, because the database cannot know the time; rule A9 holds it (s.22.8).
+**An INSERT OR REPLACE gets past these triggers** (SQLite fires no update trigger for it, also with recursive triggers on). Only A9 stops it.
 
 **Why `at` and not the minute (P161).** A label rounded down to the minute would say that the bot knew something up to 59 s before it did.
 Research on such rows would look ahead. `at` is the true moment.
@@ -8284,11 +8286,16 @@ Reckoned from s.21.22 and row sizes counted by hand (2 to 10 bytes an amount or 
 The most it can be is about 230 MB. Freed pages are used again; the file does not shrink. Time a write, by the pattern of 17,280 rows pruned in 20 ms (STORAGE_DESIGN s.17.12): under 10 ms for a sample
 with its pruning, plus the flush.
 
-Still UNVERIFIED, each with its check:
-- **U46**: the real bytes a row and the file after 1.3 million flow rows and 50,000 verdicts. A script in the scratchpad after 3i-2, synthetic mints.
-- **U47**: `quick_check`, `foreign_key_check` and `VACUUM INTO` on that file: the start's time. If the checks need more than 10 s on the owner's server, the keep of flow_minutes goes down (a reviewed change).
-- **U48**: the time of one flush, of a sample's transaction and of its longest pruning pass, 1,000 times, on the machine the bot will use (with C124). If the 99th percentile is over 50 ms, the reviewers look again at P164.
-- **U49**: that SQLite reads the subquery of the deletes once, before the first row goes, and that STRICT with WITHOUT ROWID passes our authorizer and script rules. The first tests of 3i-1 and 3i-2 show it. If not: a rowid table with a plain primary key (about 55 bytes a row more).
+Measured on 2026-12-23 in the build container, with synthetic rows (43,200 samples of 30 rows and 50,000 verdicts): 147 bytes a flow row, 157 a
+verdict without a probe, a file of 199 MB. `quick_check` 6.8 s, `foreign_key_check` under 1 ms, `VACUUM INTO` 0.35 s. A minute's transaction with its
+pruning, 1,000 times: median 1.9 ms, 99th percentile 4.1 ms, highest 4.8 ms. **The 6.8 s are close to U47's 10 s**, and two test runs shared the machine,
+so U47 is asked again on the bot's own machine, with U48.
+
+The checks, each with its state:
+- **U46** (done, above): the real bytes a row and the file after 1.3 million flow rows and 50,000 verdicts. A script in the scratchpad after 3i-2, synthetic mints.
+- **U47** (done here, open on the bot's machine): `quick_check`, `foreign_key_check` and `VACUUM INTO` on that file: the start's time. If the checks need more than 10 s on the owner's server, the keep of flow_minutes goes down (a reviewed change).
+- **U48** (open, with C124): the time of one flush, of a sample's transaction and of its longest pruning pass, 1,000 times, on the machine the bot will use (with C124). If the 99th percentile is over 50 ms, the reviewers look again at P164.
+- **U49** (done: both hold; 3,500 old verdicts went 1,000, 1,000, 1,000, 500): that SQLite reads the subquery of the deletes once, before the first row goes, and that STRICT with WITHOUT ROWID passes our authorizer and script rules. The first tests of 3i-1 and 3i-2 show it. If not: a rowid table with a plain primary key (about 55 bytes a row more).
 
 ### 22.11 The parts, in build order
 
@@ -8355,3 +8362,16 @@ Points that need a decision from risk-guardian or security-auditor:
 - **C119** also: /status shows `records.counts()` and an open pause.
 
 **Owner questions**: none.
+
+### 22.13 As built
+
+**3i-1 (2026-12-23).** storage/schema-v4.ts, the list in migrations.ts, `mint` and `mintParam` in codec.ts. The text of s.22.2 as it stands; PINNED_V4 is
+`fa049331...78f2`. Tests: schema-v4 (23), schema-v4-upgrade (10, with real kills of a child process) and its property file (3), more in codec and
+storage-boot. Planted bugs: 543 by the tests' author in a trial version (9 change no answer, the rest caught) and 28 in the committed code, all caught
+with the hash test left out. Readings R420 to R431 stand in the test files. What the tests showed:
+- A fault or a kill while a file goes from 1 or 2 leaves the last finished version, not the one it started from.
+- A full disk inside a migration can be seen as `poisoned` instead of `full`, because SQLite ends the transaction itself. The start is refused
+  either way and the file is whole at its last finished version.
+- A text or null in `id` or `hour` is SQLite's datatype mismatch, code `other`. The two repositories never bind one.
+- **For the reviewers:** no CHECK says that holders are not more than their accounts, the largest share not above the top ten's, or buyers not
+  more than buys. All three hold where the numbers are made (safety/holders.ts, fomo/flow.ts). A later CHECK needs a new table (P171).

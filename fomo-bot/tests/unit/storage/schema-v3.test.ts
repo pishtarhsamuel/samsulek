@@ -146,9 +146,11 @@ const NEW_TABLES = ['confirmations', 'outbox', 'telegram_auth', 'telegram_offset
 
 describe('migration 3: what it creates', () => {
   it('follows migration 2, is recorded, and adds only its four tables, each with its one row where it has one', () => {
-    assert.deepEqual(MIGRATIONS, [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]);
+    assert.deepEqual(MIGRATIONS.slice(0, 3), [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]); // migration 4 follows (schema-v4.test.ts)
     assert.deepEqual([SCHEMA_V3.version, SCHEMA_V3.name], [3, 'schema-v3']);
-    withFresh((db) => {
+    const db = memDb();
+    migrateWith(db, [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3], { now: () => NOW, backupDir: null, nodeVersion: 'v26.13.0', allowFresh: true });
+    try {
       const rows = db.all('SELECT version, name, sha256 FROM schema_migrations ORDER BY version');
       assert.deepEqual(
         rows.map((r) => ({ ...r })),
@@ -167,7 +169,9 @@ describe('migration 3: what it creates', () => {
       assert.equal(count(db, 'outbox'), 0n);
       assert.deepEqual(db.foreignKeyCheck(), []);
       assert.deepEqual(db.quickCheck(), []);
-    });
+    } finally {
+      db.close();
+    }
   });
 
   it('never changes once released: its SQL is pinned by sha256; new tables, an index, two rows and triggers only', () => {
@@ -234,7 +238,7 @@ describe('migration 3: what it creates', () => {
       const db = fileDb(file);
       migrateWith(db, [SCHEMA_V1, SCHEMA_V2], { now: () => NOW, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: true });
       audit(db, 'engine:halt-set'); // data: the upgrade makes a copy first
-      const r = migrate(db, { now: () => NOW + 1_000, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: false });
+      const r = migrateWith(db, [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3], { now: () => NOW + 1_000, backupDir: dir, nodeVersion: 'v26.13.0', allowFresh: false });
       assert.deepEqual([r.from, r.to], [2, 3]);
       assert.ok(r.backup !== null && r.backup.startsWith(dir) && r.backup.includes('pre-migration-v2-v3-'));
       assert.equal(count(db, 'telegram_auth'), 1n);
