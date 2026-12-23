@@ -8570,7 +8570,7 @@ part 2 proves on the owner's machine is the start, the loops, Telegram and the s
 | 9 | ARCHITECTURE s.12: a failed exit is sent again "at the next tick" | C122 forbids it | s.24.8's waits |
 | 10 | RISK_POLICY s.9: `exit-blocked` counts what blocks a sale | exit-step.ts's BLOCKED leaves out `slot-unknown` and `read-error` | both are added |
 | 11 | an alert names its codes (interface `Alert`) | the Telegram sink keeps `code` and `severity`: the owner never learns which position | one position id is kept (s.24.9) |
-| 12 | D4 (11): paper on the owner's PC runs in Docker Desktop | the boot refuses a Docker Desktop bind mount, and Docker is Phase 7 | the owner question |
+| 12 | D4 (11): paper on the owner's PC runs in Docker Desktop | the boot refuses a Docker Desktop bind mount, and Docker is Phase 7 | the owner question; answered yes for the first paper runs (D25) |
 | 13 | STORAGE s.17.7: the jump check at the server comes in Phase 3 | only `confirmJumpTx` exists | Phase 4, C134: without a position equity cannot jump |
 | 14 | ARCHITECTURE s.2: equity every minute, one batched mark read | `observeDayTx` is made for 5 s; the pool reader reads one pool | 5 s, one read per position |
 | 15 | root CLAUDE.md rule 3: kill "stops the bot" | RISK_POLICY s.8 and s.9 (owner-approved): KILL stops buys, exits go on | KILL does not end the process. To end it: Ctrl+C |
@@ -9063,6 +9063,8 @@ getSlot: 5 in 10 s, of 6; a clock try takes the place of a poll. Held probes: pe
 **The question: may the first paper runs on your PC go without Docker Desktop, directly in Windows?** You agreed earlier (decision D4, point 11) that paper on your PC runs in Docker Desktop. The bot's start check refuses the way Docker Desktop usually shares a
 Windows folder, because a database there can break; and the Docker files come only in Phase 7. **Recommended: yes**, for these first runs only. The bot needs only Node, no other packages, and holds no key. What you give up: Docker's
 wall between the bot and your other files. What limits that: it is our own code with no foreign packages, a separate Telegram bot, a data folder of its own. If you say no, the first run waits for Phase 7's container files.
+
+**Answered 2026-12-23: yes** (D25), for the first paper runs only.
 
 For the owner to know, no decision needed:
 
