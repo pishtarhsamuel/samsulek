@@ -6,10 +6,18 @@
 // once; 3 confirmed actions per 10 minutes, beyond: slow down, nothing done. Nothing here can clear KILL, lift another
 // halt, confirm a held jump, change a mode or move money: those commands do not exist (unknown). Every command leaves an
 // `owner` decision line. Never throws. Written before src/app/owner.ts.
+// Step 3j (PHASE3_DESIGN s.23.3): the handler takes only the very objects checkOwner made; anything else is refused before
+// it is read, as a bug. Written before that code. Readings:
+// - R482: s.23.3 does not say whether a refused value leaves an `owner` decision line. Either passes here; a line, if any,
+//   holds nothing of the value and names no command.
+// - R483: "nothing of `u` is read" includes `in`, its keys and its prototype: no trap of a proxy runs, not only no getter.
+// - R484: refused also means no nonce is drawn; two refusals are two faults (the fault sink's own rules say how often the
+//   owner hears of them).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fc from 'fast-check';
 import { OWNER_RULES, handleOwnerUpdate, type OwnerHandlerDeps } from '../../../src/app/owner.ts';
-import { createEntryLatch } from '../../../src/app/faults.ts';
+import { createEntryLatch, type Fault, type FaultSite } from '../../../src/app/faults.ts';
 import type { DecisionInput } from '../../../src/ops/decision-log.ts';
 import { checkOwner, pairClaimOf, pairCodeHash, type OwnerUpdate } from '../../../src/telegram/auth.ts';
 import type { DecodedUpdate } from '../../../src/telegram/updates.ts';
@@ -477,5 +485,169 @@ describe('never throws; faults are reported, never escalated past the owner\'s s
     run(w, textOf('/trades 99'));
     assert.deepEqual(w.latch.blocked(), []);
     assert.deepEqual(createEntryLatch().blocked(), []);
+  });
+});
+
+describe('only an update the owner check made (PHASE3_DESIGN s.23.3): anything else is refused unread, as a bug', () => {
+  const REFUSED = Object.freeze({ code: 'error:unexpected', answerQuery: null });
+  const SET = '/set risk.entriesPerDay 4';
+
+  interface ForgeWorld extends OwnerWorld {
+    /** What reached the fault sink, in order. */
+    readonly reports: { readonly site: FaultSite; readonly fault: Fault }[];
+  }
+
+  /** The world with its fault reports kept, and an open confirmation (nonce 1) that the forged taps go for. */
+  function forgeWorld(): ForgeWorld {
+    const w = ownerWorld();
+    const sink = w.handler.faults;
+    const reports: ForgeWorld['reports'] = [];
+    const faults = {
+      report: (site: FaultSite, fault: Fault): void => {
+        reports.push({ site, fault });
+        sink.report(site, fault);
+      },
+    };
+    const world = Object.assign(w, { handler: Object.freeze({ ...w.handler, faults }), reports });
+    assert.equal(run(world, textOf(SET)).code, 'confirm-open');
+    world.lines.length = 0;
+    return world;
+  }
+
+  /** Handed over past the types, as a bug or a cast would. */
+  const forge = (w: OwnerWorld, v: unknown): ReturnType<typeof handleOwnerUpdate> => handleOwnerUpdate(w.handler, OWNER, v as OwnerUpdate);
+
+  /** The value is refused: one fault at the owner's site, one alert, the latch, and not one row, nonce or word of it. */
+  function refused(what: string, v: unknown): void {
+    const w = forgeWorld();
+    const before = dump(w.db);
+    const out = forge(w, v);
+    assert.deepEqual(out, REFUSED, what);
+    assert.ok(Object.isFrozen(out), what);
+    assert.equal(dump(w.db), before, `${what}: no row of any table, no reply`);
+    assert.equal(w.nonces, 1, `${what}: no nonce drawn`);
+    assert.deepEqual(w.reports.map((r) => [r.site, r.fault.code, r.fault.scope, r.fault.bug]), [['owner', 'error:unexpected', 'latch', true]], what);
+    assert.deepEqual(w.alerts.seen, [{ code: 'error:unexpected', severity: 'bug', codes: ['owner'] }], `${what}: one alert`);
+    assert.deepEqual(w.latch.blocked(), ['bug'], `${what}: entries latched`);
+    const said = JSON.stringify(w.lines, (_k, x: unknown) => (typeof x === 'bigint' ? `${x}n` : x));
+    assert.ok(!/entriesperday|q-forged|cf_|cmd:(?:set|tap|help)/i.test(said), `${what}: ${said}`);
+    // the open confirmation is untouched: the owner's real press still works
+    assert.equal(openConfirmations(w.db), 1, what);
+    assert.deepEqual(run(w, tapOf(nonceOf(1), 'c', 'q-real')), { code: 'done', answerQuery: 'q-real' }, what);
+    w.db.close();
+  }
+
+  const text = (): OwnerUpdate => textOf('/set risk.entriesPerDay 5');
+  const tap = (): OwnerUpdate => tapOf(nonceOf(1), 'c', 'q-forged');
+
+  it('a made text and a made tap, copied in any way: refused', () => {
+    for (const [what, make] of [
+      ['a text', text],
+      ['a tap', tap],
+    ] as const) {
+      refused(`${what}, spread`, { ...make() });
+      refused(`${what}, spread and frozen`, Object.freeze({ ...make() }));
+      refused(`${what}, cloned`, structuredClone(make()));
+      refused(`${what}, as a prototype`, Object.create(make()));
+      refused(`${what}, behind a proxy`, new Proxy(make(), {}));
+    }
+  });
+
+  it('the same shapes made by hand, a claim, the result of the check, a decoded update, a primitive, nothing: refused', () => {
+    const claim = pairClaimOf({ kind: 'message', updateId: 1, chatId: OWNER, privateChat: true, from: { id: OWNER, isBot: false }, text: `/pair ${CODE}`, foreign: false });
+    assert.ok(claim.ok);
+    const decoded: DecodedUpdate = { kind: 'message', updateId: 5, chatId: OWNER, privateChat: true, from: { id: OWNER, isBot: false }, text: '/set risk.entriesPerDay 5', foreign: false };
+    const cases: readonly (readonly [string, unknown])[] = [
+      ['a text by hand', Object.freeze({ kind: 'text', text: '/set risk.entriesPerDay 5' })],
+      ['a harmless text by hand', { kind: 'text', text: '/help' }],
+      ['a tap by hand', Object.freeze({ kind: 'tap', queryId: 'q-forged', choice: 'confirm', nonce: nonceOf(1) })],
+      ['a cancel by hand', { kind: 'tap', queryId: 'q-forged', choice: 'cancel', nonce: nonceOf(1) }],
+      ['a pairing claim', claim.claim],
+      ['the result of the check', checkOwner(decoded, OWNER)],
+      ['a drop', checkOwner(decoded, 999n)],
+      ['a decoded update', decoded],
+      ['an object with nothing', {}],
+      ['null', null],
+      ['undefined', undefined],
+      ['a string', '/help'],
+      ['a number', 7],
+      ['a symbol', Symbol('u')],
+    ];
+    for (const [what, v] of cases) {
+      refused(what, v);
+    }
+  });
+
+  it('nothing of it is read: no getter and no trap of a proxy runs, around a look-alike or a made one (R483)', () => {
+    for (const make of [text, tap]) {
+      let reads = 0;
+      const watched = {};
+      for (const [key, value] of Object.entries(make())) {
+        Object.defineProperty(watched, key, {
+          enumerable: true,
+          get: (): unknown => {
+            reads += 1;
+            return value;
+          },
+        });
+      }
+      refused('a look-alike of getters', watched);
+      assert.equal(reads, 0);
+      assert.equal(Object.keys({ ...watched }).length, reads, 'the control: a read is counted');
+      assert.ok(reads > 0);
+
+      let traps = 0;
+      const hostile: ProxyHandler<object> = {};
+      for (const trap of ['get', 'has', 'ownKeys', 'getOwnPropertyDescriptor', 'getPrototypeOf', 'isExtensible'] as const) {
+        hostile[trap] = (): never => {
+          traps += 1;
+          throw new Error(`the ${trap} trap ran`);
+        };
+      }
+      refused('a proxy whose every trap throws', new Proxy(make(), hostile));
+      const gone = Proxy.revocable(make(), {});
+      gone.revoke();
+      refused('a revoked proxy', gone.proxy);
+      assert.equal(traps, 0);
+    }
+  });
+
+  it('it is the first thing asked: with the clock, the ids and the database broken the refusal is the same, and nothing throws', () => {
+    const w = forgeWorld();
+    const broken = (): never => {
+      throw new Error('used before the update was known');
+    };
+    const handler: OwnerHandlerDeps = { ...w.handler, clock: { now: broken } as unknown as OwnerHandlerDeps['clock'], ids: { nonceId: broken } };
+    w.db.close();
+    for (const v of [{ ...text() }, { ...tap() }, null]) {
+      assert.deepEqual(handleOwnerUpdate(handler, OWNER, v as unknown as OwnerUpdate), REFUSED);
+    }
+    assert.deepEqual(w.reports.map((r) => r.fault.code), ['error:unexpected', 'error:unexpected', 'error:unexpected'], 'one fault each and never a storage one: no transaction was tried');
+  });
+
+  it('whatever is handed over: refused, no throw, not one row changed (property)', () => {
+    const w = forgeWorld();
+    const before = dump(w.db);
+    const shapes = fc.oneof(
+      fc.anything(),
+      fc.record({ kind: fc.constant('text'), text: fc.constantFrom('/help', '/rollback', SET, '/cancel risk.entriesPerDay') }),
+      fc.record({ kind: fc.constant('tap'), queryId: fc.string(), choice: fc.constantFrom('confirm', 'cancel'), nonce: fc.constantFrom(nonceOf(1), nonceOf(2)) }),
+    );
+    fc.assert(
+      fc.property(shapes, (v) => {
+        assert.deepEqual(forge(w, v), REFUSED);
+      }),
+      { numRuns: 200 },
+    );
+    assert.equal(dump(w.db), before);
+    assert.deepEqual([w.nonces, openConfirmations(w.db), versions(w.db)], [1, 1, 1]);
+  });
+
+  it('the made one beside it works as before: the text opens its confirmation, the tap runs it, and nothing is reported', () => {
+    const w = forgeWorld();
+    assert.deepEqual(run(w, text()), { code: 'confirm-open', answerQuery: null });
+    assert.deepEqual(run(w, tapOf(nonceOf(2), 'c', 'q-2')), { code: 'done', answerQuery: 'q-2' });
+    assert.match(lastReply(w.db).text, /risk\.entriesPerDay 8 -> 5/);
+    assert.deepEqual([w.reports, w.alerts.seen, w.latch.blocked()], [[], [], []]);
   });
 });

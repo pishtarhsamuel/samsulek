@@ -8399,3 +8399,83 @@ version and 42 in the committed code, all caught. Readings R460 to R479 stand in
 
 **3i-5** (measured as far as the build container allows, s.22.10): U46 and U49 are done. U48, and U47 again, are asked on the bot's own machine, together
 with C124.
+
+## 23. Step 3j: the runtime brand of a checked update, and the brand rule's gaps
+
+C50 (ENGINE_DESIGN s.36.1 security (c), s.36.2 (a) to (f) and (h)). Written 2026-12-23, UNREVIEWED until R5. No owner question.
+
+### 23.1 Why
+
+The compiler and a test say today that only telegram/auth.ts makes an `OwnerUpdate` or a `PairClaim`. Both look at the text of the code. Nothing at run time stops a
+value that got past them, and Phase 3 to 5 bring more commands and parsers. So the maker keeps a list of what it made, and the owner's handler takes nothing else.
+
+### 23.2 telegram/auth.ts
+
+```ts
+/** True only for an update this file's checkOwner made, by identity. Never throws and reads no field. */
+export function isOwnerUpdate(v: unknown): boolean;
+/** True only for a claim this file's pairClaimOf made, by identity. Never throws and reads no field. */
+export function isPairClaim(v: unknown): boolean;
+```
+
+- Two module-private WeakSets, one per kind. `checkOwner` puts each update in the first, `pairClaimOf` each claim in the second: the frozen object itself, before it is returned.
+- They return `boolean`, not a type predicate: a predicate would be a new way to make the type (s.23.4).
+- A copy, a spread, a proxy around a made one, an object made to look like one, a drop, the check's own result object: all false. A claim is no update and an update no claim.
+- The sets are not exported, and there is no function that adds to them. The start flag `--frozen-intrinsics` keeps WeakSet's own methods as they are.
+
+### 23.3 Who asks
+
+- **app/owner.ts**, `handleOwnerUpdate`: the first thing it does, before any field of `u` is read. When `isOwnerUpdate(u)` is not true: nothing of `u` is read, no command runs, no
+  confirmation is touched, no transaction begins, no reply is queued. A fault goes to `faults.report('owner', classify(new TypeError(...)))` with a fixed text; that is
+  `error:unexpected`, a bug: it latches entries and alerts. The answer is `{ code: <the fault's code>, answerQuery: null }`, frozen. As ever it does not throw.
+  The paired id is not asked again there: the check compared it, and T-functions and confirmations compare it again.
+- **app/telegram-loop.ts**, `tryClaim`: a claim goes to the store only when `isPairClaim` is true for the very object handed over; else it is dropped as `not-pair`. The store itself may not
+  import telegram/ (its layer is core only). It still compares the code's hash in constant time, so a claim without the code is worth nothing.
+- **The import rule** (RESTRICTED_FILES, telegram/auth.ts): app/telegram-loop.ts as before, and app/owner.ts for the one name `isOwnerUpdate` (a static named import; checkOwner,
+  pairClaimOf and the code functions stay refused there; not re-exported).
+
+### 23.4 The brand rule (A10): the six gaps
+
+In tests/architecture/import-graph.test.ts, `checkedUpdateProblems`. Outside telegram/auth.ts, in all of src/:
+
+- **(a)** no declaration file (`.d.ts`, `.d.mts`, `.d.cts`) in src/ at all: the rule does not read them, and the project has none.
+- **(b)** `new` expressions and tagged templates are held to the rules of calls: type arguments, and a generic result that carries the brand from nothing.
+- **(c)** a call of a generic predicate or `asserts` signature: when the resolved signature's predicate type carries the brand and the declared one does not, the argument must already be a checked update of that kind.
+- **(d)** an input that carries the brand excuses a generic call only when the brand of the result can come from it: a branded argument beside an unrelated raw one does not.
+- **(e)** an assertion from a function type whose parameter carries the brand to one whose parameter does not (a handler cast so that it takes raw values).
+- **(f)** a predicate's parameter must be assignable to the kind it names: from `CheckedUpdate` or a `PairClaim` to `OwnerUpdate` is refused, from `OwnerUpdate` to its 'tap' is fine.
+- The root of (b) to (d): an assertion to a bare type parameter (`x as T`) whose constraint admits the brand is what lets a generic helper make one. It is flagged too, unless src/ has such
+  helpers for other reasons; then each is named in a list of file and function, with its reason, and the list may only shrink.
+
+Written limits that stay: a Proxy or Reflect, method-parameter bivariance, a brand nested deeper than 6. The runtime brand is the lock behind them.
+
+### 23.5 Failure modes
+
+| What | What happens |
+|---|---|
+| code hands the handler something it made up | refused by identity, entries latched, the owner alerted; no command ran |
+| the set loses an entry | it cannot while the update is alive (WeakSet); the loop holds it until the handler returns |
+| two copies of telegram/auth.ts in one process (a second import path) | the other copy's updates are refused: closed, not open. The import rule allows one path |
+
+### 23.6 Tests to write first (P: planted bugs aimed here)
+
+- auth: every made update and claim is known, by identity (P); copies, spreads, proxies, look-alikes, drops, result objects, primitives, null, a revoked proxy: false and no throw (P); each kind refused as the other (P);
+  a proxy whose every trap throws: false, no trap runs (P).
+- owner: each look-alike of a text and of a tap: nothing read (a getter that counts), no row changed in any table, no reply, entries latched, one alert, `answerQuery` null (P: the check after a read, the
+  check dropped, the check on a copy); a made one works as before, for every command and tap.
+- loop: a made claim pairs as before; the update handed to the handler is the very object checkOwner made.
+- the import rule: owner.ts with `isOwnerUpdate` passes; with any other name, a namespace, a dynamic import, a re-export: refused.
+- the brand rule: (a) to (f) and the root, each with canaries that fail for their own reason and passing cases beside them; the whole of src/ passes.
+
+### 23.7 As built (2026-12-23)
+
+As written. telegram/auth.ts keeps the two sets; app/owner.ts asks before it reads anything; app/telegram-loop.ts asks of the very claim it hands to the store. Tests: auth (21, 8 of
+them new), owner (29, 6), telegram-loop (48, 2), import-graph (123, 5). Planted bugs: 112 by the tests' author in a trial version and 19 in the committed code, all caught (two of the first 112 only after one more case each). Readings
+R480 to R492 stand in the test files. What came out on the way:
+- The loop's drop cannot be reached at run time (pairClaimOf makes every claim the loop sees), so a small check of the source holds it: the claim asked about and the claim stored are the same expression.
+- The import rule needs two entries: RESTRICTED_FILES lets app/owner.ts in, NAMED_IMPORTS_ONLY holds it to `isOwnerUpdate`.
+- The old brand rule had one more hole: a predicate whose parameter is `any` passed. It is refused now.
+- `plus` in app/data-plane.ts is the only helper on the root's list; it adds up two reports of counts.
+- Still not seen, written in the rule: a predicate to `never`, a handler cast inside an object that holds it, a helper bounded by a container. The runtime brand stands behind them.
+- Refused though harmless, written there too: an empty collection of checked updates, a promise that resolves to one through its executor, a generic function handed over as a callback.
+- For the reviewers: a refused update leaves no `owner` decision line; the fault sink's alert and the entry latch are its record.

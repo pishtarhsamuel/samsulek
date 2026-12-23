@@ -6,11 +6,17 @@
 // stranger's text, name or id comes out. Before pairing only `/pair CODE` from a private chat of a person is
 // looked at: the code's sha256, compared in constant time. Inputs come from the real decoder.
 // Written before src/telegram/auth.ts.
+// Step 3j (PHASE3_DESIGN s.23.2): isOwnerUpdate and isPairClaim know the very objects checkOwner and pairClaimOf made, one
+// set per kind; whatever else is false, unread and without a throw. Written before that code. Readings:
+// - R480: "not exported, and no function adds to them" is held by the whole list of the module's exports, so a new export
+//   is a reviewed change of that list.
+// - R481: they answer true or false itself, never another truthy value, and by a plain boolean signature (a type below).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fc from 'fast-check';
-import { PAIR_CODE_CHARS, checkOwner, pairClaimOf, pairCodeFrom, pairCodeHash, sameHash, type OwnerCheck } from '../../../src/telegram/auth.ts';
+import * as auth from '../../../src/telegram/auth.ts';
+import { PAIR_CODE_CHARS, checkOwner, isOwnerUpdate, isPairClaim, pairClaimOf, pairCodeFrom, pairCodeHash, sameHash, type OwnerCheck, type OwnerUpdate, type PairClaim } from '../../../src/telegram/auth.ts';
 import { decodeUpdates, type DecodedUpdate } from '../../../src/telegram/updates.ts';
 
 const OWNER = 5_123_456_789n;
@@ -211,6 +217,147 @@ describe('the pairing claim (before any owner is paired)', () => {
     const refused = decodeUpdates(JSON.stringify({ ok: true, result: [{ update_id: 5, message: { chat: 1 } }] }));
     assert.ok(refused.kind === 'batch' && refused.updates[0] !== undefined);
     assert.equal(dropped(pairClaimOf(refused.updates[0])), 'refused');
+  });
+});
+
+/** What a function's type predicate promises, or never for a plain boolean. */
+type Promised<F> = F extends (v: unknown) => v is infer U ? U : never;
+/** Compiles only while neither function is a type predicate (R481): a predicate would be a new way to make the type. */
+const PLAIN_BOOLEANS: [Promised<typeof isOwnerUpdate> | Promised<typeof isPairClaim>] extends [never] ? true : false = true;
+
+describe('the runtime brand (PHASE3_DESIGN s.23.2): known by identity, one set per kind', () => {
+  const CODE = 'abcdefgh2345';
+  const updateOf = (u: DecodedUpdate): OwnerUpdate => {
+    const c = checkOwner(u, OWNER);
+    assert.ok(c.ok);
+    return c.update;
+  };
+  const claimOf = (from = 77n): PairClaim => {
+    const c = pairClaimOf(message({ from, chat: from, text: `/pair ${CODE}` }));
+    assert.ok(c.ok);
+    return c.claim;
+  };
+  const made = (): readonly (readonly [string, object])[] => [
+    ['a text', updateOf(message())],
+    ['a confirming tap', updateOf(callback())],
+    ['a cancelling tap', updateOf(callback({ data: `x:${NONCE}` }))],
+    ['a claim', claimOf()],
+  ];
+  /** Neither function knows it, and neither throws. */
+  const unknown = (v: unknown, what: string): void => {
+    assert.equal(isOwnerUpdate(v), false, `${what}: no update`);
+    assert.equal(isPairClaim(v), false, `${what}: no claim`);
+  };
+
+  it('every update checkOwner makes is an owner update and no claim; every claim pairClaimOf makes is a claim and no update', () => {
+    for (const [what, v] of made()) {
+      const claim = what === 'a claim';
+      for (let again = 0; again < 2; again += 1) {
+        assert.equal(isOwnerUpdate(v), !claim, what);
+        assert.equal(isPairClaim(v), claim, what);
+      }
+    }
+    assert.equal(PLAIN_BOOLEANS, true);
+  });
+
+  it('for any text, press and pairing id: each made value is known as its own kind while it lives, its copy never (property)', () => {
+    const texts = fc.string({ minLength: 1, maxLength: 60 });
+    const kept: OwnerUpdate[] = [];
+    fc.assert(
+      fc.property(texts, fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom('c', 'x'), fc.bigInt({ min: 1n, max: 2n ** 42n - 1n }), (text, nonce, choice, from) => {
+        const updates = [updateOf(message({ text })), updateOf(callback({ data: `${choice}:cf_${Buffer.from(nonce).toString('hex')}` }))];
+        for (const u of updates) {
+          assert.deepEqual([isOwnerUpdate(u), isPairClaim(u)], [true, false]);
+          unknown({ ...u }, 'a copy');
+          kept.push(u);
+        }
+        const claim = claimOf(from);
+        assert.deepEqual([isOwnerUpdate(claim), isPairClaim(claim)], [false, true]);
+        unknown(Object.freeze({ ...claim }), 'a frozen copy');
+      }),
+      { numRuns: 100 },
+    );
+    assert.ok(kept.length >= 200 && kept.every((u) => isOwnerUpdate(u)), 'a later one never pushes an earlier one out');
+  });
+
+  it('a copy, a spread, a proxy around a made one, an heir, a look-alike: false', () => {
+    for (const [what, v] of made()) {
+      unknown({ ...v }, `${what}, spread`);
+      unknown(Object.freeze({ ...v }), `${what}, spread and frozen like the real one`);
+      unknown(Object.assign({}, v), `${what}, assigned`);
+      unknown(structuredClone(v), `${what}, cloned`);
+      unknown(Object.create(Object.getPrototypeOf(v) as object, Object.getOwnPropertyDescriptors(v)), `${what}, by its descriptors`);
+      unknown(Object.create(v), `${what}, as the prototype`);
+      unknown(new Proxy(v, {}), `${what}, behind a proxy`);
+      unknown([v], `${what}, in a list`);
+      unknown({ update: v, claim: v }, `${what}, in a holder`);
+    }
+    unknown(Object.freeze({ kind: 'text', text: '/status' }), 'a text made by hand');
+    unknown(Object.freeze({ kind: 'tap', queryId: '4382bf', choice: 'confirm', nonce: NONCE }), 'a tap made by hand');
+    unknown(Object.freeze({ kind: 'pair', fromId: 77n, codeHash: pairCodeHash(CODE) }), 'a claim made by hand');
+  });
+
+  it("the check's own result, a drop, its input, a primitive, null: false, without a throw", () => {
+    const input = message();
+    const pairInput = message({ from: 77n, chat: 77n, text: `/pair ${CODE}` });
+    const cases: [string, unknown][] = [
+      ["checkOwner's result", checkOwner(input, OWNER)],
+      ["pairClaimOf's result", pairClaimOf(pairInput)],
+      ['a drop of checkOwner', checkOwner(message({ from: 78n, chat: 78n }), OWNER)],
+      ['a drop of pairClaimOf', pairClaimOf(message({ text: '/status' }))],
+      ['the decoded message', input],
+      ['the decoded /pair', pairInput],
+      ['a function', () => updateOf(input)],
+      ['an array', []],
+      ['a bare object', Object.create(null)],
+    ];
+    for (const v of [undefined, null, true, false, 0, 1, Number.NaN, 1n, '', 'text', Symbol('u'), Symbol.for('u'), Symbol.iterator]) {
+      cases.push([String(v), v]);
+    }
+    for (const [what, v] of cases) {
+      unknown(v, what);
+    }
+    fc.assert(
+      fc.property(fc.anything(), (v) => {
+        unknown(v, 'anything');
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it('a revoked proxy, and a proxy whose every trap throws: false, no throw, and no trap ever runs', () => {
+    let traps = 0;
+    const hostile: ProxyHandler<object> = {};
+    for (const trap of ['get', 'set', 'has', 'deleteProperty', 'ownKeys', 'getOwnPropertyDescriptor', 'defineProperty', 'getPrototypeOf', 'setPrototypeOf', 'isExtensible', 'preventExtensions'] as const) {
+      hostile[trap] = (): never => {
+        traps += 1;
+        throw new Error(`the ${trap} trap ran`);
+      };
+    }
+    for (const [what, v] of made()) {
+      unknown(new Proxy(v, hostile), `${what}, behind throwing traps`);
+      const gone = Proxy.revocable(v, {});
+      gone.revoke();
+      unknown(gone.proxy, `${what}, behind a revoked proxy`);
+    }
+    unknown(new Proxy(() => 1, hostile), 'a function behind throwing traps');
+    assert.equal(traps, 0);
+    // the control: the traps do throw for anything that reads a field
+    assert.throws(() => (new Proxy({}, hostile) as { readonly kind?: unknown }).kind, /the get trap ran/);
+    assert.equal(traps, 1);
+  });
+
+  it('the file hands out no set and no way to add to one: its exports are exactly these (R480)', () => {
+    assert.deepEqual(Object.keys(auth).sort(), ['PAIR_CODE_CHARS', 'checkOwner', 'isOwnerUpdate', 'isPairClaim', 'pairClaimOf', 'pairCodeFrom', 'pairCodeHash', 'sameHash']);
+  });
+
+  it("the start flag keeps WeakSet's own methods as they are (the control of s.23.2's last line)", () => {
+    const has = WeakSet.prototype.has;
+    assert.throws(() => {
+      WeakSet.prototype.has = (): boolean => true;
+    }, TypeError);
+    assert.equal(WeakSet.prototype.has, has);
+    unknown({ kind: 'text', text: '/status' }, 'still a look-alike');
   });
 });
 

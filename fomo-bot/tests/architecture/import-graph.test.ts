@@ -16,6 +16,21 @@
 //   ECMAScript global (ES_GLOBALS: no console, process, fetch, timers, Buffer, ...), and
 //   "constructor" never appears, so "pure" is enforced, not only reviewed (security-auditor,
 //   REVIEWS.md entries D, E and F).
+// Step 3j (PHASE3_DESIGN s.23.3 and s.23.4), readings:
+// - R486: app/owner.ts may import telegram/auth.ts, for isOwnerUpdate alone; the check stays refused there by the named
+//   list, so the older canary of that import names this reason now.
+// - R487: "held to the rules of calls" is taken as written: `new Map<string, OwnerUpdate>()`, empty, is refused too; and a
+//   function named with its type argument (`id<OwnerUpdate>`) is held like a call of it.
+// - R488: the brand of a result can come from an input when that input carries it in a parameter that names the type
+//   parameter the result gets it from, or, for a type parameter of the receiver's type, from the receiver.
+// - R489: "a bare type parameter" is also one inside the target (`x as T[]`, `x as T | null`), and a value of type any into
+//   a T makes one as well as `as T` does. A constraint admits the brand when an OwnerUpdate, one of its kinds or a
+//   PairClaim fits it, or it carries the brand. "May only shrink": the list is exactly the helpers met, and at most one.
+// - R490: "assignable to the kind it names" leaves null and undefined aside (`x !== null` makes nothing) and never takes
+//   any, which fits everything; `OwnerUpdate | PairClaim` to OwnerUpdate is refused.
+// - R491: (e) looks through further assertions and parentheses (`h as unknown as ...`); a target without the parameter, or
+//   with the other kind there, takes raw values too.
+// - R492: (a) also finds `x.d.json.ts`, and any case of the name (Windows and macOS ignore it).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -183,7 +198,12 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // the loop; the loop itself only from the process entry
   'telegram/transport.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry holds the token)' },
   'telegram/updates.ts': { allows: (rel) => rel === 'app/telegram-loop.ts', who: 'app/telegram-loop.ts (the poller, step 8h)' },
-  'telegram/auth.ts': { allows: (rel) => rel === 'app/telegram-loop.ts', who: 'app/telegram-loop.ts (the poller, step 8h)' },
+  // step 3j (PHASE3_DESIGN s.23.3): the owner's handler asks isOwnerUpdate itself, and takes nothing else of it
+  // (NAMED_IMPORTS_ONLY): the check, the claim and the code functions stay the loop's
+  'telegram/auth.ts': {
+    allows: (rel) => rel === 'app/telegram-loop.ts' || rel === 'app/owner.ts',
+    who: 'app/telegram-loop.ts (the poller, step 8h) and app/owner.ts (isOwnerUpdate only, s.23.3)',
+  },
   'app/telegram-loop.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry starts Telegram)' },
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
@@ -506,7 +526,8 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
  * Where A12 allows a file but only some of its values (step 3g-3, PHASE3_DESIGN s.20.1's import table: fomo/trades.ts
  * takes "isOnCurve only" from venues/pda.ts; step 3h-4, s.21.12: app/data-jobs.ts takes AUDIT_RULES only from
  * fomo/audit.ts, and since s.21.20 rentFormula only from chain/decode.ts; step 3h-2: app/chain-health.ts classifyFailure only from chain/client.ts, app/health.ts isMillis only
- * from core/time.ts and BREAKER_NAMES only from risk/blocks.ts). By a static named import: no default, namespace, bare or
+ * from core/time.ts and BREAKER_NAMES only from risk/blocks.ts; step 3j, s.23.3: app/owner.ts isOwnerUpdate only from
+ * telegram/auth.ts). By a static named import: no default, namespace, bare or
  * dynamic import, no other value and no re-export (an alias of a listed name and types are fine). Keys and targets are
  * lower case (a look-alike name in another case is held to the same list).
  */
@@ -516,6 +537,7 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   'app/data-jobs.ts': { 'chain/decode.ts': ['rentFormula'], 'fomo/audit.ts': ['AUDIT_RULES'] },
   'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
   'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
+  'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate'] },
 };
 
 /**
@@ -4025,9 +4047,9 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.deepEqual(importersOf('app/owner-tx.ts'), ['app/owner.ts']);
     assert.deepEqual(importersOf('app/owner.ts'), ['app/telegram-loop.ts'], 'its one wiring file (step 8h part 3)');
     assert.deepEqual(importersOf('app/telegram-loop.ts'), [], 'the process entry (cli/) will start it');
-    for (const decoderOrCheck of ['telegram/updates.ts', 'telegram/auth.ts']) {
-      assert.deepEqual(importersOf(decoderOrCheck), ['app/telegram-loop.ts'], decoderOrCheck);
-    }
+    assert.deepEqual(importersOf('telegram/updates.ts'), ['app/telegram-loop.ts']);
+    // step 3j (PHASE3_DESIGN s.23.3): the handler asks isOwnerUpdate itself, and may take no other value (NAMED_IMPORTS_ONLY)
+    assert.deepEqual(importersOf('telegram/auth.ts'), ['app/owner.ts', 'app/telegram-loop.ts']);
     assert.deepEqual(importersOf('app/config-tx.ts'), ['app/owner-tx.ts', 'app/owner.ts'], 'the scan sees a real import');
   });
 
@@ -5518,11 +5540,67 @@ describe('architecture: the time guard (step 7g; CHAIN_DESIGN s.10, rule 6, R11)
 const CHECKED_FILE = 'telegram/auth.ts';
 const CHECKED_RULE = 'only telegram/auth.ts makes an OwnerUpdate or a PairClaim (step 8g; ENGINE_DESIGN s.1.2, s.7)';
 
+/**
+ * Functions of src/ that assert to a type parameter of their own for another reason than a checked update (s.23.4, the
+ * root), by file and name, each with its reason. The list may only shrink: a new one is written without the assertion.
+ */
+const TYPE_PARAMETER_HELPERS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'app/data-plane.ts': { plus: 'adds up two reports of counts of the same shape; what it returns goes into the data plane report, never to app/owner.ts' },
+};
+
+/** Declaration files among these paths (s.23.4 (a)): .d.ts, .d.mts, .d.cts and .d.json.ts, whatever the case. */
+const declarationFiles = (names: readonly string[]): string[] => names.filter((n) => /\.d\.(?:[^./\\]+\.)?[cm]?ts$/i.test(n));
+
+/**
+ * The loop's own question before the store (s.23.3): each call of claimPairing hands over exactly what an isPairClaim call
+ * earlier in the same function asked about (the same text), and that call's answer is used.
+ */
+function pairClaimAskProblems(text: string): string[] {
+  const source = ts.createSourceFile('app/telegram-loop.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const callsOf = (root: ts.Node, name: string): ts.CallExpression[] => {
+    const found: ts.CallExpression[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name) {
+        found.push(n);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(root);
+    return found;
+  };
+  /** The functions a node is in, the nearest first. */
+  const functionsAround = (n: ts.Node): ts.Node[] => {
+    const around: ts.Node[] = [];
+    for (let p: ts.Node | undefined = n.parent; p !== undefined; p = p.parent) {
+      if (ts.isFunctionLike(p)) {
+        around.push(p);
+      }
+    }
+    return around;
+  };
+  const stores = callsOf(source, 'claimPairing');
+  if (stores.length === 0) {
+    return ['app/telegram-loop.ts: no call of claimPairing (the rule has nothing to check)'];
+  }
+  const asks = callsOf(source, 'isPairClaim').filter((ask) => !ts.isExpressionStatement(ask.parent));
+  return stores
+    .filter((store) => {
+      const claim = store.arguments[2]?.getText();
+      const around = functionsAround(store);
+      return !asks.some((ask) => ask.end <= store.pos && ask.arguments[0]?.getText() === claim && around.includes(functionsAround(ask)[0] ?? source));
+    })
+    .map((store) => `app/telegram-loop.ts: isPairClaim is not asked of what claimPairing gets (${store.arguments[2]?.getText() ?? 'nothing'}) before it gets it (s.23.3)`);
+}
+
 /** What the owner-check rule saw (step 8g; ENGINE_DESIGN s.1.2). */
 export interface CheckedUpdateResult {
   readonly problems: string[];
   readonly assertions: number;
   readonly shapes: number;
+  /** Calls, `new` expressions and tagged templates. */
+  readonly calls: number;
+  /** The functions of TYPE_PARAMETER_HELPERS that were met, as `file name`. */
+  readonly helpers: ReadonlySet<string>;
 }
 
 /**
@@ -5532,21 +5610,36 @@ export interface CheckedUpdateResult {
  * - no type assertion to a type that carries the brand (through an alias, an intersection or a union member, or
  *   deeper: a property, an index signature, an array or tuple element, a type argument such as a Promise's), and no
  *   assertion to never (which turns anything into anything);
+ * - no assertion to a type parameter that could be one (`x as T`, `x as T[]`; T with no constraint, or one a checked
+ *   update meets), and no value of type any into such a T: that is how a generic helper makes one (step 3j, the root of
+ *   the next items). TYPE_PARAMETER_HELPERS names the functions that do it for another reason;
+ * - no assertion of a function that takes a checked update to one that takes anything else in its place (a handler cast
+ *   to take raw values, through unknown too; step 3j (e));
  * - no object literal whose own or contextual type carries it;
  * - no class whose instances carry it;
  * - no value whose type is or holds any (JSON.parse, Reflect.get, an any[] or a Promise<any>) where a type that carries
  *   the brand, at any depth, is expected (review AJ, security 2; AJ re-check, security 2);
- * - no explicit type argument that carries it (a generic cast helper, `id<OwnerUpdate>(raw)`);
+ * - no explicit type argument that carries it (a generic cast helper, `id<OwnerUpdate>(raw)`), of a call, a `new`, a
+ *   tagged template or a function named with it (step 3j (b));
  * - (review AK, security 2) no type predicate or assertion signature to it (`x is OwnerUpdate`, `asserts x is ...`, a
- *   .filter callback) unless its parameter is already a checked update (a narrowing to one kind); no signature without a
- *   body (an overload, an abstract method) that returns one; no `declare` statement (const, function, class, global or
- *   module augmentation) that names one; no type parameter default that is one; no generic call whose result carries it
- *   while its declared return type and every input of it (arguments, callbacks' results, the receiver) do not.
- * Depth is limited (6) and each type is looked at once. A tripwire for mistakes like the time-guard rule: a Proxy or
- * Reflect, method-parameter bivariance (a handler of checked updates assigned to a slot that takes raw values) or a
- * brand nested deeper than 6 could still make one, so review is the guard there, and before the Phase 3 commands a
- * runtime brand (telegram/auth.ts records each update it makes in a WeakSet, the handler refuses any other) is the
- * lock (review AK, security 2; ENGINE_DESIGN s.36.1). With RESTRICTED_FILES, only app/telegram-loop.ts calls the check at all.
+ *   .filter callback) unless its parameter already is one of that kind (step 3j (f): a narrowing of an OwnerUpdate to its
+ *   'tap', or of `OwnerUpdate | null`; never from any, a CheckedUpdate or the other kind), and no call of a generic one
+ *   that comes to promise it for an argument that is not (step 3j (c)); no signature without a body (an overload, an
+ *   abstract method) that returns one; no `declare` statement (const, function, class, global or module augmentation) that
+ *   names one; no type parameter default that is one;
+ * - no generic call, `new` or tagged template whose result carries it while its declared return type does not and it comes
+ *   from nothing: a type parameter that brings it needs an argument that carries it in a parameter naming that same type
+ *   parameter, and one of the receiver's type needs the receiver (step 3j (b), (d)).
+ * No declaration file is in src/ (step 3j (a)), and one in the program is a problem, not skipped.
+ * Depth is limited (6) and each type is looked at once. A tripwire for mistakes like the time-guard rule. What it does not
+ * see: a Proxy or Reflect, method-parameter bivariance (a handler of checked updates assigned to a slot that takes raw
+ * values), an object that holds a handler cast as a whole, a brand nested deeper than 6, a helper whose T is bounded by a
+ * container (`T extends readonly unknown[]`), a result with two branded parts of which an input brings one, a type predicate
+ * to never. What it refuses although it makes nothing: an empty collection of checked updates (`new Map<string,
+ * OwnerUpdate>()`), a promise that resolves to one through its executor, and a generic function handed over as the callback
+ * that passes one on (write the arrow). Behind it stands the runtime brand (PHASE3_DESIGN s.23.2):
+ * telegram/auth.ts keeps every update it made in a WeakSet, and app/owner.ts refuses any other. With RESTRICTED_FILES, only
+ * app/telegram-loop.ts calls the check at all.
  */
 export function checkedUpdateProblems(program: ts.Program, srcRoot: string): CheckedUpdateResult {
   const checker = program.getTypeChecker();
@@ -5555,10 +5648,12 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
   const problems: string[] = [];
   let assertions = 0;
   let shapes = 0;
+  let calls = 0;
+  const helpers = new Set<string>();
   const authFile = program.getSourceFiles().find((sf) => relOf(sf) === CHECKED_FILE);
   const brandDecl = authFile?.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === 'CheckedUpdate');
   if (brandDecl === undefined || brandDecl.members.length === 0) {
-    return { problems: [`${CHECKED_FILE}: declares the CheckedUpdate brand (the rule has nothing to check against)`], assertions, shapes };
+    return { problems: [`${CHECKED_FILE}: declares the CheckedUpdate brand (the rule has nothing to check against)`], assertions, shapes, calls, helpers };
   }
   const branded = (t: ts.Type): boolean => {
     if ((t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0) {
@@ -5598,9 +5693,109 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
   /** Carries the brand, or a function or constructor type that returns such a value (a cast of JSON.parse or of a class). */
   const mints = (t: ts.Type): boolean =>
     carries(t) || [...t.getCallSignatures(), ...t.getConstructSignatures()].some((sig) => carries(sig.getReturnType()));
+  // ---- step 3j (PHASE3_DESIGN s.23.4)
+  const members = (t: ts.Type): readonly ts.Type[] => (t.isUnion() ? t.types : [t]);
+  /** The kinds of checked update: the type aliases of telegram/auth.ts that are one (OwnerUpdate, PairClaim). */
+  const kinds = [...(authFile?.statements ?? [])].filter(ts.isTypeAliasDeclaration).map((s) => checker.getTypeAtLocation(s.name)).filter(branded);
+  /**
+   * A value of type `from` already is the checked update that `to` promises: it fits `to`, or every kind it may be is one
+   * that `to` names (an OwnerUpdate, its 'tap'). Null and undefined are no raw value; any fits everything, so it never is.
+   */
+  const already = (from: ts.Type, to: ts.Type): boolean => {
+    const given = checker.getNonNullableType(from);
+    if (holdsAny(given)) {
+      return false;
+    }
+    const named = kinds.filter((k) => members(to).some((m) => checker.isTypeAssignableTo(m, k)));
+    return checker.isTypeAssignableTo(given, to) || members(given).every((g) => named.some((k) => checker.isTypeAssignableTo(g, k)));
+  };
+  /** Holds, at any depth, a type parameter that a checked update could stand for: no constraint, or one it meets. */
+  const couldBe = deep((t) => {
+    if ((t.flags & ts.TypeFlags.TypeParameter) === 0) {
+      return false;
+    }
+    const bound = checker.getBaseConstraintOfType(t);
+    return bound === undefined || carries(bound) || kinds.some((k) => members(k).some((m) => checker.isTypeAssignableTo(m, bound)));
+  });
+  /** An input the brand can come from: it carries it, returns it, or is a predicate that only narrows to it (.filter). */
+  const brings = (t: ts.Type): boolean =>
+    mints(checker.getNonNullableType(t)) ||
+    t.getCallSignatures().some((sig) => {
+      const p = checker.getTypePredicateOfSignature(sig);
+      const param = p?.parameterIndex === undefined ? undefined : sig.parameters[p.parameterIndex];
+      return p?.type !== undefined && param !== undefined && carries(p.type) && already(checker.getTypeOfSymbol(param), p.type);
+    });
+  type CallLike = ts.CallExpression | ts.NewExpression | ts.TaggedTemplateExpression;
+  const isCallLike = (n: ts.Node): n is CallLike => ts.isCallExpression(n) || ts.isNewExpression(n) || ts.isTaggedTemplateExpression(n);
+  /** What a call hands over, in the order of the parameters (a tag's first is the text pieces). */
+  const inputsOf = (n: CallLike): readonly ts.Expression[] =>
+    ts.isTaggedTemplateExpression(n) ? [n.template, ...(ts.isTemplateExpression(n.template) ? n.template.templateSpans.map((span) => span.expression) : [])] : (n.arguments ?? []);
+  const receiverOf = (n: CallLike): ts.Expression | undefined => {
+    const callee = ts.isTaggedTemplateExpression(n) ? n.tag : n.expression;
+    return ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee) ? callee.expression : undefined;
+  };
+  /** A written type names this type parameter. */
+  const names = (written: ts.Node, t: ts.TypeParameter): boolean =>
+    (ts.isIdentifier(written) && checker.getSymbolAtLocation(written) === t.symbol) || (ts.forEachChild(written, (c) => names(c, t) || undefined) ?? false);
+  /** The result carries the brand, its declared type does not, and no input can have brought it (b, d). */
+  const fromNothing = (node: CallLike, sig: ts.Signature): boolean => {
+    if (!carries(sig.getReturnType())) {
+      return false;
+    }
+    const given = checker.getTypeArgumentsForResolvedSignature(sig) ?? [];
+    const decl = sig.getDeclaration() as ts.SignatureDeclaration | undefined;
+    const declared = decl === undefined ? undefined : checker.getSignatureFromDeclaration(decl);
+    if (decl === undefined || declared === undefined) {
+      return given.some(carries); // a class without a constructor: nothing goes in
+    }
+    if (carries(declared.getReturnType())) {
+      return false;
+    }
+    const inputs = inputsOf(node);
+    const receiver = receiverOf(node);
+    const written = decl.parameters.filter((p) => p.name.getText() !== 'this');
+    const from = (p: ts.ParameterDeclaration): readonly ts.Expression[] => {
+      const at = written.indexOf(p);
+      return at < 0 ? (receiver === undefined ? [] : [receiver]) : inputs.slice(at, p.dotDotDotToken === undefined ? at + 1 : undefined);
+    };
+    const result = ts.isConstructorDeclaration(decl) ? undefined : decl.type;
+    const bringing = (declared.typeParameters ?? []).filter((t, i) => given[i] !== undefined && carries(given[i]) && (result === undefined || names(result, t)));
+    if (bringing.length > 0) {
+      return !bringing.some((t) => decl.parameters.some((p) => p.type !== undefined && names(p.type, t) && from(p).some((x) => brings(checker.getTypeAtLocation(x)))));
+    }
+    return receiver === undefined || !brings(checker.getTypeAtLocation(receiver));
+  };
+  /** A generic predicate that comes to promise a checked update here, for a value that is not one of that kind (c). */
+  const liesHere = (node: CallLike, sig: ts.Signature): boolean => {
+    const p = checker.getTypePredicateOfSignature(sig);
+    const decl = sig.getDeclaration() as ts.SignatureDeclaration | undefined;
+    const declared = decl === undefined ? undefined : checker.getSignatureFromDeclaration(decl);
+    const promised = declared === undefined ? undefined : checker.getTypePredicateOfSignature(declared)?.type;
+    if (p?.type === undefined || !carries(p.type) || (promised !== undefined && carries(promised))) {
+      return false;
+    }
+    const about = p.parameterIndex === undefined ? receiverOf(node) : inputsOf(node)[p.parameterIndex];
+    return about === undefined || !already(checker.getTypeAtLocation(about), p.type);
+  };
+  /** The expression under parentheses and further assertions: `f as unknown as G` is a cast of f. */
+  const castFrom = (e: ts.Expression): ts.Expression => (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e) || ts.isParenthesizedExpression(e) ? castFrom(e.expression) : e);
+  /** A function that takes a checked update, cast to one that takes something else (or nothing) in its place (e). */
+  const takesRaw = (from: ts.Type, to: ts.Type): boolean => {
+    const targets = checker.getNonNullableType(to).getCallSignatures();
+    return from.getCallSignatures().some((sig) =>
+      sig.parameters.some((p, i) => {
+        const wanted = checker.getTypeOfSymbol(p);
+        return carries(wanted) && targets.some((t) => t.parameters[i] === undefined || !already(checker.getTypeOfSymbol(t.parameters[i]), wanted));
+      }),
+    );
+  };
   for (const sf of program.getSourceFiles()) {
     const rel = relOf(sf);
-    if (!inSrc(rel) || sf.isDeclarationFile || rel === CHECKED_FILE) {
+    if (!inSrc(rel) || rel === CHECKED_FILE) {
+      continue;
+    }
+    if (sf.isDeclarationFile) {
+      problems.push(`${rel}: a declaration file in src/, which nothing checks: ${CHECKED_RULE}`);
       continue;
     }
     const visit = (node: ts.Node): void => {
@@ -5612,6 +5807,16 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
           problems.push(`${rel}: an assertion to never: ${CHECKED_RULE}`);
         } else if (mints(target)) {
           problems.push(`${rel}: an assertion to a checked update: ${CHECKED_RULE}`);
+        } else if (couldBe(target)) {
+          const helper = enclosingFunctionName(node);
+          if (helper !== null && Object.hasOwn(TYPE_PARAMETER_HELPERS[rel] ?? {}, helper)) {
+            helpers.add(`${rel} ${helper}`);
+          } else {
+            problems.push(`${rel}: an assertion to a type parameter that can be a checked update: ${CHECKED_RULE}`);
+          }
+        }
+        if (takesRaw(checker.getTypeAtLocation(castFrom(node)), target)) {
+          problems.push(`${rel}: a handler of checked updates cast to take raw values: ${CHECKED_RULE}`);
         }
       } else if (ts.isObjectLiteralExpression(node)) {
         shapes += 1;
@@ -5632,19 +5837,21 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
         const contextual = checker.getContextualType(node);
         if (contextual !== undefined && carries(contextual)) {
           problems.push(`${rel}: a value of type any where a checked update is expected: ${CHECKED_RULE}`);
+        } else if (contextual !== undefined && (checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) !== 0 && couldBe(contextual)) {
+          problems.push(`${rel}: a value of type any where a type parameter that can be a checked update is expected: ${CHECKED_RULE}`);
         }
       }
-      if (ts.isCallExpression(node) && (node.typeArguments ?? []).some((a) => carries(checker.getTypeFromTypeNode(a)))) {
+      if ((isCallLike(node) || (ts.isExpressionWithTypeArguments(node) && !ts.isHeritageClause(node.parent))) && (node.typeArguments ?? []).some((a) => carries(checker.getTypeFromTypeNode(a)))) {
         // a generic helper told to give a checked update (AJ re-check, security 2): `id<OwnerUpdate>(raw)`
         problems.push(`${rel}: a type argument that is a checked update: ${CHECKED_RULE}`);
       }
       // review AK, security 2: the shapes that promise a checked update without making one
       if (ts.isTypePredicateNode(node) && node.type !== undefined && carries(checker.getTypeFromTypeNode(node.type))) {
         // `x is OwnerUpdate` or `asserts x is OwnerUpdate` (also as a .filter callback): only a narrowing of a value that is
-        // already a checked update, whatever its kind, makes nothing new
+        // already a checked update of the kind it names makes nothing new
         const sig = node.parent;
         const param = ts.isIdentifier(node.parameterName) && ts.isFunctionLike(sig) ? sig.parameters.find((p) => ts.isIdentifier(p.name) && p.name.text === (node.parameterName as ts.Identifier).text) : undefined;
-        if (param === undefined || !checker.isTypeAssignableTo(checker.getTypeAtLocation(param), checker.getTypeAtLocation(brandDecl))) {
+        if (param === undefined || !already(checker.getTypeAtLocation(param), checker.getTypeFromTypeNode(node.type))) {
           problems.push(`${rel}: a type predicate or assertion signature that makes a checked update: ${CHECKED_RULE}`);
         }
       }
@@ -5660,27 +5867,22 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
       if (ts.isTypeParameterDeclaration(node) && node.default !== undefined && carries(checker.getTypeFromTypeNode(node.default))) {
         problems.push(`${rel}: a type parameter default that is a checked update: ${CHECKED_RULE}`);
       }
-      if (ts.isCallExpression(node)) {
-        // a generic call whose result carries the brand that its declared return type does not, and that no input of it
-        // (an argument, a callback's result, the receiver) carries: the brand came from the context alone (`id(raw)` into
-        // an OwnerUpdate slot, or a default)
+      if (isCallLike(node)) {
+        calls += 1;
         const sig = checker.getResolvedSignature(node);
-        const decl = sig?.getDeclaration();
-        if (sig !== undefined && decl !== undefined && carries(sig.getReturnType())) {
-          const declared = checker.getSignatureFromDeclaration(decl);
-          const callee = node.expression;
-          const receiver = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee) ? [callee.expression] : [];
-          const fromInput = [...node.arguments, ...receiver].some((a) => mints(checker.getTypeAtLocation(a)));
-          if (declared !== undefined && !carries(declared.getReturnType()) && !fromInput) {
-            problems.push(`${rel}: a generic call that makes a checked update from nothing: ${CHECKED_RULE}`);
-          }
+        if (sig !== undefined && fromNothing(node, sig)) {
+          // the brand came from the context alone (`id(raw)` into an OwnerUpdate slot, or a default)
+          problems.push(`${rel}: a generic call that makes a checked update from nothing: ${CHECKED_RULE}`);
+        }
+        if (sig !== undefined && liesHere(node, sig)) {
+          problems.push(`${rel}: a generic type predicate that makes a checked update of its argument: ${CHECKED_RULE}`);
         }
       }
       ts.forEachChild(node, visit);
     };
     visit(sf);
   }
-  return { problems, assertions, shapes };
+  return { problems, assertions, shapes, calls, helpers };
 }
 
 describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1.2, s.29)', () => {
@@ -5727,7 +5929,8 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       ['telegram/updates.ts', "import { createBotTransport } from './transport.ts'; export function f(): void { createBotTransport(); }", `${only} cli/`],
       ['cli/x.ts', "export { createBotTransport } from '../telegram/transport.ts';", only],
       ['cli/x.ts', "export const t = async (): Promise<unknown> => (await import('../telegram/transport.ts')).createBotTransport;", only],
-      ['app/owner.ts', "import { checkOwner } from '../telegram/auth.ts'; export function f(): void { checkOwner(); }", `${only} app/telegram-loop.ts`],
+      // since step 3j app/owner.ts may import the file, for one name: the check stays refused there, by that rule
+      ['app/owner.ts', "import { checkOwner } from '../telegram/auth.ts'; export function f(): void { checkOwner(); }", 'takes only isOwnerUpdate from telegram/auth.ts'],
       ['cli/x.ts', "import { pairClaimOf } from '../telegram/auth.ts'; export function f(): void { pairClaimOf(); }", `${only} app/telegram-loop.ts`],
       ['telegram/x.ts', "import { checkOwner } from './auth.ts'; export function f(): void { checkOwner(); }", `${only} app/telegram-loop.ts`],
       ['app/x.ts', "import { decodeUpdates } from '../telegram/updates.ts'; export function f(): void { decodeUpdates(); }", `${only} app/telegram-loop.ts`],
@@ -5746,12 +5949,95 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
     }
   });
 
+  it('CANARY: app/owner.ts takes isOwnerUpdate alone from telegram/auth.ts, by a static named import, and hands it on to no one; no other file but the loop takes anything (s.23.3)', () => {
+    const owner = 'takes only isOwnerUpdate from telegram/auth.ts';
+    const only = 'telegram/auth.ts may be imported at runtime only by app/telegram-loop.ts';
+    const bad: [string, string, string][] = [
+      ['app/owner.ts', "import { isOwnerUpdate, checkOwner } from '../telegram/auth.ts';\nexport const f = [isOwnerUpdate, checkOwner];", owner], // beside it
+      ['app/owner.ts', "import { checkOwner as isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = isOwnerUpdate;", owner], // under its name
+      ['app/owner.ts', "import { default as isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = isOwnerUpdate;", owner],
+      ['app/owner.ts', "import auth from '../telegram/auth.ts';\nexport const f = auth;", owner],
+      ['app/owner.ts', "import auth, { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = [auth, isOwnerUpdate];", owner],
+      ['app/owner.ts', "import * as auth from '../telegram/auth.ts';\nexport const f = auth.isOwnerUpdate;", owner],
+      ['app/owner.ts', "import '../telegram/auth.ts';", owner],
+      ['app/owner.ts', "import { type OwnerUpdate } from '../telegram/auth.ts';\nexport type U = OwnerUpdate;", owner], // survives type stripping
+      ['app/owner.ts', "export const load = async (): Promise<unknown> => import('../telegram/auth.ts');", only],
+      ['app/owner.ts', "export { isOwnerUpdate } from '../telegram/auth.ts';", only],
+      ['app/owner.ts', "export * from '../telegram/auth.ts';", only],
+      ['app/telegram-loop.ts', "export { isPairClaim } from '../telegram/auth.ts';", only],
+      ['app/Owner.ts', "import { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = isOwnerUpdate;", only], // a look-alike importer
+      ['app/engine.ts', "import { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = isOwnerUpdate;", only],
+      ['app/owner-tx.ts', "import { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = isOwnerUpdate;", only],
+      ['cli/x.ts', "import { isPairClaim } from '../telegram/auth.ts';\nexport const f = isPairClaim;", only],
+      ['telegram/commands.ts', "import { isOwnerUpdate } from './auth.ts';\nexport const f = isOwnerUpdate;", only],
+      // the store may not reach telegram/ at all: the loop asks for it
+      ['storage/repo-telegram.ts', "import { isPairClaim } from '../telegram/auth.ts';\nexport const f = isPairClaim;", only],
+    ];
+    for (const name of ['checkOwner', 'pairClaimOf', 'isPairClaim', 'pairCodeFrom', 'pairCodeHash', 'sameHash', 'PAIR_CODE_CHARS']) {
+      bad.push(['app/owner.ts', `import { ${name} } from '../telegram/auth.ts';\nexport const f = ${name};`, owner]);
+    }
+    flaggedFor(bad);
+    for (const [rel, text] of [
+      ['app/owner.ts', "import { isOwnerUpdate } from '../telegram/auth.ts';\nexport const f = (v: unknown): boolean => isOwnerUpdate(v);"],
+      ['app/owner.ts', "import { isOwnerUpdate, type OwnerUpdate } from '../telegram/auth.ts';\nexport const f = (v: OwnerUpdate): boolean => isOwnerUpdate(v);"],
+      ['app/owner.ts', "import { isOwnerUpdate as made } from '../telegram/auth.ts';\nexport const f = (v: unknown): boolean => made(v);"],
+      ['app/telegram-loop.ts', "import { checkOwner, isPairClaim, pairClaimOf } from '../telegram/auth.ts';\nexport const c = [checkOwner, isPairClaim, pairClaimOf];"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `${rel}: ${text}`);
+    }
+  });
+
+  it('the loop asks isPairClaim of the very object it hands the store (s.23.3; R485 in telegram-loop.test.ts)', () => {
+    assert.deepEqual(pairClaimAskProblems(readFileSync(path.join(SRC, 'app/telegram-loop.ts'), 'utf8')), []);
+  });
+
+  it('CANARY: a claim handed to the store unasked, asked of another object, asked too late or with the answer dropped is caught', () => {
+    const f = (body: string): string => `const g = (c: C, at: number): void => {\n${body}\n};`;
+    const store = 'db.transaction((tx) => claimPairing(tx, at, c.claim));';
+    for (const [text, why] of [
+      [f(store), 'not asked'],
+      [f(`if (!isPairClaim(c)) { return; }\n${store}`), 'not asked'],
+      [f(`if (!isPairClaim({ ...c.claim })) { return; }\n${store}`), 'not asked'],
+      [f('if (!isPairClaim(c.claim)) { return; }\ndb.transaction((tx) => claimPairing(tx, at, { ...c.claim }));'), 'not asked'],
+      [f(`${store}\nif (!isPairClaim(c.claim)) { return; }`), 'not asked'],
+      [f(`isPairClaim(c.claim);\n${store}`), 'not asked'],
+      [`const h = (c: C): boolean => isPairClaim(c.claim);\n${f(store)}`, 'not asked'],
+      [f(`if (!isPairClaim(c.claim)) { return; }\n${store}\ndb.transaction((tx) => claimPairing(tx, at, d));`), 'not asked'],
+      ['export const x = 1;', 'no call of claimPairing'],
+    ] as const) {
+      const problems = pairClaimAskProblems(text);
+      assert.ok(problems.length === 1 && problems[0]?.includes(why) === true, `${text}\n  got: ${problems.join('\n  got: ')}`);
+    }
+    for (const text of [
+      f(`if (!isPairClaim(c.claim)) { return; }\n${store}`),
+      f('const claim = c.claim;\nif (!isPairClaim(claim)) { drop(); return; }\ndb.transaction((tx) => claimPairing(tx, at, claim));'),
+      f(`const known = isPairClaim(c.claim);\nif (known) { ${store} }`),
+    ]) {
+      assert.deepEqual(pairClaimAskProblems(text), [], text);
+    }
+  });
+
+  it('no declaration file in src/: the typed rules do not read them (s.23.4 (a))', () => {
+    assert.deepEqual(declarationFiles(readdirSync(SRC, { recursive: true, encoding: 'utf8' })), []);
+  });
+
+  it('CANARY: a declaration file of any kind, in any folder and any case, is found; a source file is not', () => {
+    const bad = ['x.d.ts', 'telegram/auth.d.ts', 'app/x.d.mts', 'app/x.d.cts', 'app/deep/x.d.ts', 'app/X.D.TS', 'app/data.d.json.ts'];
+    const fine = ['app/x.ts', 'app/d.ts', 'app/xd.ts', 'app/x-d.ts', 'app/ts.ts', 'app/x.d', 'app'];
+    assert.deepEqual(declarationFiles([...bad, ...fine]), bad);
+  });
+
   it('nothing in src/ but telegram/auth.ts makes an OwnerUpdate or a PairClaim', () => {
     const files = sourceFiles().map((rel) => path.join(SRC, rel));
-    const { problems, assertions, shapes } = checkedUpdateProblems(ts.createProgram(files, compilerOptions()), SRC);
+    const { problems, assertions, shapes, calls, helpers } = checkedUpdateProblems(ts.createProgram(files, compilerOptions()), SRC);
     assert.deepEqual(problems, []);
     assert.ok(assertions >= 50, `the rule saw ${assertions} assertions`);
     assert.ok(shapes >= 200, `the rule saw ${shapes} object literals and classes`);
+    assert.ok(calls >= 2_000, `the rule saw ${calls} calls`);
+    // the list of generic helpers names what is there and nothing else, and may only shrink (s.23.4, the root; R489)
+    const listed = Object.entries(TYPE_PARAMETER_HELPERS).flatMap(([rel, names]) => Object.keys(names).map((name) => `${rel} ${name}`));
+    assert.deepEqual([...helpers].sort(), listed.sort(), 'every helper on the list still needs to be there');
+    assert.ok(listed.length <= 1, 'the list of 2026-12-23 had one; it may only shrink');
   });
 
   it('CANARY: each way to mint the brand is caught, outside telegram/auth.ts only', () => {
@@ -5835,7 +6121,110 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       'app/b44.ts': [`${HEAD}const id = <T,>(x: unknown): T => x as T;\nexport const u: OwnerUpdate = id(JSON.parse('{}') as unknown);`, inferred],
       'app/b45.ts': [`${HEAD}const later = <T,>(f: () => unknown): Promise<T> => Promise.resolve(f() as T);\nexport const u: Promise<PairClaim> = later(() => 1);`, inferred],
     };
+    // step 3j (PHASE3_DESIGN s.23.4): each is caught for the reasons named and no other, so a check that stops working shows
+    const decl = 'a declaration file in src/, which nothing checks';
+    const param = 'an assertion to a type parameter that can be a checked update';
+    const anyParam = 'a value of type any where a type parameter that can be a checked update is expected';
+    const genericPred = 'a generic type predicate that makes a checked update of its argument';
+    const handler = 'a handler of checked updates cast to take raw values';
+    const TAP = "Extract<OwnerUpdate, { readonly kind: 'tap' }>";
+    const HOLD = 'interface Holder { readonly update: OwnerUpdate; readonly n: number }\n';
+    const BOX = 'class Box<T> { readonly raw: unknown; v?: T; constructor(raw: unknown) { this.raw = raw; } }\n';
+    const IS = 'const isA = <T,>(x: unknown, _like: T): x is T => x !== null;\n';
+    const H = 'const h = (u: OwnerUpdate): string => u.kind;\n';
+    const exact: Record<string, readonly [string, ...string[]]> = {
+      // (a)
+      'app/c1.d.ts': ['export declare const x: number;', decl],
+      // (b) `new` and tagged templates: a type argument, and a brand from nothing
+      'app/c2.ts': [`${HEAD}class Pass<T> { readonly v: T; constructor(v: T) { this.v = v; } }\nexport const f = (u: OwnerUpdate): unknown => new Pass<OwnerUpdate>(u);`, typeArg],
+      'app/c3.ts': [`${HEAD}const tag = <T,>(_t: TemplateStringsArray, _sink: (x: T) => void): number => 1;\nexport const n = tag<OwnerUpdate>\`a\${(u: OwnerUpdate): void => void u}\`;`, typeArg],
+      'app/c4.ts': [`${HEAD}const id = <T,>(x: T): T => x;\nexport const mk = id<OwnerUpdate>;`, typeArg],
+      'app/c5.ts': [`${HEAD}${BOX}export const b: Box<OwnerUpdate> = new Box({ kind: 'text', text: 'x' });`, inferred],
+      'app/c6.ts': [`${HEAD}class Bag<T> { v?: T }\nexport const b: Bag<OwnerUpdate> = new Bag();`, inferred],
+      'app/c7.ts': [`${HEAD}export const s: WeakSet<PairClaim> = new WeakSet();`, inferred],
+      'app/c8.ts': [`${HEAD}const tag = <T,>(_t: TemplateStringsArray, ..._xs: unknown[]): T | null => null;\nexport const u: OwnerUpdate | null = tag\`a\${1}\`;`, inferred],
+      'app/c9.ts': [`${HEAD}export const m = new Map<string, OwnerUpdate>();`, typeArg, inferred],
+      // (c) a generic predicate that becomes one for its second argument's sake
+      'app/c10.ts': [`${HEAD}${IS}export const f = (raw: unknown, u: OwnerUpdate): OwnerUpdate | null => (isA(raw, u) ? raw : null);`, genericPred],
+      'app/c11.ts': [`${HEAD}function assertA<T>(x: unknown, like: T): asserts x is T { if (x === like) { throw new Error('x'); } }\nexport const f = (raw: unknown, u: OwnerUpdate): OwnerUpdate => { assertA(raw, u); return raw; };`, genericPred],
+      'app/c12.ts': [`${HEAD}${IS}export const f = (c: CheckedUpdate, u: OwnerUpdate): OwnerUpdate | null => (isA(c, u) ? c : null);`, genericPred],
+      'app/c13.ts': [`${HEAD}${IS}export const f = (c: PairClaim, u: OwnerUpdate): boolean => isA(c, u);`, genericPred],
+      'app/c14.ts': [`${HEAD}${IS}export const f = (s: string, u: OwnerUpdate): boolean => { const raw = JSON.parse(s); return isA(raw, u); };`, genericPred],
+      'app/c15.ts': [`${HEAD}class Raw { isA<T>(_like: T): this is T { return true; } }\nexport const f = (r: Raw, u: OwnerUpdate): boolean => r.isA(u);`, genericPred],
+      // made elsewhere and handed to .filter: the list it gives comes from raw values
+      'app/c16.ts': [`${HEAD}const guardOf = <T,>(_like: T) => (x: unknown): x is T => x !== null;\nexport const f = (raws: readonly unknown[], u: OwnerUpdate): OwnerUpdate[] => raws.filter(guardOf(u));`, inferred],
+      // (d) a checked update beside the raw value, where the result cannot come from it
+      'app/c17.ts': [`${HEAD}const swap = <A, T,>(_a: A, _raw: unknown): T | null => null;\nexport const f = (o: OwnerUpdate): OwnerUpdate | null => swap(o, 1);`, inferred],
+      'app/c18.ts': [`${HEAD}const pick = <T,>(_o: OwnerUpdate, _raw: unknown): T | null => null;\nexport const f = (o: OwnerUpdate): OwnerUpdate | null => pick(o, 1);`, inferred],
+      'app/c19.ts': [`${HEAD}${HOLD}interface Host extends Holder { cast<T>(raw: unknown): T | null }\nexport const f = (h: Host): OwnerUpdate | null => h.cast(1);`, inferred],
+      'app/c20.ts': [`${HEAD}const give = <T,>(_raw: unknown, _sink: (x: T) => void): T | null => null;\nexport const f = (sink: (u: OwnerUpdate) => void): OwnerUpdate | null => give(1, sink);`, inferred],
+      'app/c21.ts': [`${HEAD}const last = <A, T,>(_raw: unknown, ..._rest: A[]): T | null => null;\nexport const f = (o: OwnerUpdate): OwnerUpdate | null => last(1, o, o);`, inferred],
+      // the parameter that names T gets a handler of them, the checked update goes to the one after it
+      'app/c46.ts': [`${HEAD}const give = <T,>(_sink: (x: T) => void, _other: unknown): T | null => null;\nexport const f = (sink: (u: OwnerUpdate) => void, o: OwnerUpdate): OwnerUpdate | null => give(sink, o);`, inferred],
+      // (e) a handler cast to take raw values
+      'app/c22.ts': [`${HEAD}${H}export const r = h as (u: unknown) => string;`, handler],
+      'app/c23.ts': [`${HEAD}${H}export const r = (h as unknown) as (u: unknown) => string;`, handler],
+      'app/c24.ts': [`${HEAD}${H}export const r = <(u: { readonly kind: string }) => string>h;`, handler],
+      'app/c25.ts': [`${HEAD}${H}export const r = h as (u: any) => string;`, handler],
+      'app/c26.ts': [`${HEAD}${H}export const r = h as () => string;`, handler],
+      'app/c27.ts': [`${HEAD}${H}export const r = h as unknown as (c: PairClaim) => string;`, handler],
+      'app/c28.ts': [`${HEAD}const two = (n: number, u: OwnerUpdate): string => u.kind + String(n);\nexport const r = two as ((n: number, u: unknown) => string) | null;`, handler],
+      'app/c29.ts': [`${HEAD}${HOLD}const g = (x: Holder): number => x.n;\nexport const r = g as (x: { readonly update: unknown; readonly n: number }) => number;`, handler],
+      'app/c30.ts': [`${HEAD}const g = (...us: OwnerUpdate[]): number => us.length;\nexport const r = g as (...us: unknown[]) => number;`, handler],
+      // (f) a predicate from the brand, from the other kind or from any to a kind
+      'app/c31.ts': [`${HEAD}export const f = (x: CheckedUpdate): x is OwnerUpdate => x !== null;`, pred],
+      'app/c32.ts': [`${HEAD}export const f = (x: OwnerUpdate | PairClaim): x is PairClaim => x.kind === 'pair';`, pred],
+      'app/c33.ts': [`${HEAD}export const f = (x: any): x is OwnerUpdate => x !== null;`, pred],
+      'app/c34.ts': [`${HEAD}export const f = (x: CheckedUpdate): x is ${TAP} => x !== null;`, pred],
+      'app/c35.ts': [`${HEAD}export const f = (x: CheckedUpdate): x is OwnerUpdate | PairClaim => x !== null;`, pred],
+      // the root: an assertion to a type parameter that could be one, or any into it
+      'app/c36.ts': [`${HEAD}export const f = <T,>(x: unknown): T => x as T;`, param],
+      'app/c37.ts': [`${HEAD}export const f = <T extends object>(x: unknown): T => <T>x;`, param],
+      'app/c38.ts': [`${HEAD}export const f = <T extends { readonly kind: string }>(x: unknown): T => x as T;`, param],
+      'app/c39.ts': [`${HEAD}export const f = <T extends { readonly kind: 'text'; readonly text: string }>(x: unknown): T => x as T;`, param],
+      'app/c40.ts': [`${HEAD}${HOLD}export const f = <T extends Holder>(x: unknown): T => x as T;`, param],
+      'app/c41.ts': [`${HEAD}export const f = <T, U extends T>(x: unknown, _t: T): U => x as U;`, param],
+      'app/c42.ts': [`${HEAD}export const f = <T,>(x: unknown): readonly T[] => x as readonly T[];`, param],
+      'app/c43.ts': [`${HEAD}export const f = <T,>(x: unknown): T | null => x as T | null;`, param],
+      'app/c44.ts': [`${HEAD}export const f = <T,>(s: string): T => JSON.parse(s);`, anyParam],
+      // the list names a function of one file: beside it, and under its name elsewhere, it is caught
+      'app/data-plane.ts': [`${HEAD}export function plus<T>(sum: T, more: T): T { return (Number(sum) + Number(more)) as T; }\nexport function add<T>(sum: T, more: T): T { return (Number(sum) + Number(more)) as T; }`, param],
+      'app/c45.ts': [`${HEAD}export function plus<T>(sum: T, more: T): T { return (Number(sum) + Number(more)) as T; }`, param],
+    };
     const ok: Record<string, string> = {
+      'app/ok3j.ts': [
+        HEAD + HOLD + BOX + IS + H,
+        // (b) a checked update goes in, or none comes out
+        'class Pass<T> { readonly v: T; constructor(v: T) { this.v = v; } get(): T { return this.v; } }',
+        'export const boxed = (u: OwnerUpdate): OwnerUpdate => new Pass(u).get();',
+        'export const byName = (u: OwnerUpdate): Map<string, OwnerUpdate> => new Map([["a", u]]);',
+        'export const asSet = (us: readonly OwnerUpdate[]): Set<OwnerUpdate> => new Set(us);',
+        'class Keep { u: OwnerUpdate | null = null; }\nexport const keep = new Keep();',
+        "export const plainBox: Box<string> = new Box('x');\nexport const counts = new Map<string, number>();",
+        'const tag = <T,>(_t: TemplateStringsArray, x: T): T => x;\nexport const tagged = (u: OwnerUpdate): OwnerUpdate => tag`a${u}`;\nexport const plainTag = tag<number>`a${1}`;',
+        // (c) a generic predicate about a value that already is one of that kind, or about plain values
+        `export const still = (u: OwnerUpdate, like: OwnerUpdate): boolean => isA(u, like);\nexport const tapOf = (u: OwnerUpdate, tap: ${TAP}): ${TAP} | null => (isA(u, tap) ? u : null);`,
+        "export const word = (raw: unknown): string => (isA(raw, 'x') ? raw : '');",
+        // (d) the brand comes from the input that names the type parameter, or from the receiver
+        'const swap = <A, T,>(_a: A, t: T): T => t;\nexport const second = (u: OwnerUpdate): OwnerUpdate => swap(1, u);',
+        'export const chained = (u: OwnerUpdate): Promise<OwnerUpdate> => Promise.resolve(u).then((x) => x).catch(() => u);',
+        'export const orNull = (p: Promise<OwnerUpdate>): Promise<OwnerUpdate | null> => p.catch(() => null);',
+        'export const present = (us: readonly (OwnerUpdate | null)[]): OwnerUpdate[] => us.filter((u) => u !== null);',
+        'export const lastOf = (us: readonly OwnerUpdate[]): OwnerUpdate | null => us.reduce((a: OwnerUpdate | null, u) => u ?? a, null);',
+        'export const called = (make: () => OwnerUpdate): OwnerUpdate => make.call(null);',
+        'const pickLast = <T,>(_n: number, ...xs: readonly T[]): T | undefined => xs.at(-1);\nexport const picked = (u: OwnerUpdate): OwnerUpdate | undefined => pickLast(1, u, u);',
+        'const pickSome = <T,>(...xs: readonly (T | null)[]): T | null => xs.at(-1) ?? null;\nexport const some = (u: OwnerUpdate): OwnerUpdate | null => pickSome(null, u);',
+        // (e) a handler cast that still takes only what it took, and functions of plain values
+        `export const h1 = h as (u: OwnerUpdate) => unknown;\nexport const h2 = h as (u: ${TAP}) => string;\nexport const h3 = h as unknown as ((u: OwnerUpdate | null) => string) | null;`,
+        'const p = (s: string): number => s.length;\nexport const p1 = p as (s: unknown) => number;',
+        // (f) from a kind to a part of it, and past null
+        `export const isTap = (u: OwnerUpdate): u is ${TAP} => u.kind === 'tap';\nexport const isThere = (u: OwnerUpdate | null | undefined): u is OwnerUpdate => u !== null && u !== undefined;`,
+        'export const either = (u: OwnerUpdate | PairClaim | null): u is OwnerUpdate | PairClaim => u !== null;',
+        // the root: a type parameter no checked update fits, a shape made from one, and any into a plain slot
+        'export const text1 = <T extends string>(x: unknown): T => x as T;\nexport const flagOf = <T extends { readonly ok: boolean }>(x: unknown): T => x as T;',
+        'export const partOf = <T,>(x: unknown, _t: T): { readonly [K in keyof T]?: unknown } => x as { readonly [K in keyof T]?: unknown };',
+        'export const parsedText = (s: string): string => text1<string>(JSON.parse(s));',
+      ].join('\n'),
       'app/ok.ts': [
         HEAD,
         // using a checked update handed in is the point
@@ -5874,10 +6263,15 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
         'export const box = { latest: (): OwnerUpdate | null => null };\nexport const latest = (): OwnerUpdate | null => box.latest();',
       ].join('\n'),
     };
-    const { program, srcRoot } = virtualProgram({ 'telegram/auth.ts': AUTH, ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(bad));
-    const { problems } = checkedUpdateProblems(program, srcRoot);
+    const cases = { ...bad, ...exact };
+    const { program, srcRoot } = virtualProgram({ 'telegram/auth.ts': AUTH, ...Object.fromEntries(Object.entries(cases).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(cases));
+    const { problems, helpers } = checkedUpdateProblems(program, srcRoot);
     typedFlaggedFor(problems, bad);
-    assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('telegram/auth.ts:')), []);
+    for (const [rel, [text, ...whys]] of Object.entries(exact)) {
+      assert.deepEqual(problems.filter((p) => p.startsWith(`${rel}: `)).sort(), whys.map((why) => `${rel}: ${why}: ${CHECKED_RULE}`).sort(), text);
+    }
+    assert.deepEqual(problems.filter((p) => ['app/ok.ts:', 'app/ok3j.ts:', 'telegram/auth.ts:'].some((rel) => p.startsWith(rel))), []);
+    assert.deepEqual([...helpers], ['app/data-plane.ts plus'], 'the one listed helper, in its own file only');
     const none = virtualProgram({ 'app/ok.ts': 'export const x = 1;' });
     assert.deepEqual(checkedUpdateProblems(none.program, none.srcRoot).problems, ['telegram/auth.ts: declares the CheckedUpdate brand (the rule has nothing to check against)']);
   });
@@ -7174,8 +7568,9 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
         'app/data-jobs.ts': { 'chain/decode.ts': ['rentFormula'], 'fomo/audit.ts': ['AUDIT_RULES'] },
         'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
         'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
+        'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate'] },
       },
-      'five files, eight targets (the second: P148, the third: step 3h-4 and P150, the last two: steps 3h-2 and 3h-3, their canaries below)',
+      'six files, nine targets (the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the last: step 3j, its canary with the Telegram files)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],

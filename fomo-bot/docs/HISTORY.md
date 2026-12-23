@@ -861,3 +861,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   anything like a password, and a test makes sure that no other part of the bot can read an old safety check as permission to buy.
 - Dec 23, parts 3i-3 and 3i-4: the bot now writes these notes while it watches. A coin that passes the safety check can be bought only
   after that check has been written down. If writing is slow or fails, the notes stop for five minutes; selling never waits for them.
+- Dec 23, part 3j: a second lock on your Telegram commands. The bot already checked that a message comes from you; now the part that
+  runs a command also checks that the message really went through that test. Anything else runs nothing, stops buying and warns you.

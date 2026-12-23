@@ -2124,6 +2124,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - engine-records.test.ts: the close order, a vet that ends late, the shadow without a recorder and without a file.
    - Planted bugs: 113 in a trial version, 42 on the real code.
 
+   Done in step 3j (s.23), readings R480 to R492:
+   - tests/unit/telegram/auth.test.ts: the runtime brand by identity, each kind; copies, look-alikes, proxies and primitives refused without a read.
+   - owner.test.ts and telegram-loop.test.ts: a forged update runs, writes and answers nothing, latches entries and alerts; a real one works as before.
+   - import-graph.test.ts: the brand rule's gaps (a) to (f) and their root (A10), the handler's one import, the loop's question before the store.
+   - Planted bugs: 112 in a trial version, 19 on the real code.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

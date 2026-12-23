@@ -24,7 +24,7 @@ import { readOrderExplanation, readPositionOrders, readTrades } from '../storage
 import { activeBans, entriesOn, readFlags, readHalts, readModes } from '../storage/repo-flags.ts';
 import { confirmedSince, openConfirmation, queueReply, readOutboxCounts, useConfirmation, type ConfirmAction } from '../storage/repo-telegram.ts';
 import type { Reader } from '../storage/sqlite.ts';
-import type { OwnerUpdate } from '../telegram/auth.ts';
+import { isOwnerUpdate, type OwnerUpdate } from '../telegram/auth.ts';
 import { parseCommand, type Command } from '../telegram/commands.ts';
 import {
   FormatError,
@@ -328,8 +328,16 @@ function afterThrow(deps: OwnerHandlerDeps, now: number | null, ctx: Ctx, e: unk
   }
 }
 
-/** One checked update from the owner (paired as `ownerId`): one reply queued, never a throw. */
+/**
+ * One checked update from the owner (paired as `ownerId`): one reply queued, never a throw. An update the owner check did
+ * not make is a bug and runs nothing: no field of it is read, nothing is written, no reply (PHASE3_DESIGN s.23.3).
+ */
 export function handleOwnerUpdate(deps: OwnerHandlerDeps, ownerId: bigint, u: OwnerUpdate): OwnerHandled {
+  if (!isOwnerUpdate(u)) {
+    const f = classify(new TypeError('an update the owner check did not make'));
+    deps.faults.report('owner', f);
+    return Object.freeze({ code: f.code, answerQuery: null });
+  }
   const answerQuery = u.kind === 'tap' ? u.queryId : null;
   const ctx: Ctx = { command: 'command' };
   let now: number | null = null;

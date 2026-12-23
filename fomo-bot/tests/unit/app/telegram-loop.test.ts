@@ -13,6 +13,10 @@
 //   count; 400 drops the message; the prune at most hourly;
 // - TELEGRAM_DOWN: 30 minutes without a successful send or poll; closed after 5 minutes reachable.
 // No stranger's text, name or id reaches a message, a line or an alert (canaries). Written before src/app/telegram-loop.ts.
+// Step 3j (PHASE3_DESIGN s.23.3): the loop hands on the very objects the check made. Reading:
+// - R485: the loop's `not-pair` drop for a claim that isPairClaim does not know cannot be reached from outside (pairClaimOf
+//   makes every claim it gets), so here only the passing side runs; that the question is asked, of the very object the
+//   store gets, is held by a rule in tests/architecture/import-graph.test.ts.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TELEGRAM_LOOP_RULES, createTelegramLoop, type TelegramLoop, type TelegramLoopOptions } from '../../../src/app/telegram-loop.ts';
@@ -404,6 +408,33 @@ describe('pairing through the loop (s.7, s.31)', () => {
     w.mono.now += R.dropReportEveryMs;
     w.loop.housekeep();
     assert.match(outbox(w.db).find((r) => r.code === 'telegram-dropped')!.text, /: not-owner 1$/, 'counted as a stranger, not as a pairing try');
+  });
+});
+
+describe('the very object the check made (PHASE3_DESIGN s.23.3)', () => {
+  it('a text and a press through the loop reach the commands: no fault, no alert, entries not latched', async () => {
+    const w = await pairedWorld();
+    w.transport.polls.push(batch(message(OWNER, '/set risk.entriesPerDay 4'), message(OWNER, '/help')));
+    await w.loop.pollOnce();
+    w.transport.polls.push(batch(press(OWNER, `c:${nonceOf(1)}`, 'q-1')));
+    await w.loop.pollOnce();
+    assert.deepEqual(outbox(w.db).map((r) => r.code), ['set', 'help', 'set']);
+    assert.match(outbox(w.db).at(-1)!.text, /8 -> 4/);
+    assert.ok(w.transport.calls.some((c) => c.method === 'answerCallbackQuery' && c.queryId === 'q-1'));
+    // the handler refuses any other object as a bug (owner.test.ts), so a copy made on the way would show here
+    assert.deepEqual([w.alerts.seen, w.latch.blocked()], [[], []]);
+  });
+
+  it('a claim through the loop pairs, before an owner and while paired, and none is dropped on the way', async () => {
+    const w = await pairedWorld();
+    w.db.transaction((tx) => newPairingCode(tx, T, pairCodeHash(CODE2)));
+    w.transport.polls.push(batch(message(STRANGER, `/pair ${CODE2}`)));
+    await w.loop.pollOnce();
+    assert.equal(readOwnerId(w.db), STRANGER);
+    w.mono.now += R.dropReportEveryMs;
+    w.loop.housekeep();
+    assert.ok(!outbox(w.db).some((r) => r.code === 'telegram-dropped'), 'nothing was dropped');
+    assert.deepEqual([w.alerts.seen, w.latch.blocked()], [[], []]);
   });
 });
 

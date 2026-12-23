@@ -1,6 +1,8 @@
 // The owner check and the pairing claim (ENGINE_DESIGN s.7, s.17 8g, s.22.2 and s.22.4 8g, s.29 item 5): the
 // only maker of the CheckedUpdate brand, which OwnerUpdate and PairClaim carry (an architecture rule holds every
-// other file to that), and only app/telegram-loop.ts may import it at runtime. Pure.
+// other file to that), and only app/telegram-loop.ts may import it at runtime (app/owner.ts isOwnerUpdate alone). Pure.
+// - The brand holds at run time too (PHASE3_DESIGN s.23): each update and claim made here is remembered by identity, one
+//   set per kind, and isOwnerUpdate and isPairClaim say whether a value is one of them. A copy or a look-alike is not.
 // - A message counts only if it is not foreign, its chat is private, it has a sender who is not a bot, and the
 //   sender's id and the chat's id both equal the paired id, compared as exact bigints; then only its text.
 // - A button press counts only from a sender who is not a bot, in a known chat, the sender's id and the chat's id
@@ -57,6 +59,26 @@ const HASH_BYTES = 32;
 /** updates.ts's ID_BOUND, repeated: only the loop may import that file at runtime (a test holds the two equal). */
 const ID_BOUND = 2n ** 42n;
 
+/** What this file made, by identity (PHASE3_DESIGN s.23.2). */
+const ownerUpdates = new WeakSet();
+const pairClaims = new WeakSet();
+
+/** True only for an update checkOwner made, by identity. Never throws and reads no field; no type predicate on purpose. */
+export function isOwnerUpdate(v: unknown): boolean {
+  return ownerUpdates.has(v as object); // anything but an object is not in it
+}
+
+/** True only for a claim pairClaimOf made, by identity. Never throws and reads no field. */
+export function isPairClaim(v: unknown): boolean {
+  return pairClaims.has(v as object);
+}
+
+function ownerUpdate(fields: { readonly kind: 'text'; readonly text: string } | { readonly kind: 'tap'; readonly queryId: string; readonly choice: 'confirm' | 'cancel'; readonly nonce: string }): OwnerCheck {
+  const update = Object.freeze(fields) as OwnerUpdate;
+  ownerUpdates.add(update);
+  return Object.freeze({ ok: true, update });
+}
+
 const drop = <T extends OwnerCheck | PairCheck>(reason: DropReason): T => Object.freeze({ ok: false, reason }) as T;
 
 /** The checks every message shares, before the ids: in this order, so each failing alone has its own code. */
@@ -97,7 +119,7 @@ export function checkOwner(u: DecodedUpdate, ownerId: bigint): OwnerCheck {
     if (u.text === null) {
       return drop('no-text');
     }
-    return Object.freeze({ ok: true, update: Object.freeze({ kind: 'text', text: u.text }) as OwnerUpdate });
+    return ownerUpdate({ kind: 'text', text: u.text });
   }
   if (u.from.isBot) {
     return drop('bot-sender');
@@ -114,7 +136,7 @@ export function checkOwner(u: DecodedUpdate, ownerId: bigint): OwnerCheck {
     return drop('bad-data');
   }
   const choice = tap[1] === 'c' ? 'confirm' : 'cancel';
-  return Object.freeze({ ok: true, update: Object.freeze({ kind: 'tap', queryId: u.queryId, choice, nonce }) as OwnerUpdate });
+  return ownerUpdate({ kind: 'tap', queryId: u.queryId, choice, nonce });
 }
 
 /** Before pairing (s.7): `/pair CODE` from a person in their private chat, as a claim; else a drop with its code. */
@@ -139,7 +161,9 @@ export function pairClaimOf(u: DecodedUpdate): PairCheck {
   if (code === undefined) {
     return drop('not-pair');
   }
-  return Object.freeze({ ok: true, claim: Object.freeze({ kind: 'pair', fromId: u.chatId, codeHash: pairCodeHash(code) }) as PairClaim });
+  const claim = Object.freeze({ kind: 'pair', fromId: u.chatId, codeHash: pairCodeHash(code) }) as PairClaim;
+  pairClaims.add(claim);
+  return Object.freeze({ ok: true, claim });
 }
 
 /** A pairing code from 8 random bytes: their top 60 bits, 5 at a time, as RFC 4648 base32 in lower case. */

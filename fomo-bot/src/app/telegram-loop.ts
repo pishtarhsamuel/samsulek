@@ -33,7 +33,7 @@ import { MESSAGE_MAX_CHARS, messageTextProblem } from '../core/redact.ts';
 import { isTimestamp } from '../core/time.ts';
 import { StorageError } from '../storage/sqlite.ts';
 import { claimPairing, markRejected, markSent, nextToSend, pruneTelegram, queueAlert, queueReply, readOffset, readOwnerId, readPairing, storeOffset } from '../storage/repo-telegram.ts';
-import { checkOwner, pairClaimOf } from '../telegram/auth.ts';
+import { checkOwner, isPairClaim, pairClaimOf } from '../telegram/auth.ts';
 import { alertText, droppedText, pairCodeNoticeText, pairedText, repairedText, slowDownText } from '../telegram/format.ts';
 import type { BotOutcome, BotTransport, Button } from '../telegram/transport.ts';
 import { decodeUpdates, type DecodedUpdate } from '../telegram/updates.ts';
@@ -314,7 +314,12 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
       drop(c.reason);
       return;
     }
-    const r = db.transaction((tx) => claimPairing(tx, at, c.claim));
+    const claim = c.claim;
+    if (!isPairClaim(claim)) {
+      drop('not-pair'); // the store may not ask telegram/ itself (PHASE3_DESIGN s.23.3)
+      return;
+    }
+    const r = db.transaction((tx) => claimPairing(tx, at, claim));
     if (r.kind !== 'paired') {
       drop(`pair:${r.kind}`);
       return;
