@@ -5066,7 +5066,7 @@ Checks (2026-12-20), all exit 0: typecheck; lockfile; 4,836 of 4,836 with the co
 reviewers CONFIRMED the round (REVIEWS.md; the risk-guardian's own planted bugs 4 of 4, its suite 4,836 tests; the
 security-auditor's 642 of 642 on seven files). **Review R3 closed (2026-12-20).**
 
-## 20. The 3g design detail (UNREVIEWED, to review R4)
+## 20. The 3g design detail (reviewed in R4)
 
 Architect, 2026-12-21. Design only, no code. Facts used: VERIFIED_FACTS s.1 (FOMO's marker, signer and fee account; the
 routers), s.11 (the log grammar, discriminators keyed by program, U19), s.13 (PumpSwap layouts, non-SOL quotes, C74),
@@ -6341,7 +6341,7 @@ earliest-kept and clock checks; `isBook`; createSafety's refusal; the tagger's d
 
 This design is UNREVIEWED: review R4 reads it with 3g-1 to 3g-7 and 3h.
 
-### 20.20 As built in step 3g-1 (2026-12-21; UNREVIEWED, to review R4)
+### 20.20 As built in step 3g-1 (2026-12-21; reviewed in R4)
 
 Built as s.20.1 and s.20.6 say:
 1. **Changes**: new **venues/labels.ts** (ROUTER_LABELS: `dflow` and `okx-router`, MEDIUM, labels only; RouterLabel;
@@ -6393,7 +6393,7 @@ Built as s.20.1 and s.20.6 say:
    last of classifyEvent, which the main-session test then covered: 115 of 115 in its file; labels.ts 100%;
    ingest/logs.ts 99.22%); the root pytest, ruff, mypy and the guard-hook tests.
 
-### 20.21 As built in step 3g-2 (2026-12-21; UNREVIEWED, to review R4)
+### 20.21 As built in step 3g-2 (2026-12-21; reviewed in R4)
 
 Built as s.20.1, s.20.11 and s.20.12 say:
 1. **Changes**: new **app/tags.ts** (createTagger and bootTagger, nothing else exported; the key copied and held only in
@@ -6425,7 +6425,7 @@ Built as s.20.1, s.20.11 and s.20.12 say:
    99.66% lines (tags.ts, addresses.ts and rng.ts 100%; first-seen.ts 97.10%, its two open lines an empty-map guard
    that cannot be reached); the root pytest, ruff, mypy and the guard-hook tests.
 
-### 20.22 As built in step 3g-3 (2026-12-21; UNREVIEWED, to review R4)
+### 20.22 As built in step 3g-3 (2026-12-21; reviewed in R4)
 
 Built as s.20.1, s.20.4, s.20.5 and s.20.10 say:
 1. **Changes**: new **fomo/trades.ts** (`tradeOf`, its one run-time export; the types Router, NoUser, FomoLeg, FomoTrade
@@ -6455,7 +6455,7 @@ Built as s.20.1, s.20.4, s.20.5 and s.20.10 say:
    that cannot be reached, a hole in the frame list and an event user that is no key); the root pytest, ruff, mypy and
    the guard-hook tests.
 
-### 20.23 As built in step 3g-4 (2026-12-22; UNREVIEWED, to review R4)
+### 20.23 As built in step 3g-4 (2026-12-22; reviewed in R4)
 
 Built as s.20.1, s.20.2, s.20.3, s.20.5, s.20.7 and s.20.11 say. 3g-4, 3g-5 and 3g-6 name each other's types (the reader
 writes to 3g-5's FlowSink, the audit judges 3g-4's gaps), so they are one commit.
@@ -6488,7 +6488,7 @@ writes to 3g-5's FlowSink, the audit judges 3g-4's gaps), so they are one commit
 6. **What it means today**: nothing calls the reader yet (3h's engine will, every 250 ms). Two weak spots it leaves are
    in s.20.18, for R4.
 
-### 20.24 As built in step 3g-5 (2026-12-22; UNREVIEWED, to review R4)
+### 20.24 As built in step 3g-5 (2026-12-22; reviewed in R4)
 
 Built as s.20.1, s.20.8, s.20.9, s.20.10 (the stream audit) and s.20.12 say:
 1. **Changes**: new **fomo/audit.ts** (AUDIT_RULES, COMPLETENESS_RULES, NEVER_EXCUSED, `auditOf`, `touches`,
@@ -6512,7 +6512,7 @@ Built as s.20.1, s.20.8, s.20.9, s.20.10 (the stream audit) and s.20.12 say:
    never overlap) and an answer kept at a new time (the span holds the time).
 5. **What it means today**: nothing writes to the book yet (3h wires it to the reader and to the snapshots).
 
-### 20.25 As built in step 3g-6 (2026-12-22; UNREVIEWED, to review R4)
+### 20.25 As built in step 3g-6 (2026-12-22; reviewed in R4)
 
 Built as s.20.1 and s.20.10 say:
 1. **Changes**: new **fomo/anchors.ts** (`anchorOf`, `ratioBps`, BASELINE_RULES, `createBaselines`, FOMO_SIGNAL_RULES,
@@ -6531,7 +6531,7 @@ Built as s.20.1 and s.20.10 say:
 this commit: 5,690 tests, 5,689 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67%
 lines (notes.ts 99.65%, one guard no trade can reach; the other four 100%); root pytest, ruff, mypy, guard-hook tests.
 
-### 20.26 As built in step 3g-7 (2026-12-22; UNREVIEWED, to review R4)
+### 20.26 As built in step 3g-7 (2026-12-22; reviewed in R4)
 
 Built as s.20.1, s.20.11, s.20.12 and s.20.19 say; with it the 3g code is complete:
 1. **Changes**: **app/data-plane.ts** only: SafetyWiring gains `firstSeen: FirstSeenBook`; createSafety reads it once,
@@ -6563,7 +6563,7 @@ Built as s.20.1, s.20.11, s.20.12 and s.20.19 say; with it the 3g code is comple
 tests, 5,719 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67% lines (data-plane.ts
 100%); root pytest, ruff, mypy, guard-hook tests.
 
-## 21. The 3h design detail (UNREVIEWED, to review R4)
+## 21. The 3h design detail (reviewed in R4)
 
 Architect, 2026-12-22. Design only, no code. Facts used: VERIFIED_FACTS s.2 (the public endpoint's limits), s.9 and s.10
 (the client; getSignaturesForAddress: limit 1 to 1,000, about 242 B an entry in one sample), s.19 (stream rates, new pools
@@ -7254,7 +7254,7 @@ of `limit` entries decodes, one more is refused; METHOD_TABLE's row for the meth
 - The shadow: no file made (a temp folder watched), no database; maxVets 0, 40, and 41 a TypeError; the curve first, the pool
   only on `curve-complete`; the leak scan on report(); its object has no `deps`, `redeemer` or `issuer`.
 
-### 21.13 As built in step 3h-0 (2026-12-22; UNREVIEWED, to review R4)
+### 21.13 As built in step 3h-0 (2026-12-22; reviewed in R4)
 
 Built as s.21.8's D24 item says:
 1. **Changes**: chain/rpc.ts `MAX_SIGNATURES` 100 -> 1,000, and the texts that named 100 in chain/rpc.ts, chain/client.ts,
@@ -7272,7 +7272,7 @@ Built as s.21.8's D24 item says:
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 5,726 tests, 5,725 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67% lines; root pytest, ruff, mypy, guard-hook tests.
 
-### 21.14 As built in step 3h-1 (2026-12-22; UNREVIEWED, to review R4)
+### 21.14 As built in step 3h-1 (2026-12-22; reviewed in R4)
 
 Built as s.21.2 and s.21.8 say:
 1. **Changes**:
@@ -7303,7 +7303,7 @@ Built as s.21.2 and s.21.8 say:
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 5,778 tests, 5,777 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.68% lines; root pytest, ruff, mypy, guard-hook tests.
 
-### 21.15 As built in step 3h-4 (2026-12-22; UNREVIEWED, to review R4)
+### 21.15 As built in step 3h-4 (2026-12-22; reviewed in R4)
 
 Built as s.21.2 and s.21.6 say:
 1. **Changes**: **app/data-jobs.ts** (new): `createP0Plan` with P0_RULES, `createP3Plan` with P3_RULES, `createRentBook`. It
@@ -7333,7 +7333,7 @@ Built as s.21.2 and s.21.6 say:
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 5,840 tests, 5,839 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.67% lines; root pytest, ruff, mypy, guard-hook tests.
 
-### 21.16 As built in step 3h-2 (2026-12-22; UNREVIEWED, to review R4)
+### 21.16 As built in step 3h-2 (2026-12-22; reviewed in R4)
 
 Built as s.21.2 to s.21.5 say, with four sentences of s.21.3 and s.21.4 made exact:
 1. **Changes** (all new): **app/loops.ts** (`createLoop`), **app/chain-health.ts** (`createChainHealth`, `isOurBug`),
@@ -7364,7 +7364,7 @@ Built as s.21.2 to s.21.5 say, with four sentences of s.21.3 and s.21.4 made exa
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 5,984 tests, 5,983 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.68% lines; root pytest, ruff, mypy, guard-hook tests.
 
-### 21.17 As built in step 3h-3 (2026-12-22; UNREVIEWED, to review R4)
+### 21.17 As built in step 3h-3 (2026-12-22; reviewed in R4)
 
 Built as s.21.2, s.21.7 and s.21.8 say, with three sentences of s.21.7 and s.21.8 made exact:
 1. **Changes**: new **app/health-alerts.ts** (`CHAIN_ALERTS`, `ALERT_RULES`, `createAlertLimiter`) and **app/vet-tally.ts**
@@ -7397,7 +7397,7 @@ Built as s.21.2, s.21.7 and s.21.8 say, with three sentences of s.21.7 and s.21.
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 6,068 tests, 6,067 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.
 
-### 21.18 As built in step 3h-5 (2026-12-22; UNREVIEWED, to review R4 part 2)
+### 21.18 As built in step 3h-5 (2026-12-22; reviewed in R4 part 2)
 
 Built as s.21.2, s.21.3 and s.21.6 say, with one sentence of s.21.3 made exact (when the first signal step comes):
 1. **Changes**: **app/data-plane.ts** gains `createDataPlane` and `PLANE_RULES`: one governor, stream, read client, health, set of
@@ -7429,7 +7429,7 @@ Built as s.21.2, s.21.3 and s.21.6 say, with one sentence of s.21.3 made exact (
 **Checks** (2026-12-22), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
 6,122 tests, 6,121 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.
 
-### 21.19 As built in step 3h-6 (2026-12-22; UNREVIEWED, to review R4 part 2)
+### 21.19 As built in step 3h-6 (2026-12-22; reviewed in R4 part 2)
 
 Built as s.21.5 and s.21.9 say:
 1. **Changes**: **app/engine.ts** alone. `openEngine` makes the one data plane (it does not start it), gives the authority the
@@ -7603,7 +7603,7 @@ A node that answers a P3 read with -32602 latches entries off until a restart: l
 - data-plane, after 3h-5: `drainLogs(100)`, `auditCoverageBps`, `signalOpen`, a refused rent asked again, the new code and count.
 - The C61 property and the replay run on with the new fields.
 
-**As built** (2026-12-22; UNREVIEWED, to review R4 part 2). All eleven points are built as written above, and point 12:
+**As built** (2026-12-22; reviewed in R4 part 2). All eleven points are built as written above, and point 12:
 1. **Changes**: fomo/audit.ts, fomo/anchors.ts, fomo/trades.ts, fomo/flow.ts, ingest/notes.ts, ingest/gaps.ts, ingest/logs.ts,
    app/health.ts, app/health-alerts.ts, app/data-jobs.ts, app/vet-tally.ts, app/data-plane.ts; for point 12 safety/policy.ts,
    safety/vet.ts, safety/deploy.ts and safety/probe.ts. app/data-jobs.ts may now take
@@ -7648,7 +7648,9 @@ breaks every second tick makes 1,820 gaps a code in 910 s, and `snapshot` went t
 - The gaps are gone through once per span and moment, for the judgement and for the window's `gaps` codes alike, not once per coin.
 - A coin's own `mint-evicted` gap is kept by coin (at most 500, then one that touches every coin, as P147 says; a second one of
   the same coin widens the first). It answers for that coin only: `pending` first, then `hard-gap`, and its code joins the others.
-- What a snapshot says for a list of at most 200 gaps a code is exactly what it said before.
+- What a snapshot says for a list of at most 200 gaps a code is exactly what it said before, but for a coin with two holes of its own that
+  do not touch (the book makes none: each reaches back 910 s). Past 200 it is stricter for longer: after 45 minutes of one gap a second the
+  15-minute window was `audited` again at minute 57 instead of 48 (one every 4 s: 47 instead of 46).
 
 **P153 25 pools a read** (security B, risk 2, LOW). `NOTE_RULES.poolBatchMax` 100 becomes 25: each pool costs one address
 derivation, measured 0.07 s for 100 ordinary ones and 0.2 s for slow ones; chosen by a hostile node perhaps 0.6 s, every 5 s.
@@ -7666,7 +7668,7 @@ derivation, measured 0.07 s for 100 ordinary ones and 0.2 s for slow ones; chose
   enter the shadow through it. 3i hands its storage in as an option, never as an import there.
 
 **P156 The paper order's wait and read floor** (C121; risk 1, HIGH, due before the first paper trade; formula by the
-risk-guardian). ENGINE_DESIGN s.4 and s.17 are corrected by this. Two premises were wrong. The quote's slot is the pool read's
+risk-guardian, made stricter by it on 2026-12-22 after the tests' author's finding). ENGINE_DESIGN s.4 and s.17 are corrected by this. Two premises were wrong. The quote's slot is the pool read's
 `contextSlot`, which may trail the feed by up to 23 slots, so a floor counted from it can lie before the decision. And a slot
 takes about 214 ms (VERIFIED_FACTS s.4; the shadow measured 217 to 240), not 400: at 400 ms no attempt with inputs 200 ms old or
 more could fill, at 214 ms some could be filled with a state from before the decision. That flatters.
@@ -7674,37 +7676,85 @@ With k = 1 (real) or 2 (shadow), n the attempt, X = extraLatencyMs, D = the inpu
 same for buys and sells:
 1. **Wait** w(n) = (k - 1) x D + k x n x X from the run's start (`attemptDelayMs` gains D; w(n) + D = L(n), so the shadow's extra D
    is waited, not only counted).
-2. **S** = the feed's slot, read once when that wait has ended.
-3. **Settle**: 500 ms more from that reading (`PAPER_RULES.settleMs`), so that a node slightly behind can catch up. It rests on the
-   shadow's lag counts; it may be raised on evidence, never lowered.
-4. Then, in this order: a buy's gate (closed: `gate-closed`, no fee, the order stops); for n >= 2 the window by the feed's slot
-   read now (unknown, or past `lastFeedSlot`: `window-passed`, no fee, expired); from here on the attempt is sent and pays its fees.
-5. **Floor** F = max(Q + ceil(w(n) / 400), S). S unknown: `read-failed`, no read made. F past `endSlot`: `read-failed`, expired, no read
-   made. Else the pool is read with F as its minimum slot; an answer below F is `read-early`, one past `endSlot` `read-failed` and expired.
-6. An account close reads no pool: it takes the feed's slot after the settle, as before.
+2. **The feed is read three times**: A once at the run's start (all attempts use it), S0 when the wait has ended, S1 when the settle has
+   ended; each with its moment on the monotonic clock.
+3. **Settle**: 1,000 ms from S0's reading (`PAPER_RULES.settleMs`), so that a node slightly behind can catch up. In the shadow the slowest
+   answer trailed the stream by 864 ms; it may be raised on evidence, never lowered.
+4. Then, in this order: a buy's gate (closed: `gate-closed`, no fee, the order stops); for n >= 2 the window by S1 (unknown, or past
+   `lastFeedSlot`: `window-passed`, no fee, expired); from here on the attempt is sent and pays its fees.
+5. **Floor** F = max(Q + ceil(w(n) / 400), A + floor(max(w', w(n)) / 250), S0, S1 - ceil(e / 200)), with w' the ms that really passed from A's reading to
+   S0's (so a stalled event loop is covered too; w(n) at the least, as a timer may fire just under 1 ms early: 141 of 400 waits measured) and e those from S0's to S1's. A, S0 or S1 unknown, or S1 not above S0 (no new slot in a
+   settle where four or five are due): `read-failed`, no read made. F past `endSlot`: `read-failed`, expired, no read made. Else the
+   pool is read with F as its minimum slot; an answer below F is `read-early`, one past `endSlot` `read-failed` and expired.
+6. An account close reads no pool: it takes S1, as before the feed's slot when its wait was over.
+7. **A unknown** ends a buy or a sell after its first attempt: that attempt runs as above (wait, settle, a buy's gate) and is `read-failed` with
+   its fees, the order is `failed`, and no second attempt is made, because waiting longer cannot make A known and only holds up the exit
+   loop. S0 or S1 unknown, or a feed that stood still, ends only its attempt. An account close does not use A and goes on as before.
+8. **Nothing is waited for in vain**: judged before the wait of attempt n, and before item 7: when Q + ceil(w(n) / 400) is above `endSlot`, no pool state
+   could do, and for an account close the chain is past the end by then at any speed seen (for it this is only stricter). Without the wait,
+   the settle or a read: a buy asks its gate first (closed: `gate-closed`, as above); then the attempt is `read-failed` with its fees and the order
+   `expired`. The same for a sell and an account close, 1x and 2x, any n. (A shadow of a sale with 10-minute-old inputs slept 10 minutes for nothing.)
+Why four terms: the feed keeps its last slot for 2,000 ms, so S0 alone can be old (found by the tests' author, measured with the real
+feed: a sale filled 1.3 s too early). A + w' / 250 says how far the chain must have come since the start, whatever the feed says (217 to
+240 ms a slot measured, so 250 seldom refuses a healthy read); S1 - e / 200 says where it was at S0's moment, counted back at no more
+than 5 slots a second (4.7 measured), and corrects a feed that was silent and came back. Left, and accepted by the risk-guardian: with a
+silent feed a real order's fill can still be about 2 slots early at n = 1, 4 to 5 at n = 3 (the shadow's, which waits longer, about 9); a feed already late at the start and staying equally late
+is not seen (C123 counts those fills).
 Unchanged: L(n) (`latencyMs`, the fill's too), `endSlot` = Q + 150, `lastFeedSlot` = `endSlot` - ceil(L(n) / 400), prices, fees, rolls.
 `attemptWindow(quoteSlot, latency)` keeps `lastFeedSlot` and `endSlot` and loses `minReadSlot`. `attemptDelayMs(n, decidedAt, inputsAsOf,
 model)` takes what `latencyMs` takes, checks it the same way, and gives w(n). A new pure `readFloor(quoteSlot: Slot, waitedMs: number,
-feedSlot: bigint | null): Slot | null` gives F, null when the feed's slot is unknown; a bad quote slot or wait is a PaperModelError as in
-`attemptWindow`.
+start: FeedReading, waited: FeedReading, settled: FeedReading): Slot | null` gives F, with `FeedReading = { slot: bigint | null, atMs: number }`;
+null when a slot is unknown (not a bigint, or below 0) or the third is not above the second. A bad quote slot or wait is a PaperModelError as
+in `attemptWindow`; so are moments that are not finite or go back (`bad-time`). `PAPER_RULES` gains `settleMs: 1_000`, `slowSlotMs: 250`
+and `fastSlotMs: 200` (ms a slot at the slowest and the fastest that this rule believes).
 
-| Case | w | Q + ceil(w / 400) | S | F | Read sent at | |
-|---|---|---|---|---|---|---|
-| A: buy, 214 ms a slot, D = 1,000, Q = 1,000, the feed at 1,020 at the decision, 1x n = 1 | 2,000 | 1,005 | 1,029 | 1,029 | 2,500 ms | a node 20 slots behind answers 1,011: refused |
-| A, 2x n = 1 | 5,000 | 1,013 | 1,043 | 1,043 | 5,500 ms | |
-| B: sell, 400 ms a slot, D = 200, Q = 1,000 = the feed, 1x n = 1 | 2,000 | 1,005 | 1,005 | 1,005 | 2,500 ms | 1,006 answers: fills |
-| B, 2x n = 1 | 4,200 | 1,011 | 1,010 | 1,011 | 4,700 ms | 1,011 answers: fills |
+| Case (settle 1,000 ms, X = 2,000) | w | Q + ceil(w / 400) | A + floor(w' / 250) | S0 | S1 - ceil(e / 200) | F | |
+|---|---|---|---|---|---|---|---|
+| A: buy, 214 ms a slot, D = 1,000, Q = 1,000, the feed at 1,020 at the start, 1x n = 1 | 2,000 | 1,005 | 1,028 | 1,029 | 1,029 | 1,029 | read at 3,000 ms; a node 20 behind answers 1,014: refused |
+| A, 2x n = 1 | 5,000 | 1,013 | 1,040 | 1,043 | 1,043 | 1,043 | |
+| B: sell, 400 ms a slot, D = 200, Q = 1,000 = the feed, 1x n = 1 | 2,000 | 1,005 | 1,008 | 1,005 | 1,002 | 1,008 | 1,007 answers: refused (a chain this slow is not believed) |
+| B, 2x n = 1 | 4,200 | 1,011 | 1,016 | 1,010 | 1,008 | 1,016 | 1,013 answers: refused |
+| B at 214 ms a slot, 1x n = 1 | 2,000 | 1,005 | 1,008 | 1,009 | 1,009 | 1,009 | 1,014 answers: fills |
+| B at 214 ms a slot, 2x n = 1 | 4,200 | 1,011 | 1,016 | 1,019 | 1,019 | 1,019 | 1,024 answers: fills |
+| C: the feed and the chain at 850 at the start, the stream silent from 300 ms, one old slot in the settle; w = 2,000 | 2,000 | | 858 | 851 | 847 | 858 | read at 3,000 ms; a node 9 behind answers 855: refused |
 
-What it means for paper results: the price can no longer come from before the wait has ended. A buy lost to `read-failed` or
-`read-early` also misses its possible loss, so those are counted and shown beside every paper result (C123).
+What it means for paper results: the price can no longer come from before the wait has ended, but for the few slots named above. A buy lost to `read-failed` or
+`read-early` also misses its possible loss, so those are counted and shown beside every paper result, sales too (C123).
+
+**P157 An emptied curve is a finished one** (found by C115's shadow: 14 of its 29 vets; no reviewer finding). When a coin moves to PumpSwap,
+pump.fun leaves its curve account in place with `complete` 1 and all four reserves 0 (seen live on 2026-12-22 and 2026-12-23, every finished curve
+looked at; VERIFIED_FACTS s.17 had the real reserves only). The reader refused it as `malformed`, so the vet said `venue-unsupported`,
+the shadow never went on to the coin's pool, and Phase 4's exit of a coin that moved while held could not have told a finished curve
+from a broken one. It failed closed; nothing was at risk.
+- `PoolRefusal` gains `curve-complete`. `poolReadOf` gives it for a curve that is `complete` with its virtual and real reserves all four 0, after
+  the checks for `newer`, `malformed` and `quote-not-sol`, before the fees. Every other curve is judged as before: a complete one that still has its
+  virtual reserves is read, one with a virtual reserve 0, or an emptied one that is not `complete`, is `malformed`.
+- The vet's venue result for it is what a complete curve already gives: `reject`, `curve-complete`, `{}`. The pool reader counts it under its own
+  code and answers null, as for every refusal, so one read alone still does not tell an exit why: C122 grows by that (Phase 4's exit asks for the reason). The 115 B curves (s.18's note) stay refused as `malformed`.
 
 **Conditions, new or changed**
-- C121: met by P156 when built and confirmed by the risk-guardian.
+- C121: closed by the risk-guardian on 2026-12-23, on P156 as built.
 - C122 (Phase 4's exit loop) grows: after a 403 the pool reads stop for about 15 minutes, and a restart meanwhile never confirms the
   cluster, so no sale is possible at all: its own message to the owner. A wrong cluster lasts until a restart. `slot-unknown`
-  is not in exit-step.ts's BLOCKED set, so it never counts toward `exit-blocked`: it must. A coin that finished its curve while the
+  is not in exit-step.ts's BLOCKED set, so it never counts toward `exit-blocked`: it must. A node that keeps the slot feed silent stops every
+  paper sale while each try pays its fees (P156): the owner's message covers it. So does a stream that trails: a slot below the accepted one does not
+  move the feed, S1 then equals S0 unless an HTTP answer comes in the settle, and most paper sales are refused; C123's report shows the count. After `failed` or `expired`
+  the exit loop never sends a new order at once: a pause and a limit first. A coin that finished its curve while the
   bot was down is sold on C73's canonical pool.
-- **C123**: paper buys that ended `read-failed` or `read-early` are counted and shown beside every paper result (Phase 4's report).
+- **C123**: beside every paper result Phase 4's report shows, for buys and for sells: orders that ended `read-failed` or `read-early` (a refused
+  buy misses its possible loss; a refused sale keeps a position that may recover); fills that came after a refused read (about 2 s later, cheaper in a
+  falling coin); the `below-min` answers of the real order's own fill reads (the pool reader turns a state below F into null, so the engine stores
+  `read-failed`; the reader's total also has the entry and exit steps' reads and the shadow's); and fills made while the stream was not live at the start.
+  The report also says that a slow chain stops paper sales: a fill is certain only up to about 375, 312 and 291 ms a slot for n = 1, 2 and 3.
+  And Phase 4's exit loop must hand over fresh inputs: at X = 2,000 the shadow of a sale whose inputs are known to be over 56 s old always
+  expires (with an unknown age it waits 6 s and can land), and a shadow sale that does not land is worth 0, which would say nothing about the market.
+  The other way round it could flatter: an unknown age is taken as 2 s. So Phase 4 always hands over the inputs' real age, for buys and sales, and
+  the report counts the orders whose age was unknown.
+
+- **C125** (security's confirmation, LOW, tests only; first thing in 3i, before it adds storage): A17 looks one level deep. A test must follow the runtime
+  imports from A17's files and refuse storage/, app/run-files.ts, app/authority.ts, app/storage-boot.ts, app/approve-tx.ts, signer/, telegram/, ops/ and
+  cli/. Today one storage file is loaded, not used: app/faults.ts takes the class `StorageError` from storage/sqlite.ts; a file of its own for that class
+  removes the exception. No database is opened by the shadow.
 
 **Accepted as they are** (both reviewers): R270 to R282, R310 to R330, R350 to R366, the 800,000 characters, the first page's
 `feed-unknown`, a vet still running at stop(), RPC_ERRORS beside PROVIDER_BLOCKED, open times that go on after stop(), the joined
@@ -7719,7 +7769,59 @@ breakers, close(), `failureWord`, s.21.19 item 10 and the CLUSTER row.
 - notes (P153): 25 and 26 waiting pools; the 26th comes after the first are learned.
 - the shadow (P154): coin 20,001 is never vetted by the 4-minute rule; the ones before it are.
 - A17 (P155): the reviewer's two cases as canaries, and a name bound to another file; a body of `isDataParts` that names storage.
-- the paper wait (P156): both cases above to the ms and the slot, 1x and 2x, buy and sell, n = 1 to 3; a 214 ms world with a node 23
-  slots behind; an unknown feed at S (fees, no read), at the window check; a gate that closes during the settle; F on `endSlot` and one
-  past it; a slow first read; D null; an account close; P: no landed fill's slot is below S or below Q + ceil(w / 400), whatever the
-  node, the feed and the clock do; P: w(n) + D = L(n).
+- the emptied curve (P157): complete and all four 0 on each layout: `curve-complete` from `poolReadOf`, from the vet, and in the reader's counts;
+  each single reserve not 0, and `complete` 0 with all four 0: as before; the shadow then vets the canonical pool, once.
+- the paper wait (P156): the cases above to the ms and the slot, 1x and 2x, buy and sell, n = 1 to 3; a stalled event loop (w' far above w); A, S0 or S1
+  unknown; S1 equal to S0; P: F is never below A + floor(max(w', w) / 250); a 214 ms world with a node 23
+  slots behind; an unknown feed at S0 or S1 (fees, no read), at the window check; a gate that closes during the settle; F on `endSlot` and one
+  past it; a slow first read; D null; an account close; P: no landed fill's slot is below S0 or below Q + ceil(w / 400), whatever the
+  node, the feed and the clock do; P: w(n) + D = L(n). Items 7 and 8: A unknown for a buy, a sell, a close and the shadow; the wait that ends on
+  `endSlot` and one slot past it, at each n, gate open and closed; a shadow with 10-minute-old inputs sets no timer.
+
+**As built** (2026-12-23; confirmed by both reviewers, docs/REVIEWS.md). P152 to P157 are built as written above:
+1. **Changes**: fomo/flow.ts (P152), ingest/notes.ts (P153), app/engine.ts (P154), execution/paper-model.ts and execution/paper-exec.ts (P156),
+   ingest/pools.ts, app/pool-reader.ts and safety/vet.ts (P157). P155 is tests only. No limit in config/ or risk/ moved.
+2. **Measured**: the minute sample of 2,000 coins with 14,560 gaps: 0.04 to 0.07 s, was 8.2 to 8.5 s; the slowest tick that brings gaps 6 ms.
+3. **What the tests found**: in this design: S alone could be 2 s old (P156 got its four terms), timers fire just under 1 ms early (max(w', w)), P157's
+   first text was too wide. In the first code: a gap that was open and then closed passed the limit of 200; a coin's own hole told open
+   stayed open when it closed; a moment given as a text was taken for a number.
+4. **Readings** R370 to R381 (P152 to P155, P157) and R390 to R406 (P156; R400 replaced by item 7), in the tests' headers, are all accepted. Those that decide something:
+   R373 two closed holes of one coin are one, over what lay between; R379 only the flag and the four reserves decide; R391 the settle is
+   1,000 ms from S0's reading, also when a slow read used up the next wait; R392 an unknown feed ends only its attempt, F past the end the order;
+   R398 the real pool reader turns a state below F into null, so the engine stores `read-failed`, never `read-early`; R403 item 8 is judged before item 7; R406 an account
+   close with A unknown makes all its attempts.
+5. **Tests first**: by two test-engineers from the text above without the new code (D14). The main session's own beside them: old holes leave, and
+   after the 501 are one a later eviction is its own coin's again (flow-gaps.test.ts); the floor with a timer that fires early (paper-model.test.ts).
+   At 400 ms a slot a paper order no longer fills, so the engine tests that need a fill run at 214 ms, as mainnet does.
+6. **Planted bugs** (scratchpad mut-r5.py, on the real code): 91 (flow book 32, notes, shadow and curve 14, paper wait 45), 89 caught, two of them only
+   after the main session's two tests above. The 2 left change no answer: merging by start instead of by end covers the same time, and a
+   merged gap's count shows nowhere. The testers' own, on their own versions: 175 (108 paper, 67 the rest), all caught.
+
+**Checks** (2026-12-23), all exit 0: typecheck, lockfile check; coverage in a scratch checkout of exactly this commit:
+6,411 tests, 6,410 passed, 0 failed, 1 skipped (the storage test that a scratch checkout skips), 99.69% lines; root pytest, ruff, mypy, guard-hook tests.
+
+### 21.22 C115: the read-only shadow's 30 minutes (2026-12-22, on 6822274)
+Public node, from the build sandbox, no key, nothing stored, both reviewers' conditions met. Numbers only.
+
+| What | Result |
+|---|---|
+| Notes | 10,263 (5.7 a second), all accepted; 0 broken, truncated, unreadable, over a limit or ahead |
+| Legs | 4,382, 4,381 decoded; pools resolved 369, unresolved 118; no unknown or newer layout |
+| Loops | 0 throws; longest block 74 ms, none over 100 ms; 160 MB |
+| Requests | 305 answered, 2 failed, 67 shed at the lowest rank, 0 denied to buys, sales or vets; 2 answers "too many"; **0 simulations** |
+| Audits | 10 done, 5 skipped; coverage median 87.6%, lowest 72.1% |
+| Stream | **17 reconnects**, 18 spells down |
+| Entries blocked by DATA_STALE | **1,572 of 1,800 s**; FOMO_SIGNAL all of it (`drops-unmeasured`, as expected until C110) |
+| Windows gap-free | 1 minute 3,115 of 7,445; 5 minutes 340; 15 minutes 0 |
+| Vets | 29: 14 emptied curves (P157), 8 not quoted in SOL, 3 to the end (`kept-rent-unknown`, P74), 4 `stale-read` |
+| Slots | 216 ms each; an HTTP answer trailed the stream by at most 4 slots and 864 ms (n = 238) |
+
+**What the stream numbers do and do not say.** An 8-minute check with a second stream that carried slots only: both fell behind the HTTP answers
+after about a minute (10 to 30 slots, up to 44) and ended with code 1006 after 11 to 136 s, independently, while HTTP answered in 25 to 31 ms at the
+newest slot. So it is not our load. The sandbox's own notes list WebSocket upgrades as not supported by its proxy, so neither the node nor the
+bot can be judged from this. The health rules did what they should: no entry was possible for most of the time.
+- **C124**: the shadow runs again, 30 minutes, on the machine and with the provider the bot will use, before any paper result counts (Phase 7 at the
+  latest; possible on the owner's computer before). It must show: reconnects an hour, the share of time DATA_STALE blocks, windows complete, and the
+  stream's lag behind HTTP. **If the stream trails HTTP by more than 5 slots in over 1% of
+  samples, the risk-guardian looks at P156's floor again** (A, S0 and S1 would trail with it); if the 99th percentile of the answers' lag is above
+  1,000 ms, the settle is raised.

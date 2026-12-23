@@ -847,3 +847,8 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Dec 22, part 3h-6: the eyes joined to the engine. The bot's engine may now approve a buy only while its watching part has been
   healthy for ten minutes; selling never waits for that. There is also a trial run that only watches and counts: it has no
   wallet, no storage and no way to place an order.
+- Dec 23, the second review and the 30-minute trial: a pretend order can no longer use a price from before it was decided (it waits
+  about a second longer), a hostile data server can no longer hold the bot up for eight seconds a minute, and coins that have left
+  the launch market are recognised. The trial read all 10,263 messages that reached it, but the build computer's live
+  connection kept dropping and about one FOMO transaction in eight never arrived, so it must be repeated on the real machine
+  before any pretend result counts.

@@ -1,21 +1,25 @@
 // The paper executor (docs/ENGINE_DESIGN.md s.2 to s.4; step 8e): it pretends to send the frozen plan T2 handed
 // over. Nothing is ever signed, sent or written; it never throws. For each attempt n, up to min(plan.attempts, 3):
-// 1. wait on the monotonic timers until k x n x extraLatencyMs after the run's start (paper-model attemptDelayMs);
+// 1. wait on the monotonic timers until L(n) without the inputs' age has passed since the run's start (paper-model
+//    attemptDelayMs), then 1,000 ms more, so that a node slightly behind can catch up; read the slot feed at the start,
+//    before those 1,000 ms and after them (P156); a wait that alone ends past the window is not begun: a buy asks its
+//    gate, and the attempt is 'read-failed' with the order expired;
 // 2. a buy re-reads the buy gate (KILL, halts, pause, daily stop, breakers, the entry latch): closed, or a gate that
 //    throws, stops the order (that attempt is 'gate-closed', no fees); exits never ask it (invariant 21);
 // 3. before attempt 2 and 3 the feed's slot must be at or below the window's last feed slot, else 'window-passed'
 //    (not sent, no fees) and the order expired; an unknown feed slot counts as passed;
 // 4. from here the attempt is sent: its base and priority fees are charged whatever follows. A swap reads the pool
-//    at the read floor quoteSlot + ceil(L(n) / 400) (buys at P1, sells at P0) and checks the read (checkedRead);
-//    a failed, wrong or malformed read is 'read-failed', a read below the floor 'read-early', a read past the
-//    window's end 'read-failed' with the order expired (it was sent and cannot land); then the paper model's
-//    price (fillQuote, with our own overlay), 'curve-complete', 'read-failed' for reserves that give no fill,
-//    'below-min-out'; an account close reads no pool and needs a known feed slot. Last, the landing roll: p from
-//    the executor's own p75 (unknown, malformed or throwing: clamped), landed when the seeded roll is at or above p.
-//    The slippage limit is the plan's minimum output against the price at the real costs on the same read: the 2x
-//    shadow (costMultiplier 2, step 8i) fails it only where the real order would on that read, and its own doubled
-//    costs come off its output after (s.36: against the real plan's limit, the doubled costs alone would fail nearly
-//    every shadow, and the 2x ledger would measure nothing).
+//    at the read floor, the highest slot the chain had surely reached when the wait ended (paper-model readFloor; buys
+//    at P1, sells at P0), and checks the read (checkedRead); a feed that is unknown or stood still (unknown at the
+//    start: the order ends there, failed), or a failed, wrong or malformed read, is 'read-failed', a read below the
+//    floor 'read-early', a floor or a read past the window's end 'read-failed' with the order expired (it was sent and
+//    cannot land); then the paper model's price (fillQuote, with our own overlay), 'curve-complete', 'read-failed' for
+//    reserves that give no fill, 'below-min-out'; an account close reads no pool and needs a known feed slot. Last, the
+//    landing roll: p from the executor's own p75 (unknown, malformed or throwing: clamped), landed when the seeded roll
+//    is at or above p. The slippage limit is the plan's minimum output against the price at the real costs on the same
+//    read: the 2x shadow (costMultiplier 2, step 8i) fails it only where the real order would on that read, and its own
+//    doubled costs come off its output after (s.36: against the real plan's limit, the doubled costs alone would fail
+//    nearly every shadow, and the 2x ledger would measure nothing).
 // A landed buy pays its rent; a landed close (a sell that closes the account, or a close-account order) refunds
 // exactly the rent locked; the tip only when it lands. A bug (a PaperModelError, look-ahead included, a malformed
 // run, a part that throws where it may not) gives no fill and its code: the order stays submitted, and the
@@ -38,10 +42,12 @@ import {
   landedTip,
   latencyMs,
   pFailFor,
+  readFloor,
   rollBps,
   type AttemptOutcome,
   type AttemptWindow,
   type FeeSource,
+  type FeedReading,
   type Overlay,
   type PaperAttempt,
   type PaperFill,
@@ -105,7 +111,7 @@ interface Inputs {
   readonly overlay: Overlay;
   readonly rentLocked: Lamports;
   readonly model: PaperModel;
-  readonly steps: readonly { readonly latency: number; readonly delay: number; readonly window: AttemptWindow }[];
+  readonly steps: readonly { readonly latency: number; readonly delay: number; readonly inVain: boolean; readonly window: AttemptWindow }[];
   readonly fees: { readonly base: Lamports; readonly priority: Lamports };
   readonly tip: Lamports;
   /** The model at the real costs: the slippage limit's price (s.36). */
@@ -143,7 +149,10 @@ function inputsOf(r: PaperRun): Inputs {
   const steps = [];
   for (let n = 1; n <= Math.min(attempts, PAPER_RULES.maxAttempts); n += 1) {
     const latency = latencyMs(n, decidedAt, inputsAsOf, model);
-    steps.push(Object.freeze({ latency, delay: attemptDelayMs(n, model), window: attemptWindow(quoteSlot as Slot, latency) }));
+    const delay = attemptDelayMs(n, decidedAt, inputsAsOf, model);
+    // P156 item 8: the wait alone, in slots after the quote, ends past the window
+    const inVain = attemptWindow(quoteSlot as Slot, delay).lastFeedSlot < quoteSlot;
+    steps.push(Object.freeze({ latency, delay, inVain, window: attemptWindow(quoteSlot as Slot, latency) }));
   }
   return Object.freeze({
     plan,
@@ -204,12 +213,16 @@ export function createPaperExecutor(o: PaperExecutorParts): PaperExecutor {
       return true;
     }
   };
-  const sleepUntil = async (target: number): Promise<void> => {
+  const nowMs = (): number => {
     const now = mono.nowMs();
     if (typeof now !== 'number' || !Number.isFinite(now)) {
       throw new TypeError('the monotonic clock must give a finite number');
     }
-    const ms = Math.ceil(target - now);
+    return now;
+  };
+  const readFeed = (): FeedReading => ({ slot: feedSlot(), atMs: nowMs() });
+  const sleepUntil = async (target: number): Promise<void> => {
+    const ms = Math.ceil(target - nowMs());
     if (ms > 0) {
       await new Promise<void>((resolve) => {
         timers.after(ms, resolve);
@@ -218,10 +231,7 @@ export function createPaperExecutor(o: PaperExecutorParts): PaperExecutor {
   };
 
   const runOnce = async (r: PaperRun): Promise<PaperFill> => {
-    const start = mono.nowMs();
-    if (typeof start !== 'number' || !Number.isFinite(start)) {
-      throw new TypeError('the monotonic clock must give a finite number');
-    }
+    const begun = readFeed();
     const x = inputsOf(r);
     const { plan, kind, seed } = x;
     const list: PaperAttempt[] = [];
@@ -235,35 +245,51 @@ export function createPaperExecutor(o: PaperExecutorParts): PaperExecutor {
       const n = i + 1;
       const w = step.window;
       latency = step.latency;
-      await sleepUntil(start + step.delay);
+      let readings: readonly [FeedReading, FeedReading] | null = null;
+      if (!step.inVain) {
+        await sleepUntil(begun.atMs + step.delay);
+        const ended = readFeed();
+        await sleepUntil(ended.atMs + PAPER_RULES.settleMs);
+        readings = [ended, readFeed()];
+      }
       if (kind === 'buy' && !gateOpen()) {
         push(n, null, 'gate-closed', ZERO, 0n, null, 0);
         break;
       }
-      if (n >= 2) {
-        const feed = feedSlot();
-        if (feed === null || feed > w.lastFeedSlot) {
-          push(n, null, 'window-passed', ZERO, 0n, null, 0);
-          status = 'expired';
-          break;
-        }
+      if (readings === null) {
+        push(n, null, 'read-failed', x.fees, 0n, null, pFailFor(x.model, clamped(plan.cuPrice, plan.pool))); // too old before its wait began
+        status = 'expired';
+        break;
+      }
+      const [waited, settled] = readings;
+      if (n >= 2 && (settled.slot === null || settled.slot > w.lastFeedSlot)) {
+        push(n, null, 'window-passed', ZERO, 0n, null, 0);
+        status = 'expired';
+        break;
       }
       // sent: its fees are charged from here on
       const p = pFailFor(x.model, clamped(plan.cuPrice, plan.pool));
+      const floor = kind === 'close-account' ? null : readFloor(plan.quoteSlot as Slot, step.delay, begun, waited, settled);
       let readSlot: bigint;
       let out = 0n;
       let venueFee = 0n as Lamports;
       if (kind === 'close-account') {
-        const feed = feedSlot();
-        if (feed === null) {
+        if (settled.slot === null) {
           push(n, null, 'read-failed', x.fees, 0n, null, p);
           continue;
         }
-        readSlot = feed;
+        readSlot = settled.slot;
+      } else if (floor === null || floor > w.endSlot) {
+        push(n, null, 'read-failed', x.fees, 0n, null, p); // no state would do: none is asked for
+        if (floor === null && begun.slot !== null) {
+          continue;
+        }
+        status = floor === null ? 'failed' : 'expired'; // the start stays unknown however long it waits
+        break;
       } else {
         let raw: unknown;
         try {
-          raw = await pools.read({ venue: plan.venue, pool: plan.pool, mint: plan.mint }, slot(w.minReadSlot), kind === 'buy' ? 'P1' : 'P0');
+          raw = await pools.read({ venue: plan.venue, pool: plan.pool, mint: plan.mint }, floor, kind === 'buy' ? 'P1' : 'P0');
         } catch {
           raw = null;
         }
@@ -273,7 +299,7 @@ export function createPaperExecutor(o: PaperExecutorParts): PaperExecutor {
           continue;
         }
         readSlot = read.contextSlot;
-        if (readSlot < w.minReadSlot) {
+        if (readSlot < floor) {
           push(n, readSlot, 'read-early', x.fees, 0n, null, p);
           continue;
         }

@@ -284,6 +284,7 @@ function refusalCheck(refusal: PoolRefusal, venue: Venue, d: VetDeps): CheckResu
       return checkResult('venue', 'reject', 'layout-newer', {});
     case 'quote-not-sol':
     case 'fee-unexpected':
+    case 'curve-complete':
       return checkResult('venue', 'reject', refusal, {});
     default:
       return checkResult('venue', 'error', 'internal', {});

@@ -32,6 +32,7 @@ const CODE_SET: Readonly<Record<PoolReadCode, true>> = {
   'fee-unexpected': true,
   'not-canonical': true,
   'wrong-mint': true,
+  'curve-complete': true,
   'venue-disabled': true,
   'read-failed': true,
   timeout: true,

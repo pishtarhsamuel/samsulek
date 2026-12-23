@@ -102,6 +102,9 @@ export function curveWorld(o: CurveOpts = {}): CurveWorld {
   };
 }
 
+/** What pump.fun leaves of a curve whose coin moved to PumpSwap (P157): complete, all four reserves 0, the rest as it was. */
+export const EMPTIED: Readonly<Partial<CurveFields>> = Object.freeze({ complete: 1, virtualToken: 0n, virtualQuote: 0n, realToken: 0n, realQuote: 0n });
+
 // ---------------------------------------------------------------- PumpSwap
 
 /** The default reserves (synthetic): Q = 85 SOL + 3 SOL virtual = 88 SOL; waiting fees 0.2 SOL. */
@@ -212,4 +215,5 @@ export const REFUSALS = Object.freeze([
   'not-canonical',
   'wrong-mint',
   'venue-disabled',
+  'curve-complete', // P157
 ] as const);

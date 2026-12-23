@@ -238,7 +238,7 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
  * frozen plan and stores a shadow, so it never reaches the planner, T1, T2, T3, a token or the books; its storage file
  * imports only the storage plumbing, so it calls no other file's writer on its transaction (the per-file write rule
  * sees only its own SQL: AK re-check, security 4). Compared in lower case (a look-alike name on Windows or macOS is the
- * same file); a node: module or a package is not listed, so none.
+ * same file); a node: module or a package only where it is listed.
  */
 /**
  * A13 (PHASE3_DESIGN s.18.10, widened by s.19.12, P73): the only runtime edges from safety/ to ingest/, exactly two
@@ -438,6 +438,46 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
   'app/health.ts': {
     files: ['core/time.ts', 'risk/blocks.ts', 'app/chain-health.ts', 'app/health-alerts.ts'],
     why: 'the breakers judge what they are handed: no client, no clock, no time guard, no latch of their own (s.21.12, A12)',
+  },
+  // review R4 part 2 (PHASE3_DESIGN s.21.21, P155): the read-only shadow runs the data plane, so what the plane imports the
+  // shadow can reach. Exactly the files of 2026-12-22; one more is a reviewed change here (types are free)
+  'app/data-plane.ts': {
+    files: [
+      'node:crypto',
+      'chain/budget.ts',
+      'chain/client.ts',
+      'chain/ws.ts',
+      'config/caps.ts',
+      'core/encode.ts',
+      'core/units.ts',
+      'execution/paper-model.ts',
+      'fomo/addresses.ts',
+      'fomo/anchors.ts',
+      'fomo/audit.ts',
+      'fomo/first-seen.ts',
+      'fomo/flow.ts',
+      'ingest/notes.ts',
+      'risk/reserve.ts',
+      'safety/cache.ts',
+      'safety/cost.ts',
+      'safety/deploy.ts',
+      'safety/holders.ts',
+      'safety/mint.ts',
+      'safety/policy.ts',
+      'safety/probe.ts',
+      'safety/vet.ts',
+      'venues/events.ts',
+      'venues/fees.ts',
+      'venues/metaplex.ts',
+      'venues/program-data.ts',
+      'app/data-jobs.ts',
+      'app/health-alerts.ts',
+      'app/health.ts',
+      'app/loops.ts',
+      'app/pool-reader.ts',
+      'app/vet-tally.ts',
+    ],
+    why: 'no storage, authority or run file enters the read-only shadow through it: 3i hands its storage in as an option (s.21.21, P155)',
   },
   // step 3h-3 (PHASE3_DESIGN s.21.12, A12): the limiter is handed its clock, its sink and its latch, the tally its clock
   // and the vet it wraps; both import nothing at run time (types are free)
@@ -7036,10 +7076,12 @@ describe('architecture: step 3h-2 (PHASE3_DESIGN s.21.2 and s.21.12: the loops, 
     ]);
     allows([
       ['app/health.ts', MAKE],
-      ['app/data-plane.ts', "import { CHAIN_HEALTH_RULES } from './chain-health.ts';\nexport const f = CHAIN_HEALTH_RULES;"],
       ['app/engine.ts', "import type { ChainCounts } from './chain-health.ts';\nexport type C = ChainCounts;"],
       ['app/x.ts', "export type { ChainEvidence } from './chain-health.ts';"],
     ]);
+    // this rule lets the data plane take it; its own list (s.21.21, P155) has today's files only, so that one alone refuses it
+    const plane = checkSource('app/data-plane.ts', "import { CHAIN_HEALTH_RULES } from './chain-health.ts';\nexport const f = CHAIN_HEALTH_RULES;");
+    assert.deepEqual(plane.map((p) => p.startsWith('app/data-plane.ts: may import at runtime only node:crypto, ')), [true], plane.join('\n'));
   });
 
   it('CANARY: A12, app/loops.ts imports nothing at run time (types are free); no clock of its own', () => {
@@ -7304,5 +7346,99 @@ describe('architecture: step 3h-5 (PHASE3_DESIGN s.21.12: one client, one stream
         assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
       }
     }
+  });
+});
+
+describe('architecture: the data plane\'s own imports (review R4 part 2; PHASE3_DESIGN s.21.21, P155)', () => {
+  const rel = 'app/data-plane.ts';
+  const allows = (text: string): void => {
+    assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+  };
+
+  it('the list is exactly the files it imports at run time today, no fewer and no more', () => {
+    const files = RUNTIME_IMPORTS_ONLY[rel]?.files ?? [];
+    assert.deepEqual(files, [
+      'node:crypto',
+      'chain/budget.ts',
+      'chain/client.ts',
+      'chain/ws.ts',
+      'config/caps.ts',
+      'core/encode.ts',
+      'core/units.ts',
+      'execution/paper-model.ts',
+      'fomo/addresses.ts',
+      'fomo/anchors.ts',
+      'fomo/audit.ts',
+      'fomo/first-seen.ts',
+      'fomo/flow.ts',
+      'ingest/notes.ts',
+      'risk/reserve.ts',
+      'safety/cache.ts',
+      'safety/cost.ts',
+      'safety/deploy.ts',
+      'safety/holders.ts',
+      'safety/mint.ts',
+      'safety/policy.ts',
+      'safety/probe.ts',
+      'safety/vet.ts',
+      'venues/events.ts',
+      'venues/fees.ts',
+      'venues/metaplex.ts',
+      'venues/program-data.ts',
+      'app/data-jobs.ts',
+      'app/health-alerts.ts',
+      'app/health.ts',
+      'app/loops.ts',
+      'app/pool-reader.ts',
+      'app/vet-tally.ts',
+    ]);
+    assert.deepEqual(files.filter((f) => /^(?:storage|portfolio|signer|telegram|ops|cli)\//.test(f)), []);
+    const source = ts.createSourceFile(rel, readFileSync(path.join(SRC, rel), 'utf8'), ts.ScriptTarget.Latest, true);
+    const real = source.statements.flatMap((s) => {
+      if (!ts.isImportDeclaration(s) || s.importClause?.isTypeOnly === true || !ts.isStringLiteral(s.moduleSpecifier)) {
+        return [];
+      }
+      const spec = s.moduleSpecifier.text;
+      return [spec.startsWith('.') ? path.relative(SRC, path.resolve(SRC, path.dirname(rel), spec)).split(path.sep).join('/') : spec];
+    });
+    assert.deepEqual([...real].sort(), [...files].sort());
+  });
+
+  it('CANARY: any other import at run time is refused, storage, the authority and the run files first; types are free', () => {
+    const runs = 'may import at runtime only node:crypto, chain/budget.ts, chain/client.ts';
+    flaggedFor([
+      // the shadow would reach a file or an order through it
+      [rel, "import { bootStorage } from './storage-boot.ts';\nexport const f = bootStorage;", runs],
+      [rel, "import { createEngineAuthority } from './authority.ts';\nexport const f = createEngineAuthority;", runs],
+      [rel, "import { createAnchorFile } from './run-files.ts';\nexport const f = createAnchorFile;", runs],
+      [rel, "import { createKillSentinel } from './run-files.ts';\nexport const f = createKillSentinel;", runs],
+      [rel, "import { persistHaltTx } from './approve-tx.ts';\nexport const f = persistHaltTx;", runs],
+      [rel, "import { readActiveConfig } from './snapshot.ts';\nexport const f = readActiveConfig;", runs],
+      [rel, "import { createExitWatch } from './exit-watch.ts';\nexport const f = createExitWatch;", runs],
+      [rel, "import { createTagger } from './tags.ts';\nexport const f = createTagger;", runs],
+      // 3i's two repositories are handed in as an option, never imported here
+      [rel, "import { writeVerdict } from '../storage/repo-safety.ts';\nexport const f = writeVerdict;", runs],
+      [rel, "import { writeMinute } from '../storage/repo-flow.ts';\nexport const f = writeMinute;", runs],
+      [rel, "import { readActivePositions } from '../storage/repo-book.ts';\nexport const f = readActivePositions;", runs],
+      [rel, "import { openDb } from '../storage/sqlite.ts';\nexport const f = openDb;", runs],
+      [rel, "import { createPaperExecutor } from '../execution/paper-exec.ts';\nexport const f = createPaperExecutor;", runs],
+      [rel, "import { createApprovals } from '../risk/approval.ts';\nexport const f = createApprovals;", runs],
+      [rel, "import { unitInterval } from '../core/rng.ts';\nexport const f = unitInterval;", runs],
+      [rel, "import { writeFileSync } from 'node:fs';\nexport const f = writeFileSync;", runs],
+      [rel, "import path from 'node:path';\nexport const f = path;", runs],
+      // in every form
+      [rel, "import * as boot from './storage-boot.ts';\nexport const f = boot;", runs],
+      [rel, "import boot from './storage-boot.ts';\nexport const f = boot;", runs],
+      [rel, "import './storage-boot.ts';", runs],
+      [rel, "export { bootStorage } from './storage-boot.ts';", runs],
+      [rel, "export * from './storage-boot.ts';", runs],
+      [rel, "export const load = async (): Promise<unknown> => import('./storage-boot.ts');", runs],
+      [rel, "import { type BootReport } from './storage-boot.ts';\nexport type R = BootReport;", runs], // survives type stripping
+      ['app/Data-plane.ts', "import { bootStorage } from './storage-boot.ts';\nexport const f = bootStorage;", runs], // a look-alike name
+    ]);
+    allows("import type { BootReport } from './storage-boot.ts';\nimport type { BreakerSource } from './approve-tx.ts';\nexport type T = [BootReport, BreakerSource];");
+    allows("import { createHash } from 'node:crypto';\nimport { HARD_CAPS } from '../config/caps.ts';\nimport { createFlowBook } from '../fomo/flow.ts';\nimport { createLoop } from './loops.ts';\nexport const f = [createHash, HARD_CAPS, createFlowBook, createLoop];");
+    // the engine keeps what it had
+    assert.deepEqual(checkSource('app/engine.ts', "import { bootStorage } from './storage-boot.ts';\nexport const f = bootStorage;"), []);
   });
 });

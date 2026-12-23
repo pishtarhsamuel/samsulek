@@ -168,6 +168,9 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
   };
   let t = 0;
   let n = 0;
+  // P156 (PHASE3_DESIGN s.21.21): an order fills only when the feed brought a new slot in its settle, so the executor's feed goes on
+  // with its hand clock, a slot every 214 ms (it stood still before); the steps before T1 see `w.slot` as it is
+  const feedAt = (ms: number): bigint | null => (w.slot.value === null ? null : w.slot.value + BigInt(Math.floor(ms / 214)));
   const lines: DecisionInput[] = [];
   const pools = {
     read: (_want: ReadTarget, minSlot: bigint): Promise<PoolRead | null> => Promise.resolve({ ...READ, contextSlot: slot(minSlot > 1_000n ? minSlot : 1_000n) }),
@@ -236,7 +239,7 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
         timeoutSignal: () => new AbortController().signal,
       },
       mono: { nowMs: () => st },
-      slots: { currentSlot: () => w.slot.value },
+      slots: { currentSlot: () => feedAt(st) },
     },
   });
   const deps: PaperStepDeps = {
@@ -258,7 +261,7 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
         timeoutSignal: () => new AbortController().signal,
       },
       mono: { nowMs: () => (probe.monoBroken ? Number.NaN : t) },
-      slots: { currentSlot: () => w.slot.value },
+      slots: { currentSlot: () => feedAt(t) },
     },
     decisions,
     ids,
@@ -289,8 +292,8 @@ const EXIT: Omit<ExitSignal, 'positionId'> = Object.freeze({
   origin: Object.freeze({ kind: 'automatic' as const, sellSimPassed: true }),
 });
 
-async function approvedExit(p: PaperWorld, positionId: string): Promise<PaperOrder> {
-  const out = await exitStep(p.exit, { ...EXIT, positionId }, VERDICT.pool);
+async function approvedExit(p: PaperWorld, positionId: string, inputsAsOf: number | null = null): Promise<PaperOrder> {
+  const out = await exitStep(p.exit, { ...EXIT, positionId, inputsAsOf }, VERDICT.pool);
   assert.equal(out.kind, 'sent', show(out));
   if (out.kind !== 'sent') {
     throw new Error('unreachable');
@@ -456,6 +459,47 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
     }
   });
 
+  it('the gate closes during the 1,000 ms before the read (P156 item 4): gate-closed at no cost, for the KILL file, a halt, the latch and a breaker (P: the gate asked before the settle)', async () => {
+    const closes: readonly (readonly [string, (p: PaperWorld) => void])[] = [
+      ['the KILL file', (p) => void (p.w.sentinel.on = true)],
+      ['a halt', (p) => void persistHaltTx(p.w.store, 'disk-db')],
+      ['the latch', (p) => p.w.latch.set('bug')],
+      ['a breaker on all', (p) => void p.probe.breakers.push({ name: 'CLOCK', scope: { kind: 'all' }, until: null })],
+    ];
+    for (const [what, close] of closes) {
+      const p = paperWorld();
+      const order = await approvedEntry(p);
+      p.probe.hooks.push(() => undefined, () => close(p)); // the second wait is the settle
+      const out = await paperStep(p.deps, order);
+      assert.deepEqual(out, { kind: 'settled', orderId: planOf(order).orderId, fill: 'failed', status: 'closed' }, what);
+      assert.deepEqual(p.probe.waits, [2_000, 1_000], what);
+      assert.deepEqual(attemptsOf(p.w.db, planOf(order).orderId).map((a) => [a.outcome, a.baseFee, a.priorityFee]), [['gate-closed', 0n, 0n]], what);
+      assert.equal(readBook(p.w.db, 'paper').account.sol, 550_000_000n, what);
+    }
+  });
+
+  it('the slot unknown while an exit waits (P156 item 5): attempt 1 pays its fees and reads nothing, attempt 2 is window-passed; booked so, the position kept, the exit watch told (P: a fill at the quote\'s own floor)', async () => {
+    const p = paperWorld();
+    const buy = await approvedEntry(p);
+    await paperStep(p.deps, buy);
+    const exit = await approvedExit(p, planOf(buy).positionId);
+    const held = readPosition(p.w.db, planOf(buy).positionId).tokenUnits;
+    const sol = readBook(p.w.db, 'paper').account.sol;
+    p.probe.hooks.push(() => {
+      p.w.slot.value = null;
+    });
+    const told: string[] = [];
+    const out = await paperStep({ ...p.deps, engine: { ...p.deps.engine, exitWatch: { approved: () => undefined, refused: () => undefined, failed: (id) => void told.push(id) } } }, exit);
+    assert.deepEqual(out.kind === 'settled' ? [out.fill, out.status] : out.kind, ['expired', 'open'], show(out));
+    const attempts = attemptsOf(p.w.db, planOf(exit).orderId);
+    assert.deepEqual(attempts.map((a) => [a.outcome, a.readSlot]), [['read-failed', null], ['window-passed', null]]);
+    const fee = (attempts[0]?.baseFee ?? 0n) + (attempts[0]?.priorityFee ?? 0n);
+    assert.ok(fee > 0n && attempts[1]?.baseFee === 0n);
+    assert.equal(readBook(p.w.db, 'paper').account.sol, sol - fee, 'only the first attempt was paid');
+    assert.equal(readPosition(p.w.db, planOf(buy).positionId).tokenUnits, held);
+    assert.deepEqual(told, [planOf(buy).positionId]);
+  });
+
   it('a malformed order never makes the step reject: a null request, getters that throw (review AI, security 1)', async () => {
     const boom = (): never => {
       throw new Error('boom');
@@ -533,9 +577,13 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
       p.probe.monoBroken = true;
     });
     const out = await paperStep(p.deps, order);
-    assert.deepEqual(out, { kind: 'no-fill', orderId: planOf(order).orderId, code: 'error:unexpected' });
+    // P156: the readings' moments are checked (`bad-time`) where before only the time left for a read was ('unexpected'); which of the
+    // two finds the broken clock first is the builder's (R401 in paper-exec.test.ts), so either code will do
+    const code = out.kind === 'no-fill' ? out.code : 'none';
+    assert.ok(code === 'error:unexpected' || code === 'error:paper-bad-time', show(out));
+    assert.deepEqual(out, { kind: 'no-fill', orderId: planOf(order).orderId, code });
     assert.equal(orderStatus(p.w, planOf(order).orderId), 'submitted');
-    assert.ok(p.w.alerts.seen.some((a) => a.code === 'error:unexpected' && a.severity === 'bug'));
+    assert.ok(p.w.alerts.seen.some((a) => a.code === code && a.severity === 'bug'));
     assert.ok(p.lines.some((l) => l.kind === 'refusal' && l.codes.includes('run:no-fill')));
   });
 
@@ -700,7 +748,9 @@ describe('the 2x shadow of every paper order (step 8i; ENGINE_DESIGN s.4, s.22.2
     assert.equal(sh.networkFee, 2n * real.networkFee, 'both landed at the first attempt: every fee twice');
     assert.equal(sh.latencyMs, 2 * real.latencyMs, 'twice the latency');
     assert.equal(sh.rentPaid, real.rentPaid);
-    assert.equal(p.probe.shadowWaits[0], 2 * (p.probe.waits[0] ?? 0), 'it waits twice as long before its first attempt');
+    // P156 (PHASE3_DESIGN s.21.21): the inputs are 1,000 ms old, so the shadow waits 1,000 + 2 x 2,000 (it was twice the real
+    // wait, 4,000: its extra 1,000 was counted and never waited); each then settles 1,000 ms
+    assert.deepEqual([p.probe.waits, p.probe.shadowWaits], [[2_000, 1_000], [5_000, 1_000]], 'it waits longer before its first attempt');
     assert.ok(p.probe.shadowReads.length > 0 && p.probe.shadowReads.every((r) => r === 'P3'), show(p.probe.shadowReads));
     assert.equal(booksOf(p.w.db), before, 'no position, order, fill, cost line, intent, decision, approval or SOL moved');
     assert.equal(count(p.w.db, 'shadow_fills'), 1n);
@@ -777,6 +827,24 @@ describe('the 2x shadow of every paper order (step 8i; ENGINE_DESIGN s.4, s.22.2
       assert.deepEqual(await paperStep({ ...q.deps, shadow }, x), { kind: 'settled', orderId: planOf(x).orderId, fill: 'landed', status: 'closed' }, 'and the sell');
       assert.deepEqual(q.w.latch.blocked(), []);
     }
+  });
+
+  it('a sale on inputs 10 minutes old: it waits its own 2,000 ms, lands and is booked; its shadow sets no timer and reads nothing, and is stored as expired, at twice the fee (P156 item 8; P: a shadow that sleeps for 10 minutes)', async () => {
+    const p = paperWorld();
+    const buy = await approvedEntry(p);
+    assert.equal((await paperStep(p.deps, buy)).kind, 'settled');
+    await p.deps.shadow.idle();
+    const [waits, shadowWaits, shadowReads] = [p.probe.waits.length, p.probe.shadowWaits.length, p.probe.shadowReads.length];
+    const exit = await approvedExit(p, planOf(buy).positionId, T - 600_000);
+    const { orderId } = planOf(exit);
+    assert.deepEqual(await paperStep(p.deps, exit), { kind: 'settled', orderId, fill: 'landed', status: 'closed' });
+    await p.deps.shadow.idle();
+    assert.deepEqual(p.probe.waits.slice(waits), [2_000, 1_000], 'the sale: 1x waits no age');
+    assert.deepEqual([p.probe.shadowWaits.slice(shadowWaits), p.probe.shadowReads.slice(shadowReads)], [[], []], 'the shadow: w(1) = 604,000 ms, 1,510 slots of 400, where the window has 150');
+    const [real, sh] = [readFill(p.w.db, orderId), readShadowFill(p.w.db, orderId)];
+    assert.ok(real !== null && sh !== null);
+    assert.deepEqual([sh.status, sh.fillSlot, sh.outAmount, sh.rentRefunded, sh.networkFee, sh.latencyMs], ['expired', null, 0n, 0n, 2n * real.networkFee, 1_204_000]);
+    assert.deepEqual(p.w.latch.blocked(), []);
   });
 
   it('no shadow row when T3 did not book the real fill (a run that gave no fill, T3 busy every time)', async () => {

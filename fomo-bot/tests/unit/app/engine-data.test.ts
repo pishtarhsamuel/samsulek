@@ -40,10 +40,15 @@
 //   caller's (nothing of it touches the closed database).
 // - R321 The entry and the exit step compare the pool's slot with the feed's slot of before the read. The stream tells of a slot
 //   (processed) before an HTTP read answers at it (confirmed), so `paper` reports the chain's next slot before either step.
-// - R322 The paper executor asks for a pool state of quoteSlot + ceil((D + n x 2,000) / 400), D being the age of the decision's inputs
-//   (2,000 ms when unknown), but waits only n x 2,000 ms. Where slots are real, an attempt whose inputs are older than what is left
-//   of a slot is therefore 'read-failed' every time. `paper` stamps its inputs at the decision (D = 0). The finding is in the
-//   report of this step; no test here holds it.
+// - R322 (gone with P156, PHASE3_DESIGN s.21.21) The paper executor counted the inputs' age in its read floor and never waited it, so
+//   on a chain with real slots an order whose inputs were 200 ms old or more never landed (C121). `paper` stamped its inputs at
+//   the decision for that reason; now it takes any age, and the tests at "P156" below hold that every age lands.
+// - R397 The node behind HTTP trails the chain by 0, 4 to 6, 9 or 23 slots there, 23 being the most an entry or exit quote may trail
+//   the feed. The provider's stream tells one slot a second, a real slotSubscribe every one: `everySlot` gives the feed those.
+// - R398 The real pool reader answers a state below the floor with null and counts it as 'below-min', so over the plane such an
+//   attempt is stored as 'read-failed', not 'read-early'. (For C123: the two names do not tell the two causes apart.)
+// - R402 "The feed is read three times": the executor asks it at those moments and at no other, so an order of n attempts asks 1 + 2 n
+//   times (an attempt that is not waited for, item 8, asks nothing). `paper` tells a settle from a wait by that, and `heldTo` reads A, S0 and S1 off that list.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -62,7 +67,8 @@ import { BREAKER_NAMES, type BreakerScope, type BreakerState } from '../../../sr
 import { readPosition } from '../../../src/storage/repo-book.ts';
 import { readConfigHistory } from '../../../src/storage/repo-config.ts';
 import { writeOwnerConfig } from '../../../src/storage/repo-owner.ts';
-import { attemptsOf } from '../../../src/storage/repo-settle.ts';
+import { attemptsOf, readFill } from '../../../src/storage/repo-settle.ts';
+import { readShadowFill } from '../../../src/storage/repo-shadow.ts';
 import { tunablesWith, world as vetWorld, type World as Coin } from '../safety/vet-fixtures.ts';
 import { count } from '../storage/helpers.ts';
 import { TIMEOUT, slotAt, status } from './data-plane-world.ts';
@@ -74,6 +80,7 @@ import {
   buyNow,
   closed,
   engineWorld,
+  everySlot,
   healthy,
   moneyCheck,
   nextSlot,
@@ -86,6 +93,7 @@ import {
   spiedEngine,
   stepWall,
   withEngine,
+  type Asked,
   type EngineFile,
   type EngineWorld,
 } from './engine-world.ts';
@@ -127,6 +135,8 @@ const said = (o: EntryOutcome): readonly unknown[] => (o.kind === 'refused' ? [o
 const approvedBuy = (o: EntryOutcome, why = ''): void => {
   assert.equal(o.kind, 'approved', `${why} ${show(o)}`);
 };
+/** The one position that is open. */
+const readOpen = (e: PaperEngine): string => String(e.deps.db.get("SELECT id FROM positions WHERE status = 'open'")?.['id']);
 /** The position closed by hand, as a settled exit leaves it. */
 const gone = (e: PaperEngine, id: string): void => {
   e.deps.db.transaction((tx) => tx.run("UPDATE positions SET status = 'closed', token_units = '0', cost_basis = 0, closed_at = ? WHERE id = ?", BigInt(T), id));
@@ -153,6 +163,18 @@ function moreBreakers(): { list: unknown; asked: number; readonly source: PaperE
   };
   return m;
 }
+
+/**
+ * A slot every 214 ms, as mainnet has them. Tests in which a paper order must fill run on it: at the provider's own 400 ms none
+ * fills any more, as P156's floor counts a slot every 250 ms since the run's start.
+ */
+const PACE = 214;
+const paced = (): EngineWorld => engineWorld(undefined, 1, { slotMs: PACE });
+/** Moves the clocks on until the chain is `ms` into a slot. */
+const intoSlot = async (w: EngineWorld, ms: number): Promise<void> => {
+  const { slotMs } = w.chain;
+  await w.net.advance((ms - (w.net.now() % slotMs) + slotMs) % slotMs);
+};
 
 // ---------------------------------------------------------------- the wiring
 
@@ -542,18 +564,21 @@ describe('C13: the buy gate, at the second attempt of a buy that runs', { skip: 
   it("the clock steps 2,001 ms after attempt 1: attempt 2 is 'gate-closed', it costs nothing and nothing follows; after 2,000 ms all three are made (P: the gate on a kept verdict)", async () => {
     const outcomes = async (ms: number): Promise<readonly (readonly [string, boolean])[]> => {
       let list: readonly (readonly [string, boolean])[] = [];
-      await onHealthy(async (w, e) => {
-        const p = paper(w, e, FAILS);
-        const order = await p.buy();
-        p.before = (n) => {
-          if (n === 2) {
-            stepWall(w, e, ms);
-          }
-        };
-        const out = await p.run(order);
-        assert.deepEqual([out.fill, out.status], ['failed', 'closed']);
-        list = attemptsOf(e.deps.db, out.orderId).map((a) => [a.outcome, a.baseFee > 0n]);
-      });
+      await onHealthy(
+        async (w, e) => {
+          const p = paper(w, e, FAILS);
+          const order = await p.buy();
+          p.before = (n) => {
+            if (n === 2) {
+              stepWall(w, e, ms);
+            }
+          };
+          const out = await p.run(order);
+          assert.deepEqual([out.fill, out.status], ['failed', 'closed']);
+          list = attemptsOf(e.deps.db, out.orderId).map((a) => [a.outcome, a.baseFee > 0n]);
+        },
+        { w: paced() }, // P156: at 400 ms a slot no attempt is priced, so none would be a 'rolled-fail'
+      );
       return list;
     };
     const failed = ['rolled-fail', true] as const;
@@ -645,7 +670,7 @@ describe('nothing of the plane stops an exit (s.21.5, invariant 21)', { skip: !P
         assert.deepEqual([out.fill, out.status], ['landed', 'closed']);
         assert.equal(readPosition(e.deps.db, id).tokenUnits, 0n);
       },
-      { over: { breakers: more.source } },
+      { w: paced(), over: { breakers: more.source } }, // P156: at 400 ms a slot neither the buy nor the sell would fill
     );
   });
 
@@ -686,6 +711,253 @@ describe('nothing of the plane stops an exit (s.21.5, invariant 21)', { skip: !P
       assert.ok(held >= 40, 'the P3 loop held a request meanwhile');
       assert.equal(e.data.report().chain.denied.P0, 0);
     });
+  });
+});
+
+// ---------------------------------------------------------------- P156: paper orders on a chain with real slots
+
+/**
+ * P156's items 1 to 5 over one real run at 1x and the default 2,000 ms, whose reads are short. The feed is asked at the start (A), when
+ * the wait of attempt n ends (S0, at 2,000 n) and 1,000 ms later (S1). With the three known and S1 above S0 the read goes at S1's moment,
+ * at F = max(Q + 5 n, A + 8 n, S0, S1 - 5), and brings a state exactly when the node had got that far by the end of the read;
+ * without them no read goes. Gives, attempt by attempt, whether a state came.
+ */
+function heldTo(a: Asked): readonly boolean[] {
+  const [first, ...rest] = a.feeds;
+  assert.ok(first !== undefined && first.at === 0 && rest.length > 0 && rest.length % 2 === 0, show(a));
+  const reads = [...a.reads];
+  const came: boolean[] = [];
+  for (let i = 0; 2 * i < rest.length; i += 1) {
+    const n = i + 1;
+    const [s0, s1] = [rest[2 * i], rest[2 * i + 1]];
+    assert.ok(s0 !== undefined && s1 !== undefined);
+    assert.deepEqual([s0.at, s1.at], [2_000 * n, 2_000 * n + 1_000], show(a));
+    if (first.slot === null || s0.slot === null || s1.slot === null || s1.slot <= s0.slot) {
+      came.push(false);
+      continue;
+    }
+    const floor: bigint = [a.quoteSlot + 5n * BigInt(n), first.slot + 8n * BigInt(n), s0.slot, s1.slot - 5n].reduce((x, y) => (y > x ? y : x));
+    const r = reads.shift();
+    assert.ok(r !== undefined, `attempt ${String(n)} read nothing: ${show(a)}`);
+    assert.deepEqual([r.at, r.minSlot], [s1.at, floor], show(a));
+    assert.deepEqual(r.got, r.node >= floor ? r.node : null, show(a));
+    came.push(r.got !== null);
+  }
+  assert.deepEqual(reads, [], `a read that no attempt accounts for: ${show(a)}`);
+  return came;
+}
+
+describe('P156: a paper order over the plane, on a chain with real slots (s.21.21; C121)', { skip: !POSIX }, () => {
+  it('214 ms a slot: a buy and its sell land at their first attempt whatever the age of their inputs, unknown too (P: the floor of L, which is never waited: C121)', async () => {
+    // it said so of 400 ms a slot before; such a chain is no longer believed, see the next test
+    for (const age of [0, 200, 400, 800, 1_000, null]) {
+      await onHealthy(
+        async (w, e) => {
+          const p = paper(w, e, LANDS);
+          const bought = await p.buy(age);
+          assert.deepEqual([(await p.run(bought)).status, heldTo(p.asked())], ['open', [true]], `a buy, ${String(age)}`);
+          assert.ok(age === null ? p.asked().age === null : (p.asked().age ?? -1) >= age);
+          const sold = await p.sell(positionOf(bought), age === null ? null : e.deps.clock.now() - age);
+          const out = await p.run(sold);
+          assert.deepEqual([out.fill, out.status, heldTo(p.asked())], ['landed', 'closed', [true]], `a sell, ${String(age)}`);
+          assert.deepEqual(p.asked().reads.map((r) => r.priority), ['P0']);
+        },
+        { w: paced() },
+      );
+    }
+  });
+
+  it('400 ms a slot: a buy decided as a slot begins does not fill, with a node at the tip and whatever the age of its inputs; it pays its three attempts (P: the slots since the start left out, or counted at 400 ms)', async () => {
+    // A is told as the slot N begins, a slot ahead as a stream does: N + 1. The run begins 250 ms later and attempt n's read ends 2,000 n +
+    // 1,040 ms after that: 3,290, 5,290 and 7,290 ms, 8, 13 and 18 slots on. The node answers N + 8, + 13 and + 18 where A + 8 n is
+    // N + 9, + 17 and + 25. (Later in a slot attempt 1 can just make it.) The sale on such a chain is case B in paper-exec.test.ts.
+    await onHealthy(async (w, e) => {
+      for (const [i, age] of [0, 1_000, null].entries()) {
+        const p = paper(w, e, LANDS, e.deps, { index: i + 1 });
+        await intoSlot(w, 0);
+        const out = await p.run(await p.buy(age));
+        assert.deepEqual([out.fill, out.status, heldTo(p.asked())], ['failed', 'closed', [false, false, false]], String(age));
+        assert.deepEqual(p.asked().reads.map((r) => r.minSlot - r.node), [1n, 4n, 7n], `the slots it was short of, ${String(age)}`);
+        assert.ok(attemptsOf(e.deps.db, out.orderId).every((a) => a.outcome === 'read-failed' && a.baseFee > 0n && a.priorityFee > 0n));
+        moneyCheck(e);
+      }
+    });
+  });
+
+  it('214 ms a slot, a node that does not trail: both land, on a state of the end of their wait or later; the 2x shadow beside them waits its D too and lands no earlier (P: the shadow at twice the real wait)', async () => {
+    await onHealthy(
+      async (w, e) => {
+        everySlot(w, e);
+        const p = paper(w, e, LANDS, e.deps, { twice: true });
+        for (const side of ['buy', 'sell'] as const) {
+          const order: Awaited<ReturnType<typeof p.buy>> = side === 'buy' ? await p.buy(1_000) : await p.sell(readOpen(e), e.deps.clock.now() - 1_000);
+          const began = w.net.clock.mono;
+          const topAt = (ms: number): bigint => w.chain.top() - BigInt(Math.floor((w.net.clock.mono - began) / PACE)) + BigInt(Math.floor(ms / PACE));
+          const out = await p.run(order);
+          assert.deepEqual([out.fill, heldTo(p.asked())], ['landed', [true]], side);
+          const real = readFill(e.deps.db, out.orderId);
+          assert.ok(real !== null && real.fillSlot !== null);
+          // the chain, reckoned back from now, was at most one slot past this at 2,000 ms: the state is no older
+          assert.ok(real.fillSlot >= topAt(2_000) - 1n, `${String(real.fillSlot)} and ${String(topAt(2_000))}`);
+          await settled(w.net, p.shadow.idle());
+          const twice = readShadowFill(e.deps.db, out.orderId);
+          assert.ok(twice !== null && twice.fillSlot !== null, side);
+          const age = BigInt(p.asked().age ?? 0);
+          assert.deepEqual([twice.status, BigInt(twice.latencyMs)], ['landed', 2n * (age + 2_000n)]);
+          // w = D + 4,000 ms, and a settle of 1,000 more: at least (D + 4,000) / 214 slots after the start, less the one that had begun
+          assert.ok(twice.fillSlot >= topAt(Number(age) + 4_000) - 1n, `${String(twice.fillSlot)} and ${String(topAt(Number(age) + 4_000))}`);
+          assert.ok(twice.fillSlot > real.fillSlot && twice.outAmount <= real.outAmount);
+        }
+      },
+      { w: paced() },
+    );
+  });
+
+  it('214 ms a slot, a node 4, 5 or 6 slots behind a feed that is told every one: priced, by turns, and never, as the 1,040 ms from S0 to the end of the read are 4 or 5 slots (P: a floor a slot too low or too high)', async () => {
+    // F is S0 here, the slot that runs at w. With f the ms it had run by then, the read ends 1,040 ms later, 5 slots on when f >= 5 x 214 -
+    // 1,040 = 30, else 4. The three waits begin 2,000 ms apart, 74 ms further into a slot each time (2,000 = 9 x 214 + 74). The
+    // run starts 150 ms into a slot: f is 224 - 214 = 10, then 84, then 158. So the node answers at S0 + 4, + 5, + 5 less its lag.
+    // (A lag of 3 was the edge with a settle of 500 ms.)
+    const lags: readonly (readonly [bigint, readonly bigint[]])[] = [
+      [4n, [0n, 1n, 1n]],
+      [5n, [-1n, 0n, 0n]],
+      [6n, [-2n, -1n, -1n]],
+    ];
+    for (const [lag, past] of lags) {
+      await onHealthy(
+        async (w, e) => {
+          everySlot(w, e);
+          w.chain.behind = lag;
+          await w.net.advance(2_000);
+          moneyCheck(e);
+          const p = paper(w, e, FAILS);
+          const order = await p.buy(1_000);
+          await intoSlot(w, 150);
+          const out = await p.run(order);
+          assert.equal(out.fill, 'failed');
+          const why = `${String(lag)} behind`;
+          assert.deepEqual(heldTo(p.asked()), past.map((x) => x >= 0n), why);
+          const waited = [1, 3, 5].map((i) => p.asked().feeds[i]?.slot ?? -1n);
+          assert.deepEqual(p.asked().reads.map((r) => [r.minSlot, r.node - r.minSlot]), waited.map((s0, i) => [s0, past[i]]), why);
+          assert.deepEqual(attemptsOf(e.deps.db, out.orderId).map((a) => [a.outcome, a.readSlot]), p.asked().reads.map((r) => (r.got === null ? ['read-failed', null] : ['rolled-fail', r.got])), why);
+        },
+        { w: paced() },
+      );
+    }
+  });
+
+  it('214 ms a slot, a node 9 slots behind and a stream that falls silent 300 ms after a sale began: refused, silent for good or back with one old slot; the position is kept, and sells once both are well (P: the floor of S0 alone, which filled it 1.3 s too early)', async () => {
+    // A was told 250 ms before the run (the exit step's own time), S0 is the slot told at 300 ms: 550 ms later, A + 2 or A + 3. Silent for
+    // good, it is 2,700 ms old by S1's moment and so unknown (the feed keeps a slot for 2,000 ms): no read; and attempt 2 has no slot
+    // at its window. With one old slot at 2,500 ms S1 is S0 + 1 and the read goes, at A + 8: it ends 3,290 ms after A was told, 15 or
+    // 16 slots on, so the node answers with A + 6 or A + 7, which S0 alone would have taken. That answer is the feed's newest slot (its
+    // HTTP channel) at S0 and S1 of attempt 2: no new one in the settle, so no read, but its fees; attempt 3 has no slot at its window.
+    for (const back of [false, true]) {
+      await onHealthy(
+        async (w, e) => {
+          const p = paper(w, e, LANDS);
+          const bought = await p.buy();
+          assert.equal((await p.run(bought)).status, 'open');
+          const id = positionOf(bought);
+          const held = readPosition(e.deps.db, id).tokenUnits;
+          w.chain.behind = 9n;
+          await w.net.advance(6_000);
+          const order = await p.sell(id);
+          w.net.knobs.slots = false;
+          const start = w.net.now();
+          let last = 0n;
+          w.net.at(start + 300, () => {
+            last = w.chain.top();
+            e.slotFeed.report('stream', last);
+          });
+          if (back) {
+            w.net.at(start + 2_500, () => {
+              e.slotFeed.report('stream', last + 1n);
+            });
+          }
+          const out = await p.run(order);
+          const { feeds, reads } = p.asked();
+          assert.deepEqual(heldTo(p.asked()), back ? [false, false, false] : [false, false], show(p.asked()));
+          assert.deepEqual(feeds.slice(1, 3).map((x) => x.slot), [last, back ? last + 1n : null], show(p.asked()));
+          assert.equal(reads.length, back ? 1 : 0);
+          if (back) {
+            const [r] = reads;
+            assert.ok(r !== undefined && r.node > last && r.node < r.minSlot && r.minSlot === (feeds[0]?.slot ?? 0n) + 8n, show(p.asked()));
+            assert.deepEqual(feeds.slice(3, 5).map((x) => x.slot), [r.node, r.node], 'attempt 2 saw no slot but the refused answer');
+          }
+          const lost = ['read-failed', true] as const;
+          assert.deepEqual(attemptsOf(e.deps.db, out.orderId).map((a) => [a.outcome, a.baseFee > 0n]), [lost, ...(back ? [lost] : []), ['window-passed', false]]);
+          assert.deepEqual([out.fill, out.status, readPosition(e.deps.db, id).tokenUnits], ['expired', 'open', held]);
+          w.net.knobs.slots = true;
+          w.chain.behind = 0n;
+          await w.net.advance(30_000);
+          assert.deepEqual([(await p.run(await p.sell(id))).status, readPosition(e.deps.db, id).tokenUnits], ['closed', 0n]);
+        },
+        { w: paced() },
+      );
+    }
+  });
+
+  it('214 ms a slot, a node 23 slots behind: no buy and no sell lands, whatever the age of their inputs; each pays its three attempts; the position is kept, and sells once the node has caught up (P: C121, a fill with a state of before the decision)', async () => {
+    await onHealthy(
+      async (w, e) => {
+        const trail = async (slots: bigint): Promise<void> => {
+          w.chain.behind = slots;
+          await w.net.advance(6_000); // 23 slots are 4,922 ms: the node is past what it told before
+          moneyCheck(e);
+          assert.deepEqual(namesOf(e), ['FOMO_SIGNAL'], 'nothing of health sees a node that trails so');
+        };
+        const all = [false, false, false];
+        await trail(23n);
+        for (const [i, age] of [0, 1_000, null].entries()) {
+          const p = paper(w, e, LANDS, e.deps, { index: i + 1 });
+          const out = await p.run(await p.buy(age));
+          assert.deepEqual([out.fill, out.status, heldTo(p.asked())], ['failed', 'closed', all], `a buy, ${String(age)}`);
+          const [first] = p.asked().reads;
+          assert.ok(first !== undefined && first.node >= p.asked().quoteSlot + 5n, 'its state had passed the floor of the quote alone');
+          assert.ok(attemptsOf(e.deps.db, out.orderId).every((a) => a.outcome === 'read-failed' && a.baseFee > 0n && a.priorityFee > 0n));
+          moneyCheck(e);
+        }
+        assert.ok((e.data.report().pools.refused['below-min'] ?? 0) >= 9);
+        await trail(0n);
+        const p = paper(w, e, LANDS);
+        const bought = await p.buy(1_000);
+        assert.equal((await p.run(bought)).status, 'open');
+        const id = positionOf(bought);
+        const held = readPosition(e.deps.db, id).tokenUnits;
+        await trail(23n);
+        for (const asOf of [e.deps.clock.now(), e.deps.clock.now() - 1_000, null]) {
+          const out = await p.run(await p.sell(id, asOf));
+          assert.deepEqual([out.fill, out.status, heldTo(p.asked())], ['failed', 'open', all], `a sell, ${String(asOf)}`);
+          assert.equal(readPosition(e.deps.db, id).tokenUnits, held);
+        }
+        await trail(0n);
+        assert.deepEqual([(await p.run(await p.sell(id))).status, readPosition(e.deps.db, id).tokenUnits], ['closed', 0n]);
+      },
+      { w: paced() },
+    );
+  });
+
+  it('the provider goes away as a sell begins to wait: no slot when the wait has ended, so no read and no fill; the position is kept, and sells after it is back (P: the read sent all the same)', async () => {
+    await onHealthy(
+      async (w, e) => {
+        const p = paper(w, e, LANDS);
+        const bought = await p.buy();
+        assert.equal((await p.run(bought)).status, 'open');
+        const order = await p.sell(positionOf(bought));
+        w.net.knobs.answer = () => TIMEOUT;
+        w.net.knobs.refuseSockets = true;
+        w.net.drop();
+        const out = await p.run(order);
+        assert.deepEqual([out.fill, out.status, p.asked().reads], ['expired', 'open', []]);
+        assert.deepEqual(attemptsOf(e.deps.db, out.orderId).map((a) => [a.outcome, a.baseFee > 0n]), [['read-failed', true], ['window-passed', false]]);
+        w.net.knobs.answer = () => undefined;
+        w.net.knobs.refuseSockets = false;
+        await w.net.advance(120_000);
+        assert.equal((await p.run(await p.sell(positionOf(bought)))).status, 'closed');
+      },
+      { w: paced() },
+    );
   });
 });
 

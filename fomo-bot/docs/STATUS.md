@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-22
+Updated: 2026-12-23
 
 ## FIRST: make sure this is the newest handoff
 
@@ -19,7 +19,7 @@ next. On 2026-11-30 (late) the three were joined into one line (see "Branches").
 - Before ending a session: STATUS.md updated, commit, push, and give the owner the branch name in one line.
 - Never ask the owner something DECISIONS.md already answers.
 
-## FIRST in the next session (written 2026-12-16, updated 2026-12-22, latest): 3g built; 3h in progress
+## FIRST in the next session (written 2026-12-16, updated 2026-12-23, latest): 3g and 3h built and reviewed; 3i next
 
 Done on 2026-12-16:
 1. **Step 3e-4** (the cost rule at T1: risk/recheck.ts 'cost-above-rule' at min(tunable, HARD 500), risk/approve.ts
@@ -153,11 +153,16 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
   s.21.20, every change stricter) and is built: planted bugs 112, none left that changes anything.
 - **Review R4, part 2** (over 8da5396..6822274, 2026-12-22): both reviewers APPROVED WITH FINDINGS (REVIEWS.md); part 1's findings are
   confirmed fixed. 1 HIGH in older code (a paper order could be filled with a price from before the decision; no paper order runs
-  yet), 1 MEDIUM (a hostile data server could hold the bot for 8 s a minute), the rest LOW. The second fix round is designed
-  (s.21.21, P152 to P156, every change stricter): tests first by two testers, then the code; the same reviewers confirm it.
-Next: **3h's code** (the health loops and the engine's wiring, C111), in seven parts, each with its tests first (s.21.12):
-all seven and R4 are done; now the second fix round (s.21.21) and the 30-minute shadow (cleared by both reviewers for
-6822274), then 3i, 3j and R5, which close Phase 3.
+  yet), 1 MEDIUM (a hostile data server could hold the bot for 8 s a minute), the rest LOW.
+- **The 30-minute read-only shadow** (C115, 2026-12-22, s.21.22): it read all 10,263 messages that reached it and placed nothing, but its ten
+  checks found that about one FOMO transaction in eight had never arrived (median coverage 87.6%, lowest 72.1%). The live stream
+  dropped 17 times and buys were blocked 87% of the time; the build sandbox's network does not support such streams, so this
+  must be repeated on the real machine (C124) before any paper result counts. It found one real bug (coins that had moved market).
+- **The second fix round** (2026-12-23, s.21.21, P152 to P157, every change stricter): built, planted bugs 91, none left that changes
+  anything; both reviewers confirmed it (REVIEWS.md). **3h and R4 are done.**
+Next: **3i, 3j and R5**, which close Phase 3. First thing in 3i: C125 (a test that follows the shadow's imports all the way), before
+any storage is added. For the owner's step summaries: paper orders wait about a second longer an attempt, so that no result can
+use a price from before the decision, and paper orders lost to failed reads are counted beside every result (C123).
 Asked by the owner on 2026-12-22: when 3h is built and R4 has passed, tell them it is time to switch the session's model and
 give the commands again (they want a cheaper main model with a stronger advisor). The agents in .claude/agents/ inherit the
 session's model, so first ask whether to pin risk-guardian and security-auditor to the stronger one (a protected file).

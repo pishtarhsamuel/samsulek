@@ -20,13 +20,15 @@ import type { Venue } from '../../../src/risk/plan.ts';
 import { curvePda } from '../../../src/venues/pda.ts';
 import { setOf } from '../venues/fee-ref.ts';
 import { PROGRAM, buildCurve, buildFeeConfig, buildSwapGlobalConfig, buildSwapPool, buildTokenAccount, keyBytes, keyOf } from '../venues/layouts.ts';
-import { MINT, SALT, acct, bytesOf, curveWorld, mintOf, swapWorld, synthKey, type CurveWorld, type SwapWorld } from '../ingest/pool-fixtures.ts';
+import { EMPTIED, MINT, SALT, acct, bytesOf, curveWorld, mintOf, swapWorld, synthKey, type CurveWorld, type SwapWorld } from '../ingest/pool-fixtures.ts';
 
 type Accounts = readonly (Account | null)[];
 type Result = ChainResult<Accounts>;
 type Answer = (keys: readonly Address[], opts: Readonly<Record<string, unknown>>) => Promise<Result>;
 
 const SLOT = 1_000n as Slot;
+/** P157's code (by way of string: these tests were written before the type had it). */
+const COMPLETE = 'curve-complete' as string as PoolReadCode;
 const ALL_CODES: readonly PoolReadCode[] = [
   'venue-unsupported',
   'missing',
@@ -37,6 +39,7 @@ const ALL_CODES: readonly PoolReadCode[] = [
   'not-canonical',
   'wrong-mint',
   'venue-disabled',
+  COMPLETE,
   'read-failed',
   'timeout',
   'below-min',
@@ -188,7 +191,7 @@ function harness(o: { notes?: (v: Venue) => void; timers?: Partial<Timers>; mono
 /** The codes that moved between two snapshots, and the answered and nearMulti moves. */
 function diff(a: PoolReadCounts, b: PoolReadCounts): { answered: number; nearMulti: number; refused: Partial<Record<PoolReadCode, number>> } {
   const refused: Partial<Record<PoolReadCode, number>> = {};
-  for (const c of ALL_CODES) {
+  for (const c of Object.keys(b.refused) as PoolReadCode[]) {
     const d = b.refused[c] - a.refused[c];
     if (d !== 0) {
       refused[c] = d;
@@ -236,7 +239,7 @@ function nth<T>(list: readonly T[], i: number): T {
 const fullKeys = (w: SwapWorld): readonly Address[] => w.keys;
 
 describe('counts(): every code, a fresh frozen snapshot', () => {
-  it('POOL_READ_CODES holds each of the 16 codes once (no unchecked), frozen', () => {
+  it('POOL_READ_CODES holds each of the 17 codes once (no unchecked; curve-complete since P157), frozen', () => {
     assert.equal(POOL_READ_CODES.length, ALL_CODES.length);
     assert.deepEqual([...POOL_READ_CODES].sort(), [...ALL_CODES].sort());
     assert.ok(Object.isFrozen(POOL_READ_CODES));
@@ -695,6 +698,29 @@ describe('rule 5: the full read', () => {
     await refusedAs(h, 'malformed', CURVE.want);
     h.script.push(() => Promise.resolve(okAnswer([...CURVE.accounts, null], SLOT)));
     await refusedAs(h, 'malformed', CURVE.want);
+  });
+
+  it('an emptied, finished curve (P157) is null and counted under curve-complete alone, once a read, at every priority, one call each and no note', async () => {
+    const h = harness();
+    put(h.chain, curveWorld({ curve: EMPTIED }));
+    for (const priority of ['P0', 'P1', 'P3'] as const) {
+      await refusedAs(h, COMPLETE, CURVE.want, 0n, priority);
+    }
+    assert.equal(h.calls.length, 3);
+    assert.deepEqual(h.notes, []);
+    const c = h.reader.counts();
+    assert.deepEqual([c.answered, c.refused[COMPLETE], c.refused.malformed], [0, 3, 0]);
+    await refusedAs(h, 'below-min', CURVE.want, 1_001n); // the slot is judged first, as for every refusal of the bytes
+  });
+
+  it('a finished curve that still has its reserves is read; a broken one is counted as malformed, not as curve-complete (P157)', async () => {
+    const h = harness();
+    put(h.chain, curveWorld({ curve: { complete: 1 } }));
+    assert.equal((await answered(h, CURVE.want)).curve?.complete, true);
+    for (const curve of [{ ...EMPTIED, complete: 0 }, { ...EMPTIED, virtualToken: 1n }, { ...EMPTIED, virtualQuote: 1n }, { ...EMPTIED, realToken: 1n }, { ...EMPTIED, realQuote: 1n }]) {
+      put(h.chain, curveWorld({ curve }));
+      await refusedAs(h, 'malformed', CURVE.want);
+    }
   });
 
   it('a short answer is refused at rule 5, before rule 6: its context slot is not remembered', async () => {

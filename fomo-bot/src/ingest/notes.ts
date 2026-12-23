@@ -46,7 +46,8 @@ export const NOTE_RULES = Object.freeze({
   dedupeMax: 20_000,
   dedupeTtlMs: 900_000,
   poolCacheMax: 1_024,
-  poolBatchMax: 100,
+  /** Pools a read may ask for: each answer costs an address derivation (P153). */
+  poolBatchMax: 25,
   pendingMaxMs: 60_000,
   /** Legs waiting for their pool, at most (P109; live about 150 a minute if every read failed). */
   pendingMax: 5_000,

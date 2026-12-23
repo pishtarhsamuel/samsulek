@@ -240,7 +240,7 @@ export interface ShadowRun {
   report(): ShadowReport;
 }
 
-const SHADOW = Object.freeze({ maxVets: 40, lookMs: 1_000, youngVets: 3, everyMs: 60_000, knownMs: 240_000 });
+const SHADOW = Object.freeze({ maxVets: 40, lookMs: 1_000, youngVets: 3, everyMs: 60_000, knownMs: 240_000, maxKnown: 20_000 });
 
 /**
  * C115: the data plane against the real chain, to count what it does. Nothing is stored and nothing could trade. The
@@ -285,7 +285,7 @@ export function startReadOnlyShadow(o: ShadowOptions): ShadowRun {
     openPositions: (): number => 0,
   });
 
-  /** When this run first saw each coin, also one that left the stream and came back. */
+  /** When this run first saw each coin, also one that left the stream and came back; full, it takes no other (P154). */
   const known = new Map<Address, number>();
   const taken = new Set<Address>();
   let asked = 0;
@@ -315,7 +315,9 @@ export function startReadOnlyShadow(o: ShadowOptions): ShadowRun {
   const due = (at: number): readonly Address[] => {
     const listed = plane.mints();
     for (const m of listed) {
-      known.set(m, known.get(m) ?? at);
+      if (!known.has(m) && known.size < SHADOW.maxKnown) {
+        known.set(m, at);
+      }
     }
     const fresh = listed.filter((m) => !taken.has(m));
     if (taken.size < SHADOW.youngVets) {

@@ -63,7 +63,7 @@ import {
   type VetVenue,
   type World,
 } from './vet-fixtures.ts';
-import { synthKey } from '../ingest/pool-fixtures.ts';
+import { EMPTIED, synthKey } from '../ingest/pool-fixtures.ts';
 
 const OPTS = { priority: 'P1', feature: 'safety' };
 const COMBOS: readonly (readonly [VetVenue, Program])[] = [
@@ -515,6 +515,36 @@ describe('vetOnce: the curve\'s completion and progress (s.18.6, P43)', () => {
     const w = world({ venue: 'pump-curve', curve: { complete: 1 } });
     const { v } = await vetWorld(w);
     stoppedAtVenue(v, 'reject', 'curve-complete', {});
+  });
+
+  it('an emptied, finished curve (P157), on each layout and for both token programs: just what a complete curve gives, curve-complete {}, after the one batch, no note, nothing voided (P: still venue-unsupported {why: malformed}; the refusal\'s name as `why`)', async () => {
+    for (const program of ['spl', 'token-2022'] as const) {
+      const full = await vetWorld(world({ venue: 'pump-curve', program, curve: { complete: 1 } }));
+      for (const curveLen of [150, 166, 206]) {
+        const { v, d } = await vetWorld(world({ venue: 'pump-curve', program, curveLen, curve: EMPTIED }));
+        stoppedAtVenue(v, 'reject', 'curve-complete', {});
+        assert.deepEqual(v.checks, full.v.checks, `${program}, ${curveLen} B`);
+        assert.deepEqual(
+          d.rec.calls.map((c) => c.kind),
+          ['batch'],
+        );
+        assert.equal(v.slot, CONTEXT_SLOT, 'the batch was read: its slot is kept');
+        assert.deepEqual([d.seen.notes, d.seen.voids], [[], []], 'notes and voids only for newer');
+      }
+    }
+  });
+
+  it('one reserve left in an emptied curve, all four 0 in one that is not complete, or an emptied one of 115 B: venue-unsupported {why: malformed} as before (P157)', async () => {
+    const cases: readonly (readonly [string, NonNullable<Parameters<typeof world>[0]>])[] = [
+      ...(['virtualToken', 'virtualQuote', 'realToken', 'realQuote'] as const).map((f) => [f, { curve: { ...EMPTIED, [f]: 1n } }] as const),
+      ['not complete', { curve: { ...EMPTIED, complete: 0 } }],
+      ['115 B', { curve: EMPTIED, curveLen: 115 }],
+    ];
+    for (const [what, spec] of cases) {
+      const w = world({ venue: 'pump-curve', ...spec });
+      assert.equal(w.read, 'malformed', what);
+      stoppedAtVenue((await vetWorld(w)).v, 'reject', 'venue-unsupported', { why: 'malformed' });
+    }
   });
 
   it('the pass carries {venue, sets: near\'s count, progressBps} on a curve and {venue, sets} on a pool', async () => {

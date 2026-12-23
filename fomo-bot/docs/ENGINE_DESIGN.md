@@ -226,8 +226,8 @@ sequenceDiagram
   ST->>X: run(plan, seed, overlay, model)
   loop attempt n = 1 to plan.attempts (at most 3)
     X->>X: gate open? (KILL, halts, pause, daily stop, breakers, latch) If not, stop with gate-closed
-    X->>X: wait w(n) = L(n) - D on the monotonic timers, take the feed's slot S, wait 500 ms more (P156)
-    X->>P: read at minSlot = max(quoteSlot + ceil(w(n) / 400 ms), S)
+    X->>X: wait w(n) = L(n) - D on the monotonic timers, read the feed, wait 1,000 ms more, read it again (P156)
+    X->>P: read at minSlot = F, the latest slot the chain had surely reached when the wait ended (P156)
     X->>X: venue math at that state, competition, minOut, seeded roll, base and priority fee charged
   end
   X-->>ST: PaperFill (landed, failed or expired)
@@ -273,7 +273,7 @@ latch, an alert goes out, and the reconciler (s.5) fails it as at a restart.
 | Model values | `paper.pFailBps`, `extraLatencyMs`, `competitionBpsPerLeg` from the active config, each clamped up to its HARD_CAPS floor (2,000 bps, 2,000 ms, 50 bps); a value below the floor is a bug alert and the floor is used |
 | No look-ahead | the decision uses only data stamped at or before the decision (strategies, Phase 4); the fill never uses a state read before t + L: the executor waits first, then reads with a minimum slot |
 | Latency | L(n) = D + n x extraLatencyMs, D = max(0, decidedAt - inputsAsOf); `inputsAsOf` null: D = extraLatencyMs. Shadow: 2 x L. Monotonic timers only |
-| Fill state | (corrected by P156, PHASE3_DESIGN s.21.21) after the wait w(n) = L(n) - D the feed's slot S is taken, then 500 ms more pass, then the attempt's read must have `contextSlot >= max(quoteSlot + ceil(w(n) / 400), S)`, else `read-early`; S unknown: `read-failed`, nothing read; a failed or null read is `read-failed`; both are failed attempts with fees, never a fill at the decision quote |
+| Fill state | (corrected by P156, PHASE3_DESIGN s.21.21) after the wait w(n) = L(n) - D the feed's slot is taken, then 1,000 ms more pass, then the attempt's read must have `contextSlot >= F` (from the quote, the feed at the run's start, and the feed before and after those 1,000 ms), else `read-early`; a feed that is unknown or stands still: `read-failed`, nothing read; a failed or null read is `read-failed`; both are failed attempts with fees, never a fill at the decision quote |
 | Window | before attempt n >= 2, the feed's slot must be at most `quoteSlot + 150 - ceil(L(n)/400)`, else stop: `window-passed`, no fee for it; a read above `quoteSlot + 150` is a sent attempt that cannot land: failed, fees charged; the order ends `expired`. Slots run ahead of block height, so this window is never longer than a real one |
 | Price | (PHASE3_DESIGN s.16.1, step 3c-1) the chain's exact rule (VERIFIED_FACTS s.13) on the read moved by the overlay: buy `curveBuyExactQuoteIn` or `swapBuyExactQuoteIn`, sell `curveSellExact` or `swapSellExact` (the fee from the OUTPUT), each fee part rounded up on its own. A pool prices on its effective quote (vault + virtual_quote_reserves). Every candidate fee set of the read is priced and the worst taken (`near`; `all` when a PumpSwap trade and our overlay move more than 1% of the effective quote). A sell whose gross passes what the venue can pay out (`quoteReserve` after the overlay) is `bad-reserves`. The plan's fee above the highest candidate total comes off the output as a haircut. A complete curve: `curve-complete`, failed |
 | Own impact | overlay from the position's landed fills in this pool: quote reserve + Σ buys (in - venue fee) - Σ sells (out + venue fee); token reserve - Σ tokens bought + Σ tokens sold; a reserve at or below 0 (or above a u64) is `bad-reserves`: failed. A buy's venue fee is what did not reach the venue (its fee parts, and on PumpSwap any unspent remainder), at most its input; a sell's is gross - net. One pessimism stays: PumpSwap's lp fee stays in the pool on chain, the overlay removes it |
@@ -1098,7 +1098,8 @@ Differences from s.2 to s.4, for the reviewers:
    executor waits k x n x extraLatencyMs from its start (L(n) = k D + that) and still reads at the floor of the
    whole L(n). The gate and the window are checked after the wait, right before the attempt would be sent.
    **Corrected by P156** (PHASE3_DESIGN s.21.21): it waits (k - 1) x D + k x n x extraLatencyMs, takes the feed's slot,
-   waits 500 ms more, and reads at the later of that slot and the quote's plus the wait. The numbers worked by hand above
+   waits 1,000 ms more, and reads at the floor F of P156. An unknown slot at the run's start ends a swap after one attempt
+   (failed); an attempt whose wait alone would end past the window is not waited for (`read-failed`, expired). The numbers worked by hand above
    are of the old rule; the tests hold the new ones.
 3. Not sent, no fees: `gate-closed` (any buy attempt; a gate that throws is closed) and `window-passed` (attempt 2
    and 3; an unknown feed slot counts as passed; the order expired). Both stored with p and roll 0 and null.

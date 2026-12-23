@@ -3,6 +3,13 @@
 // tests/unit/venues/layouts.ts (pool-fixtures.ts); for each check of poolReadOf a world that fails it (and, where it
 // shows the order, one that fails a later check too: the first failing check decides). Every read returned is held to
 // checkedRead (C46) and to being frozen; fee lists are compared as sets.
+//
+// Readings of P157 (s.21.21, an emptied curve is a finished one; shared by the vet's, the pool reader's and the shadow's tests):
+// - R378 "after the checks for `newer`, `malformed` and `quote-not-sol`": every check that came before the curve's state still comes
+//   before it (wrong-mint, the list, a null, a newer or unreadable account of the three, the quote). Only the fees are not judged.
+// - R379 The flag and the four reserves alone decide: the supply, the creator, mayhem, the creator fee, the slot and the length do not.
+// - R380 "One with only some of them 0 stays `malformed`": it stays what it was. A complete curve with both real reserves 0 and both
+//   virtual ones above 0 is read, as before P157.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Account } from '../../../src/chain/decode.ts';
@@ -25,10 +32,12 @@ import {
   acct,
   bytesOf,
   curveWorld,
+  EMPTIED,
   mintOf,
   replaced,
   swapWorld,
   synthKey,
+  type CurveOpts,
   type SwapWorld,
 } from './pool-fixtures.ts';
 
@@ -333,6 +342,85 @@ describe('poolReadOf, pump.fun curve: each check in its order', () => {
     assert.equal(read(curveWorld({ curve: { virtualQuote: 0n }, fee: { flat: [1n, 95n, 30n] } })), 'malformed');
     const edge = curveWorld({ curve: { realToken: 1_002_345_678_901_234n } });
     okRead(read(edge), edge.want, 'real tokens = virtual tokens');
+  });
+
+  it('6. an emptied, finished curve (P157) is curve-complete on every layout, whatever else the account holds (R379; P: one layout only, the supply asked to be 0)', () => {
+    for (const len of [150, 151, 165, 166, 167, 205, 206]) {
+      assert.equal(read(curveWorld({ curveLen: len, curve: EMPTIED })), 'curve-complete', `${len} B`);
+    }
+    const others: readonly NonNullable<CurveOpts['curve']>[] = [
+      { supply: 0n },
+      { supply: U64_MAX },
+      { mayhem: 1 },
+      { creator: null },
+      { creatorFeeBps: 0n },
+      { creatorFeeBps: 9_999n },
+      { createdAtSlot: 0n },
+      { createdAtSlot: SLOT },
+    ];
+    for (const o of others) {
+      assert.equal(read(curveWorld({ curve: { ...EMPTIED, ...o } })), 'curve-complete', Object.keys(o).join());
+    }
+    assert.equal(read(curveWorld({ curve: EMPTIED }), null, 0n), 'curve-complete', 'at slot 0');
+  });
+
+  it('6. one unit left in any single reserve, or all four 0 in a curve that is not complete: malformed, on each layout (P157; P: the flag alone, only the virtual ones or only the real ones looked at, the flag not looked at)', () => {
+    for (const len of [150, 166, 206]) {
+      for (const field of ['virtualToken', 'virtualQuote', 'realToken', 'realQuote'] as const) {
+        for (const left of [1n, U64_MAX]) {
+          assert.equal(read(curveWorld({ curveLen: len, curve: { ...EMPTIED, [field]: left } })), 'malformed', `${len} B, ${field} ${left}`);
+        }
+      }
+      assert.equal(read(curveWorld({ curveLen: len, curve: { ...EMPTIED, complete: 0 } })), 'malformed', `${len} B, not complete`);
+    }
+  });
+
+  it('6. each of the 16 ways to have some reserves 0, complete and not: only the emptied complete one is new, the rest is read or malformed as before (P157, R380)', () => {
+    const full = { virtualToken: 1_000_000_000_000_000n, virtualQuote: 115_000_000_000n, realToken: 7_000_000_000n, realQuote: 85_000_000_000n };
+    const fields = ['virtualToken', 'virtualQuote', 'realToken', 'realQuote'] as const;
+    let reads = 0;
+    for (const complete of [0, 1]) {
+      for (let zeros = 0; zeros < 16; zeros += 1) {
+        const c = { ...full };
+        fields.forEach((f, i) => {
+          c[f] = (zeros >> i) % 2 === 1 ? 0n : c[f];
+        });
+        const w = curveWorld({ curve: { ...c, complete } });
+        const r = read(w);
+        const what = `complete ${complete}, 0 in ${fields.filter((f) => c[f] === 0n).join(' ')}`;
+        if (c.virtualToken > 0n && c.virtualQuote > 0n) {
+          const p = okRead(r, w.want, what);
+          assert.deepEqual([p.quoteReserve, p.tokenReserve, p.curve?.virtualQuote, p.curve?.virtualToken, p.curve?.complete], [c.realQuote, c.realToken, c.virtualQuote, c.virtualToken, complete === 1], what);
+          reads += 1;
+        } else {
+          assert.equal(r, complete === 1 && zeros === 15 ? 'curve-complete' : 'malformed', what);
+        }
+      }
+    }
+    assert.equal(reads, 8);
+  });
+
+  it('6. an emptied curve comes after every earlier check and before the fees (P157, R378)', () => {
+    const w = curveWorld({ curve: EMPTIED });
+    assert.equal(read({ want: { ...w.want, mint: OTHER_MINT }, accounts: w.accounts }), 'wrong-mint');
+    assert.equal(poolReadOf(w.want, -1n as Slot, w.accounts, null), 'malformed', 'a slot that is none');
+    assert.equal(read({ want: w.want, accounts: w.accounts.slice(0, 2) }), 'malformed', 'two accounts');
+    for (const i of [1, 2]) {
+      assert.equal(read({ want: w.want, accounts: replaced(w.accounts, i, null) }), 'missing', `account ${i}`);
+    }
+    assert.equal(read(curveWorld({ curve: EMPTIED, curveLen: 207 })), 'newer');
+    assert.equal(read(curveWorld({ curve: EMPTIED, feeLen: 4_098 })), 'newer');
+    assert.equal(read(curveWorld({ curve: EMPTIED, globalLen: GLOBAL_LEN + 1 })), 'newer');
+    assert.equal(read(curveWorld({ curve: EMPTIED, feeLen: 4_096 })), 'malformed', 'an unreadable FeeConfig');
+    assert.equal(read(curveWorld({ curve: EMPTIED, globalLen: 1_096 })), 'malformed', 'an unreadable Global');
+    assert.equal(read(curveWorld({ curve: EMPTIED, curveOwner: PROGRAM.pumpswap })), 'malformed', 'another owner');
+    assert.equal(read(curveWorld({ curve: { ...EMPTIED, complete: 2 } })), 'malformed', 'a flag that is no bool');
+    assert.equal(read(curveWorld({ curve: EMPTIED, curveLen: 115 })), 'malformed', 'the old 115 B curve stays refused');
+    assert.equal(read(curveWorld({ curve: { ...EMPTIED, quoteMint: keyBytes(2) } })), 'quote-not-sol');
+    for (const flat of [[1n, 95n, 30n], [0n, 9_000n, 30n]] as const) {
+      assert.equal(read(curveWorld({ fee: { flat } })), 'fee-unexpected', 'this table refuses a living curve');
+      assert.equal(read(curveWorld({ curve: EMPTIED, fee: { flat } })), 'curve-complete', 'the fees of an emptied curve are not judged');
+    }
   });
 
   it('7. fee-unexpected from curveFeeCandidates: an lp part in any table, a total over 4,999 with the creator fee or the tax', () => {

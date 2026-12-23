@@ -10,6 +10,10 @@
 // - every output is frozen through, and neither a snapshot nor its minute record holds a tag.
 // Changed for review R4 part 1 (s.21.20), before its code: random left-out legs beside the others, at any time and in any
 // order (P149), the evidence's audit coverage, and P141's answers through the reference.
+// Changed for review R4 part 2 (s.21.21, P152), before its code: two closed holes of one coin are one in the reference (R373,
+// joinHoles). The limit of 200 gaps a code is not reached here: flow-gaps.property.test.ts. And the worlds that are compared with
+// the reference hold no two gaps of one code that touch: the book makes those one, with the slots of both, since 3g-5
+// (flow.test.ts tests it), while the reference judges each apart. That was a rare false alarm.
 // The mint cap (2,000) and the leg cap (20,000) are not reached here: tests/unit/fomo/flow.test.ts fills a book.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,6 +36,7 @@ import {
   context,
   gapOf,
   inOrder,
+  joinHoles,
   leg,
   mintOf,
   outOf,
@@ -137,7 +142,9 @@ const contextArb: fc.Arbitrary<SnapshotContext> = fc
   })
   .map((c) => context(c));
 const legsArb = fc.array(legArb, { maxLength: 40 });
-const gapsArb = fc.array(gapArb, { maxLength: 3 });
+/** Would the book make these two one? (A coin's own holes are joined in the reference, joinHoles.) */
+const meet = (a: GapEvent, b: GapEvent): boolean => a.code === b.code && a.code !== 'mint-evicted' && a.fromMono <= (b.toMono ?? 0) && b.fromMono <= (a.toMono ?? 0);
+const gapsArb = fc.array(gapArb, { maxLength: 3 }).map((gaps): GapEvent[] => gaps.filter((g: GapEvent, i: number) => !gaps.slice(0, i).some((o: GapEvent) => meet(o, g))));
 const shuffled = <T>(xs: readonly T[]): fc.Arbitrary<T[]> => fc.shuffledSubarray([...xs], { minLength: xs.length });
 
 function bookOf(legs: readonly FlowLeg[], gaps: readonly GapEvent[] = [], outs: readonly LeftOut[] = []): FlowBook {
@@ -154,7 +161,7 @@ function bookOf(legs: readonly FlowLeg[], gaps: readonly GapEvent[] = [], outs: 
   return book;
 }
 const all = (book: FlowBook, now: number, c: SnapshotContext): unknown[] => Array.from({ length: MINTS }, (_: unknown, m: number) => inOrder(book.snapshot(mintOf(m), now, c)));
-const refAll = (legs: readonly FlowLeg[], gaps: readonly GapEvent[], now: number, c: SnapshotContext, outs: readonly LeftOut[] = []): unknown[] => Array.from({ length: MINTS }, (_: unknown, m: number) => refSnapshot(legs, gaps, mintOf(m), now, c, outs));
+const refAll = (legs: readonly FlowLeg[], gaps: readonly GapEvent[], now: number, c: SnapshotContext, outs: readonly LeftOut[] = []): unknown[] => Array.from({ length: MINTS }, (_: unknown, m: number) => refSnapshot(legs, joinHoles(gaps), mintOf(m), now, c, outs));
 const held = (legs: readonly FlowLeg[], now: number): FlowLeg[] => legs.filter((l: FlowLeg) => now - l.monoMs <= LIFE);
 
 describe('the flow book: properties (s.20.8, s.20.9)', () => {
@@ -214,6 +221,8 @@ describe('the flow book: properties (s.20.8, s.20.9)', () => {
         const legsBy = pairs.map(([l, delay]: [FlowLeg, number]) => ({ l, at: l.monoMs + delay }));
         const book = createFlowBook();
         let done = Number.NEGATIVE_INFINITY;
+        /** The gaps told so far; a coin's holes are one, but a hole that had left at a tick is none that a later one can widen. */
+        let told: readonly GapEvent[] = [];
         for (let now = NOW - LIFE - 20_000; now <= NOW + 200_000; now += every) {
           for (const x of legsBy.filter((y) => y.at > done && y.at <= now).sort((a, b) => a.at - b.at)) {
             book.add(x.l);
@@ -223,11 +232,12 @@ describe('the flow book: properties (s.20.8, s.20.9)', () => {
           }
           for (const g of gaps.filter((y: GapEvent) => (y.toMono ?? 0) > done && (y.toMono ?? 0) <= now)) {
             book.gap(g);
+            told = joinHoles([...told, g]);
           }
           book.expire(now);
+          told = told.filter((g: GapEvent) => g.code !== 'mint-evicted' || (g.toMono ?? now) >= now - LIFE);
           done = now;
           const come = legsBy.filter((y) => y.at <= now).map((y) => y.l);
-          const told = gaps.filter((y: GapEvent) => (y.toMono ?? 0) <= now);
           assert.deepEqual(all(book, now, c), refAll(come, told, now, c, outsBy.filter((y) => y.at <= now).map((y) => y.l)));
           assert.equal(book.tagCount(), new Set(held(come, now).map((l: FlowLeg) => l.userTag).filter((t: Tag | null) => t !== null)).size);
         }
@@ -240,7 +250,7 @@ describe('the flow book: properties (s.20.8, s.20.9)', () => {
     fc.assert(
       fc.property(legsArb, gapsArb, gapSpecArb, contextArb, (legs, gaps, spec: GapSpecIn, c) => {
         const closed = closedOf(spec);
-        fc.pre(!gaps.some((g: GapEvent) => g.code === closed.code && g.fromMono === closed.fromMono));
+        fc.pre(!gaps.some((g: GapEvent) => (g.code === closed.code && g.fromMono === closed.fromMono) || meet(g, closed)));
         const open: GapEvent = { ...closed, toMono: null, toSlot: null };
         const book = bookOf(legs, [open, ...gaps]);
         assert.deepEqual(all(book, NOW, c), refAll(legs, [open, ...gaps], NOW, c));

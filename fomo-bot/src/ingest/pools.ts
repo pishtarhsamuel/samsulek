@@ -39,7 +39,9 @@ export type PoolRefusal =
   | 'fee-unexpected'
   | 'not-canonical'
   | 'wrong-mint'
-  | 'venue-disabled';
+  | 'venue-disabled'
+  /** A finished curve whose reserves moved to the coin's pool (P157); one that still has them is read. */
+  | 'curve-complete';
 
 /** A PumpSwap pool's keys, from the pool account itself: memory only (s.16.3, point P20). */
 export interface PoolKeysLearned {
@@ -195,6 +197,9 @@ function curveReadOf(t: Target, contextSlot: Slot, accounts: readonly (Account |
   }
   if (curve.quoteMint !== null) {
     return 'quote-not-sol';
+  }
+  if (curve.complete && [curve.virtualQuote, curve.virtualToken, curve.realQuote, curve.realToken].every((v) => v === 0n)) {
+    return 'curve-complete';
   }
   let state: CurveState;
   try {

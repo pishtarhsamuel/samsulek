@@ -61,6 +61,8 @@
 //   failed one or one over the 32 trades too; one that is a copy, ahead, stale, without a signature or skipped adds none.
 //   What a note adds that the parser refuses with a throw is not pinned. Planted bugs: > for >=; the crossing note skipped;
 //   the text summed before the judgement or the dedupe; summed over the reader's life; only of notes with a trade.
+// Changed for review R4 part 2 (s.21.21, P153), before its code: 25 pools a read, not 100. Planted bugs for it: 24 or 26; > for
+// >=; pools counted by their legs; the 26th lost, or named while the first are out.
 // Not pinned: more than 100 notes in one tick; whether a skipped note counts as `late`; whether a note that throws after step 5 moves H and W; whether a note the
 // ledger drops for its old seq raises the tip (its slot passes the judgement, so at most by 150); the order of `see` against
 // `add` and of different gap codes; whether learnPools merges two pools' gaps of one interval.
@@ -242,7 +244,7 @@ describe('ingest/notes.ts: the module (s.20.1)', () => {
       dedupeMax: 20_000,
       dedupeTtlMs: 900_000,
       poolCacheMax: 1_024,
-      poolBatchMax: 100,
+      poolBatchMax: 25,
       pendingMaxMs: 60_000,
       pendingMax: 5_000,
     });
@@ -1542,7 +1544,7 @@ describe('waiting ends (s.20.7, P108, P109)', () => {
     sameGaps(r.tick(now).gaps, [gap('pool-unresolved', M1, now, 3), gap('pool-unresolved', M2, now, 1)]);
   });
 
-  it('pendingPools: each pool once, at most 100, the longest waiting first (P: the newest); the rest when those are answered', () => {
+  it('pendingPools: each pool once, at most 25 (P153), the longest waiting first (P: the newest); the rest when those are answered, 25 at a time', () => {
     const r = liveRig();
     const n = 130;
     // pool 129 first, then down to 0; every pool again later in another order: a pool's place is its oldest leg's
@@ -1551,12 +1553,39 @@ describe('waiting ends (s.20.7, P108, P109)', () => {
     }
     r.tick(M1 + 200, Array.from({ length: n }, (_v, k) => poolNote(poolSell(k))));
     const down = Array.from({ length: n }, (_v, k) => poolOf(n - 1 - k));
-    assert.deepEqual(r.pools(), down.slice(0, 100));
+    assert.deepEqual(r.pools(), down.slice(0, 25));
     assert.equal(r.ingest.oldestPendingMono(), M1);
-    assert.deepEqual(r.pools(), down.slice(0, 100), 'asking takes nothing off');
-    const l = r.learn(Array.from({ length: 100 }, (_v, k) => poolAnswer(n - 1 - k)), M1 + 500);
-    assert.equal(l.adds.length, 200);
-    assert.deepEqual([r.pools(), r.ingest.oldestPendingMono()], [down.slice(100), M1 + 100]);
+    assert.deepEqual(r.pools(), down.slice(0, 25), 'asking takes nothing off');
+    const oldest: (number | null)[] = [];
+    for (let done = 0; done < n; done += 25) {
+      assert.deepEqual(r.pools(), down.slice(done, done + 25), `after ${String(done)}`);
+      const some = Math.min(25, n - done);
+      const l = r.learn(Array.from({ length: some }, (_v, k) => poolAnswer(n - 1 - done - k)), M1 + 500 + done);
+      assert.equal(l.adds.length, 2 * some);
+      oldest.push(r.ingest.oldestPendingMono());
+    }
+    assert.deepEqual([oldest, r.pools()], [[M1 + 20, M1 + 50, M1 + 70, M1 + 100, M1 + 120, null], []]);
+  });
+
+  it('25 waiting pools are all named; of 26 the one that waits the shortest is named once some of the others are learned, and its leg is counted at its own time (P153)', () => {
+    const waiting = (n: number): ReturnType<typeof liveRig> => {
+      const r = liveRig();
+      r.tick(M1, Array.from({ length: 25 }, (_v, k) => poolNote(poolBuy(k + 1))));
+      r.tick(M2, Array.from({ length: n - 25 }, (_v, k) => poolNote(poolBuy(k + 26))));
+      return r;
+    };
+    const first = Array.from({ length: 25 }, (_v, k) => poolOf(k + 1));
+    assert.deepEqual(waiting(25).pools(), first);
+    const r = waiting(26);
+    assert.deepEqual(r.pools(), first, 'the 26th waits');
+    r.learn('failed', M2 + 100);
+    assert.deepEqual(r.pools(), first, 'a failed read takes none off');
+    r.learn([poolAnswer(9)], M2 + 200);
+    assert.deepEqual(r.pools(), [...first.filter((p) => p !== poolOf(9)), poolOf(26)], 'one learned: room for one');
+    const l = r.learn(Array.from({ length: 25 }, (_v, k) => k + 1).filter((k) => k !== 9).map((k) => poolAnswer(k)), M2 + 300);
+    assert.deepEqual([l.adds.length, r.pools(), r.ingest.oldestPendingMono()], [24, [poolOf(26)], M2]);
+    const last = r.learn([poolAnswer(26)], M2 + 400);
+    assert.deepEqual([last.adds, r.pools()], [[poolBuyLeg(26, M2)], []]);
   });
 
   it('oldestPendingMono is the longest waiting leg\'s time (P: the newest), whatever is released before it', () => {
@@ -1602,8 +1631,8 @@ describe('the pool cache: 1,024 pools, the least recently used leaves (s.20.7)',
     const r = liveRig();
     const first = 1_000;
     const learn = (from: number, to: number, m: number): void => {
-      for (let i = from; i < to; i += 100) {
-        r.learn(Array.from({ length: Math.min(100, to - i) }, (_v, k) => poolAnswer(first + i + k)), m);
+      for (let i = from; i < to; i += 25) {
+        r.learn(Array.from({ length: Math.min(25, to - i) }, (_v, k) => poolAnswer(first + i + k)), m);
       }
     };
     learn(0, 1_024, M1);

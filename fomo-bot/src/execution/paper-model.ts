@@ -43,6 +43,12 @@ export const PAPER_RULES = Object.freeze({
   /** A blockhash's window in slots: no attempt is sent after it. */
   windowSlots: 150,
   slotMs: 400,
+  /** From the end of an attempt's wait to its read, so that a node slightly behind can catch up (P156): never lowered. */
+  settleMs: 1_000,
+  /** Ms a slot at the slowest the read floor believes (217 to 240 measured)... */
+  slowSlotMs: 250,
+  /** ...and at the fastest (about 214 measured). */
+  fastSlotMs: 200,
   /** Paper plans carry one signature: ours. */
   signatures: 1,
   /** At most 3 attempts (C59); the same number as HARD_CAPS.exitAttemptsPerWindow (a test pins it). */
@@ -173,12 +179,16 @@ export interface PaperFill {
 }
 
 export interface AttemptWindow {
-  /** A read for this attempt must be at or after this slot, else 'read-early'. */
-  readonly minReadSlot: bigint;
   /** Before attempt n >= 2: the feed's slot must be at or below this, else 'window-passed' (may lie below 0). */
   readonly lastFeedSlot: bigint;
   /** A read after this slot cannot land: a failed attempt with fees, the order 'expired'. */
   readonly endSlot: bigint;
+}
+
+/** The slot feed at a moment of the monotonic clock; null: unknown. */
+export interface FeedReading {
+  readonly slot: bigint | null;
+  readonly atMs: number;
 }
 
 export interface Quote {
@@ -318,33 +328,63 @@ export function latencyMs(n: number, decidedAt: number, inputsAsOf: number | nul
   if (inputsAsOf !== null && inputsAsOf > decidedAt) {
     throw new PaperModelError('look-ahead', 'the decision used inputs stamped after it');
   }
-  const d = inputsAsOf === null ? m.extraLatencyMs : decidedAt - inputsAsOf;
-  return m.costMultiplier * (d + n * m.extraLatencyMs);
+  return m.costMultiplier * (ageMs(decidedAt, inputsAsOf, m) + n * m.extraLatencyMs);
 }
+
+/** D: how old the inputs were at the decision; unknown: extraLatencyMs. */
+const ageMs = (decidedAt: number, inputsAsOf: number | null, m: PaperModel): number => (inputsAsOf === null ? m.extraLatencyMs : decidedAt - inputsAsOf);
 
 /**
- * How long the executor waits from the start of its run before attempt n: k x n x extraLatencyMs (step 8e). The
- * inputs' age D has passed before the run starts, so L(n) = k D + this; the read floor still counts the whole L(n).
+ * How long the executor waits from the start of its run before attempt n (P156): L(n) without the inputs' age D, which has
+ * passed before the run starts. The shadow's second D has not: it is waited.
  */
-export function attemptDelayMs(n: number, model: PaperModel): number {
-  const m = inEffect(model);
-  if (!Number.isInteger(n) || n < 1 || n > PAPER_RULES.maxAttempts) {
-    throw new PaperModelError('bad-attempt', `an attempt number from 1 to ${PAPER_RULES.maxAttempts}`);
-  }
-  return m.costMultiplier * n * m.extraLatencyMs;
+export function attemptDelayMs(n: number, decidedAt: number, inputsAsOf: number | null, model: PaperModel): number {
+  return latencyMs(n, decidedAt, inputsAsOf, model) - ageMs(decidedAt, inputsAsOf, inEffect(model));
 }
 
-/** Slots from the quote: the read floor ceil(L / 400) after it, the window's end 150 after it (s.4). */
-export function attemptWindow(quoteSlot: Slot, latency: number): AttemptWindow {
+/** `ms` as slots after the quote's, at 400 ms each, rounded up. */
+function slotsIn(quoteSlot: Slot, ms: number): bigint {
   if (typeof quoteSlot !== 'bigint' || quoteSlot < 0n || quoteSlot > I63_MAX) {
     throw new PaperModelError('bad-slot', 'the quote slot must be a bigint from 0 to 2^63 - 1');
   }
-  if (!isMillis(latency)) {
-    throw new PaperModelError('bad-time', 'the latency must be a whole number of ms');
+  if (!isMillis(ms)) {
+    throw new PaperModelError('bad-time', 'a wait must be a whole number of ms');
   }
-  const waited = BigInt(Math.ceil(latency / PAPER_RULES.slotMs));
+  return BigInt(Math.ceil(ms / PAPER_RULES.slotMs));
+}
+
+/** Slots from the quote: the window's end 150 after it, and the last feed slot at which another attempt may go (s.4). */
+export function attemptWindow(quoteSlot: Slot, latency: number): AttemptWindow {
+  const slots = slotsIn(quoteSlot, latency);
   const end = quoteSlot + BigInt(PAPER_RULES.windowSlots);
-  return Object.freeze({ minReadSlot: quoteSlot + waited, lastFeedSlot: end - waited, endSlot: end });
+  return Object.freeze({ lastFeedSlot: end - slots, endSlot: end });
+}
+
+const isReading = (r: FeedReading): r is FeedReading & { readonly slot: bigint } => typeof r.slot === 'bigint' && r.slot >= 0n;
+
+/**
+ * The oldest pool state an attempt may fill at (P156): the highest slot the chain had surely reached when its wait ended.
+ * The quote's slot may trail the chain and the feed keeps its last slot for 2 s, so neither alone would do. Four bounds:
+ * the wait counted from the quote; the time that really passed (the wait at the least) counted from the feed at the run's start; the feed at the
+ * wait's end; and the feed after the settle, counted back. null: a reading is unknown, or the feed stood still in the
+ * settle, and nothing can be read for sure after the wait.
+ */
+export function readFloor(quoteSlot: Slot, waitedMs: number, start: FeedReading, waited: FeedReading, settled: FeedReading): Slot | null {
+  const fromQuote = quoteSlot + slotsIn(quoteSlot, waitedMs);
+  const [from, at, end] = [start.atMs, waited.atMs, settled.atMs];
+  if (![from, at, end].every((m) => typeof m === 'number' && Number.isFinite(m)) || at < from || end < at) {
+    throw new PaperModelError('bad-time', "the feed's moments must be finite and never go back");
+  }
+  if (!isReading(start) || !isReading(waited) || !isReading(settled) || settled.slot <= waited.slot) {
+    return null;
+  }
+  const bounds = [
+    fromQuote,
+    start.slot + BigInt(Math.floor(Math.max(at - from, waitedMs) / PAPER_RULES.slowSlotMs)), // a timer may fire a little early
+    waited.slot,
+    settled.slot - BigInt(Math.ceil((end - at) / PAPER_RULES.fastSlotMs)),
+  ];
+  return bounds.reduce((a, b) => (b > a ? b : a)) as Slot;
 }
 
 // ---------------------------------------------------------------- fees and the roll

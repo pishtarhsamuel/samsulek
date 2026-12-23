@@ -1952,7 +1952,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      container or passed through a generic (17 canaries), allowed controls for the real wiring.
    - Planted bugs: 8 of 8 on the real fixes; the stand-in runs 8 of 8 each (one gap of the test-engineer's own closed).
 
-   Done in step 3g-1 (PHASE3_DESIGN.md s.20.20; UNREVIEWED, to review R4): the flow event decoders, the two IDL event
+   Done in step 3g-1 (PHASE3_DESIGN.md s.20.20; reviewed in R4): the flow event decoders, the two IDL event
    lists (C109), venues/labels.ts and the log parser's labels and Frame.parent. Tests by the test-engineer from s.20
    without the new code (readings R1 to R12); on HEAD every new file failed for a missing module or export only, then
    all 400 tests of the 11 files passed on the first run:
@@ -1968,7 +1968,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs: 45 on the real code, 43 caught; one equivalent (its stronger form caught), one that changes no answer
      (s.20.20 item 4).
 
-   Done in step 3g-2 (PHASE3_DESIGN.md s.20.21; UNREVIEWED, to review R4): the per-boot tagger and its key, FOMO's
+   Done in step 3g-2 (PHASE3_DESIGN.md s.20.21; reviewed in R4): the per-boot tagger and its key, FOMO's
    addresses, the first-seen book. Tests by the test-engineer from s.20 without the new code (readings R13 to R22):
    - tests/unit/core/rng-boot.test.ts (5): newBootKey's draw and filter with scripted random bytes, newApprovalKey beside
      it as the control.
@@ -1979,7 +1979,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/unit/fomo/addresses.test.ts (3); A4, A8 and A12 entries with canaries; app/tags.ts takes createHmac alone.
    - Planted bugs: 39 on the real code, 37 caught; the two left change no answer (s.20.21 item 4).
 
-   Done in step 3g-3 (PHASE3_DESIGN.md s.20.22; UNREVIEWED, to review R4): the trade decoder. Tests by the test-engineer
+   Done in step 3g-3 (PHASE3_DESIGN.md s.20.22; reviewed in R4): the trade decoder. Tests by the test-engineer
    from s.20 without the new code (readings R23 to R34):
    - tests/unit/fomo/trades.test.ts (58): the family rule in order (broken first), the router at depth 1, one event one
      leg, the three multi-hop tests each alone, failed notes, the two no-user rules, completing buys, non-SOL and
@@ -1990,7 +1990,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      entry and NAMED_IMPORTS_ONLY (`isOnCurve` alone from venues/pda.ts), 3 canary tests.
    - Planted bugs: 62 on the real code, 60 caught; the two left change no answer (s.20.22 item 4).
 
-   Done in step 3g-4 (PHASE3_DESIGN.md s.20.23; UNREVIEWED, to review R4): the gap ledger and the note reader. Tests by
+   Done in step 3g-4 (PHASE3_DESIGN.md s.20.23; reviewed in R4): the gap ledger and the note reader. Tests by
    the test-engineer from s.20 without the new code (readings R40 to R53, R120 to R134):
    - tests/unit/ingest/gaps.test.ts (107): every counter's gap over (previous drain, this one], the lasting gaps, the 15 s
      before a close, jumps, rounds and generations, the slots at both ends (P103, P104, P120, P121), the ring's bounds,
@@ -2005,7 +2005,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      book's `see`) on the type checker, with canaries.
    - Planted bugs: 138 on the real code, 136 caught; the two left change no answer (s.20.23 item 5).
 
-   Done in step 3g-5 (s.20.24; UNREVIEWED, to review R4): the stream audit and the crowd-flow windows (readings R60 to
+   Done in step 3g-5 (s.20.24; reviewed in R4): the stream audit and the crowd-flow windows (readings R60 to
    R78):
    - tests/unit/fomo/audit.test.ts (41) and tests/property/fomo/audit.property.test.ts (6): each skip, the page's edges
      (P112), each step of s.20.9 alone and before every later one, NEVER_EXCUSED equal to HARD_GAPS.
@@ -2015,7 +2015,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - import-graph.test.ts: A12 for audit.ts, flow.ts and anchors.ts, A15 (storage/ names no file whose types hold tags).
    - Planted bugs: 106 on the real code, 104 caught; the two left change no answer (s.20.24 item 4).
 
-   Done in step 3g-6 (s.20.25; UNREVIEWED, to review R4): the anchors, the baselines and FOMO_SIGNAL (readings R90 to
+   Done in step 3g-6 (s.20.25; reviewed in R4): the anchors, the baselines and FOMO_SIGNAL (readings R90 to
    R107):
    - tests/unit/fomo/anchors.test.ts (107): rates and ratios by hand, hour readings, the same-hour and 24-hour medians,
      `load`'s refusals, each FOMO_SIGNAL reason at its edges, `since` and `degraded`.
@@ -2023,7 +2023,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
      the signal while the drop rate is unmeasured.
    - Planted bugs: 84 on the real code, all caught.
 
-   Done in step 3g-7 (s.20.26; UNREVIEWED, to review R4): the first-seen wiring, the replay, C61 (readings R150 to R159):
+   Done in step 3g-7 (s.20.26; reviewed in R4): the first-seen wiring, the replay, C61 (readings R150 to R159):
    - tests/unit/app/data-plane.test.ts (42): the vet answers from the stream's own book, live; anything but a real book is
      a TypeError before anything is built; every fixture coin seen 180,000 ms ago stops at 'cost-rule', at 179,999 ms at
      'age', and the probe's client gets no call (P74).
@@ -2035,12 +2035,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - Planted bugs on the real code: 12 in the wiring, all caught; in the pipeline 9, 8 caught there and the ninth (a pool asked for again on every
    trade, which no replay can see) by notes.test.ts.
 
-   Done in step 3h-0 (s.21.13; UNREVIEWED, to review R4): the page of 1,000 signatures (readings R160, R161):
+   Done in step 3h-0 (s.21.13; reviewed in R4): the page of 1,000 signatures (readings R160, R161):
    - tests/unit/chain/signatures-limit.test.ts (6): 1,000 on the wire, 1,001, 0 and 1.5 refused before any request, a full
      page decodes within the unchanged byte cap, one entry too many is refused.
    - Planted bugs: 8 on the real code, all caught.
 
-   Done in step 3h-1 (s.21.14; UNREVIEWED, to review R4): the read outcomes, `note-undecoded`, `mayhem`, `selfTest` (readings
+   Done in step 3h-1 (s.21.14; reviewed in R4): the read outcomes, `note-undecoded`, `mayhem`, `selfTest` (readings
    R162 to R171):
    - tests/unit/chain/client-outcomes.test.ts (21): one outcome per request, closed gate, refusal and denial, with the failure
      its caller got and the bytes settled; a sink that throws changes nothing.
@@ -2050,14 +2050,14 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/unit/app/data-plane.test.ts (+4), tests/unit/safety/vet-reads.test.ts (+1).
    - Planted bugs: 53 on the real code, all caught (two after a main-session test for createSafety's voids).
 
-   Done in step 3h-4 (s.21.15; UNREVIEWED, to review R4): what is read next (readings R180 to R196):
+   Done in step 3h-4 (s.21.15; reviewed in R4): what is read next (readings R180 to R196):
    - tests/unit/app/data-jobs.test.ts (53): every wait of the two plans at its edge, the ladder, the rent's age.
    - tests/property/app/data-jobs.property.test.ts (7): C8, 48 simulated hours of random results, blocks and denials through the
      real governor: the plans' own reads never meet a cap.
    - import-graph.test.ts: A4 and A12 for data-jobs.ts, AUDIT_RULES by name only.
    - Planted bugs: 62 on the real code, all caught (one after a main-session test for a rent of 0).
 
-   Done in step 3h-2 (s.21.16; UNREVIEWED, to review R4): the loops and the breakers (readings R200 to R225):
+   Done in step 3h-2 (s.21.16; reviewed in R4): the loops and the breakers (readings R200 to R225):
    - tests/unit/app/loops.test.ts (19): no overlap, no catch-up, a throw, a stop, the beat.
    - tests/unit/app/chain-health.test.ts (21): the share at its edge, what is evidence and what is not, the counts.
    - tests/unit/app/health.test.ts (48): the one rule of every breaker, failing sources and clocks, the latch, the log, counts().
@@ -2065,32 +2065,40 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - tests/property/app/health.property.test.ts (6): any events in any order, against the real entryBlocks and a reference.
    - Planted bugs: 148 on the real code, all caught (nine after main-session tests).
 
-   Done in step 3h-3 (s.21.17; UNREVIEWED, to review R4): the messages and the vet counts (readings R230 to R246):
+   Done in step 3h-3 (s.21.17; reviewed in R4): the messages and the vet counts (readings R230 to R246):
    - tests/unit/app/health-alerts.test.ts (11): the class of all 28 chain codes, one message of a key in 10 minutes, a sink that throws.
    - tests/unit/app/health-messages.test.ts: every message of health, one ms before and on time, and each failing sink.
    - tests/unit/app/vet-tally.test.ts: each verdict once, every key, 300 keys, the running time.
    - tests/property/app/health-alerts.property.test.ts (4): any calls in any order; no address in the counts.
    - Planted bugs: 123 on the real code.
 
-   Done in step 3h-5 (s.21.18; UNREVIEWED, to review R4 part 2): the data plane (readings R270 to R282):
+   Done in step 3h-5 (s.21.18; reviewed in R4 part 2): the data plane (readings R270 to R282):
    - tests/unit/app/data-plane-loops.test.ts: the four loops, held notes, one book, a settings change, throws, stop(), C106.
    - tests/unit/app/data-plane-report.test.ts: report()'s every number, no address in it; two hours with only the allowed
      methods on the wire, one subscription, no refused priority read.
    - tests/property/app/data-plane.property.test.ts: any run of notes, slots and failures.
    - Planted bugs: 88 on the real code.
 
-   Done in step 3h-6 (s.21.19; UNREVIEWED, to review R4 part 2), readings from R310:
+   Done in step 3h-6 (s.21.19; reviewed in R4 part 2), readings from R310:
    - the engine: one plane, its breakers joined with the option's, no buy before ten healthy minutes, sales never held, close().
    - the read-only shadow: what it asks, whom it vets and when, that it stops, that it holds nothing that could trade.
    - Planted bugs: 41 on the real code.
 
-   Done in R4 part 1's fix round (s.21.20; UNREVIEWED, to review R4 part 2), readings from R350:
+   Done in R4 part 1's fix round (s.21.20; reviewed in R4 part 2), readings from R350:
    - the tests of audit, anchors, trades, flow, notes, gaps, health, data-jobs and vet-tally follow P141 to P151, each limit one
      step before and on it; the reviewers' two cases (500 of 500 unseen without a gap; a silent first hour) are pinned.
    - tests/unit/app/data-plane-limits.test.ts: what the plane passes on (coverage, left-out legs, open reasons, a refused rent).
    - point 12: a failure kind the client does not have, at the vet, the deploy watch and the probe; the probe's hostile answers
      each alone, at every dep (its random test mixes them and seldom gets past the first one).
    - Planted bugs: 112 on the real code.
+
+   Done in R4 part 2's fix round (s.21.21), readings R370 to R406:
+   - the flow book's gaps (flow-gaps unit and property): 200 and 201 a code, which two merge, a coin's own hole, 501 of them, old ones leave, a
+     plain reference beside it, the sample within 1 s; 25 pools a read; the shadow's 20,000 coins; A17's names, bodies and the plane's imports.
+   - the paper wait (P156): tests/unit/execution/paper-wait-world.ts states the design's eight items without src/, and the executor is held to it on a
+     hand clock, unit and property; the engine at 214 and 400 ms a slot, with nodes that trail, a silent stream and the real slot feed.
+   - the emptied curve (P157) in the reader, the vet, the counts and the shadow.
+   - Planted bugs: 91 on the real code.
 
 ## 4. Property-based tests (fast-check)
 

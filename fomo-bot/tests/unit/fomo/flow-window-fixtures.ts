@@ -13,6 +13,7 @@
 // - R350: `leftOutLegs` holds every left-out leg, the unsized ones too, and `unsizedLegs` those without a size: s.21.20
 //   says "left-out" of both kinds ("a coin with left-out legs only", "P149's left-out ones too"). If `leftOutLegs` is meant
 //   to be the 'other' ones alone, `leftOutCount` below is the one line to change; every test asks it.
+// Changed for review R4 part 2 (s.21.21, P152), before its code: `joinHoles`, for a list that may hold two holes of one coin.
 import assert from 'node:assert/strict';
 import { createTagger } from '../../../src/app/tags.ts';
 import type { Address, Slot } from '../../../src/core/solana.ts';
@@ -227,6 +228,19 @@ export function refTouches(g: GapEvent, w: Span): boolean {
   const startsBeforeItsEnd = g.fromMono < w.toMono;
   const endsAtOrAfterItsStart = g.toMono === null || g.toMono >= w.fromMono;
   return startsBeforeItsEnd && endsAtOrAfterItsStart;
+}
+/**
+ * s.21.21 (P152, reading R373): a coin's closed `mint-evicted` gaps are one, over what lay between them; an open one stands
+ * beside it until it is told closed. refSnapshot takes a list as it is, so a caller whose list may hold two joins them first.
+ */
+export function joinHoles(gaps: readonly GapEvent[]): readonly GapEvent[] {
+  const isHole = (g: GapEvent): boolean => g.code === 'mint-evicted' && g.mint !== null && g.toMono !== null;
+  const holes = gaps.filter(isHole);
+  const one = [...new Set(holes.map((g: GapEvent) => g.mint))].map((mint: Address | null): GapEvent => {
+    const own = holes.filter((g: GapEvent) => g.mint === mint);
+    return gapOf({ code: 'mint-evicted', from: Math.min(...own.map((g: GapEvent) => g.fromMono)), to: Math.max(...own.map((g: GapEvent) => g.toMono ?? 0)), mint });
+  });
+  return [...gaps.filter((g: GapEvent) => !isHole(g)), ...one];
 }
 /** s.20.9 as s.21.20 (P141) changed it, step by step, each audited slot looked up one by one. */
 export function refCompleteness(w: Span, gaps: readonly GapEvent[], pending: boolean, ring: SlotRing, segments: readonly AuditSegment[]): Answer {

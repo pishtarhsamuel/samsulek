@@ -11,6 +11,12 @@
 // (tests/reference/venue-chain.ts, which imports nothing from src/), by hand where a comment shows the formula, or from
 // the test-only statement of the fill (paper-fill-oracle.ts, also free of src/); never from what the code prints.
 // Each new test names the planted bug it catches (s.16.1, "Planted-bug targets for 3c-1").
+// P156 (PHASE3_DESIGN s.21.21): the wait w(n) = (k - 1) x D + k x n x X takes the inputs' age D, and the read floor is
+// readFloor(quoteSlot, w(n), and the feed read at the run's start, at the end of that wait and at the end of the settle, each
+// with its monotonic moment), no longer a part of attemptWindow. Every number of those tests is worked out in its comment.
+// readFloor is taken from the module by name, so that on code without it only its own tests fail.
+// - R399 Two readings at the same moment do not go back: they are allowed. A slot that is unknown together with a moment that is
+//   wrong is not asked about: null and bad-time both end without a fill.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
@@ -184,6 +190,7 @@ describe('the paper model file: exactly what it exports', () => {
       'pFailFor',
       'paperModel',
       'quoteFeeBps',
+      'readFloor', // P156: the read's minimum slot
       'rollBps',
       'rollLands',
     ]);
@@ -199,6 +206,9 @@ describe('the paper model file: exactly what it exports', () => {
       maxAttempts: 3,
       baseFeePerSignature: 5_000n,
       maxExtraLatencyMs: 3_600_000,
+      settleMs: 1_000, // P156 item 3: from the feed's second reading to its third; it may be raised on evidence, never lowered
+      slowSlotMs: 250, // P156 item 5: ms a slot at the slowest that the floor believes...
+      fastSlotMs: 200, // ...and at the fastest
     });
     assert.ok(Object.isFrozen(PAPER_RULES));
     assert.equal(PAPER_RULES.maxAttempts, HARD_CAPS.exitAttemptsPerWindow);
@@ -269,18 +279,50 @@ describe('paperModel: the config values clamped UP to their HARD_CAPS floors (s.
   });
 });
 
-describe('attemptDelayMs: the executor waits k x n x extra from the run\'s start before attempt n (step 8e)', () => {
-  it('2,000, 4,000 and 6,000 ms at the floors; twice that in the shadow; a model below its floor waits the floor', () => {
-    assert.deepEqual([1, 2, 3].map((n) => attemptDelayMs(n, AT_FLOORS)), [2_000, 4_000, 6_000]);
-    assert.deepEqual([1, 2, 3].map((n) => attemptDelayMs(n, SHADOW)), [4_000, 8_000, 12_000]);
-    assert.equal(attemptDelayMs(2, { ...AT_FLOORS, extraLatencyMs: 0 }), 4_000);
-    assert.equal(attemptDelayMs(1, { ...AT_FLOORS, extraLatencyMs: 2_500 }), 2_500);
-    // the delay and the latency differ by the inputs' age only: L(n) = k D + delay(n)
-    assert.equal(latencyMs(3, T0, T0 - 1_000, SHADOW) - attemptDelayMs(3, SHADOW), 2_000);
-    for (const n of [0, 4, 1.5, Number.NaN]) {
-      modelError(() => attemptDelayMs(n, AT_FLOORS), 'bad-attempt');
+describe('attemptDelayMs: w(n) = (k - 1) x D + k x n x X, waited from the run\'s start before attempt n (P156 item 1)', () => {
+  const waits = (asOf: number | null, m: PaperModel): readonly number[] => [1, 2, 3].map((n) => attemptDelayMs(n, T0, asOf, m));
+
+  it('at 1x the inputs\' age is not waited: 2,000, 4,000 and 6,000 ms whatever it is, unknown too', () => {
+    // changed by P156: the function takes the decision's time and its inputs' time, as latencyMs does; the 1x numbers stay
+    for (const asOf of [T0, T0 - 200, T0 - 1_000, T0 - 90_000, null]) {
+      assert.deepEqual(waits(asOf, AT_FLOORS), [2_000, 4_000, 6_000], String(asOf));
     }
-    modelError(() => attemptDelayMs(1, { ...AT_FLOORS, costMultiplier: 3 as 1 }), 'bad-model');
+    assert.equal(attemptDelayMs(1, T0, T0 - 1_000, { ...AT_FLOORS, extraLatencyMs: 2_500 }), 2_500);
+  });
+
+  it('the shadow waits the inputs\' age once more on top of twice the rest (P: D only counted, as before; D waited twice)', () => {
+    // changed by P156: it was 4,000, 8,000 and 12,000 for every D, so the shadow's extra D was counted and never waited
+    assert.deepEqual(waits(T0, SHADOW), [4_000, 8_000, 12_000]); // D = 0
+    assert.deepEqual(waits(T0 - 200, SHADOW), [4_200, 8_200, 12_200]); // case B: 200 + 4,000 n
+    assert.deepEqual(waits(T0 - 1_000, SHADOW), [5_000, 9_000, 13_000]); // case A: 1,000 + 4,000 n
+    assert.deepEqual(waits(null, SHADOW), [6_000, 10_000, 14_000]); // D unknown: X = 2,000
+    assert.deepEqual(waits(null, { ...SHADOW, extraLatencyMs: 2_500 }), [7_500, 12_500, 17_500]); // 2,500 + 5,000 n
+  });
+
+  it('a model below its floor waits the floor, and an unknown age is the floor too (P: the raw value for one of the two)', () => {
+    assert.deepEqual(waits(T0 - 1_000, { ...AT_FLOORS, extraLatencyMs: 0 }), [2_000, 4_000, 6_000]);
+    assert.deepEqual(waits(null, { ...SHADOW, extraLatencyMs: 0 }), [6_000, 10_000, 14_000]);
+  });
+
+  it('w(n) and the age make the latency: 1x 3,000 = 2,000 + 1,000; 2x 6,000 = 5,000 + 1,000; unknown at 2x 16,000 = 14,000 + 2,000', () => {
+    // changed by P156: w(n) + D = L(n), where it was L(n) = k x D + the wait
+    assert.deepEqual([latencyMs(1, T0, T0 - 1_000, AT_FLOORS), attemptDelayMs(1, T0, T0 - 1_000, AT_FLOORS)], [3_000, 2_000]);
+    assert.deepEqual([latencyMs(1, T0, T0 - 1_000, SHADOW), attemptDelayMs(1, T0, T0 - 1_000, SHADOW)], [6_000, 5_000]);
+    assert.deepEqual([latencyMs(3, T0, null, SHADOW), attemptDelayMs(3, T0, null, SHADOW)], [16_000, 14_000]);
+  });
+
+  it('it refuses what latencyMs refuses, by the same codes: the attempt, the times, look-ahead, the model', () => {
+    for (const n of [0, 4, 1.5, -1, Number.NaN]) {
+      modelError(() => attemptDelayMs(n, T0, null, AT_FLOORS), 'bad-attempt');
+    }
+    for (const [at, asOf] of [[Number.NaN, null], [-1, null], [T0, -1], [T0, 1.5], [8_000_000_000_000, null]] as const) {
+      modelError(() => attemptDelayMs(1, at, asOf, AT_FLOORS), 'bad-time');
+    }
+    for (const m of [AT_FLOORS, SHADOW]) {
+      modelError(() => attemptDelayMs(1, T0, T0 + 1, m), 'look-ahead'); // at 1x too, where the age is not part of the wait
+    }
+    modelError(() => attemptDelayMs(1, T0, null, { ...AT_FLOORS, costMultiplier: 3 as 1 }), 'bad-model');
+    modelError(() => attemptDelayMs(1, T0, null, null as unknown as PaperModel), 'bad-model');
   });
 });
 
@@ -309,19 +351,17 @@ describe('latencyMs: L(n) = D + n x extra, D = decidedAt - inputsAsOf (s.4)', ()
   });
 });
 
-describe('attemptWindow: the read floor and the window by slots of 400 ms (s.4, Fill state and Window)', () => {
-  it('ceil(L / 400) slots after the quote; the window ends 150 slots after it', () => {
-    const at = (ms: number): readonly bigint[] => {
-      const w = attemptWindow(slot(1_000n), ms);
-      return [w.minReadSlot, w.lastFeedSlot, w.endSlot];
-    };
-    assert.deepEqual(at(0), [1_000n, 1_150n, 1_150n]);
-    assert.deepEqual(at(1), [1_001n, 1_149n, 1_150n]);
-    assert.deepEqual(at(400), [1_001n, 1_149n, 1_150n]);
-    assert.deepEqual(at(401), [1_002n, 1_148n, 1_150n]);
-    assert.deepEqual(at(2_700), [1_007n, 1_143n, 1_150n]);
-    assert.deepEqual(at(60_000), [1_150n, 1_000n, 1_150n]);
-    assert.deepEqual(at(80_000), [1_200n, 950n, 1_150n]); // a wait past the window: nothing can be sent
+describe('attemptWindow: the window by slots of 400 ms (s.4, Window; P156)', () => {
+  it('it ends 150 slots after the quote; the last feed slot is ceil(L / 400) before that; no read floor in it', () => {
+    // changed by P156: minReadSlot is gone (readFloor gives the floor, from the feed too); the other two stay
+    const at = (ms: number): unknown => ({ ...attemptWindow(slot(1_000n), ms) });
+    assert.deepEqual(at(0), { lastFeedSlot: 1_150n, endSlot: 1_150n });
+    assert.deepEqual(at(1), { lastFeedSlot: 1_149n, endSlot: 1_150n });
+    assert.deepEqual(at(400), { lastFeedSlot: 1_149n, endSlot: 1_150n });
+    assert.deepEqual(at(401), { lastFeedSlot: 1_148n, endSlot: 1_150n });
+    assert.deepEqual(at(2_700), { lastFeedSlot: 1_143n, endSlot: 1_150n });
+    assert.deepEqual(at(60_000), { lastFeedSlot: 1_000n, endSlot: 1_150n });
+    assert.deepEqual(at(80_000), { lastFeedSlot: 950n, endSlot: 1_150n }); // a wait past the window: nothing can be sent
     assert.ok(Object.isFrozen(attemptWindow(slot(0n), 0)));
     assert.deepEqual([attemptWindow(slot(0n), 120_000).lastFeedSlot], [-150n]);
   });
@@ -333,6 +373,98 @@ describe('attemptWindow: the read floor and the window by slots of 400 ms (s.4, 
     for (const ms of [-1, 0.5, Number.NaN, '1']) {
       modelError(() => attemptWindow(slot(1n), ms as number), 'bad-time');
     }
+  });
+});
+
+describe('readFloor: the latest of four: Q + ceil(w / 400), A + floor(w\' / 250), S0, S1 - ceil(e / 200) (P156 item 5)', () => {
+  interface Said {
+    readonly q?: bigint;
+    readonly w?: number;
+    readonly a?: unknown;
+    readonly s0?: unknown;
+    readonly s1?: unknown;
+    /** The three moments. */
+    readonly at?: readonly [number, number, number];
+  }
+  /** By default case A at 1x: the readings 2,000 and 1,000 ms apart, on a clock that did not start at 0. */
+  const floor = ({ q = 1_000n, w = 2_000, a = 1_020n, s0 = 1_029n, s1 = 1_034n, at = [7_000, 9_000, 10_000] }: Said): bigint | null =>
+    modelFile.readFloor(slot(q), w, { slot: a as bigint, atMs: at[0] }, { slot: s0 as bigint, atMs: at[1] }, { slot: s1 as bigint, atMs: at[2] });
+
+  it('every row of the table of s.21.21 (P: any one of the four left out)', () => {
+    const rows: readonly (readonly [string, Said, bigint])[] = [
+      ['A, 1x', {}, 1_029n], // 1,005; 1,020 + 8; 1,029; 1,034 - 5
+      ['A, 2x', { w: 5_000, s0: 1_043n, s1: 1_048n, at: [0, 5_000, 6_000] }, 1_043n], // 1,013; 1,040; 1,043; 1,043
+      ['B at 400 ms a slot, 1x', { a: 1_000n, s0: 1_005n, s1: 1_007n }, 1_008n], // 1,005; 1,008; 1,005; 1,002
+      ['B at 400 ms a slot, 2x', { w: 4_200, a: 1_000n, s0: 1_010n, s1: 1_013n, at: [0, 4_200, 5_200] }, 1_016n], // 1,011; 16.8 slots; 1,010; 1,008
+      ['B at 214 ms a slot, 1x', { a: 1_000n, s0: 1_009n, s1: 1_014n }, 1_009n], // 1,005; 1,008; 1,009; 1,009
+      ['B at 214 ms a slot, 2x', { w: 4_200, a: 1_000n, s0: 1_019n, s1: 1_024n, at: [0, 4_200, 5_200] }, 1_019n], // 1,011; 1,016; 1,019; 1,019
+      ['C', { q: 841n, a: 850n, s0: 851n, s1: 852n }, 858n], // 846; 858; 851; 847
+    ];
+    for (const [what, said, want] of rows) {
+      assert.equal(floor(said), want, what);
+    }
+  });
+
+  it('each of the four alone is the latest once, by one slot (P: one of them left out, or taken for another)', () => {
+    // Q + 5 = 1,005; A + 8; S0; S1 - 5
+    assert.equal(floor({ a: 996n, s0: 1_004n, s1: 1_009n }), 1_005n); // 1,004; 1,004; 1,004
+    assert.equal(floor({ a: 998n, s0: 1_005n, s1: 1_010n }), 1_006n);
+    assert.equal(floor({ a: 997n, s0: 1_006n, s1: 1_010n }), 1_006n);
+    assert.equal(floor({ a: 997n, s0: 1_005n, s1: 1_011n }), 1_006n);
+  });
+
+  it('the quote\'s term rounds up on the formula\'s wait, whatever time really passed (R394)', () => {
+    const low = { a: 0n, s0: 1n, s1: 2n };
+    for (const [w, want] of [[0, 1_000n], [1, 1_001n], [400, 1_001n], [401, 1_002n], [60_000, 1_150n], [60_001, 1_151n]] as const) {
+      assert.equal(floor({ ...low, w }), want, String(w));
+      assert.equal(floor({ ...low, w, at: [0, 90_000, 91_000] }), want, `${String(w)}, 90 s passed`); // 0 + 360 is below it
+    }
+  });
+
+  it('the start\'s term counts whole slots of 250 ms of the time that really passed, or of the formula\'s wait when that is more: a timer may fire a little early (P: w in place of w\'; w\' alone; 214 or 400; rounded up)', () => {
+    // Q far back, so that A + floor(w' / 250) stands alone; S0 one below it, S1 one above S0
+    for (const [passed, slots] of [[0, 0n], [249, 0n], [249.999, 0n], [250, 1n], [1_999.5, 7n], [2_000, 8n], [2_249.9, 8n], [2_250, 9n], [3_900, 15n], [40_000, 160n]] as const) {
+      assert.equal(floor({ q: 1n, w: 0, a: 1_020n, s0: 1_019n, s1: 1_020n, at: [500.25, 500.25 + passed, 1_500.25 + passed] }), 1_020n + slots, String(passed));
+    }
+    for (const [w, passed, slots] of [[2_000, 1_999.1, 8n], [2_000, 1_000, 8n], [2_000, 2_250, 9n], [2_249, 2_000, 8n]] as const) {
+      assert.equal(floor({ q: 1n, w, a: 1_020n, s0: 1_019n, s1: 1_020n, at: [0, passed, passed + 1_000] }), 1_020n + slots, `${String(w)}, ${String(passed)}`);
+    }
+  });
+
+  it('the third reading counts back whole slots of 200 ms, rounded up, from the end of the settle to the end of the wait (P: rounded down; 250; no counting back)', () => {
+    // A and Q far back, S0 = 1,000, S1 = 1,100
+    for (const [settle, back] of [[0, 0n], [0.5, 1n], [200, 1n], [200.5, 2n], [1_000, 5n], [1_000.25, 6n], [2_500, 13n]] as const) {
+      assert.equal(floor({ q: 1n, a: 1n, s0: 1_000n, s1: 1_100n, at: [0, 2_000, 2_000 + settle] }), 1_100n - back, String(settle));
+    }
+  });
+
+  it('no floor: a slot that is unknown, is no slot or is below 0, each of the three; a third that is not above the second (P: >= for >; a missing one read as 0)', () => {
+    for (const bad of [null, true, -1n, 1_029, '1029', {}]) {
+      assert.deepEqual([floor({ a: bad }), floor({ s0: bad }), floor({ s1: bad })], [null, null, null], String(bad));
+    }
+    assert.equal(floor({ s1: 1_029n }), null); // no new slot in the settle
+    assert.equal(floor({ s1: 1_028n }), null); // the feed fell
+    assert.equal(floor({ s1: 1_030n }), 1_029n); // one new slot is enough
+    assert.equal(floor({ q: 0n, w: 0, a: 0n, s0: 0n, s1: 1n }), 8n); // slot 0 is a slot: 0 + 8
+  });
+
+  it('a bad quote slot, wait or moment is a bug, never a floor: a moment that is not finite, or that goes back (P: read as no time passed)', () => {
+    const good = { slot: 1_000n, atMs: 0 };
+    for (const s of [-1n, 1, 2n ** 63n, null]) {
+      modelError(() => modelFile.readFloor(s as unknown as ReturnType<typeof slot>, 0, good, good, { slot: 1_001n, atMs: 0 }), 'bad-slot');
+    }
+    for (const w of [-1, 0.5, Number.NaN, '1']) {
+      modelError(() => floor({ w: w as number }), 'bad-time');
+    }
+    for (const no of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined, '9000']) {
+      for (const i of [0, 1, 2]) {
+        const at = [7_000, 9_000, 10_000].map((m, j) => (j === i ? no : m)) as unknown as readonly [number, number, number];
+        modelError(() => floor({ at }), 'bad-time');
+      }
+    }
+    modelError(() => floor({ at: [9_000.5, 9_000, 10_000] }), 'bad-time');
+    modelError(() => floor({ at: [7_000, 9_000, 8_999.5] }), 'bad-time');
+    assert.equal(floor({ at: [9_000, 9_000, 9_000] }), 1_034n); // the same moment is not back (R399): 1,020; 1,029; 1,034 - 0
   });
 });
 

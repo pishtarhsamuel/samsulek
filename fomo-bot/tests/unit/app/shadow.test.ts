@@ -31,6 +31,12 @@
 // - R329 Once maxVets calls were made nothing more is vetted, not even the pool of a coin whose curve was the last call.
 // - R330 The report's `alerts` has a key for each code that came, none at 0. The plane's own limiter stands before the sink: a code comes
 //   once in ten minutes at most, however often its cause does.
+// Changed for review R4 part 2 (s.21.21, P154), before its code: the shadow remembers 20,000 coins. Planted bugs: 19,999 or 20,001;
+// the oldest forgotten for a new one; a coin it does not know taken as known since 0, or since this look; the looks ended, or no
+// coin vetted any more, once it is full; a known coin that comes back refused.
+// - R374 The 20,000 are the first ones that the plane named, the vetted ones among them, in this run; none is ever forgotten.
+// - R381 "The shadow then vets the canonical pool, once" (P157; R378 to R380 are in pools.test.ts): one vet of the curve and one of the
+//   pool, however long the coin trades; the reads are those of a finished curve that still has its reserves.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, realpathSync } from 'node:fs';
@@ -44,8 +50,9 @@ import type { Address } from '../../../src/core/solana.ts';
 import type { VetRequest } from '../../../src/safety/vet.ts';
 import { canonicalPoolPda, curvePda } from '../../../src/venues/pda.ts';
 import { WSOL } from '../../../src/venues/programs.ts';
-import { addr } from '../fomo/flow-fixtures.ts';
+import { addr, synth } from '../fomo/flow-fixtures.ts';
 import { leaksIn } from '../ingest/leak-scan.ts';
+import { EMPTIED, type CurveOpts } from '../ingest/pool-fixtures.ts';
 import { bytesOf, deepFrozen, rejectOf, world as vetWorld } from '../safety/vet-fixtures.ts';
 import { removeDir, tempDir } from '../storage/helpers.ts';
 import { MINTS, TIMEOUT, keysAsked, status, tagLike, traffic, type Knobs, type PlaneWorld } from './data-plane-world.ts';
@@ -224,6 +231,25 @@ describe('the shadow: when it vets (item 5)', () => {
     await r.until(3_600_000);
     assert.equal(r.calls.length, 4);
     assert.equal(new Set(r.calls.map((c) => c.r.mint)).size, 4);
+    r.run.stop();
+  });
+
+  it('it knows 20,000 coins (P154): the 20,000th is vetted once it has been known for 4 minutes, and one of the first that comes back; the 20,001st never is, however long it trades, and it holds none up (R374)', async () => {
+    const crowd = Array.from({ length: 20_002 }, (_v, i) => addr(synth('shadow-crowd', i)));
+    const [last, over, more] = crowd.slice(19_999) as [Address, Address, Address];
+    const back = crowd[7] as Address;
+    // ten looks with 2,000 coins each, as many as the plane names at most; then the 20,001st and the 20,002nd, named first
+    const r = scripted({
+      coins: (at) => (at <= 10_000 ? crowd.slice(Math.max(0, at / SECOND - 1) * 2_000, (at / SECOND) * 2_000) : at < 500_000 ? [over, more, last] : [more, over, back, last]),
+      answer: young,
+    });
+    await r.until(249_000);
+    assert.deepEqual(r.calls.map((c) => [c.at, crowd.indexOf(c.r.mint)]), [[1_000, 0], [1_000, 1], [1_000, 2]], 'the first three as ever');
+    await r.until(499_000);
+    assert.deepEqual(r.calls.slice(3).map((c) => [c.at, c.r]), [[250_000, curveOf(last)]], 'known since 10,000 ms');
+    await r.until(3_600_000);
+    assert.deepEqual(r.calls.slice(4).map((c) => [c.at, c.r]), [[500_000, curveOf(back)]], 'the eighth coin of the run is still known; the two it does not know are never vetted');
+    assert.deepEqual([r.looks.filter((at) => at > 0).length, r.alerts()], [3_600, {}], 'the looks go on, and nothing is told');
     r.run.stop();
   });
 
@@ -433,6 +459,35 @@ describe('the shadow on the real plane: it reads, it counts, it keeps nothing', 
     assert.ok(r.data.runMs === 90_000 && r.data.firstSeen >= 12 && r.data.stream.bytes > 0, show(r.data.stream));
     assert.ok(net.sockets.every((s) => s.sent.every((m) => /slotSubscribe|logsSubscribe/.test(m))));
     run.stop();
+  });
+
+  it('an emptied, finished curve (P157), as pump.fun leaves it: the canonical pool is vetted right after it, once, with the reads and the codes of a finished curve that has its reserves (R381)', async () => {
+    /** One coin of that curve, traded for ten minutes: the vets, their codes, and what was asked of the coin's two addresses, in order. */
+    const seen = async (curve: NonNullable<CurveOpts['curve']>): Promise<{ readonly vets: number; readonly codes: Readonly<Record<string, number>>; readonly asked: readonly string[] }> => {
+      const p = provider();
+      const coin = vetWorld({ index: 1, curve });
+      const pool = vetWorld({ index: 1, venue: 'pumpswap' });
+      serve(p.net, pool);
+      serve(p.net, coin);
+      const run = startReadOnlyShadow(options(p));
+      for (let at = 20_000; at < 600_000; at += 45_000) {
+        p.net.at(at, () => {
+          p.net.trade({ mint: bytesOf(coin.mint) });
+        });
+      }
+      await p.net.until(600_000);
+      const { vets } = run.report().data;
+      run.stop();
+      const asked = p.net.sent.flatMap((s) => keysAsked(s)).filter((k) => k === coin.pool || k === pool.pool);
+      return { vets: vets.vets, codes: vets.codes, asked: asked.map((k) => (k === pool.pool ? 'pool' : 'curve')) };
+    };
+    const full = await seen({ complete: 1 });
+    assert.deepEqual([full.vets, full.codes['curve-complete'], full.asked[0], full.asked.filter((k) => k === 'curve').length], [2, 1, 'curve', 1], show(full));
+    assert.ok(full.asked.includes('pool'));
+    assert.deepEqual(await seen(EMPTIED), full);
+    // a curve that is only empty is a broken one: no pool is asked for
+    const broken = await seen({ ...EMPTIED, complete: 0 });
+    assert.deepEqual([broken.vets, broken.codes, broken.asked], [1, { 'venue-unsupported:malformed': 1 }, ['curve']]);
   });
 
   it('its report holds no coin, pool, user, signature, tag or secret, with coins vetted, trouble met and alerts counted (D13; P16)', async () => {

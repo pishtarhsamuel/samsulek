@@ -9,7 +9,8 @@
 //   (which invites an entry) rounds down.
 // - At most 2,000 coins: the one traded longest ago leaves with a hard `mint-evicted` gap of its own. At most 20,000 legs over
 //   all of them: the coin that holds the most leaves the same way. Past 500 such gaps they become one that touches every
-//   coin (P147: a flood must fill neither the memory nor the list of its own gaps).
+//   coin (P147: a flood must fill neither the memory nor the list of its own gaps). Past 200 gaps of one code the two oldest
+//   become one that covers what lay between them too (P152): stricter, and the newest stay exact.
 // - A window also says how many of its coin's legs it could not count (P149): those without a size, and those of several
 //   hops or without fees. A top buyer may hide in them.
 // D13: tags live here for 910 s at most and leave with their legs (expire, every tick); a minute record holds numbers,
@@ -29,6 +30,8 @@ export const FLOW_RULES = Object.freeze({
   maxLegs: 20_000,
   /** `mint-evicted` gaps kept by coin. */
   maxEvictedGaps: 500,
+  /** Closed gaps of one code that stand for themselves (P152). */
+  maxGapsOfCode: 200,
   /** 15 minutes and the settle: a leg this old is the first one of the longest window; one older is gone. */
   tagTtlMs: 910_000,
   /** A tag with this many legs in 15 minutes may be a shared account: an alert only (P102). */
@@ -249,38 +252,71 @@ const joins = (a: GapEvent, b: GapEvent): boolean =>
   a.code === b.code && a.mint === b.mint && a.toMono !== null && b.toMono !== null && b.fromMono <= a.toMono && b.toMono >= a.fromMono;
 const lower = (a: Slot | null, b: Slot | null): Slot | null => (a === null || b === null ? null : a < b ? a : b);
 const higher = (a: Slot | null, b: Slot | null): Slot | null => (a === null || b === null ? null : a > b ? a : b);
+/** One gap that covers both and all between them; open when either is. */
+const union = (a: GapEvent, b: GapEvent): GapEvent =>
+  Object.freeze({
+    ...a,
+    fromMono: Math.min(a.fromMono, b.fromMono),
+    toMono: a.toMono === null || b.toMono === null ? null : Math.max(a.toMono, b.toMono),
+    count: a.count + b.count,
+    fromSlot: lower(a.fromSlot, b.fromSlot),
+    toSlot: higher(a.toSlot, b.toSlot),
+  });
+
+/** What one span is to every coin without a hole of its own: the judgement, and the codes that touch it. */
+interface SpanAnswer {
+  readonly judged: Completeness;
+  readonly codes: readonly GapCode[];
+}
+/** An address no coin has: such a span is touched by what touches every coin. */
+const NO_COIN = '' as Address;
 
 export function createFlowBook(): FlowBook {
   const coins = new Map<Address, Coin>();
   /** Legs and left-out ones over all coins. */
   let total = 0;
+  /** The gaps that touch every coin. */
   let gaps: GapEvent[] = [];
+  /** The hole in its history of each coin that was evicted: one closed, and any still open (the book itself makes none). */
+  const evicted = new Map<Address, readonly GapEvent[]>();
   /** The newest time a leg or a tick brought. */
   let latest = Number.NEGATIVE_INFINITY;
   /** Answers for one moment: every coin's windows are the same spans (s.20.9 judges a span, not a coin). */
-  let memo: (Pick<SnapshotContext, 'ring' | 'segments' | 'pendingSince'> & { readonly nowMono: number; readonly answers: Map<string, Completeness> }) | null = null;
+  let memo: (Pick<SnapshotContext, 'ring' | 'segments' | 'pendingSince'> & { readonly nowMono: number; readonly answers: Map<string, SpanAnswer> }) | null = null;
+
+  /** One closed gap too many of a code: the two that ended first become one. */
+  const limit = (code: GapCode): void => {
+    const closed = gaps.filter((o) => o.code === code && o.toMono !== null);
+    if (closed.length > FLOW_RULES.maxGapsOfCode) {
+      const [a, b] = closed.sort((x, y) => (x.toMono ?? 0) - (y.toMono ?? 0)) as [GapEvent, GapEvent];
+      gaps = gaps.filter((o) => o !== a && o !== b);
+      gaps.push(union(a, b));
+    }
+  };
 
   const gap = (g: GapEvent): void => {
+    if (g.code === 'mint-evicted' && g.mint !== null) {
+      const was = evicted.get(g.mint) ?? [];
+      const others = g.toMono === null ? was : was.filter((o) => o.toMono !== null || o.fromMono !== g.fromMono); // its end replaces it
+      const done = g.toMono === null ? undefined : others.find((o) => o.toMono !== null);
+      evicted.set(g.mint, done === undefined ? [...others, g] : [...others.filter((o) => o !== done), union(done, g)]);
+      return;
+    }
     memo = null;
     const open = g.toMono === null ? -1 : gaps.findIndex((o) => o.toMono === null && o.code === g.code && o.fromMono === g.fromMono);
     if (open >= 0) {
       gaps[open] = g;
+      limit(g.code); // it stands among the closed ones now
       return;
     }
     const at = g.toMono === null ? -1 : gaps.findLastIndex((o) => joins(o, g));
     const same = at < 0 ? undefined : gaps[at];
-    if (same === undefined) {
-      gaps.push(g);
+    if (same !== undefined) {
+      gaps[at] = union(same, g);
       return;
     }
-    gaps[at] = Object.freeze({
-      ...same,
-      fromMono: Math.min(same.fromMono, g.fromMono),
-      toMono: Math.max(same.toMono ?? 0, g.toMono ?? 0),
-      count: same.count + g.count,
-      fromSlot: lower(same.fromSlot, g.fromSlot),
-      toSlot: higher(same.toSlot, g.toSlot),
-    });
+    gaps.push(g);
+    limit(g.code);
   };
 
   const expire = (monoMs: number): void => {
@@ -302,6 +338,11 @@ export function createFlowBook(): FlowBook {
       memo = null;
       gaps = gaps.filter((g) => g.toMono === null || g.toMono >= first);
     }
+    for (const [mint, holes] of evicted) {
+      if (holes.every((g) => g.toMono !== null && g.toMono < first)) {
+        evicted.delete(mint);
+      }
+    }
   };
 
   /** The coin with the highest rank leaves, the first of equals; its history then has a hole no audit excuses. */
@@ -319,10 +360,10 @@ export function createFlowBook(): FlowBook {
     coins.delete(most.mint);
     total -= held(most.coin);
     gap(Object.freeze({ code: 'mint-evicted', fromMono: latest - FLOW_RULES.tagTtlMs, toMono: latest, count: 1, fromSlot: null, toSlot: null, mint: most.mint }));
-    const named = gaps.filter((g) => g.code === 'mint-evicted' && g.mint !== null);
-    if (named.length > FLOW_RULES.maxEvictedGaps) {
-      gaps = gaps.filter((g) => !named.includes(g));
-      gap(Object.freeze({ code: 'mint-evicted', fromMono: named.reduce((a, g) => Math.min(a, g.fromMono), latest), toMono: latest, count: named.reduce((a, g) => a + g.count, 0), fromSlot: null, toSlot: null, mint: null }));
+    if (evicted.size > FLOW_RULES.maxEvictedGaps) {
+      const all = [...evicted.values()].flat().reduce(union);
+      evicted.clear();
+      gap(Object.freeze({ ...all, toMono: latest, mint: null }));
     }
   };
 
@@ -364,19 +405,26 @@ export function createFlowBook(): FlowBook {
     }
   };
 
-  const judge = (mint: Address, nowMono: number, fromMono: number, toMono: number, c: SnapshotContext): Completeness => {
-    const ask = (): Completeness =>
-      windowCompleteness({ fromMono, toMono, mint }, gaps, c.pendingSince !== null && c.pendingSince < toMono, c.ring, c.segments);
-    if (gaps.some((g) => g.code === 'mint-evicted' && g.mint === mint)) {
-      return ask(); // its own history has a hole: no other coin's answer is its
-    }
+  /** The answer for a coin and a span. The gaps are gone through once per span and moment, not once per coin (P152). */
+  const judge = (mint: Address, nowMono: number, fromMono: number, toMono: number, c: SnapshotContext): SpanAnswer => {
     if (memo === null || memo.nowMono !== nowMono || memo.ring !== c.ring || memo.segments !== c.segments || memo.pendingSince !== c.pendingSince) {
       memo = { nowMono, ring: c.ring, segments: c.segments, pendingSince: c.pendingSince, answers: new Map() };
     }
     const span = `${String(fromMono)} ${String(toMono)}`;
-    const known = memo.answers.get(span) ?? ask();
-    memo.answers.set(span, known);
-    return known;
+    const pending = c.pendingSince !== null && c.pendingSince < toMono;
+    let known = memo.answers.get(span);
+    if (known === undefined) {
+      const every = { fromMono, toMono, mint: NO_COIN };
+      known = { judged: windowCompleteness(every, gaps, pending, c.ring, c.segments), codes: Object.freeze([...new Set(gaps.filter((g) => touches(g, every)).map((g) => g.code))].sort()) };
+      memo.answers.set(span, known);
+    }
+    const its = { fromMono, toMono, mint };
+    const own = (evicted.get(mint) ?? []).filter((g) => touches(g, its));
+    if (own.length === 0) {
+      return known;
+    }
+    // its own history has a hole here, which no audit excuses: no other coin's answer is its
+    return { judged: windowCompleteness(its, own, pending, c.ring, c.segments), codes: Object.freeze([...new Set([...known.codes, ...own.map((g) => g.code)])].sort()) };
   };
 
   const snapshot = (mint: Address, nowMono: number, c: SnapshotContext): CrowdFlowSnapshot | null => {
@@ -388,15 +436,14 @@ export function createFlowBook(): FlowBook {
     const between = (fromMono: number, toMono: number): readonly FlowLeg[] => coin.legs.filter((l) => l.monoMs >= fromMono && l.monoMs < toMono);
     const windows = WINDOWS.map((minutes): FlowWindow => {
       const fromMono = end - minutes * MINUTE;
-      const span = { fromMono, toMono: end, mint };
-      const codes = new Set(gaps.filter((g) => touches(g, span)).map((g) => g.code));
+      const answer = judge(mint, nowMono, fromMono, end, c);
       const out = coin.out.filter((l) => l.monoMs >= fromMono && l.monoMs < end);
       return Object.freeze({
         minutes,
         fromMono,
         toMono: end,
-        ...judge(mint, nowMono, fromMono, end, c),
-        gaps: Object.freeze([...codes].sort()),
+        ...answer.judged,
+        gaps: answer.codes,
         ...metrics(between(fromMono, end)),
         unsizedLegs: out.filter((l) => l.why === 'unsized').length,
         leftOutLegs: out.length,
@@ -406,7 +453,7 @@ export function createFlowBook(): FlowBook {
     const last = end - MINUTE;
     const prior = end - 6 * MINUTE;
     const before = onTime(prior, last);
-    const judged = before > 0 && judge(mint, nowMono, last, end, c).complete && judge(mint, nowMono, prior, last, c).complete;
+    const judged = before > 0 && judge(mint, nowMono, last, end, c).judged.complete && judge(mint, nowMono, prior, last, c).judged.complete;
     return Object.freeze({
       mint,
       atMono: nowMono,

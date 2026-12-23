@@ -10,6 +10,8 @@
 // and up to 2^64 - 1, amounts biased small and up to 2^64 - 1, and any overlay; it is never better than the reference
 // at any candidate it used; the shadow is held to the 1x fill; the engine's quote is the 1x fill without haircut or
 // competition; a buy's venue fee never passes its budget; a buy then a sell on the same read never returns more.
+// P156 (PHASE3_DESIGN s.21.21): w(n) + D = L(n), and the read floor is the latest of its four terms.
+// None of the properties above pinned the old wait; the executor's own are in paper-exec.property.test.ts.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -17,8 +19,10 @@ import { HARD_CAPS } from '../../../src/config/caps.ts';
 import { base58Of, hexOf } from '../../../src/core/encode.ts';
 import { lamports, microLamportsPerCu, tokenUnits, type Bps } from '../../../src/core/units.ts';
 import { slot } from '../../../src/core/solana.ts';
+import * as modelFile from '../../../src/execution/paper-model.ts';
 import {
   NO_OVERLAY,
+  attemptDelayMs,
   attemptFees,
   bidClamped,
   checkedRead,
@@ -403,6 +407,47 @@ describe('the floors, the fees, p and the roll (TEST_PLAN s.9)', () => {
     }
     assert.ok(below > 1_850 && below < 2_150, `${below} of 10,000 below 2,000`);
     assert.ok(sum / 10_000 > 4_900 && sum / 10_000 < 5_100, `mean ${sum / 10_000}`);
+  });
+});
+
+describe('P156: the wait and the read floor (PHASE3_DESIGN s.21.21)', () => {
+  const age = fc.option(fc.integer({ min: 0, max: 600_000 }), { nil: null });
+
+  it('w(n) + D = L(n), D the inputs\' age or, unknown, the extra latency in effect; the shadow never waits less; each attempt waits longer', () => {
+    fc.assert(
+      fc.property(values, age, attempt, (v, d, n) => {
+        const asOf = d === null ? null : T0 - d;
+        const x = Math.max(v.extraLatencyMs, 2_000); // the floor, by hand
+        const [one, two] = both(v);
+        assert.equal(attemptDelayMs(n, T0, asOf, one) + (d ?? x), latencyMs(n, T0, asOf, one));
+        assert.equal(attemptDelayMs(n, T0, asOf, two) + (d ?? x), latencyMs(n, T0, asOf, two));
+        assert.equal(attemptDelayMs(n, T0, asOf, one), n * x);
+        assert.equal(attemptDelayMs(n, T0, asOf, two), (d ?? x) + 2 * n * x);
+      }),
+    );
+  });
+
+  it('the floor is never before any of its four terms, and it is one of them; no floor without all three slots, or without a new one in the settle', () => {
+    // each term without a division, on moments that are fractions of a ms: f - Q >= w / 400; f - A > w' / 250 - 1; f >= S0;
+    // S1 - f < e / 200 + 1
+    const quarter = fc.integer({ min: 0, max: 200_000 }).map((v) => v / 4);
+    fc.assert(
+      fc.property(fc.bigInt({ min: 0n, max: 10n ** 12n }), fc.integer({ min: 0, max: 60_000 }), fc.integer({ min: -30, max: 60 }), fc.integer({ min: -20, max: 200 }), fc.integer({ min: -3, max: 60 }), quarter, quarter, quarter, (base, w, aOff, s0Off, up, t0, passed, settle) => {
+        const q = base + 100n;
+        const [a, s0] = [q + BigInt(aOff), q + BigInt(s0Off)];
+        const s1 = s0 + BigInt(up);
+        const f = modelFile.readFloor(slot(q), w, { slot: a, atMs: t0 }, { slot: s0, atMs: t0 + passed }, { slot: s1, atMs: t0 + passed + settle });
+        if (up <= 0) {
+          assert.equal(f, null);
+          return;
+        }
+        assert.ok(f !== null);
+        const [byQuote, byStart, byThird] = [Number(f - q) * 400 - w, (Number(f - a) + 1) * 250 - Math.max(passed, w), settle - (Number(s1 - f) - 1) * 200];
+        assert.ok(byQuote >= 0 && byStart > 0 && f >= s0 && byThird > 0, `${String(f)}: ${String([byQuote, byStart, byThird])}`);
+        // one slot less would break one of the four
+        assert.ok(byQuote < 400 || byStart <= 250 || f === s0 || byThird <= 200, 'no higher than it must be');
+      }),
+    );
   });
 });
 

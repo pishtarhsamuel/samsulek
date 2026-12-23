@@ -9,6 +9,9 @@
 //   reads and rent, on the provider's timers.
 // - `spiedEngine` loads a copy of app/engine.ts whose makers (createDataPlane, bootStorage, ...) go through a spy: it sees
 //   what each was given, and may answer something else. The copy lives in this process's module map only.
+// - `slotMs` (P156, PHASE3_DESIGN s.21.21): the provider's chain has a slot every 400 ms; with another slot time, or while
+//   `chain.behind` is not 0, a wrapper around the transport and the socket rewrites the slots of what the provider says. The
+//   stream always tells the chain's own slot; only the node behind HTTP trails it. data-plane-world.ts is as it was.
 // No key, no network, no real time, no file outside a temp folder. Written before the code (D14).
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
@@ -18,11 +21,15 @@ import type { EngineDeps, EntryRequest } from '../../../src/app/approve-tx.ts';
 import type { DataPlane, DataPlaneOptions } from '../../../src/app/data-plane.ts';
 import type * as engineFile from '../../../src/app/engine.ts';
 import type { PaperEngine, PaperEngineOptions } from '../../../src/app/engine.ts';
+import type { HttpRequest, HttpOutcome } from '../../../src/chain/http.ts';
+import type { SocketHandlers } from '../../../src/chain/ws.ts';
 import { entryStep, type EntryStepDeps, type SafetyVerdict } from '../../../src/app/entry-step.ts';
 import { exitStep, type ExitStepDeps } from '../../../src/app/exit-step.ts';
 import { createOverlaySource, paperStep, type PaperOrder, type PaperStepDeps } from '../../../src/app/paper-step.ts';
 import { nodeFsProbe } from '../../../src/app/run-files.ts';
+import { createShadowRunner, type ShadowRunner } from '../../../src/app/shadow-step.ts';
 import { SLOT_FEED_DEFAULTS } from '../../../src/app/slots.ts';
+import { parseLossless, stringifyLossless, type Json } from '../../../src/core/json.ts';
 import { slot } from '../../../src/core/solana.ts';
 import { lamports, microLamportsPerCu } from '../../../src/core/units.ts';
 import { rollBps } from '../../../src/execution/paper-model.ts';
@@ -33,7 +40,7 @@ import type { Db } from '../../../src/storage/sqlite.ts';
 import { WSOL } from '../risk/fixtures.ts';
 import { world as vetWorld, type World as Coin } from '../safety/vet-fixtures.ts';
 import { removeDir, tempDir } from '../storage/helpers.ts';
-import { planeWorld, slotAt, type Knobs, type PlaneWorld } from './data-plane-world.ts';
+import { BASE, M0, planeWorld, type Knobs, type PlaneWorld } from './data-plane-world.ts';
 import { MARKET, SLOT, entryRequest } from './tx-world.ts';
 import { T, recordingAlerts, setUpDb, testRng, type RecordingAlerts, type TestRng } from './world.ts';
 
@@ -45,14 +52,76 @@ export const show = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) =
 /** What the engine and the shadow are handed of the provider. */
 export type DataParts = PaperEngineOptions['data'];
 
+/** The chain as the stream and the HTTP node tell it. */
+export interface Chain {
+  readonly slotMs: number;
+  /** How many slots the node behind HTTP trails the chain; a test may change it. */
+  behind: bigint;
+  /** The chain's slot now: what the stream tells. */
+  top(): bigint;
+}
+
 export interface Provider {
+  readonly chain: Chain;
   readonly net: PlaneWorld;
   readonly data: DataParts;
   /** From here on net.plane, net.report() and net.open() are this plane's. */
   join(p: DataPlane): void;
 }
 
-export function provider(knobs: Partial<Knobs> & { readonly wall?: number } = {}): Provider {
+type Fields = Record<string, Json>;
+/** The provider's parts with every slot they tell as this chain has it (the provider itself counts 400 ms a slot). */
+function retold(net: PlaneWorld, chain: Chain): Pick<DataParts, 'transport' | 'socket'> {
+  const { transport, socket } = net.options;
+  const same = (): boolean => chain.slotMs === 400 && chain.behind === 0n;
+  /** A slot of the provider's own count, at this chain's pace. */
+  const paced = (s: bigint): bigint => BASE + ((s - BASE) * 400n) / BigInt(chain.slotMs);
+  const finalized = 32n;
+  const post = async (r: HttpRequest): Promise<HttpOutcome> => {
+    const out = await transport.post(r);
+    if (same() || out.kind !== 'response' || out.bodyText === null) {
+      return out;
+    }
+    const body = parseLossless(out.bodyText) as Fields;
+    const asked = parseLossless(r.bodyText) as { readonly method: string; readonly params: readonly Json[] };
+    if (body['result'] === undefined) {
+      return out;
+    }
+    const node = chain.top() - chain.behind; // the chain at the end of the read
+    let result = body['result'] as Json;
+    if (asked.method === 'getSlot') {
+      result = node - finalized;
+    } else if (asked.method === 'getMultipleAccounts') {
+      const r2 = result as Fields;
+      result = { ...r2, context: { ...(r2['context'] as Fields), slot: node } };
+    } else if (asked.method === 'getBlockTime') {
+      result = BigInt(Math.floor((M0 + Number((asked.params[0] as bigint) - BASE) * chain.slotMs + net.clock.wallShift) / 1_000));
+    } else if (asked.method === 'getSignaturesForAddress') {
+      result = (result as readonly Fields[]).map((e) => ({ ...e, slot: paced(e['slot'] as bigint) }));
+    }
+    const bodyText = stringifyLossless({ ...body, result });
+    return { ...out, bodyText, bytes: new TextEncoder().encode(bodyText).byteLength };
+  };
+  const told = (text: string): string => {
+    const m = parseLossless(text) as Fields;
+    const params = m['params'] as Fields | undefined;
+    if (same() || params === undefined) {
+      return text;
+    }
+    const r = params['result'] as Fields;
+    const top = chain.top();
+    const result: Json =
+      m['method'] === 'slotNotification' ? { ...r, parent: top - 1n, root: top - finalized, slot: top } : { ...r, context: { ...(r['context'] as Fields), slot: paced((r['context'] as Fields)['slot'] as bigint) } };
+    return stringifyLossless({ ...m, params: { ...params, result } });
+  };
+  return {
+    transport: { post },
+    socket: (url: string, h: SocketHandlers) => socket(url, { ...h, message: (text: string) => { h.message(told(text)); } }),
+  };
+}
+
+export function provider(knobs: Partial<Knobs> & { readonly wall?: number; readonly slotMs?: number } = {}): Provider {
+  const { slotMs = 400, ...own } = knobs;
   let plane: DataPlane | null = null;
   const it = (): DataPlane => {
     assert.ok(plane !== null, 'a plane was handed over (join)');
@@ -68,11 +137,13 @@ export function provider(knobs: Partial<Knobs> & { readonly wall?: number } = {}
     breakers: { breakers: () => it().breakers.breakers() },
     report: () => it().report(),
   } as unknown as DataPlane;
-  const net = planeWorld({ createDataPlane: () => standIn }, { wall: T, ...knobs });
-  const { endpoint, transport, socket, timers } = net.options;
+  const net = planeWorld({ createDataPlane: () => standIn }, { wall: T, ...own });
+  const { endpoint, timers } = net.options;
+  const chain: Chain = { slotMs, behind: 0n, top: () => BASE + BigInt(Math.floor((net.clock.mono - M0) / slotMs)) };
   return {
+    chain,
     net,
-    data: { endpoint, transport, socket, timers },
+    data: { endpoint, ...retold(net, chain), timers },
     join: (p) => {
       plane = p;
     },
@@ -102,7 +173,7 @@ export interface EngineWorld extends Provider {
 }
 
 /** A data folder with a set-up database (momentum on paper), closed again, and the engine's options. */
-export function engineWorld(prepare: (db: Db) => void = () => undefined, seed = 1, knobs: Partial<Knobs> = {}): EngineWorld {
+export function engineWorld(prepare: (db: Db) => void = () => undefined, seed = 1, knobs: Partial<Knobs> & { readonly slotMs?: number } = {}): EngineWorld {
   const dir = realpathSync(tempDir('fomo-engine-'));
   mkdirSync(path.join(dir, 'run'), { mode: 0o700 });
   mkdirSync(path.join(dir, 'db-copies'), { mode: 0o700 });
@@ -186,8 +257,17 @@ export const atSlot = (e: PaperEngine, at = SLOT): void => {
 };
 /** Both channels know the chain's next slot: the stream tells of a slot before an HTTP read answers at it. */
 export const nextSlot = (w: EngineWorld, e: PaperEngine): void => {
-  atSlot(e, slotAt(w.net.clock.mono) + 1n);
+  atSlot(e, w.chain.top() + 1n);
 };
+/** From now on the feed is told every slot as it begins, as slotSubscribe tells them (the provider's own stream tells one a second). */
+export function everySlot(w: EngineWorld, e: PaperEngine): void {
+  const tell = (): void => {
+    e.slotFeed.report('stream', w.chain.top());
+    const next = Number(w.chain.top() + 1n - BASE) * w.chain.slotMs; // ms after M0, when the next slot begins
+    w.net.at(next, tell);
+  };
+  tell();
+}
 
 // ---------------------------------------------------------------- a healthy plane
 
@@ -267,21 +347,42 @@ const seedWhere = (ok: (s: string) => boolean): string => {
 export const LANDS = seedWhere((s) => rollBps(s, 1) >= 9_500);
 export const FAILS = seedWhere((s) => [1, 2, 3].every((n) => rollBps(s, n) < 2_000));
 
+/** What one run of the executor asked, with the time of each (ms after the run's start). */
+export interface Asked {
+  /** The age of the decision's inputs when the run began (D); null: unknown. */
+  readonly age: number | null;
+  readonly quoteSlot: bigint;
+  /** What the slot feed said: A at the start, then S0 and S1 of each attempt (P156 item 2). */
+  readonly feeds: { readonly at: number; readonly slot: bigint | null }[];
+  /** Each pool read: when it went, its floor, the node's slot when it answered, and the state's slot that came of it. */
+  readonly reads: { readonly at: number; readonly minSlot: bigint; readonly priority: string; readonly node: bigint; readonly got: bigint | null }[];
+  /** The waits it set. */
+  readonly waits: { readonly at: number; readonly ms: number }[];
+}
+
 export interface Paper {
   readonly coin: Coin;
-  /** The entry step to T1, approved. */
-  buy(): Promise<PaperOrder>;
+  /** The entry step to T1, approved; its inputs are of this moment, or `age` ms old, or of an unknown time. */
+  buy(age?: number | null): Promise<PaperOrder>;
   /** The exit step to T1, approved; its inputs are of this moment unless told otherwise. */
   sell(positionId: string, inputsAsOf?: number | null): Promise<PaperOrder>;
   /** The paper step to its booked end. */
   run(o: PaperOrder): Promise<{ readonly orderId: string; readonly fill: string; readonly status: string }>;
-  /** Called as the n-th wait of a run ends (n from 1): the moment before attempt n goes. */
+  /** Called as the settle of attempt n ends (n from 1): the moment before S1, the gate, the window and the read (P156). */
   before: (n: number) => void;
+  /** What the last run asked. */
+  asked(): Asked;
+  /** The 2x shadow of every order, when `paper` was told to run it. */
+  readonly shadow: ShadowRunner;
 }
+const NO_SHADOW: ShadowRunner = { start: () => ({ done: () => undefined }), pending: () => 0, idle: () => Promise.resolve() };
 
-/** The paper trade of one PumpSwap coin: the plane's pool reads and rent, the provider's timers, the engine's ids. */
-export function paper(w: EngineWorld, e: PaperEngine, seed: string, deps: EngineDeps = e.deps): Paper {
-  const coin = vetWorld({ index: 0, venue: 'pumpswap' });
+/**
+ * The paper trade of one PumpSwap coin: the plane's pool reads and rent, the provider's timers, the engine's ids. `index` is the
+ * coin's; `twice` runs the real 2x shadow beside each order, on the plane's pool reads at P3.
+ */
+export function paper(w: EngineWorld, e: PaperEngine, seed: string, deps: EngineDeps = e.deps, o: { readonly index?: number; readonly twice?: boolean } = {}): Paper {
+  const coin = vetWorld({ index: o.index ?? 0, venue: 'pumpswap' });
   serve(w.net, coin);
   const pool: SafetyVerdict['pool'] = Object.freeze({ id: coin.pool, venue: 'pumpswap', quoteMint: WSOL });
   const verdict: SafetyVerdict = Object.freeze({ pool, poolMinTrade: lamports(20_000_000n), newPositionP95ExitCost: lamports(125_000n), wsolHelper: false, tokenAccountBytes: 165 });
@@ -289,50 +390,81 @@ export function paper(w: EngineWorld, e: PaperEngine, seed: string, deps: Engine
   const pools = e.data.pools;
   const entry: EntryStepDeps = { engine: deps, pools, fees, accountRent: e.data.rent, cost: { costBpsAt: () => 450 }, ids: e.ids };
   const exit: ExitStepDeps = { engine: deps, pools, fees, overlays: createOverlaySource(deps), ids: e.ids };
-  let waits = 0;
+  let settles = 0;
+  let asked: Asked = { age: null, quoteSlot: 0n, feeds: [], reads: [], waits: [] };
+  let start = 0;
+  const since = (): number => w.net.clock.mono - start;
   const step = {
     engine: deps,
     redeemer: e.redeemer,
     exec: {
-      pools,
+      pools: {
+        read: async (...[want, minSlot, priority]: Parameters<typeof pools.read>) => {
+          const [at, list] = [since(), asked.reads];
+          const got = await pools.read(want, minSlot, priority);
+          list.push({ at, minSlot, priority, node: w.chain.top() - w.chain.behind, got: got?.contextSlot ?? null });
+          return got;
+        },
+      },
       fees,
       timers: {
-        after: (ms: number, fn: () => void) =>
-          w.data.timers.after(ms, () => {
-            waits += 1;
-            p.before(waits);
+        after: (ms: number, fn: () => void) => {
+          asked.waits.push({ at: since(), ms });
+          // the settle is the wait after S0. Its length does not tell it: after an attempt that read nothing the next wait is 1,000 ms too
+          const settle = asked.feeds.length % 2 === 0;
+          return w.data.timers.after(ms, () => {
+            if (settle) {
+              settles += 1;
+              p.before(settles);
+            }
             fn();
-          }),
+          });
+        },
         timeoutSignal: w.data.timers.timeoutSignal,
       },
       mono: w.options.mono,
-      slots: e.slotFeed,
+      slots: {
+        currentSlot: () => {
+          const s = e.slotFeed.currentSlot();
+          asked.feeds.push({ at: since(), slot: s });
+          return s;
+        },
+      },
     },
     decisions: { write: () => undefined },
     ids: { seedId: () => seed },
     running: new Set<string>(),
-    shadow: { start: () => ({ done: () => undefined }), pending: () => 0, idle: () => Promise.resolve() }, // no 2x run here
+    shadow: o.twice === true ? createShadowRunner({ engine: deps, exec: { pools, fees, timers: w.data.timers, mono: w.options.mono, slots: e.slotFeed } }) : NO_SHADOW,
   } as unknown as PaperStepDeps;
+  /** The feed at a slot the coming read's state is not past: the chain's next one, or its own when the node trails it. */
+  const known = (): void => {
+    atSlot(e, w.chain.top() + (w.chain.behind === 0n ? 1n : 0n));
+  };
   const p: Paper = {
     coin,
     before: () => undefined,
-    buy: async () => {
-      nextSlot(w, e);
+    asked: () => asked,
+    shadow: step.shadow,
+    buy: async (age = 0) => {
+      known();
       const now = deps.clock.now();
-      const signal = { strategy: 'momentum', mint: coin.mint, creator: coin.creator, sizeHint: 'normal', windowStartMs: now - 60_000, confidenceBps: 7_500, inputsAsOf: now, reasons: ['flow-up'], inputs: {} } as const;
+      const signal = { strategy: 'momentum', mint: coin.mint, creator: coin.creator, sizeHint: 'normal', windowStartMs: now - 60_000, confidenceBps: 7_500, inputsAsOf: age === null ? null : now - age, reasons: ['flow-up'], inputs: {} } as const;
       const out = await settled(w.net, entryStep(entry, signal, verdict));
       assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
       return { kind: 'entry', request: out.request, outcome: out.outcome };
     },
     sell: async (positionId, inputsAsOf = deps.clock.now()) => {
-      nextSlot(w, e);
+      known();
       const signal = { positionId, fractionBps: 10_000, urgency: 'normal', reasons: ['take-profit'], inputs: {}, inputsAsOf, origin: { kind: 'automatic', sellSimPassed: true } } as const;
       const out = await settled(w.net, exitStep(exit, signal, pool));
       assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
       return { kind: 'exit', request: out.request, outcome: out.outcome };
     },
     run: async (o) => {
-      waits = 0;
+      settles = 0;
+      start = w.net.clock.mono;
+      const { inputsAsOf } = o.request;
+      asked = { age: inputsAsOf === null ? null : deps.clock.now() - inputsAsOf, quoteSlot: (o.outcome as { readonly plan: OrderPlan }).plan.quoteSlot, feeds: [], reads: [], waits: [] };
       const out = await settled(w.net, paperStep(step, o));
       assert.ok(out.kind === 'settled', show(out));
       return out;

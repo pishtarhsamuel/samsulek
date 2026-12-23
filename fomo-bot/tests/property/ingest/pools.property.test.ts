@@ -158,16 +158,22 @@ const curveCase: fc.Arbitrary<CurveCase> = fc
     stable: curveTable(6),
     exotic: mostly(curveParts, partsArb, 19),
     liveShape: fc.boolean(),
+    // (P157) which of the four reserves are 0, a bit each: none most of the time, all four in every tenth curve
+    zeros: fc.oneof({ arbitrary: fc.constant(0), weight: 17 }, { arbitrary: fc.integer({ min: 1, max: 14 }), weight: 1 }, { arbitrary: fc.constant(15), weight: 2 }),
   })
   .map((c) => {
     const s = c.createdAtSlot + c.slotDelta;
     // half the time the live shape (VERIFIED_FACTS s.13): one set in all four tables
     const live = c.liveShape ? { flat: c.flat, tiers: [tierOf(0n, c.flat)], stable: [tierOf(0n, c.flat)], exotic: c.flat } : {};
+    const left = (bit: number, v: bigint): bigint => ((c.zeros >> bit) % 2 === 1 ? 0n : v);
     return {
       ...c,
       ...live,
+      virtualToken: left(0, c.virtualToken),
+      virtualQuote: left(1, c.virtualQuote),
       // a real token reserve at or below the virtual one most of the time (curveState refuses more)
-      realToken: c.realTokenShare < 0n ? c.realToken : (c.virtualToken * c.realTokenShare) / 1_000n,
+      realToken: left(2, c.realTokenShare < 0n ? c.realToken : (c.virtualToken * c.realTokenShare) / 1_000n),
+      realQuote: left(3, c.realQuote),
       contextSlot: s < 0n ? 0n : s > I63_MAX ? I63_MAX : s,
     };
   });
@@ -176,6 +182,9 @@ const curveCase: fc.Arbitrary<CurveCase> = fc
 function expectCurve(c: CurveCase, cfg: RefConfig): string | { quoteReserve: bigint; tokenReserve: bigint; near: string[]; all: string[] } {
   if (!c.sol) {
     return 'quote-not-sol';
+  }
+  if (c.complete === 1 && [c.virtualToken, c.virtualQuote, c.realToken, c.realQuote].every((v) => v === 0n)) {
+    return 'curve-complete'; // P157: before the fees
   }
   if (c.virtualQuote === 0n || c.virtualToken === 0n || c.realToken > c.virtualToken) {
     return 'malformed';
@@ -354,7 +363,7 @@ describe('poolReadOf on random field values: a refusal or a read that passes che
         }
       }),
     );
-    reached(seen, ['read', 'read-multi', 'quote-not-sol', 'malformed', 'fee-unexpected']);
+    reached(seen, ['read', 'read-multi', 'quote-not-sol', 'curve-complete', 'malformed', 'fee-unexpected']);
   });
 
   it('PumpSwap pools: Q over and under its bounds, waiting fees around the vault, any supply, base and fee table', () => {

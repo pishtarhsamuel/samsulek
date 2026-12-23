@@ -36,8 +36,10 @@
 // - R361: "the coin that holds the most" counts its legs and its left-out ones together, as the 20,000 do; it may be the
 //   coin of the new leg itself, which then leaves with it. Which of two coins that hold the same leaves is not pinned.
 // - R362: a left-out leg without a finite time, or older than 910,000 ms, is not taken, as a leg is not (R74, P114).
-// Not pinned: whether a coin with left-out legs only counts to the 2,000 coins; how often a coin evicted twice counts to the
-// 500; what becomes of later evictions once one gap stands for all, but that no coin is called complete.
+// Not pinned: whether a coin with left-out legs only counts to the 2,000 coins; what becomes of later evictions once one gap
+// stands for all, but that no coin is called complete.
+// Changed for review R4 part 2 (s.21.21), before its code: P152's `maxGapsOfCode`. Its rules are tested in flow-gaps.test.ts, a
+// coin evicted twice (one of the 500) too.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertNoAddress } from '../../../src/core/redact.ts';
@@ -106,7 +108,7 @@ const lossAt = (from: number, to: number, code: GapEvent['code'] = 'seq-jump'): 
 describe('fomo/flow.ts: the module (s.20.1)', () => {
   it('exports FLOW_RULES, createFlowBook and minuteRecordOf, nothing else; the rules are the design\'s, frozen', () => {
     assert.deepEqual(Object.keys(flowFile).sort(), ['FLOW_RULES', 'createFlowBook', 'minuteRecordOf']);
-    assert.deepEqual({ ...FLOW_RULES }, { settleMs: 10_000, everyMs: 5_000, maxMints: 2_000, tagTtlMs: 910_000, sharedLegs: 100, maxLegs: 20_000, maxEvictedGaps: 500 });
+    assert.deepEqual({ ...FLOW_RULES }, { settleMs: 10_000, everyMs: 5_000, maxMints: 2_000, tagTtlMs: 910_000, sharedLegs: 100, maxLegs: 20_000, maxEvictedGaps: 500, maxGapsOfCode: 200 });
     assert.ok(Object.isFrozen(FLOW_RULES));
   });
 
