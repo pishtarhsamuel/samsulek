@@ -857,3 +857,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   makes sure that the parts behind the watch-only trial can never reach the bot's storage.
 - Dec 23, part 3i-1: the three new tables in the bot's database, and a safe upgrade of an existing one: a copy is made first, and a
   power cut in the middle leaves the old file whole. A full month of these notes takes about 200 MB of disk.
+- Dec 23, part 3i-2: the code that writes these notes and throws old ones away. It refuses any note that holds a person's address or
+  anything like a password, and a test makes sure that no other part of the bot can read an old safety check as permission to buy.

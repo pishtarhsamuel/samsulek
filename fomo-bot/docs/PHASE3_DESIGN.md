@@ -8375,3 +8375,14 @@ with the hash test left out. Readings R420 to R431 stand in the test files. What
 - A text or null in `id` or `hour` is SQLite's datatype mismatch, code `other`. The two repositories never bind one.
 - **For the reviewers:** no CHECK says that holders are not more than their accounts, the largest share not above the top ten's, or buyers not
   more than buys. All three hold where the numbers are made (safety/holders.ts, fomo/flow.ts). A later CHECK needs a new table (P171).
+
+**3i-2 (2026-12-23).** storage/repo-safety.ts, storage/repo-flow.ts and `fieldsOf`, `wholeParam` and `assertRecord` in repo-util.ts, as s.22.3 has them. The
+rules A9 (the whole statement is read: its own INSERT, its own DELETE to the token, or a SELECT; what cannot be read is refused), A18 and A4's two rows are
+in import-graph.test.ts. Tests: repo-safety (19 and 4), repo-flow (29 and 5), five more in repo-util. Planted bugs: 152 by the tests' author in a trial
+version and 47 in the committed code, all caught in the end. Readings R440 to R450 stand in the test files. What the tests showed:
+- My first code let two things through, both fixed: the catch in `fieldsOf` did not end with a throw (C32's rule for storage/), and an element
+  of the rows whose getter throws got its own error out, text and all. The rows and their count are now read like fields.
+- "The newest 168" in `readHours` can never bite: the window of 7 days holds at most 168 whole hours. It stays as a second bound.
+- **For the reviewers:** the pass over the verdicts starts at the lowest id. One row there with a time in the future (a clock that was wrong and
+  trusted) keeps every row from 1,000 ids later on, until it is old itself. In flow_minutes such a row makes each later sample "not later", which
+  `notLater` counts. Both cost disk space or notes, never a decision. Nothing was changed.

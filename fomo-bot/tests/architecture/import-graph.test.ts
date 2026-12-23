@@ -232,6 +232,11 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     who: 'app/data-plane.ts and app/health.ts (one limiter of the messages per process; s.21.12, A4)',
   },
   'app/vet-tally.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (one count of the vets per process; s.21.12, A4)' },
+  // step 3i-2 (PHASE3_DESIGN s.22.8, A4): the two record files write only through the one recorder, which asks the time guard,
+  // pauses and sorts the faults; the recorder is made once, by the engine, and handed to the data plane as an interface
+  'storage/repo-safety.ts': { allows: (rel) => rel === 'app/records.ts', who: 'app/records.ts (one recorder per process; s.22.8, A4)' },
+  'storage/repo-flow.ts': { allows: (rel) => rel === 'app/records.ts', who: 'app/records.ts (one recorder per process; s.22.8, A4)' },
+  'app/records.ts': { allows: (rel) => rel === 'app/engine.ts', who: 'app/engine.ts (one recorder per process; s.22.8, A4)' },
 };
 /**
  * Files that may import at runtime only the files listed (types are fine): the 2x shadow (step 8i, invariant 23) runs a
@@ -262,14 +267,15 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v2.ts', 'storage/sqlite.ts'],
     why: 'it calls no other writer on its transaction: the 2x shadow writes shadow_fills only (AK re-check, security 4)',
   },
-  // Phase 3 (PHASE3_DESIGN s.10, A9; ES s.36.1 item 4, s.36.2 item 4): the safety verdicts and the crowd flow write
-  // their own tables of migration 4 (3i) and call no other writer on their transaction
+  // Phase 3 (PHASE3_DESIGN s.10, A9; ES s.36.1 item 4, s.36.2 item 4; s.22.8): the safety verdicts and the crowd flow
+  // write their own tables of migration 4 and call no other writer on their transaction. The error class comes from its
+  // own file (C125), so the database itself (storage/sqlite.ts) is named for its types only
   'storage/repo-safety.ts': {
-    files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v4.ts', 'storage/sqlite.ts'],
+    files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v4.ts', 'core/storage-error.ts'],
     why: 'it calls no other writer on its transaction: the safety record writes its own tables only (A9)',
   },
   'storage/repo-flow.ts': {
-    files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v4.ts', 'storage/sqlite.ts'],
+    files: ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v4.ts', 'core/storage-error.ts'],
     why: 'it calls no other writer on its transaction: the crowd flow writes its own tables only (A9)',
   },
   // Phase 3 step 3d (PHASE3_DESIGN s.17.6, A11): the safety checks only judge what the vet read, so they reach no
@@ -1364,6 +1370,10 @@ export function checkSource(rel: string, text: string): string[] {
     ) {
       problems.push(`${rel}: no OR REPLACE, OR IGNORE or other conflict clause in SQL (ON CONFLICT (...) DO NOTHING or DO UPDATE instead)`);
     }
+    // A18: no other file writes the table's name in a text at all, whether or not it runs it (the typed rule reads what runs)
+    if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) && !VERDICT_FILES.has(rel) && node.text.toLowerCase().includes(VERDICTS)) {
+      problems.push(`${rel}: ${A18_RULE}`);
+    }
     // multi-statement SQL skips the one-statement checks: only the schema runner may run it
     if (!SCRIPT_FILES.has(rel)) {
       const isScript = (n: ts.Node | undefined): boolean =>
@@ -1627,11 +1637,30 @@ const OPENING_WHERE = sqlTokens("id = ? AND status = 'opening'");
 /** T3's writer (step 8a; ENGINE_DESIGN s.3 step 5) and the 2x-cost shadow's (step 8i). */
 const SETTLE_FILE = 'storage/repo-settle.ts';
 const SHADOW_FILE = 'storage/repo-shadow.ts';
-/** A9: the tables each Phase 3 record file may write, empty until migration 4 (3i) names them (no write passes). */
+/** A9 (PHASE3_DESIGN s.22.8): the tables of migration 4 each Phase 3 record file writes; nothing else writes them. */
 const OWN_TABLES: Readonly<Record<string, readonly string[]>> = {
-  'storage/repo-safety.ts': [],
-  'storage/repo-flow.ts': [],
+  'storage/repo-safety.ts': ['safety_verdicts'],
+  'storage/repo-flow.ts': ['flow_minutes', 'flow_baselines'],
 };
+/**
+ * A9: the only DELETE statements of those files (s.22.3), whole and token by token. The database cannot know the time, so
+ * no trigger holds a delete: this rule does. A statement that is not exactly one of these is refused, read or not.
+ */
+const OWN_DELETES: Readonly<Record<string, readonly string[]>> = {
+  'storage/repo-safety.ts': ['DELETE FROM safety_verdicts WHERE at < ? AND id < (SELECT min(id) FROM safety_verdicts) + 1000'],
+  'storage/repo-flow.ts': [
+    'DELETE FROM flow_minutes WHERE at < ? AND at < (SELECT min(at) FROM flow_minutes) + 3600000',
+    'DELETE FROM flow_baselines WHERE hour < ?',
+  ],
+};
+/** A9: the one conflict clause of those files: the end of addHour's INSERT, into this table and from this function. */
+const OWN_CONFLICT = { table: 'flow_baselines', text: 'ON CONFLICT (hour) DO NOTHING', from: 'addHour' } as const;
+/** Words that no INSERT of those files holds beside that clause: each reads, returns or changes something. */
+const NOT_IN_OWN_INSERT: readonly string[] = ['select', 'with', 'returning', 'conflict', 'insert', 'replace', 'update', 'delete'];
+/** A18 (s.22.8, C99): the table no code reads, and the two files whose SQL names it. */
+const VERDICTS = 'safety_verdicts';
+const VERDICT_FILES: ReadonlySet<string> = new Set(['storage/schema-v4.ts', 'storage/repo-safety.ts']);
+const A18_RULE = `A18: a stored verdict is never read: ${VERDICTS} stands in no SQL but schema-v4.ts's and repo-safety.ts's INSERT and DELETE (C99)`;
 const POSITION_STATUSES: readonly string[] = ['opening', 'open', 'exiting', 'closed', 'stuck'];
 /** The position moves T3 makes, from>to: a buy settles or is abandoned, a sell or a close lands or adds its fee. */
 const SETTLE_MOVES: readonly string[] = ['opening>open', 'opening>closed', 'open>open', 'open>exiting', 'open>closed', 'exiting>exiting', 'exiting>closed'];
@@ -1800,6 +1829,43 @@ const POSITION_MONEY: readonly string[] = [
   'basis_released',
 ];
 
+/** A9: one of the file's own DELETE statements, whole. */
+const isOwnDelete = (rel: string, tokens: readonly SqlToken[]): boolean => (OWN_DELETES[rel] ?? []).some((d) => sameTokens(tokens, sqlTokens(d)));
+
+/**
+ * A9 (PHASE3_DESIGN s.22.8): the statement is one a Phase 3 record file may run: a SELECT that writes nothing, one of its
+ * DELETE statements to the token, or a plain INSERT INTO one of its own tables. Whatever else the text is, a statement
+ * this reader does not know among them, it is refused: nothing passes because it could not be read.
+ */
+function ownStatement(rel: string, tokens: readonly SqlToken[]): boolean {
+  if (tokens.some((t) => isPunctToken(t, ';'))) {
+    return false; // one statement a text (the wrapper refuses two as well)
+  }
+  if (isWordToken(tokens[0], 'select')) {
+    return sqlWrites(tokens).length === 0;
+  }
+  if (isWordToken(tokens[0], 'delete')) {
+    return isOwnDelete(rel, tokens);
+  }
+  const table = tokens[2];
+  if (!isWordToken(tokens[0], 'insert') || !isWordToken(tokens[1], 'into') || !isNameToken(table) || OWN_TABLES[rel]?.includes(table.text) !== true || !isPunctToken(tokens[3], '(')) {
+    return false;
+  }
+  const clause = sqlTokens(OWN_CONFLICT.text);
+  const upsert = table.text === OWN_CONFLICT.table && sameTokens(tokens.slice(-clause.length), clause);
+  return !tokens.slice(3, upsert ? -clause.length : undefined).some((t) => isWordToken(t, ...NOT_IN_OWN_INSERT));
+}
+
+/**
+ * A18 (C99): the statement names safety_verdicts elsewhere than as the table of repo-safety.ts's INSERT (once, handing
+ * nothing back) or inside its one DELETE. A name in quotes of any kind counts: SQLite takes 'text' for a table too.
+ */
+function readsVerdicts(rel: string, tokens: readonly SqlToken[]): boolean {
+  const named = tokens.flatMap((t, k) => (t.kind !== 'number' && t.kind !== 'param' && t.text.toLowerCase() === VERDICTS ? [k] : []));
+  const adds = isWordToken(tokens[0], 'insert') && isWordToken(tokens[1], 'into') && named.length === 1 && named[0] === 2 && !tokens.some((t) => isWordToken(t, 'returning'));
+  return named.length > 0 && !(rel === 'storage/repo-safety.ts' && (adds || isOwnDelete(rel, tokens)));
+}
+
 /**
  * What a statement writes that its file may not (review Q, security finding 2). The database checks
  * an audit row's id, link and actor but not its hash, so a raw INSERT INTO audit_log anywhere could
@@ -1811,7 +1877,18 @@ const POSITION_MONEY: readonly string[] = [
 function writeProblems(rel: string, sql: string): string[] {
   const out: string[] = [];
   const one = sqlTokens('1');
-  for (const w of sqlWrites(sqlTokens(sql))) {
+  const tokens = sqlTokens(sql);
+  // A9 (PHASE3_DESIGN s.10 and s.22.8): Phase 3's two record files, per file like the shadow's: each inserts into its own
+  // tables and deletes past retention, nothing else; the whole statement is read, so an unknown one is refused too
+  if (Object.hasOwn(OWN_TABLES, rel) && !ownStatement(rel, tokens)) {
+    out.push(
+      `${rel}: ${rel.slice('storage/'.length)} only inserts into its own tables and deletes past retention (A9): ${String(OWN_TABLES[rel]?.join(', '))}; ${String(OWN_DELETES[rel]?.join('; '))}; ${OWN_CONFLICT.text} in ${OWN_CONFLICT.from} only`,
+    );
+  }
+  if (readsVerdicts(rel, tokens)) {
+    out.push(`${rel}: ${A18_RULE}`);
+  }
+  for (const w of sqlWrites(tokens)) {
     // every assignment to the column: SQLite accepts one column twice in a SET and takes the last (VERIFIED_FACTS)
     const items = (column: string): readonly SetItem[] => w.sets.filter((s) => s.column === column);
     const has = (...columns: readonly string[]): boolean => columns.some((c) => items(c).length > 0);
@@ -1821,11 +1898,9 @@ function writeProblems(rel: string, sql: string): string[] {
     if (rel === SHADOW_FILE && (w.table !== 'shadow_fills' || w.kind !== 'insert')) {
       out.push(`${rel}: repo-shadow.ts only inserts into shadow_fills (review AK, security 4): the 2x shadow writes no other table and changes no row`);
     }
-    // A9 (PHASE3_DESIGN s.10): Phase 3's two record files, per file like the shadow's: each inserts into its own tables
-    // and deletes past retention, nothing else; until migration 4 names the tables (3i), no write passes (fail closed)
-    const own = Object.hasOwn(OWN_TABLES, rel) ? OWN_TABLES[rel] : undefined;
-    if (own !== undefined && (w.table === null || !own.includes(w.table) || w.kind === 'update')) {
-      out.push(`${rel}: ${rel.slice('storage/'.length)} only inserts into its own tables and deletes past retention (A9): ${own.length === 0 ? 'none until migration 4 names them (3i)' : own.join(', ')}`);
+    const owner = Object.keys(OWN_TABLES).find((file) => w.table !== null && OWN_TABLES[file]?.includes(w.table) === true);
+    if (owner !== undefined && owner !== rel) {
+      out.push(`${rel}: only ${owner.slice('storage/'.length)} writes ${String(w.table)} (A9)`);
     }
     if (w.table === null) {
       out.push(`${rel}: write to a table named plainly (the write rules could not read this one)`);
@@ -2057,6 +2132,8 @@ interface TypedRuleResult {
   readonly auditCalls: number;
   /** Calls of the owner's transactions whose actor was checked (step 8h). */
   readonly ownerCalls: number;
+  /** What the Phase 3 record files write, each `file kind table` once (A9). */
+  readonly ownWrites: ReadonlySet<string>;
 }
 
 /** The expression is the callee of a call: `f(...)` or `ns.f(...)`. */
@@ -2303,6 +2380,7 @@ export function sqlProblems(program: ts.Program, srcRoot: string): TypedRuleResu
   let restrictedCalls = 0;
   let auditCalls = 0;
   let ownerCalls = 0;
+  const ownWrites = new Set<string>();
   for (const sf of program.getSourceFiles()) {
     const rel = relOf(sf);
     if (sf.isDeclarationFile || rel.startsWith('..') || rel === SQLITE_FILE) {
@@ -2328,8 +2406,16 @@ export function sqlProblems(program: ts.Program, srcRoot: string): TypedRuleResu
       } else if (CONFLICT_CLAUSE.test(text)) {
         problems.push(`${rel}: no OR REPLACE, OR IGNORE or other conflict clause in SQL (ON CONFLICT (...) DO NOTHING or DO UPDATE instead)`);
       } else {
-        writes += sqlWrites(sqlTokens(text)).length;
+        const read = sqlWrites(sqlTokens(text));
+        writes += read.length;
         problems.push(...writeProblems(rel, text));
+        if (Object.hasOwn(OWN_TABLES, rel)) {
+          read.forEach((w) => ownWrites.add(`${rel} ${w.kind} ${String(w.table)}`));
+          // A9: the conflict clause runs in addHour alone (it says "stored already" there; elsewhere it would hide a lost row)
+          if (sqlTokens(text).some((t) => isWordToken(t, 'conflict')) && enclosingFunctionName(call) !== OWN_CONFLICT.from) {
+            problems.push(`${rel}: ${OWN_CONFLICT.text} runs only in ${OWN_CONFLICT.from} (A9)`);
+          }
+        }
       }
     };
     const visit = (node: ts.Node): void => {
@@ -2424,7 +2510,7 @@ export function sqlProblems(program: ts.Program, srcRoot: string): TypedRuleResu
     };
     visit(sf);
   }
-  return { problems, calls, writes, uses, restrictedCalls, auditCalls, ownerCalls };
+  return { problems, calls, writes, uses, restrictedCalls, auditCalls, ownerCalls, ownWrites };
 }
 
 export interface NoCatchResult {
@@ -4647,7 +4733,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
 
   it('every call to a database handle runs constant SQL, in a storage repository, writing only what its file may; handles keep their type; restricted functions are only called (reviews O, P, Q)', () => {
     const files = sourceFiles().map((rel) => path.join(SRC, rel));
-    const { problems, calls, writes, uses, restrictedCalls, auditCalls, ownerCalls } = sqlProblems(ts.createProgram(files, compilerOptions()), SRC);
+    const { problems, calls, writes, uses, restrictedCalls, auditCalls, ownerCalls, ownWrites } = sqlProblems(ts.createProgram(files, compilerOptions()), SRC);
     assert.deepEqual(problems, []);
     // non-vacuity: each rule saw the repositories and the runner
     assert.ok(calls >= 30, `the rule saw ${calls} handle calls`);
@@ -4656,6 +4742,13 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.ok(restrictedCalls >= 4, `the restricted-function rule saw ${restrictedCalls} calls`);
     assert.ok(auditCalls >= 3, `the actor rule saw ${auditCalls} calls of the chain's writer`); // the engine's, the owner's and the server's
     assert.ok(ownerCalls >= 4, `the owner's actor rule saw ${ownerCalls} calls`); // app/owner.ts: set, rollback, cancel, resume
+    // A9 (step 3i-2, s.22.3): each of the three tables has its INSERT and its DELETE, and the record files write nothing else
+    assert.deepEqual(
+      [...ownWrites].sort(),
+      Object.entries(OWN_TABLES)
+        .flatMap(([file, tables]) => tables.flatMap((t) => [`${file} delete ${t}`, `${file} insert ${t}`]))
+        .sort(),
+    );
   });
 
   it('CANARY: each table is written only by the file whose job it is: audit rows, halt lifts, KILL and pause clears, the halt-clear time, modes and gate starts (review Q, security 2; risk 1 and 2)', () => {
@@ -6457,49 +6550,348 @@ describe('architecture: the Phase 3 rules (PHASE3_DESIGN s.10, A1 to A9; step 3b
     assert.ok(calls >= 15, `the rule saw ${calls} calls`);
   });
 
-  it('CANARY: A9, the safety and flow records import only the storage plumbing and write only their own tables (none until migration 4, 3i)', () => {
-    const runs = 'may import at runtime only';
-    const own = 'only inserts into its own tables and deletes past retention (A9)';
-    for (const file of ['storage/repo-safety.ts', 'storage/repo-flow.ts']) {
+  it('CANARY: A9, the safety and flow records import at run time only codec.ts, repo-util.ts, schema-v4.ts and the error class; the database only as types (s.22.8)', () => {
+    const runs = 'may import at runtime only storage/codec.ts, storage/repo-util.ts, storage/schema-v4.ts, core/storage-error.ts';
+    const files = ['storage/repo-safety.ts', 'storage/repo-flow.ts'] as const;
+    for (const file of files) {
+      const other = file === files[0] ? './repo-flow.ts' : './repo-safety.ts';
+      const targets = ['./sqlite.ts', './schema-v3.ts', other, './repo-flags.ts', './repo-book.ts', './repo-shadow.ts', '../core/redact.ts', 'node:fs', '../core/tags.ts'];
+      flaggedFor(
+        targets.flatMap((spec): (readonly [string, string, string])[] => [
+          [file, `import { x } from '${spec}';\nexport const f = x;`, runs],
+          [file, `import * as m from '${spec}';\nexport const f = m;`, runs],
+          [file, `import m from '${spec}';\nexport const f = m;`, runs],
+          [file, `import '${spec}';`, runs],
+          [file, `export const load = async (): Promise<unknown> => import('${spec}');`, runs],
+          [file, `export { x } from '${spec}';`, runs],
+          [file, `export * from '${spec}';`, runs],
+          [file, `import { type X } from '${spec}';\nexport type T = X;`, runs], // survives type stripping
+          [file.replace('repo-', 'Repo-'), `import { x } from '${spec}';\nexport const f = x;`, runs], // a look-alike name
+        ]),
+      );
       flaggedFor([
-        [file, "import { setHalt } from './repo-flags.ts';\nexport const f = setHalt;", runs],
-        [file, "import { x } from './repo-shadow.ts';\nexport const f = x;", runs],
-        [file, "import { x } from './repo-book.ts';\nexport const f = x;", runs],
-        [file, "import { x } from './schema-v3.ts';\nexport const f = x;", runs],
-        [file, "import { x } from './repo-safety.ts';\nimport { y } from './repo-flow.ts';\nexport const f = [x, y];", runs], // not even each other
-        [file, "export const load = async (): Promise<unknown> => import('./repo-flags.ts');", runs],
-        [file, "export { x } from './repo-flags.ts';", runs],
         [file, "import { x } from './Repo-Flags.ts';\nexport const f = x;", runs], // case
-        [file.replace('repo-', 'Repo-'), "import { x } from './repo-flags.ts';\nexport const f = x;", runs], // a look-alike name
-        [file, "import { readFileSync } from 'node:fs';\nexport const f = readFileSync;", runs],
+        [file, "import { StorageError, type Tx } from './sqlite.ts';\nexport const f = (_tx: Tx): StorageError => new StorageError('bad-param', 'x');", runs], // the class by its old door
       ]);
+      assert.deepEqual(RUNTIME_IMPORTS_ONLY[file]?.files, ['storage/codec.ts', 'storage/repo-util.ts', 'storage/schema-v4.ts', 'core/storage-error.ts'], "s.22.8's list, no more");
       allows([
         [
           file,
           [
+            "import { StorageError } from '../core/storage-error.ts';",
             "import type { Lamports } from '../core/units.ts';",
             "import { amountParam } from './codec.ts';",
             "import { expectChanges } from './repo-util.ts';",
-            "import { SCHEMA_V4 } from './schema-v4.ts';",
-            "import { StorageError, type Tx } from './sqlite.ts';",
-            'export const f = [amountParam, expectChanges, SCHEMA_V4, StorageError];',
+            "import { SCHEMA_V4_COPIES } from './schema-v4.ts';",
+            "import type { Reader, Tx } from './sqlite.ts';",
+            'export const f = [amountParam, expectChanges, SCHEMA_V4_COPIES, StorageError];',
+            'export type T = [Lamports, Reader, Tx];',
           ].join('\n'),
         ],
       ]);
+    }
+  });
+
+  const OWN = 'only inserts into its own tables and deletes past retention (A9)';
+  const SAFETY = 'storage/repo-safety.ts';
+  const FLOW = 'storage/repo-flow.ts';
+  const refusedFor = (rel: string, sql: string, why: string): void => {
+    const problems = writeProblems(rel, sql);
+    assert.ok(problems.some((p) => p.startsWith(`${rel}: `) && p.includes(why)), `should refuse ${rel} because "${why}": ${sql}\n  got: ${problems.join('\n  got: ')}`);
+  };
+  const VERDICT_DELETE = 'DELETE FROM safety_verdicts WHERE at < ? AND id < (SELECT min(id) FROM safety_verdicts) + 1000';
+  const FLOW_DELETE = 'DELETE FROM flow_minutes WHERE at < ? AND at < (SELECT min(at) FROM flow_minutes) + 3600000';
+  const HOUR_DELETE = 'DELETE FROM flow_baselines WHERE hour < ?';
+
+  it('CANARY: A9, each record file writes its own tables only, nobody else writes them, and none is changed (s.22.8)', () => {
+    assert.deepEqual({ ...OWN_TABLES }, { [SAFETY]: ['safety_verdicts'], [FLOW]: ['flow_minutes', 'flow_baselines'] }, 'the list is exact');
+    for (const [file, theirs] of [[SAFETY, 'flow_minutes'], [SAFETY, 'flow_baselines'], [FLOW, 'safety_verdicts']] as const) {
+      refusedFor(file, `INSERT INTO ${theirs} (at) VALUES (?)`, OWN);
+      refusedFor(file, `DELETE FROM ${theirs} WHERE at < ?`, OWN);
+      refusedFor(file, `SELECT at FROM ${theirs}; DELETE FROM ${theirs}`, OWN);
+    }
+    for (const file of [SAFETY, FLOW]) {
       for (const sql of [
-        'INSERT INTO safety_verdicts (mint, verdict) VALUES (?, ?)',
-        'INSERT INTO flow_windows (mint, at) VALUES (?, ?)',
-        'DELETE FROM flow_windows WHERE at < ?',
-        'UPDATE safety_verdicts SET verdict = ? WHERE mint = ?',
+        'INSERT INTO intents (id) VALUES (?)',
         'INSERT INTO halt_reasons (reason, set_at, set_audit_id) VALUES (?, ?, ?)',
+        'DELETE FROM halt_reasons WHERE reason = ?',
         'INSERT INTO entry_bans (kind, key, until, reason, set_at) VALUES (?, ?, ?, ?, ?)',
         'INSERT INTO shadow_fills (order_id, kind) VALUES (?, ?)',
+        'INSERT INTO flow_windows (mint, at) VALUES (?, ?)', // no table of ours
+        'UPDATE halt_reasons SET reason = ?',
+        // what this reader does not know is refused, not passed
+        'WITH old AS (SELECT 1) DELETE FROM halt_reasons',
+        'DROP TABLE halt_reasons',
+        'CREATE TABLE x (a TEXT) STRICT',
+        'PRAGMA user_version',
+        '',
       ]) {
-        const problems = writeProblems(file, sql);
-        assert.ok(problems.some((p) => p.startsWith(`${file}: `) && p.includes(own)), `${file}: ${sql}\n  got: ${problems.join('\n  got: ')}`);
+        refusedFor(file, sql, OWN);
+      }
+      const [table = ''] = OWN_TABLES[file] ?? [];
+      for (const sql of [
+        `UPDATE ${table} SET at = ? WHERE at = ?`,
+        `UPDATE ${table} SET at = ?`,
+        `INSERT INTO ${table} (at) VALUES (?) RETURNING at`,
+        `INSERT INTO ${table} (at) SELECT at FROM ${table}`,
+        `WITH x AS (SELECT 1 AS n) INSERT INTO ${table} (at) SELECT n FROM x`,
+        `INSERT INTO ${table} (at) VALUES (?); DELETE FROM ${table}`,
+        `INSERT INTO ${table} (at) VALUES (?); DROP TABLE halt_reasons`, // a second statement no write reader knows
+        'SELECT 1; DROP TABLE halt_reasons',
+        `INSERT INTO '${table}' (at) VALUES (?)`,
+        `INSERT INTO main.${table} (at) VALUES (?)`,
+        `INSERT INTO ${table} DEFAULT VALUES`,
+      ]) {
+        refusedFor(file, sql, OWN);
+      }
+    }
+    for (const table of ['safety_verdicts', 'flow_minutes', 'flow_baselines']) {
+      const owner = table === 'safety_verdicts' ? 'repo-safety.ts' : 'repo-flow.ts';
+      for (const sql of [`INSERT INTO ${table} (at) VALUES (?)`, `DELETE FROM ${table} WHERE at < ?`, `UPDATE "${table}" SET at = 0`]) {
+        refusedFor('storage/repo-x.ts', sql, `only ${owner} writes ${table} (A9)`);
       }
     }
     assert.deepEqual(writeProblems('storage/repo-x.ts', 'INSERT INTO halt_reasons (reason, set_at, set_audit_id) VALUES (?, ?, ?)'), [], 'other files keep their rules');
+    for (const [file, sql] of [
+      [SAFETY, 'INSERT INTO safety_verdicts (at, mint, venue) VALUES (?, ?, ?)'],
+      [SAFETY, 'insert into\n  "safety_verdicts" (at, mint)\nvalues (?, ?)'],
+      [FLOW, 'INSERT INTO flow_minutes (at, mint, minutes) VALUES (?, ?, ?)'],
+      [FLOW, 'INSERT INTO flow_minutes (at, mint, minutes) VALUES (?, ?, 1), (?, ?, 5), (?, ?, 15)'],
+      [FLOW, 'SELECT max(at) AS newest FROM flow_minutes'],
+      [FLOW, 'SELECT hour, decode_bps FROM (SELECT hour, decode_bps FROM flow_baselines WHERE hour >= ? AND hour < ? ORDER BY hour DESC LIMIT 168) ORDER BY hour'],
+    ] as const) {
+      assert.deepEqual(writeProblems(file, sql), [], sql);
+    }
+  });
+
+  it('the write reader takes the whole WHERE of a DELETE, a subquery in it included (s.22.8)', () => {
+    const whereOf = (sql: string): string[] => sqlWrites(sqlTokens(sql)).map((w) => `${w.kind} ${String(w.table)}: ${w.where.map((t) => t.text).join(' ')}`);
+    assert.deepEqual(whereOf(VERDICT_DELETE), ['delete safety_verdicts: at < ? and id < ( select min ( id ) from safety_verdicts ) + 1000']);
+    assert.deepEqual(whereOf('DELETE FROM t WHERE a < (SELECT b FROM u WHERE c = ? ORDER BY b LIMIT 1) OR d = ? RETURNING a'), ['delete t: a < ( select b from u where c = ? order by b limit 1 ) or d = ?']);
+    assert.deepEqual(whereOf('DELETE FROM t WHERE a IN (SELECT b FROM (SELECT b FROM u ORDER BY b) LIMIT 5) AND e = 1'), ['delete t: a in ( select b from ( select b from u order by b ) limit 5 ) and e = 1']);
+  });
+
+  it('CANARY: A9, the three deletes token by token, and no other (s.22.3, s.22.8)', () => {
+    assert.deepEqual({ ...OWN_DELETES }, { [SAFETY]: [VERDICT_DELETE], [FLOW]: [FLOW_DELETE, HOUR_DELETE] }, "s.22.3's texts");
+    for (const [file, sql] of [[SAFETY, VERDICT_DELETE], [FLOW, FLOW_DELETE], [FLOW, HOUR_DELETE]] as const) {
+      assert.deepEqual(writeProblems(file, sql), [], sql);
+      assert.deepEqual(writeProblems(file, sql.toLowerCase().replaceAll(' ', '\n  ')), [], 'case and spaces are free');
+      const table = sql.split(' ')[2] ?? '';
+      const column = table === 'flow_baselines' ? 'hour' : 'at';
+      const bad = [
+        `DELETE FROM ${table}`,
+        `DELETE FROM ${table} WHERE mint = ?`,
+        `DELETE FROM ${table} WHERE 1 = 1`,
+        `${sql} OR 1 = 1`,
+        `DELETE FROM ${table} WHERE 1 = 1 OR ${sql.slice(sql.indexOf('WHERE ') + 6)}`,
+        `${sql} RETURNING ${column}`,
+        `${sql} LIMIT 5`,
+        `${sql} -- a remark\n OR 1`,
+        `${sql}; DELETE FROM ${table}`,
+        `WITH x AS (SELECT 1) ${sql}`,
+        `EXPLAIN ${sql}`,
+        sql.replace(`FROM ${table}`, `FROM ${table} AS t`),
+        sql.replace(`FROM ${table}`, `FROM main.${table}`),
+        sql.replace(`FROM ${table}`, `FROM '${table}'`),
+        sql.replace('< ?', '<= ?'),
+        sql.replace('< ?', '> ?'),
+        sql.replace('< ?', '< ?1'),
+        sql.replace('< ?', '< 9999999999999'),
+        sql.replace(`${column} < ?`, `NOT ${column} < ?`),
+      ];
+      if (table !== 'flow_baselines') {
+        bad.push(
+          `DELETE FROM ${table} WHERE ${column} < ?`, // no bound on one pass
+          sql.replace(' AND ', ' OR '),
+          sql.replace('min(', 'max('),
+          sql.replace(/\+ (\d+)$/, '+ ?'),
+          sql.replace(/\+ (\d+)$/, '+ $10'),
+          sql.replace(/\+ (\d+)$/, "+ '$1'"),
+          sql.replace(/\) \+ /, ' WHERE 1 = 0) + '), // the subquery read too, not only counted
+          sql.replace(/\(SELECT .*\)/, '(SELECT 1 OR 1)'),
+          sql.replace(/\(SELECT .*\)/, '(SELECT min(id) FROM intents)'),
+          sql.replace(/\(SELECT .*\)/, '((SELECT 1) OR (SELECT 2))'),
+          sql.replace(/ AND .*$/, ' AND mint IN (SELECT mint FROM positions)'),
+        );
+      }
+      for (const text of bad) {
+        assert.notEqual(text, sql);
+        refusedFor(file, text, OWN);
+      }
+      refusedFor(file === SAFETY ? FLOW : SAFETY, sql, OWN);
+    }
+  });
+
+  it('CANARY: A9, ON CONFLICT (hour) DO NOTHING at the end of the hour\'s INSERT and nowhere else (s.22.8)', () => {
+    const HOUR = 'INSERT INTO flow_baselines (hour, decode_bps) VALUES (?, ?)';
+    assert.deepEqual(writeProblems(FLOW, `${HOUR} ON CONFLICT (hour) DO NOTHING`), []);
+    for (const [file, sql] of [
+      [FLOW, 'INSERT INTO flow_minutes (at, mint) VALUES (?, ?) ON CONFLICT (at, mint, minutes) DO NOTHING'], // it would hide a lost row
+      [FLOW, 'INSERT INTO flow_minutes (at, mint) VALUES (?, ?) ON CONFLICT (hour) DO NOTHING'],
+      [SAFETY, 'INSERT INTO safety_verdicts (id, at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING'],
+      [FLOW, `${HOUR} ON CONFLICT DO NOTHING`],
+      [FLOW, `${HOUR} ON CONFLICT (hour) DO UPDATE SET decode_bps = excluded.decode_bps`],
+      [FLOW, `${HOUR} ON CONFLICT (hour) WHERE 1 DO NOTHING`],
+      [FLOW, `${HOUR} ON CONFLICT (hour) DO NOTHING ON CONFLICT (hour) DO NOTHING`],
+      [FLOW, `${HOUR} ON CONFLICT (hour) DO NOTHING RETURNING hour`],
+      [FLOW, 'INSERT OR IGNORE INTO flow_baselines (hour) VALUES (?)'],
+      [FLOW, 'INSERT OR REPLACE INTO flow_baselines (hour) VALUES (?)'],
+      [FLOW, 'REPLACE INTO flow_baselines (hour) VALUES (?)'],
+      [SAFETY, 'INSERT OR REPLACE INTO safety_verdicts (id) VALUES (?)'],
+    ] as const) {
+      refusedFor(file, sql, OWN);
+    }
+    const conflict = 'no OR REPLACE, OR IGNORE or other conflict clause';
+    for (const file of [SAFETY, FLOW]) {
+      const [table = ''] = OWN_TABLES[file] ?? [];
+      flaggedFor(['INSERT OR REPLACE INTO', 'INSERT OR IGNORE INTO', 'REPLACE INTO'].map((how) => [file, `export const Q = '${how} ${table} (at) VALUES (?)';`, conflict] as const));
+    }
+  });
+
+  it('CANARY: A18, a stored verdict is never read: safety_verdicts in no SQL but repo-safety.ts\'s INSERT and DELETE (s.22.8, C99)', () => {
+    const rule = "A18: a stored verdict is never read: safety_verdicts stands in no SQL but schema-v4.ts's and repo-safety.ts's INSERT and DELETE";
+    for (const sql of [
+      'SELECT verdict FROM safety_verdicts',
+      "SELECT count(*) AS n FROM safety_verdicts WHERE mint = ? AND verdict = 'pass'",
+      'SELECT f.mint AS mint FROM flow_minutes f JOIN safety_verdicts v ON v.mint = f.mint',
+      'SELECT f.mint AS mint FROM flow_minutes f, main.safety_verdicts v',
+      'SELECT verdict FROM Safety_Verdicts',
+      'SELECT verdict FROM "SAFETY_VERDICTS"',
+      'SELECT verdict FROM [safety_verdicts]',
+      'SELECT verdict FROM `safety_Verdicts`',
+      "SELECT verdict FROM 'Safety_verdicts'", // SQLite takes a text for a table's name here
+      'WITH v AS (SELECT mint FROM safety_verdicts) SELECT mint FROM v',
+      'SELECT EXISTS (SELECT 1 FROM safety_verdicts) AS n',
+      'DELETE FROM flow_minutes WHERE mint IN (SELECT mint FROM safety_verdicts)',
+      'INSERT INTO safety_verdicts (mint) SELECT mint FROM safety_verdicts',
+      'INSERT INTO safety_verdicts (mint) VALUES (?) RETURNING verdict',
+      'INSERT INTO flow_minutes (mint) SELECT mint FROM safety_verdicts',
+      'DELETE FROM safety_verdicts WHERE at < ? RETURNING verdict',
+      "UPDATE safety_verdicts SET verdict = 'pass'",
+    ]) {
+      for (const file of [SAFETY, FLOW, 'storage/repo-explain.ts', 'storage/repo-orders.ts', 'storage/Repo-safety.ts']) {
+        refusedFor(file, sql, rule);
+      }
+      // in any other file the name in a text is enough, whoever runs it
+      flaggedFor(['storage/repo-explain.ts', 'app/x.ts', 'cli/x.ts', 'reports/x.ts', 'storage/Repo-safety.ts', 'storage/schema-v5.ts'].map((rel) => [rel, `export const Q = ${JSON.stringify(sql)};`, rule] as const));
+    }
+    // the two statements that may name it may do so in their own file only
+    for (const sql of [VERDICT_DELETE, 'INSERT INTO safety_verdicts (at, mint) VALUES (?, ?)']) {
+      assert.deepEqual(writeProblems(SAFETY, sql), []);
+      refusedFor('storage/repo-explain.ts', sql, rule);
+      refusedFor(FLOW, sql, rule);
+    }
+    flaggedFor([
+      ['app/x.ts', 'export const q = (c: string): string => `SELECT ${c} FROM safety_verdicts`;', rule],
+      ['app/x.ts', 'export const q = (c: string): string => `SELECT v FROM safety_verdicts WHERE ${c} = 1`;', rule],
+      ['app/x.ts', 'export const q = (c: string): string => `SELECT ${c} FROM safety_verdicts WHERE ${c} = 1`;', rule],
+      ['app/x.ts', "export const q = 'SELECT v FROM safety\\u005fverdicts';", rule],
+    ]);
+    allows([
+      ['storage/schema-v4.ts', "export const S = 'CREATE TABLE safety_verdicts (id INTEGER) STRICT';"],
+      [SAFETY, "export const Q = 'INSERT INTO safety_verdicts (at) VALUES (?)';"],
+      ['app/x.ts', "// safety_verdicts is never read here\nexport const f = 'verdict-row';"],
+    ]);
+    for (const [rel, sql] of [['storage/repo-explain.ts', 'SELECT id FROM intents'], [FLOW, 'SELECT hour FROM flow_baselines'], [SAFETY, 'SELECT 1 AS x']] as const) {
+      assert.deepEqual(writeProblems(rel, sql), [], sql);
+    }
+  });
+
+  it('CANARY: A9 and A18 read what a call adds up to, and addHour alone runs the conflict clause (typed)', () => {
+    const STUB = [
+      'export type SqlParam = string | bigint | null;',
+      'export interface Reader { get(sql: string, ...p: SqlParam[]): unknown; all(sql: string, ...p: SqlParam[]): readonly unknown[]; }',
+      'export interface Tx extends Reader { run(sql: string, ...p: SqlParam[]): number; script(sql: string): void; }',
+      'export interface Db extends Reader { transaction<T>(fn: (tx: Tx) => T): T; }',
+    ].join('\n');
+    const HEAD = "import type { Reader, Tx } from './sqlite.ts';\n";
+    const rule = 'A18: a stored verdict is never read';
+    const inHour = 'ON CONFLICT (hour) DO NOTHING runs only in addHour (A9)';
+    const UPSERT = "const ADD = 'INSERT INTO flow_baselines (hour) VALUES (?) ON CONFLICT (hour) DO NOTHING';\n";
+    const program = (files: Readonly<Record<string, string>>): TypedRuleResult => {
+      const v = virtualProgram({ 'storage/sqlite.ts': STUB, ...files });
+      return sqlProblems(v.program, v.srcRoot);
+    };
+    const bad: Record<string, readonly [string, ...string[]]> = {
+      'storage/repo-explain.ts': [`${HEAD}const T = 'safety_' + 'verdicts';\nexport const f = (r: Reader): unknown => r.get(\`SELECT verdict FROM \${T}\`);`, rule], // no text holds the whole name
+      'storage/repo-orders.ts': [`${HEAD}import { NAME } from './repo-safety.ts';\nexport const f = (r: Reader): unknown => r.all('SELECT mint FROM ' + NAME);`, rule],
+      'storage/repo-safety.ts': [`${HEAD}export const NAME = 'safety_verdicts';\nexport const f = (tx: Tx): unknown => tx.get('SELECT verdict FROM ' + NAME);`, rule],
+      'storage/repo-flow.ts': [
+        `${HEAD}${UPSERT}const ALL = 'DELETE FROM flow_' + 'minutes';\nexport const f = (tx: Tx): number => tx.run(ADD, 1n) + tx.run(ALL);\nexport const g = (tx: Tx): unknown => tx.get('DELETE FROM flow_baselines WHERE hour < ? RETURNING hour', 1n);`,
+        inHour,
+        OWN,
+      ],
+    };
+    typedFlaggedFor(program(Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text]))).problems, bad);
+    const good = program({
+      [SAFETY]: [
+        HEAD,
+        "const COLUMNS = 'at, mint';",
+        'const ADD = `INSERT INTO safety_verdicts (${COLUMNS}) VALUES (?, ?)`;',
+        `const PRUNE = '${VERDICT_DELETE}';`,
+        'export function addVerdict(tx: Tx, at: bigint): void { tx.run(ADD, at, null); }',
+        'export function pruneVerdicts(tx: Tx, at: bigint): number { return tx.run(PRUNE, at); }',
+      ].join('\n'),
+      [FLOW]: [
+        HEAD,
+        UPSERT,
+        "const NEWEST = 'SELECT max(at) AS newest FROM flow_minutes';",
+        "const ROW = 'INSERT INTO flow_minutes (at) VALUES (?)';",
+        `const OLD_ROWS = '${FLOW_DELETE}';`,
+        `const OLD_HOURS = '${HOUR_DELETE}';`,
+        'export function addFlowSample(tx: Tx, at: bigint): boolean { return tx.get(NEWEST) === null && tx.run(ROW, at) === 1; }',
+        'export function addHour(tx: Tx, at: bigint): boolean { return tx.run(ADD, at) === 1; }',
+        'export function pruneFlow(tx: Tx, at: bigint): number { return tx.run(OLD_ROWS, at) + tx.run(OLD_HOURS, at); }',
+      ].join('\n'),
+    });
+    assert.deepEqual(good.problems, []);
+    assert.deepEqual(
+      [...good.ownWrites].sort(),
+      [`${FLOW} delete flow_baselines`, `${FLOW} delete flow_minutes`, `${FLOW} insert flow_baselines`, `${FLOW} insert flow_minutes`, `${SAFETY} delete safety_verdicts`, `${SAFETY} insert safety_verdicts`],
+    );
+  });
+
+  it('CANARY: A4 (step 3i-2, s.22.8), the two record files only from app/records.ts, and that only from app/engine.ts, by a static import, handed on by none', () => {
+    const recorder = 'may be imported at runtime only by app/records.ts (';
+    const engine = 'app/records.ts may be imported at runtime only by app/engine.ts (';
+    const cases = [
+      { file: 'storage/repo-safety.ts', value: 'addVerdict', type: 'VerdictRecord', only: `storage/repo-safety.ts ${recorder}`, by: 'app/records.ts' },
+      { file: 'storage/repo-flow.ts', value: 'addFlowSample', type: 'FlowSample', only: `storage/repo-flow.ts ${recorder}`, by: 'app/records.ts' },
+      { file: 'app/records.ts', value: 'createRecords', type: 'Records', only: engine, by: 'app/engine.ts' },
+    ] as const;
+    for (const { file, value, type, only, by } of cases) {
+      const at = file.startsWith('app/') ? `./${file.slice(4)}` : `../${file}`;
+      const outside = `../${file}`;
+      const make = `import { ${value} } from '${at}';\nexport const f = ${value};`;
+      const others = ['app/data-plane.ts', 'app/approve-tx.ts', 'app/entry-step.ts', 'app/x.ts', by === 'app/records.ts' ? 'app/engine.ts' : 'app/storage-boot.ts'];
+      flaggedFor([
+        ...others.map((rel) => [rel, make, only] as const),
+        ...['cli/x.ts', 'reports/x.ts'].map((rel) => [rel, `import { ${value} } from '${outside}';\nexport const f = ${value};`, only] as const),
+        // the other forms, from a file that may not
+        ['app/x.ts', `import * as m from '${at}';\nexport const f = m;`, only],
+        ['app/x.ts', `import m from '${at}';\nexport const f = m;`, only],
+        ['app/x.ts', `import '${at}';`, only],
+        ['app/x.ts', `export const load = async (): Promise<unknown> => import('${at}');`, only],
+        ['app/x.ts', `export { ${value} } from '${at}';`, only],
+        ['app/x.ts', `export * from '${at}';`, only],
+        ['app/x.ts', `import { type ${type}, ${value} } from '${at}';\nexport const f = ${value};\nexport type T = ${type};`, only],
+        // look-alikes of the one importer, and a case variant of the target (named as written)
+        [by.replace('app/', 'app/x-'), make, only],
+        [by.replace('.ts', '2.ts'), make, only],
+        [by.replace(/app\/./, (s) => s.toUpperCase().replace('APP', 'app')), make, only],
+        ['app/x.ts', make.replace(/(repo-|records)/, (s) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`), only.replace(/(repo-|records)/, (s) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`)],
+        // the one importer may not hand it on, nor load it whole
+        [by, `export { ${value} } from '${at}';`, only],
+        [by, `export * from '${at}';`, only],
+        [by, `export const load = async (): Promise<unknown> => import('${at}');`, only],
+      ]);
+      allows([
+        [by, make],
+        ['app/x.ts', `import type { ${type} } from '${at}';\nexport type T = ${type};`],
+        ['app/x.ts', `export type { ${type} } from '${at}';`],
+      ]);
+    }
+    flaggedFor([['storage/repo-orders.ts', "import { addVerdict } from './repo-safety.ts';\nexport const f = addVerdict;", `storage/repo-safety.ts ${recorder}`]]); // nor another repository
   });
 });
 

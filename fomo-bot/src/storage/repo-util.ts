@@ -3,7 +3,8 @@
 // is one of them, both on the way in (bad-param) and on the way out (bad-cell, naming the column).
 // A repository checks a command's preconditions before its first write, so a refusal leaves nothing
 // written even when a caller catches it.
-import { codeCell } from './codec.ts';
+import { assertNoAddress, assertNoSecrets } from '../core/redact.ts';
+import { codeCell, mintParam } from './codec.ts';
 import { StorageError, type Row } from './sqlite.ts';
 
 /** Audit ids stay exact as JS numbers, and the links to them in flags and halt_reasons take them. */
@@ -37,4 +38,57 @@ export function cellOneOf<T extends string>(r: Row, col: string, list: readonly 
     throw new StorageError('bad-cell', `column ${col} does not hold one of its known values`);
   }
   return text as T;
+}
+
+/** The named fields of a record, each read once into a frozen copy; no other field is read. A missing one is refused. */
+export function fieldsOf<K extends string>(record: unknown, names: readonly K[], what: string): Readonly<Record<K, unknown>> {
+  if (typeof record !== 'object' || record === null) {
+    throw new StorageError('bad-param', `expected ${what}`);
+  }
+  const missing = (name: K): StorageError => new StorageError('bad-param', `expected ${what} with its field ${name}`);
+  const out: Partial<Record<K, unknown>> = {};
+  for (const name of names) {
+    let value: unknown;
+    try {
+      value = (record as Readonly<Record<K, unknown>>)[name];
+    } catch {
+      throw missing(name); // a getter that throws: what it said is not repeated
+    }
+    if (value === undefined) {
+      throw missing(name);
+    }
+    out[name] = value;
+  }
+  return Object.freeze(out as Record<K, unknown>);
+}
+
+/** A whole number from `min` to `max`, as SQLite takes it. */
+export function wholeParam(v: unknown, min: number, max: number, what: string): bigint {
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max) {
+    throw new StorageError('bad-param', `expected ${what}: a whole number from ${min} to ${max}`);
+  }
+  return BigInt(v);
+}
+
+/** Every string in plain data, inner ones too. */
+function textsIn(value: unknown): readonly string[] {
+  if (typeof value === 'string') {
+    return [value];
+  }
+  return typeof value === 'object' && value !== null ? Object.values(value).flatMap(textsIn) : [];
+}
+
+/**
+ * The two scans every Phase 3 row passes before it is written (C22, C61; PHASE3_DESIGN s.22.3): no address in it but its own
+ * mint, no text like a secret but its own mint, which its maker chose and mintParam checks (P165). `what` is a fixed label.
+ */
+export function assertRecord(record: object, mint: string | null, what: string): void {
+  assertNoAddress(record, mint === null ? [] : [mintParam(mint)], what);
+  for (const [name, value] of Object.entries(record)) {
+    if (mint === null || name !== 'mint') {
+      for (const text of textsIn(value)) {
+        assertNoSecrets(text, what);
+      }
+    }
+  }
 }

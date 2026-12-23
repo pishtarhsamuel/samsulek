@@ -165,7 +165,9 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
 - **3i-1 is done** (2026-12-23): migration 4, the three tables of s.22.2, with the upgrade from every older version tested, killed halfway
   included (planted bugs 543 and 28, none left that changes anything). A month of rows makes a file of about 200 MB; the start's check of it
   took 6.8 s here and must be measured again on the bot's machine (U47, with C124).
-Next: **3i-2 to 3i-5** (s.22.11: the two repositories, the writer, the wiring, the measurements left; tests first each), then **3j
+- **3i-2 is done** (2026-12-23): the code that writes and prunes the three tables, and the rules that no other file writes them and that no code
+  reads a stored verdict (planted bugs 152 and 47, none left).
+Next: **3i-3 to 3i-5** (s.22.11: the writer, the wiring, the measurements left; tests first each), then **3j
 and R5**, which close Phase 3. For the owner's step summaries: paper orders wait about a second longer an attempt, so that no result can
 use a price from before the decision, and paper orders lost to failed reads are counted beside every result (C123).
 The model question of 2026-12-22 is settled (2026-12-23): the owner stays on the stronger model. The two reviewers inherit the session's

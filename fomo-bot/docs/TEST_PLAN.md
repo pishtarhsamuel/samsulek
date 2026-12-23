@@ -2111,6 +2111,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - schema-v4-upgrade (unit and property): from versions 1, 2 and 3 with a row in every table; a fault or a kill at each write; a full disk.
    - Planted bugs: 543 in a trial version, 28 on the real code.
 
+   Done in step 3i-2 (s.22.3, s.22.8, s.22.13; to be reviewed in R5), readings R440 to R450:
+   - tests/unit/storage/repo-safety.test.ts, repo-flow.test.ts and their property files: every field at its edges, missing, throwing and read once; the
+     order of the refusals; what is never stored (C22, C61); the deletes at the keep and at their bounds; hours read back or refused, never guessed.
+   - repo-util.test.ts: the two scans (`assertRecord`). import-graph.test.ts: A9 by the whole statement, A18, A4's rows, each with its canaries.
+   - Planted bugs: 152 in a trial version, 47 on the real code.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |
