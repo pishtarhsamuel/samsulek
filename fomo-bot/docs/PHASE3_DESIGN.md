@@ -9465,3 +9465,224 @@ Both reviewers approved 3k-1 to 3k-3 (9c6a8ba) with findings; none stops 3k-4. A
 | C147 | `reset-halt` without `--clear-kill` never touches the KILL file; a file that is there counts and is shown as KILL, also when the database has none; with the flag only the file seen at the question goes (same identity and time), a newer one stays and the command says so | 3k-8 |
 | C148 | the lock: `fomo setup` takes it too; it sits in the resolved path of the database's folder; the boot may `lstat` it, never open it; its device and inode are compared once a minute, a difference stops the bot (by Phase 7 at the latest; pc-check first shows whether Windows lets the held file go). The token: `Clear-Host` after it is typed, no transcript, no picture of that window; a wrong token, a failed request and an uncaught error print fixed codes only. The runbook: other programs of the same Windows user can read the data folder, and the token while the bot runs; a token that was ever shown: /revoke in BotFather; no answer to a stop means it was NOT done. One bot per wallet: Phase 8 | 3k-8 |
 | C149 | s.24.12 grows, before `fomo setup` runs on the owner's PC: reads as well as writes of any path with `fomo-bot/data` are refused (Read, Grep, Glob, shell), with a settings rule for the AppData folder; start.ts and setup.ts only when the command itself names a temp folder; no command of Claude's sets `FOMO_BOT_TOKEN`; A4 also matches `.\fomo.cmd`, a full path, `cmd /c fomo` and both slash forms. Each new rule has a test both ways. With the owner's approval prompt | 3k-9 |
+
+### 24.22 Step 3k-4 in detail: the rules and the marks (C1, C2, C54 in part, C81)
+
+Written 2026-12-23 against f44862d, UNREVIEWED until R7. Two new files. `exits/universal.ts` says whether a position must be sold, and how urgently: pure arithmetic. `app/marks.ts` turns one pool read into a mark (what the position would bring now), keeps the last
+mark and the last minute of the pool's SOL per position, and says what is known now. Neither reads the chain, starts a timer, writes, alerts or sends an order: the exit loop (3k-5) does. No limit moves: 35%, 10% and 30 minutes come from the settings, 60 s from `HARD_CAPS`.
+
+**What exists and is reused.** `portfolio/equity.ts`: the type `Mark` and the only freshness rule for equity (30 s, 5 min); not touched but for one comment. `execution/paper-model.ts`: `checkedRead`, `exactOut`, `PAPER_RULES.slotMs`. `app/caps.ts`: the cost of one exit attempt.
+No migration has a table for marks (ARCHITECTURE's `marks` row is later work): they live in memory, and a restart begins without any.
+
+**Decided, and changed against s.24.4 and s.24.8**
+
+- **P210, no fee is taken off twice.** `exactOut` already gives the SOL after the venue fee. The mark is `exactOut` less one exit attempt at the hard fees, 125,000 lamports (`EXIT_ATTEMPT`, the number behind the fee budget), never below 0. The competition share is not in it: RISK_POLICY s.4 names the venue and network fees only.
+- **P211, the position and our overlay are read after the pool read, together.** The mark is of the tokens held then. So s.24.8's comparison "still the same number of tokens" is not needed: tokens and overlay always fit each other. A position no longer `open`, or without tokens: `position-moved`.
+- **P212, one place says what counts.** `view()` becomes `facts()`: it gives the value only while the mark is of the tokens held, not in the future and at most 60 s old **on both clocks**. An older one is unknown. Otherwise a profit from before a sleep could keep a position.
+- **P213, a mark is as old as its slot, on the monotonic clock too.** s.24.4's `goodMono` was the receipt. It is now the receipt less the age by slots, so a node that lags cannot hold off rule 5.
+- **P214, a read without a quote still shows the pool's SOL.** When the liquidity is pulled, a full sale often has no quote (`bad-reserves`), and s.24.4 would have dropped the read: rule 3 would miss its own case. The SOL of every judged read counts, with or without a mark.
+- **P215 (R), a drop that was seen is kept.** The window slides: 60 s after a 40% drop the new level is the high, and a sale that failed meanwhile would never be asked for again. So the high that showed the drop stays until the SOL is back at 70% of it or more, the pool is another one, or a gap.
+- **P216, the high belongs to one pool.** After a move from the curve to its pool the samples begin again.
+- **P217, the holding time is the longer of two**: the wall clock since `openedAt`, and the monotonic time since the loop first saw the position. A wall clock that steps back an hour cannot put off the time stop.
+- **P218, unknown value.** Rule 4 does not fire (unknown is no loss), rule 6 does (unknown is no gain), rule 5 does after 60 s. After a start or a gap rule 6 alone could sell a winner before its first price: s.24.8's 10 s without a first order covers the start, and must cover a gap too (C152).
+- **P219 (R), after a graced gap the marks are dropped too**, not only the highs. On Windows both clocks count the sleep: after more than 5 minutes every mark would be worth 0 for the stops, and the daily stop or the peak halt could trip on waking with no loss at all.
+  RISK_POLICY s.4 already treats a restart so: no mark is unknown, never 0. Entries stay blocked meanwhile, because equity is unknown.
+
+**A gap (P196 as corrected in s.24.21): who holds what**
+
+| Part | Held by |
+|---|---|
+| seeing the gap on either clock, its length, "once in 10 minutes" | the loop |
+| every gap over 5 s: all samples and kept highs of every position are cleared | the book: `gap(false)` |
+| a gap over 30 s that gets the grace: the same, and every mark is dropped | the book: `gap(true)` |
+| the 60 s grace of rule 5: `since` is set to the gap's end, for every position | the loop, handed to `facts` |
+| `firstSeen` (P217) never moves | the loop |
+
+#### exits/universal.ts (new, pure)
+
+Imports at run time: `config/caps.ts` and `core/time.ts` only (s.24.4's "nothing but core/" is corrected, so that neither 60 s nor what a timestamp is stands written twice). Types: `PlanUrgency` of risk/plan.ts, `Tunables`.
+
+```ts
+export const EXIT_RULES = Object.freeze({ liquidityDropBps: 3_000 }); // ARCHITECTURE s.12: "reserves down over 30% in 1 min"
+export interface HeldFacts {
+  readonly status: 'open' | 'exiting';
+  readonly costBasis: bigint;
+  readonly openedAt: number;
+  /** The guarded clock; null: it gave no time. */
+  readonly now: number | null;
+  /** Monotonic ms since the loop first saw the position (P217). */
+  readonly watchedMs: number;
+  readonly value: bigint | null;       // null: unknown
+  readonly unmarkedMs: number;
+  readonly reserveNow: bigint | null;
+  readonly reserveHigh60s: bigint | null;
+  readonly owner: { readonly kind: 'panic' | 'sell'; readonly requestId: number } | null;
+}
+export type ExitReason = 'owner-panic' | 'owner-sell' | 'close-rest' | 'liquidity-drop' | 'hard-stop' | 'marks-stale' | 'time-stop';
+export interface ExitCall { readonly urgency: PlanUrgency; readonly reason: ExitReason }
+export type ExitSettings = Pick<Tunables['exits'], 'hardStopBps' | 'timeStopMin' | 'timeStopMinGainBps'>;
+/** now x 10,000 < high x 7,000; false when either is null or no bigint from 0. */
+export function liquidityDropped(now: bigint | null, high: bigint | null): boolean;
+export function exitCall(f: HeldFacts, t: ExitSettings): ExitCall | null;
+```
+
+The first rule that matches wins; every answer is one of seven frozen constants.
+
+| # | Rule | Exactly | Answer |
+|---|---|---|---|
+| 1 | the owner | `owner.kind` is 'panic'; is 'sell'. Before anything else is looked at | emergency `owner-panic`; protective `owner-sell` |
+| 2 | the rest | status 'exiting' | normal `close-rest` |
+| 3 | liquidity | `liquidityDropped(reserveNow, reserveHigh60s)` | emergency `liquidity-drop` |
+| 4 | hard stop | value known and `value x 10,000 <= costBasis x (10,000 - hardStopBps)` | protective `hard-stop` |
+| 5 | no mark | `unmarkedMs > HARD_CAPS.markProtectiveMs` (60,000) | protective `marks-stale` |
+| 6 | time stop | held >= `timeStopMin x 60,000`, and value unknown or `value x 10,000 < costBasis x (10,000 + timeStopMinGainBps)` | normal `time-stop` |
+
+- `held` = the larger of `now - openedAt` and `watchedMs`; one that cannot be read (now null or no timestamp, a number not finite or below 0) is left out; both unreadable: rule 6's time counts as reached.
+- **It never throws for an object with these fields, whatever they hold.** What is malformed never counts as a gain: a value or cost basis that is no bigint from 0 makes the value unknown (so rule 4 is quiet and rule 6 sells at its time); `unmarkedMs` not finite or below 0 counts as over 60 s;
+  a setting that is no whole number inside `TUNABLE_BOUNDS.exits` is taken as the bound that sells first (hard stop 1,000 bps, 5 minutes, gain 2,000 bps). A setting inside the bounds is used as it is. An owner of another kind is no owner. A status other than 'exiting' is judged as 'open'.
+- The cost basis holds the locked rent and the fees of failed orders, the value does not: the stop comes a little before the price itself fell 35%, and nearer with each failed order. That is limit 25's "from cost basis".
+
+#### app/marks.ts (new)
+
+Imports at run time: `execution/paper-model.ts` (checkedRead, exactOut, PAPER_RULES), `exits/universal.ts` (liquidityDropped), `config/caps.ts`, `core/time.ts`, `core/units.ts`, `app/caps.ts` (EXIT_ATTEMPT). No storage, no pool reader, no clock: handed in or types.
+
+```ts
+export type NoMark = PoolReadCode | 'unjudged' | 'wrong-read' | 'bad-read' | 'slot-unknown' | 'ahead' | 'no-time'
+  | 'position-error' | 'position-moved' | 'cannot-sell' | 'overlay-error' | 'no-quote';
+export const NO_MARK_CODES: readonly NoMark[];   // every code once, from a Record<NoMark, true>
+export interface ReserveSeen { readonly pool: string; readonly quoteReserve: bigint; readonly seenMono: number }
+export type MarkResult =
+  | { readonly kind: 'mark'; readonly mark: Mark; readonly reserve: ReserveSeen; readonly mono: number }
+  | { readonly kind: 'none'; readonly code: NoMark; readonly reserve: ReserveSeen | null; readonly mono: number | null };
+/** BORDER: the loop makes it once. */
+export interface MarkSource {
+  readonly slots: SlotSource; readonly clock: Clock; readonly mono: MonoClock;
+  readonly position: (id: string) => Pick<StoredPosition, 'status' | 'tokenUnits'>;   // readPosition on the engine's db
+  readonly overlays: OverlaySource;                                                   // exit-step.ts's
+}
+export interface MarkWant { readonly positionId: string; readonly target: ReadTarget; /** false: the held probe said honeypot. */ readonly sells: boolean }
+/** Called once, in the same turn the read came back. Synchronous; never throws. */
+export function markOf(s: MarkSource, w: MarkWant, r: PoolReadWhy): MarkResult;
+
+export const MARK_RULES = Object.freeze({ windowMs: 60_000 }); // the "1 min" of ARCHITECTURE s.12
+export interface MarkFacts {
+  readonly value: bigint | null;
+  /** The mark's `at` while its value counts, else null: the loop's `inputsAsOf` (C46). */
+  readonly markAt: number | null;
+  readonly unmarkedMs: number;
+  readonly reserveNow: bigint | null; readonly reserveHigh60s: bigint | null;
+  readonly lastNone: NoMark | null;    // null after a mark, and before any result
+}
+export interface MarkBook extends MarkReader {
+  took(positionId: string, r: MarkResult): void;
+  /** `since`: the monotonic time the loop first saw the position, or the end of the last graced gap. */
+  facts(positionId: string, at: { readonly tokenUnits: bigint; readonly now: number | null; readonly mono: number; readonly since: number }): MarkFacts;
+  gap(marksToo: boolean): void;
+  keep(positionIds: ReadonlySet<string>): void;                                       // forgets every other position
+  counts(): { readonly marks: number; readonly none: Readonly<Record<NoMark, number>> }; // C141
+}
+export function createMarkBook(): MarkBook;
+```
+
+**markOf, in this order.** The first that fails gives its code. Steps 1 to 5: `reserve` null; from step 6 on the reserve is always handed on.
+
+1. `r` has a code: that code; one that is not the pool reader's own, or an `r` that is no object: `error`. 2. `judged` is not true: `unjudged` (C2, C81). 3. `checkedRead(r.read, w.target)`: `wrong-read` or `bad-read`; then a curve that is complete: `curve-complete` (as built: without its reserve).
+4. The feed's slot now: null, no bigint or a throw: `slot-unknown`; below the read's context slot: `ahead`.
+5. The two clocks, each read once: `now` a timestamp (core/time.ts), `mono` finite, neither throws; else `no-time`. Then `age = (feed slot - context slot) x PAPER_RULES.slotMs` (400), worked out as a bigint; `at = max(0, now - age)`; `seenMono = mono - age`. The receipt is never the mark's time.
+6. The reserve: `{ pool: target.pool, quoteReserve: read.quoteReserve, seenMono }`, the chain's own number, without our overlay.
+7. The position: a throw: `position-error`; not `open`, or no tokens: `position-moved`.
+8. `sells` is not true: `cannot-sell`.
+9. The overlay of the position in the read's pool, then `exactOut('sell', tokenUnits, read, overlay)`: a throw of either: `overlay-error`; an answer that is no amount: `no-quote`.
+10. The mark, frozen: value `lamports(out > EXIT_ATTEMPT ? out - EXIT_ATTEMPT : 0n)`, `tokenUnits`, `at`.
+
+`mono` in a 'none' is null when the monotonic clock was not read or gave nothing. Nothing is reported to the fault sink here: a mark is tried every 5 s, and five faults in ten minutes would latch entries for a cause that the exit step reports itself. The reasons are counted.
+A value of 0 is known, not unknown: rule 4 fires on it.
+
+**The book.** Per position: the last mark with its `seenMono`, `lastNone`, the samples of one pool, the kept high.
+
+- `took` with a mark replaces the mark, also when the new one's time is earlier (the newest answer counts), and clears `lastNone`. A 'none' sets `lastNone` and leaves the mark as it is.
+- `took` with a reserve: (a) another pool than the samples': samples and kept high cleared; (b) samples with `seenMono < mono - 60,000` dropped, the new one added; (c) high = the largest sample or the kept high, whichever is more; (d) `liquidityDropped(this reserve, high)`: the high is kept; else none is kept (P215).
+- `facts`: `reserveNow` = the newest sample taken, null when its `seenMono < mono - 60,000`; `reserveHigh60s` = the largest sample still inside the 60 s or the kept high, null whenever `reserveNow` is null.
+  `value`: P212: `tokenUnits` equal, `now` a timestamp, `at <= now`, `now - at <= 60,000` and `mono - seenMono <= 60,000`; else null. `unmarkedMs` = `max(0, mono - max(since, seenMono of the last mark))`; without a mark `max(0, mono - since)`; a `mono` or `since` that is not finite: `Infinity`, and value and reserves null. An unknown position: no mark, no sample.
+- `marks()` is a new Map each time, of the last marks, old ones too: equity.ts judges their age. So a dead feed still goes to 0 for the stops after 5 minutes, and a coin that cannot be sold too. **After a restart, or `gap(true)`, a coin that never gets a mark is unknown for the stops, not 0**; entries are blocked either way.
+- `gap(false)`: samples and kept highs of all positions. `gap(true)`: marks too. `lastNone` and the counts stay. The book throws for nothing its own types allow.
+
+| What goes wrong | What it causes | Why it is acceptable |
+|---|---|---|
+| one read with far too much SOL in the pool, then true ones | an emergency sale (P187) | too early; at the price of the step's own fresh read, within 10% |
+| one read with far too little | the same, or a hard stop | the same |
+| a value far too high | hides rule 4 and rule 6 until the next mark, 5 s; equity too high for as long | sizing uses the lower of the day's start and now; a server that keeps lying is C15 |
+| a node that lags N slots | the mark is N x 400 ms old; over 150 slots the client refuses | slots measured 217 to 250 ms, so 400 makes marks older than they are: too early |
+| the wall clock jumps ahead | marks look old until the next one: value unknown | the loop sees a gap; 10 s without orders (C152) |
+| the wall clock steps back | marks are in the future: unknown until the next one | the next mark has the new time; P217 keeps the time stop |
+| no clock, no slot, no overlay | no mark; rule 5 after 60 s | the sale itself needs the slot and the clock too; the loop's alerts say so |
+
+#### Other files
+
+- `app/caps.ts`: `EXIT_ATTEMPT` is exported (125,000; same value, same name; R571: no other use changes).
+- `portfolio/equity.ts`, comments only: a mark's `at` is "the time of the chain state it was priced on (its slot's age taken off the receipt)", no longer "when it was received"; the contract in the head the same.
+- tests/architecture: RESTRICTED_FILES `exits/universal.ts`: app/exit-loop.ts and app/marks.ts; `app/marks.ts`: app/exit-loop.ts and cli/start.ts, by name (types free). RUNTIME_IMPORTS_ONLY for both files: the lists above.
+  Canaries: each importer passes; app/engine.ts, app/exit-step.ts, cli/setup.ts and a look-alike `app/Exit-loop.ts` are refused; a re-export is refused; marks.ts importing storage/repo-book.ts, app/pool-reader.ts, app/exit-step.ts or core/clock.ts at run time is refused, as a type it passes; universal.ts importing app/caps.ts or risk/plan.ts at run time is refused.
+
+#### Tests to write first (P: a planted bug goes there)
+
+Fakes: a `SlotSource` with a slot that can be set, null or throwing; the guarded clock from `createTimeGuard` over a settable wall and monotonic clock (or the tests' own cast), each able to throw or give NaN; `position` and `overlays` as functions that return or throw; pool reads by hand, a curve and a PumpSwap pool, as `{ read, judged }`.
+No database is needed, but for one agreement test.
+
+- **Each rule at its edge**, all else quiet (settings 3,500, 30, 1,000):
+  cost 40,000,000: value 26,000,000 sells, 26,000,001 does not (P: `<` for `<=`); cost 40,000,001: the same two values, the same answers (P: a division that rounds); high 100 SOL: 70 SOL no, one lamport less yes (P: `<=`); unmarked 60,000 no, 60,001 yes (P);
+  held 1,799,999 no, 1,800,000 yes (P); value 43,999,999 at 30 minutes sells, 44,000,000 does not (P). The liquidity edge with 7 and 10, and with 2^64 - 1 (P: a Number).
+- **The order**: for every pair of rules that can hold together, the earlier one answers (P: each neighbour swapped); /panic and /sell on an `exiting` position, and with every other fact malformed.
+- **Unknown value** with each rule: rule 4 quiet, rule 6 sells, rule 5 by its time; a value of 0 is known: hard stop (P: null read as 0; null read as profit; 0 read as unknown). A high of 0 or null, a reserve of 0 under a high (emergency).
+- **Holding time**: the wall clock an hour back with 30 minutes watched sells (P); now null; `openedAt` in the future; both unreadable. **Malformed**: each field and each setting, one at a time: no throw, and exactly the fallback written above (value and cost basis: as unknown; `unmarkedMs`: over 60 s; a setting: the bound named; a reserve: no drop).
+- **markOf**: each code alone, and the order of the steps by two faults at once (P); judged false, missing and 'true' as text (P); feed one below the context slot, equal, ten above: `at` = now - 4,000 and `seenMono` = mono - 4,000 (P: the receipt; the slots read before the feed moved; 400 as another number); each clock throwing, NaN, a fraction, after 2200;
+  a position sold, closing or throwing; 'none' from step 7 on carries the reserve, before it does not (P); a finished curve, with its reserves or without: `curve-complete`, not `no-quote`, and never a reserve (P); a part-sold position is quoted for what is left, with the overlay (P: without the overlay; with the tokens from before the read);
+  out one below, at and one above 125,000 gives 0, 0 and 1 (P: the fee twice, the venue fee twice, a negative value).
+- **Agreement**: for random reads, holdings and overlays the mark's value + 125,000 is the `quotedOut` the exit step puts in its request on the same read, whenever that is over 125,000. Through `valueEquity` the mark is fresh at 30,000 ms and not at 30,001 of `now - at`.
+- **The book**: value at 60,000 ms and 60,001 on each clock alone (P: one clock only); other tokens (P); one ms in the future (P); a later 'none' keeps the mark; a newer mark with an earlier time replaces it; `since` later and earlier than the mark (P); a mark 50 s old at its receipt: rule 5 fires 10,001 ms later (P: the receipt).
+  Samples at 60,000 and 60,001 ms (P); a drop seen, then 90 s of the low level with no sale: still dropped (P); back at exactly 70%: over, one lamport below: not; another pool: no drop from the old one (P); `gap(false)` clears highs, kept ones too, and keeps marks (P); `gap(true)` clears both (P), and `valueEquity` then gives null for the stops, not 0;
+  two positions never mix (P); `keep`; a Map from `marks()` that is changed changes nothing.
+- **Properties**: more loss, a lower reserve, more unmarked time or more holding time, one alone, never gives a less urgent answer (emergency over protective over normal over none), for known values. Over random runs of results, silences and gaps against a model that keeps every sample:
+  a value is never given for a mark over 60 s old, of other tokens or from the future; and from the 60,001st ms after `since` without a new mark there is always an answer.
+- Architecture: the rules above with their canaries.
+
+#### Needs from, offers to
+
+**The loop (3k-5) must**: call `markOf` in the turn the read comes back, then `took`; ask for `facts` and `exitCall` with tokens, status and cost basis from one read transaction, and one reading of each clock; hand `since` and `firstSeen` as in the gap table; call `keep` with the open positions each step; use `markAt ?? now` as `inputsAsOf`;
+on `lastNone` = `curve-complete` ask for the canonical pool (also when the curve still has its reserves: until the move that pool is `missing`, and nothing can be sold). It takes no mark of an `exiting` position. A value of 0 with a quote of 0 is refused by risk (`worthless-exit`) and uses up an exit number each time: its 60 s wait counts there.
+
+**Offers**: `createMarkBook()` needs nothing, so cli/start.ts makes it before the engine and hands it in as `marks`. The held probe (3k-6) reaches the marks only through `sells`.
+
+**New conditions**
+
+| # | Condition | Due |
+|---|---|---|
+| C150 | before the first part sale: right after it the old mark is of other tokens, so the value is unknown, and rule 6 would sell the rest of a position over 30 minutes old at once. Decide what the loop does until the next mark | Phase 4, with C134 and C142 |
+| C151 | the run loop makes no equity observation after a gap before the exit loop has called `gap`; test: both clocks 6 minutes ahead, a position open, whichever loop wakes first: no stop trips | 3k-5, 3k-7 |
+| C152 | after a gap over 30 s with the grace, no automatic order for 10 s, as after a start; the owner's order goes | 3k-5 |
+| C153 | the 30% in 1 minute stands in ARCHITECTURE s.12 only. It gets a row in RISK_POLICY s.3; before the repository could be public, RISK_POLICY s.12's rule for emergency values applies to it | documents: with this step; the rest before Phase 8 |
+
+**For the reviewers**: P215 (one false high keeps asking for a sale until it is sold); P219 (after a graced gap a dead feed is unknown for the stops, not 0; at most once in 10 minutes); P214; P218 with C152; the fallbacks for malformed facts.
+
+**For the owner, no decision needed**: the bot may sell a good position too early when the data server gives one wrong answer or the pool swings by more than 30% in a minute. The other way round it could miss a real collapse.
+
+**Not verified**: whether slots can be slower than 400 ms for long (then marks look younger than they are); how often a normal small curve moves 30% in a minute (C141 will show it); how both clocks behave in a Windows sleep (U52). Nothing here was run: this is a design.
+
+**As built (2026-12-23).** Everything above, with these additions and corrections:
+
+- **The SOL of a finished curve never counts.** Found by the test author: it leaves for the new pool, and step 9 handed it on, so rule 3 could have called a move an emergency. `markOf` now says `curve-complete` right after the read's own check, without a reserve. The pool reader answers the same for most of these reads already.
+  Whether the chain shows such a curve with its SOL gone and its virtual reserves still there was not checked: the code no longer depends on it.
+- `exits/universal.ts` may import `core/time.ts` too: else the year-2200 limit of a timestamp stood in two places.
+- An answer that has a `code` at all, also an empty one, or one of this file's own codes, is `error`: only the reader's 17 are its reasons.
+- Without a mark `unmarkedMs` is never below 0.
+- The cost 40,000,001 cannot show a cost side that is rounded down (the answers are the same); the time stop has the case that does: 44,000,001 sells, 44,000,002 does not.
+- `unmarkedMs` goes by the last mark also when that mark no longer counts (other tokens, a time in the future): the read was good, its value is what is unknown. `keep` forgets a position's `lastNone`, never the counts.
+- C153's first half is done: RISK_POLICY s.3, row 31.
+- Readings R571 to R587 (heads of the test files).
+
+**For later**: research/ may not import `exits/universal.ts` under the by-name rule. The first backtest that shares these rules (CLAUDE.md: the same strategy and risk code) adds itself to the list, with its canary.
+
+**For R7, besides the list above**: the finished curve without its reserve. A position there is unmarked, so rule 5 asks for its sale after 60 s, and none can happen before the coin's new pool is there (3k-5 looks for it).
+
+Tests, all by the test author from this section alone: universal (33) and marks (57), their properties (4 and 2, one against the exit step itself), 4 canaries. Changed at the join: the finished curve's cases, the import list. Planted bugs: 65 on the author's trial version, 64 of 64 on the real code.
+C1, C2, C54 and C81: the marks' part is done, asking for them in time is 3k-5's.

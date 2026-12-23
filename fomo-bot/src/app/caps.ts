@@ -28,7 +28,7 @@ export const MIN_TRADE_LAMPORTS: Lamports = lamports(20_000_000n);
 export const ALLOWED_ROUTES: readonly Route[] = Object.freeze(['direct', 'jupiter-build'] as const);
 
 /** One exit attempt at the hard exit fees with no tip: 5,000 + 400,000 uL/CU x 300,000 CU / 10^6 = 125,000. */
-const EXIT_ATTEMPT: Lamports = attemptCost(
+export const EXIT_ATTEMPT: Lamports = attemptCost(
   { signatures: 1, cuPrice: microLamportsPerCu(HARD_CAPS.exitCuPriceMicroLamports), cuLimit: HARD_CAPS.cuLimit, tip: lamports(0n) },
   BASE_FEE_PER_SIGNATURE,
 );

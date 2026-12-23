@@ -2140,6 +2140,11 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in step 3k-4 (s.24.22), readings R571 to R587:
+   - universal (unit and property): each exit rule at its edge and one unit beside it, the order of the rules, unknown and malformed facts; a worse fact never gives a calmer answer.
+   - marks (unit and property): each reason for no mark and their order, a mark's age by its slot, the kept high, gaps, two positions; the same quote as the exit step on the same read.
+   - Planted bugs: 65 in a trial version, 64 of 64 on the real code.
+
    Done in step 3k-3 (s.24.20), readings R560 to R570:
    - approve-tx, exit-step: whose order a sale is and where it sells, checked in both places; the spent budget; an order that ended; why a read failed; what the exit watch hears.
    - exit-pool, repo-orders, repo-requests, pool-reader, entry-step, paper-step, decisions, faults: each rule alone.

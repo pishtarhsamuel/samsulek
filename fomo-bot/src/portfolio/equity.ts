@@ -10,8 +10,8 @@
 //   a dead price feed can trip a stop but never hide a loss. A position with no mark at all (just
 //   bought, or right after a restart) or with a mark from the future (a clock problem) is unknown
 //   for the stops too, never 0: a stop must not trip on a price that was never there.
-// - Contract: marks are stamped by core/clock when they are received, and `now` is read after the
-//   marks were collected.
+// - Contract: a mark's time is that of the chain state it was priced on (core/clock at the receipt,
+//   less its slot's age: app/marks.ts), and `now` is read after the marks were collected.
 // - Live: SOL is the lower of the ledger and the chain, so an unexplained inflow never raises equity.
 import { isMillis } from '../core/time.ts';
 import { lamports, tokenUnits, type Lamports, type TokenUnits } from '../core/units.ts';
@@ -22,7 +22,7 @@ export interface Mark {
   readonly value: Lamports;
   /** The token amount the quote is for: it must equal the position's holding to count. */
   readonly tokenUnits: TokenUnits;
-  /** When the quote was received (UTC ms, core/clock). */
+  /** The time of the chain state it was priced on: the receipt less its slot's age (UTC ms). */
   readonly at: number;
 }
 

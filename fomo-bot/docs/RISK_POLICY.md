@@ -77,6 +77,7 @@ the other way round; counting per mode needs the owner's OK).
 | 28 | Strategy live loss budget | a strategy's cumulative realized live loss over 0.05 SOL (P) demotes it, from its first live trade | H | ramp protection before trade 20 |
 | 29 | Paper model floors | p_fail >= 0.20 per attempt; latency >= measured + 2.0 s; competition >= 0.5% per leg | H floors | paper must not flatter |
 | 30 | Signer caps (Phase 8) | buys' max-in plus fees <= 0.35 SOL/day; reduce-only sells and closes have their own fee budget per day of (max open positions + max entries per day) x 3,380,000 lamports plus close-account fees, derived from HARD_CAPS and LIVE_CAPS (a test asserts it covers s.3a for both), so the signer never refuses an exit the retry budget allows; all other fees and tips <= 0.02 SOL/day; <= 150 signatures/hour for non-exit transactions; alert at 80% of each cap | H (signer's own copy) | bounds a compromised bot without blocking protective exits |
+| 31 | Pool drain | the pool's SOL is over 30% below its high of the last 60 s: emergency exit; the high that showed the drop is kept until the SOL is back at 70% of it (PHASE3_DESIGN s.24.22, P215) | fixed in exits/universal.ts and app/marks.ts, not tunable | ARCHITECTURE s.12; written down here 2026-12-23 (C153), no limit changed |
 
 ### 3a. Fee reserve (limit 11), worked out
 

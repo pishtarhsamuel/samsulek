@@ -871,3 +871,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   confirm: /kill can only be lifted at your PC, /panic sells everything. /sell sells one coin. The part that carries out the sales comes later.
 - Dec 23, part 3k-3: before every sale the bot now checks, at the last moment, that a sale "by your order" really has your order behind it, and
   that it sells in the pool where the coin is held. Your own order also sells when the day's budget for failed sales is used up.
+- Dec 23, part 3k-4: the rules that decide when the bot sells: your own order, a pool that suddenly loses its SOL, a loss of 35%, no price for a
+  minute, or 30 minutes without a 10% gain. If a number is missing or broken, the bot sells too early, never too late. Nothing uses them yet.

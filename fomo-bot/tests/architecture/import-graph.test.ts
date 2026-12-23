@@ -158,6 +158,16 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => ['app/approve-tx.ts', 'app/exit-step.ts', 'app/exit-loop.ts'].includes(rel),
     who: 'app/approve-tx.ts (T1), app/exit-step.ts and app/exit-loop.ts',
   },
+  // step 3k-4 (PHASE3_DESIGN s.24.22): the exit rules and the marks. The marks ask the rules for the liquidity drop only, the
+  // exit loop asks both, and the start makes the one book: by name, so no step, no engine file and no setup command judges
+  'exits/universal.ts': {
+    allows: (rel) => rel === 'app/exit-loop.ts' || rel === 'app/marks.ts',
+    who: 'app/exit-loop.ts and app/marks.ts',
+  },
+  'app/marks.ts': {
+    allows: (rel) => rel === 'app/exit-loop.ts' || rel === 'cli/start.ts',
+    who: 'app/exit-loop.ts and cli/start.ts (which makes the one book)',
+  },
   'app/owner-stop.ts': { allows: (rel) => rel === 'app/owner.ts', who: 'app/owner.ts (after the owner check, s.24.19)' },
   'storage/repo-pairing.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (`fomo pair` at the server)' },
   'storage/repo-owner.ts': {
@@ -310,6 +320,16 @@ const SAFETY_INGEST_RULE =
 /** A11 (PHASE3_DESIGN s.17.6): what the safety checks may import at run time besides each other. */
 const SAFETY_JUDGE_IMPORTS: readonly string[] = ['core/encode.ts', 'core/solana.ts', 'venues/bytes.ts', 'venues/spl.ts', 'venues/programs.ts'];
 const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly string[]; readonly why: string }>> = {
+  // step 3k-4 (PHASE3_DESIGN s.24.22): the rules are arithmetic over what they are handed; the marks are handed the slot
+  // feed, both clocks, the position and the overlay, and reach no storage, no reader and no other step (types are free)
+  'exits/universal.ts': {
+    files: ['config/caps.ts', 'core/time.ts'],
+    why: 'the exit rules judge what they are handed and read the hard caps and what a timestamp is, only (s.24.22)',
+  },
+  'app/marks.ts': {
+    files: ['execution/paper-model.ts', 'exits/universal.ts', 'config/caps.ts', 'core/time.ts', 'core/units.ts', 'app/caps.ts'],
+    why: 'a mark is worked out from what it is handed: no storage, no pool reader, no clock, no step (s.24.22)',
+  },
   'app/shadow-step.ts': {
     files: ['execution/paper-exec.ts', 'execution/paper-model.ts', 'portfolio/shadow.ts', 'storage/repo-shadow.ts', 'app/faults.ts'],
     why: 'it never builds a plan, gets a token or writes the books (invariant 23)',
@@ -8735,5 +8755,105 @@ describe('step 3k-3: the exit pool and the owner\'s orders (PHASE3_DESIGN s.24.2
       ['app/engine.ts', "export { finishRequest } from '../storage/repo-requests.ts';", only],
     ]);
     allows([['app/exit-step.ts', "import type { OwnerOrder } from '../storage/repo-requests.ts';\nexport type O = OwnerOrder;"]]);
+  });
+});
+
+describe('step 3k-4: the exit rules and the marks (PHASE3_DESIGN s.24.22)', () => {
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+
+  it('CANARY: exits/universal.ts only from the exit loop and the marks at run time; its types are free', () => {
+    const only = 'exits/universal.ts may be imported at runtime only by app/exit-loop.ts and app/marks.ts';
+    const use = "import { liquidityDropped } from '../exits/universal.ts';\nexport const f = (): unknown => liquidityDropped;";
+    flaggedFor([
+      ...['app/engine.ts', 'app/exit-step.ts', 'app/approve-tx.ts', 'cli/setup.ts', 'cli/start.ts', 'app/Exit-loop.ts', 'app/Marks.ts', 'app/marks2.ts', 'research/x.ts'].map((rel) => [rel, use, only] as const),
+      ['app/engine.ts', "import * as u from '../exits/universal.ts';\nexport const f = (): unknown => u;", only],
+      ['app/engine.ts', "import '../exits/universal.ts';", only],
+      ['app/engine.ts', "export { exitCall } from '../exits/universal.ts';", only],
+      // nor may an allowed importer hand it on
+      ['app/exit-loop.ts', "export { exitCall } from '../exits/universal.ts';", only],
+      ['app/marks.ts', "export * from '../exits/universal.ts';", only],
+      ['app/exit-loop.ts', "export const load = async (): Promise<unknown> => import('../exits/universal.ts');", only],
+    ]);
+    allows([
+      ...['app/exit-loop.ts', 'app/marks.ts'].map((rel) => [rel, use] as const),
+      ['app/engine.ts', "import type { ExitCall } from '../exits/universal.ts';\nexport type C = ExitCall;"],
+    ]);
+  });
+
+  it('CANARY: app/marks.ts only from the exit loop and cli/start.ts at run time; its types are free', () => {
+    const only = 'app/marks.ts may be imported at runtime only by app/exit-loop.ts and cli/start.ts';
+    const app = "import { createMarkBook } from './marks.ts';\nexport const f = (): unknown => createMarkBook;";
+    const cli = "import { createMarkBook } from '../app/marks.ts';\nexport const f = (): unknown => createMarkBook;";
+    flaggedFor([
+      ...['app/engine.ts', 'app/exit-step.ts', 'app/run-loop.ts', 'app/Exit-loop.ts', 'app/start.ts'].map((rel) => [rel, app, only] as const),
+      ...['cli/setup.ts', 'cli/Start.ts', 'cli/x.ts'].map((rel) => [rel, cli, only] as const),
+      ['app/engine.ts', "import * as m from './marks.ts';\nexport const f = (): unknown => m;", only],
+      ['app/exit-loop.ts', "export { markOf } from './marks.ts';", only],
+      ['cli/start.ts', "export { createMarkBook } from '../app/marks.ts';", only],
+      ['cli/start.ts', "export const load = async (): Promise<unknown> => import('../app/marks.ts');", only],
+    ]);
+    allows([
+      ['app/exit-loop.ts', app],
+      ['cli/start.ts', cli],
+      ['app/engine.ts', "import type { MarkBook } from './marks.ts';\nexport type B = MarkBook;"],
+    ]);
+  });
+
+  it('CANARY: app/marks.ts reaches the quote, the drop, the caps, the time check and the units at run time, and no storage, reader, clock or step', () => {
+    const list = ['execution/paper-model.ts', 'exits/universal.ts', 'config/caps.ts', 'core/time.ts', 'core/units.ts', 'app/caps.ts'];
+    assert.deepEqual(RUNTIME_IMPORTS_ONLY['app/marks.ts']?.files, list, "s.24.22's list, no more");
+    const runs = `may import at runtime only ${list.join(', ')}`;
+    flaggedFor([
+      ['app/marks.ts', "import { readPosition } from '../storage/repo-book.ts';\nexport const f = (): unknown => readPosition;", runs],
+      ['app/marks.ts', "import { createPoolReader } from './pool-reader.ts';\nexport const f = (): unknown => createPoolReader;", runs],
+      ['app/marks.ts', "import { exitStep } from './exit-step.ts';\nexport const f = (): unknown => exitStep;", runs],
+      ['app/marks.ts', "import { systemMono } from '../core/clock.ts';\nexport const f = (): unknown => systemMono;", runs],
+      ['app/marks.ts', "import '../storage/repo-book.ts';", runs],
+      ['app/marks.ts', "import { type StoredPosition } from '../storage/repo-book.ts';\nexport type P = StoredPosition;", runs], // survives type stripping
+    ]);
+    allows([
+      [
+        'app/marks.ts',
+        [
+          "import type { StoredPosition } from '../storage/repo-book.ts';",
+          "import type { PoolReadWhy } from './pool-reader.ts';",
+          "import type { OverlaySource } from './exit-step.ts';",
+          "import type { MonoClock } from '../core/clock.ts';",
+          'export type T = [StoredPosition, PoolReadWhy, OverlaySource, MonoClock];',
+        ].join('\n'),
+      ],
+      [
+        'app/marks.ts',
+        [
+          "import { checkedRead, exactOut } from '../execution/paper-model.ts';",
+          "import { liquidityDropped } from '../exits/universal.ts';",
+          "import { HARD_CAPS } from '../config/caps.ts';",
+          "import { isTimestamp } from '../core/time.ts';",
+          "import { lamports } from '../core/units.ts';",
+          "import { EXIT_ATTEMPT } from './caps.ts';",
+          'export const f = (): unknown => [checkedRead, exactOut, liquidityDropped, HARD_CAPS, isTimestamp, lamports, EXIT_ATTEMPT];',
+        ].join('\n'),
+      ],
+    ]);
+  });
+
+  it('CANARY: exits/universal.ts reaches the hard caps and the time check only at run time; the urgency and the settings are types', () => {
+    assert.deepEqual(RUNTIME_IMPORTS_ONLY['exits/universal.ts']?.files, ['config/caps.ts', 'core/time.ts'], "s.24.22's list, no more");
+    const runs = 'may import at runtime only config/caps.ts, core/time.ts';
+    flaggedFor([
+      ['exits/universal.ts', "import { EXIT_ATTEMPT } from '../app/caps.ts';\nexport const f = EXIT_ATTEMPT;", runs],
+      ['exits/universal.ts', "import { PLAN_URGENCIES } from '../risk/plan.ts';\nexport const f = PLAN_URGENCIES;", runs],
+      ['exits/universal.ts', "import { systemWall } from '../core/clock.ts';\nexport const f = (): unknown => systemWall;", runs],
+    ]);
+    allows([
+      [
+        'exits/universal.ts',
+        "import { HARD_CAPS } from '../config/caps.ts';\nimport type { PlanUrgency } from '../risk/plan.ts';\nimport type { Tunables } from '../config/tunables.ts';\nexport type T = [PlanUrgency, Tunables];\nexport const f = HARD_CAPS;",
+      ],
+    ]);
   });
 });
