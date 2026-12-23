@@ -1454,7 +1454,7 @@ candidate sets, through PoolRead and checkedRead. The plan and T1 keep one total
 6. Competition, as today: floor(out' x (D - competitionBps) / D).
 7. venueFee: a buy's is budget - net (curve: the part fees; PumpSwap: the part fees plus any unspent remainder,
    which paper charges because the fill spends the plan's whole `inAmount`). A sell's is gross - net'. The overlay is
-   unchanged (ENGINE s.4 "Own impact": a buy adds in - venueFee, a sell removes out + venueFee). One known
+   unchanged (ENGINE s.4 "Own impact": a buy adds in - venueFee, a sell removes its output before the competition share + venueFee: C85, s.24.17). One known
    pessimism stays: PumpSwap's lp fee stays in the pool on chain, while the overlay removes it.
 8. The 2x shadow (k = 2): every part of every candidate doubled, reserves halved, the excess haircut
    min(9,999, 2 x excess), competition doubled. Then the result is **held to the 1x result on the same read and
@@ -9141,7 +9141,9 @@ slightly more SOL than there would be: paper looks a little better than it shoul
     quoteRemoved += full + venueFee
 
 - **Never less than the truth**: `out = floor(kept x (10,000 - c) / 10,000)` with c at most C, so `kept < (out + 1) x 10,000 / (10,000 - c) <= full`.
-- **At most how much more**: with c at its lowest (50) about 2.6% of the output, and one lamport. It only makes a later sale of the same position look worse. No limit and no stored number changes.
+- **At most how much more**: with c at its lowest (50) about 2.6% of the output, and two lamports. It only makes a later sale of the same position look worse, **or refuses it** (`bad-reserves`) when nearly all the SOL the pool can
+  still pay is our own: after a buy of 0.05 SOL on a curve and a sale in two halves, the second half gets no fill with at most 100,000 lamports of other people's SOL in it, and does with 500,000. Accepted: it errs on the pessimistic
+  side, it needs an emptied pool, and part 2 sells everything at once. **C142** (Phase 4, before the first part sale, C134's take profit): decide what a paper position does whose rest gets no fill for this reason. No limit and no stored number changes.
 - C is read from config/caps.ts, not written again. The bound may be raised later; it must not be lowered while a position with older sales is open (its share could then be above the new bound).
 - Buys, failed and expired fills, closes and other pools: as today. What is refused with `bad-overlay`: as today, with the same checks and order.
 - `exactOut`, `exactQuote`, `fillQuote`, the shadow and safety/cost.ts do not change. The shadow halves the reserves after the same overlay.
@@ -9155,9 +9157,13 @@ slightly more SOL than there would be: paper looks a little better than it shoul
 - a buy, a failed or expired sale, a close: unchanged.
 - **the property**: random reads of both venues, 2 to 5 part sales one after the other, each priced by `fillQuote` on the overlay of the ones before, with random competition shares from 50 to 300, plan fees above and at the read's, at 1x:
   the overlay's `quoteRemoved` is never below the sum of the amounts the formula gave (`fillQuote` with no share cannot be had, so the test works the whole amount out by itself: the exact rule's gross on the market after the exact replay), and at most
-  that times 10,300 / 10,000 and 2 lamports a sale more (P: each of the bugs above).
-- a sale in parts through the overlay never brings more SOL in total than the whole at once (P: the old rule, if it can break it; say so if it cannot).
+  that times 10,300 / 10,000 and 2 lamports a sale more (P: each of the bugs above but floor for ceil, which cannot break this bound; the numbers by hand and "the least whole number" catch it).
+- a sale in parts through the overlay never brings more SOL in total than the whole at once, but for 2 lamports of rounding, and with one fee list (P: the old rule: it breaks it every time). With PumpSwap's 1% switch the whole can pay a
+  higher fee than its first part, so parts can bring more there; that is the chain's rule, not the overlay's.
 - C98's agreement tests (safety/cost-agreement) and the round-trip property hold unchanged.
+
+**As built (2026-12-23).** `beforeCompetition` in execution/paper-model.ts, used by `overlayOf` alone. Tests: paper-model (78, 8 new, 2 corrected: they held the old number), its properties (22, 3 new), settle-tx (21, 1 new); C98's
+agreement tests unchanged. Readings R505 to R511. Planted bugs: 25 by the tests' author, 12 on the real code, none left. A fixed example: 100 SOL in the pool, twice 5% of the tokens: the old rule gave 1,070,386 lamports more than one sale.
 
 ### 24.18 What the research of 2026-12-23 changes (U50, U51, U52, U55; VERIFIED_FACTS s.20)
 

@@ -2136,6 +2136,10 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - import-graph.test.ts: raw values handed to a function of checked updates; no global object named, no global replaced.
    - Planted bugs: 58 and 9 by the tests' author, 22 on the real code, 90 on the two source rules.
 
+   Done in step 3k-1 (s.24.17), readings R505 to R511:
+   - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
+   - Planted bugs: 25 in a trial version, 12 on the real code.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

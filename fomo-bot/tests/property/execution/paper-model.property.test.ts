@@ -12,6 +12,18 @@
 // competition; a buy's venue fee never passes its budget; a buy then a sell on the same read never returns more.
 // P156 (PHASE3_DESIGN s.21.21): w(n) + D = L(n), and the read floor is the latest of its four terms.
 // None of the properties above pinned the old wait; the executor's own are in paper-exec.property.test.ts.
+// Step 3k-1 (PHASE3_DESIGN s.24.17; C85, C113): what our landed sales take out of the pool, at 1x.
+// - R508 "The amounts the formula gave" are worked out apart in two ways, and both bounds hold for both: the reference's gross
+//   on the market each sale was priced on (the read moved by the overlay handed to fillQuote), and an exact replay in which
+//   nothing but each gross leaves the pool.
+// - R509 The lower bound cannot see floor for ceil: (out + 1) x 10,000 / 9,700 is above the whole number the formula gave, so its
+//   floor is still at or above it. "The least whole number" below sees it, and so do the numbers by hand.
+// - R510 "Never more than the whole at once" needs one fee for both: near = all, the same plan fee and the same share. With
+//   PumpSwap's 1% switch the whole may pay a higher tier than the first parts, and then the parts bring more, whatever the
+//   overlay does. It also needs 2 lamports: every fee part is rounded up on its own, so a gross of one lamport more can bring
+//   up to 2 less, by the chain's own rule. A part without a fill brings nothing; without a whole there is nothing to compare.
+// - R511 The sales start on a pool with or without our own landed buy. Pools hold at most 10^18 lamports (more than all SOL), so
+//   that no overlay passes a u64.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -42,7 +54,7 @@ import {
 } from '../../../src/execution/paper-model.ts';
 import type { OrderPlan, Venue } from '../../../src/risk/plan.ts';
 import type { CurveState, FeeParts } from '../../../src/venues/math.ts';
-import { marketOf, oracleFill, priceOne } from '../../unit/execution/paper-fill-oracle.ts';
+import { grossOn, marketOf, oracleFill, priceOne } from '../../unit/execution/paper-fill-oracle.ts';
 
 fc.configureGlobal({ numRuns: 1_000 }); // TEST_PLAN.md s.4: 1,000 cases per property (this file's process only)
 
@@ -448,6 +460,136 @@ describe('P156: the wait and the read floor (PHASE3_DESIGN s.21.21)', () => {
         assert.ok(byQuote < 400 || byStart <= 250 || f === s0 || byThird <= 200, 'no higher than it must be');
       }),
     );
+  });
+});
+
+describe('our sales leave the pool whole: never less than the formula gave (C85, C113; s.24.17)', () => {
+  type Fill = Parameters<typeof overlayOf>[0][number];
+  interface Case {
+    readonly read: PoolRead;
+    readonly bought: bigint;
+    readonly parts: readonly bigint[];
+    readonly fee: number;
+    readonly shares: readonly number[];
+  }
+
+  const lam = fc.oneof(fc.bigInt({ min: 1n, max: 1_000n }), fc.bigInt({ min: 1n, max: 10n ** 6n }), fc.bigInt({ min: 10n ** 9n, max: 10n ** 12n }), fc.bigInt({ min: 1n, max: 10n ** 18n }));
+  const tok = fc.oneof(fc.bigInt({ min: 1n, max: 1_000n }), fc.bigInt({ min: 10n ** 12n, max: 10n ** 15n }), fc.bigInt({ min: 1n, max: 10n ** 18n }));
+  /** A read of either venue that can pay: all of its SOL, or nine tenths of a pool's. */
+  const readWith = (lists: (set: fc.Arbitrary<FeeParts>) => fc.Arbitrary<PoolRead['fees']>): fc.Arbitrary<PoolRead> =>
+    fc.oneof(
+      fc.tuple(lam, tok, fc.constantFrom(10_000, 10_000, 9_000), lists(poolSet)).map(([q, base, s, fees]) => poolRead('pumpswap', q, base, s, fees)),
+      fc.tuple(lam, tok, lists(curveSet)).map(([vq, vt, fees]) => curveRead({ virtualQuote: lamports(vq), virtualToken: tokenUnits(vt), realToken: tokenUnits(vt), complete: false }, vq, fees)),
+    );
+  /** A part, in bps of the pool's tokens: a trace, up to a fifth, now and then twice the pool. */
+  const bpsOfPool = fc.oneof(fc.integer({ min: 0, max: 100 }), fc.integer({ min: 0, max: 2_000 }), fc.integer({ min: 0, max: 20_000 }));
+  /** The sales' shares: all at the largest (where a lamport too little shows), or each its own from 50 to 300. */
+  const shareList = fc.oneof(fc.constant([300, 300, 300, 300, 300]), fc.array(fc.integer({ min: 50, max: 300 }), { minLength: 5, maxLength: 5 }));
+  /** The plan's fee above the read's: none, a little, or up to nearly all. */
+  const above = fc.oneof(fc.constant(0), fc.integer({ min: 0, max: 200 }), fc.integer({ min: 0, max: 9_999 }));
+  const casesOf = (reads: fc.Arbitrary<PoolRead>): fc.Arbitrary<Case> =>
+    fc
+      .tuple(reads, fc.array(bpsOfPool, { minLength: 2, maxLength: 5 }), above, shareList, fc.constantFrom(0n, 0n, 1n, 100n))
+      .map(([read, bps, more, shares, buyBps]) => ({
+        read,
+        bought: ((read.effectiveQuote ?? read.quoteReserve) * buyBps) / 10_000n,
+        parts: bps.map((b) => (read.tokenReserve * BigInt(b)) / 10_000n),
+        fee: Math.min(9_999, quoteFeeBps(read) + more),
+        shares,
+      }));
+
+  const at = (c: number): PaperModel => paperModel({ pFailBps: 2_000, extraLatencyMs: 2_000, competitionBpsPerLeg: c }, 1).model;
+  const landed = (kind: 'buy' | 'sell', inAmount: bigint, q: Q): Fill => ({ pool: POOL, kind, status: 'landed', inAmount, outAmount: q.out, venueFee: lamports(q.venueFee) });
+  /** Our own buy before the sales, when there is one and it lands. */
+  const buyFirst = (c: Case): Fill[] => {
+    const q = c.bought === 0n ? null : fillQuote(plan({ venue: c.read.venue, kind: 'buy', inAmount: c.bought, feeBps: c.fee as Bps }), c.read, NO_OVERLAY, at(50));
+    return isQuote(q) ? [landed('buy', c.bought, q)] : [];
+  };
+
+  it('2 to 5 part sales, each priced on the overlay of those before: quoteRemoved is never below what the formula gave, and at most 3% and 2 lamports a sale above it (R508, R509; P: the old rule; out for out + 1; 50 for 300; the fee scaled too; the fee or the haircut twice; the sum scaled)', () => {
+    let several = 0;
+    fc.assert(
+      fc.property(casesOf(readWith(listsOf)), (c) => {
+        const fills = buyFirst(c);
+        const start = overlayOf(fills, POOL);
+        assert.equal(start.quoteRemoved, 0n);
+        // the exact replay: the pool as it would be if each sale took its gross and nothing else
+        let replay: Overlay = start;
+        let [given, exact, sales] = [0n, 0n, 0n];
+        for (const [i, tokens] of c.parts.entries()) {
+          const ov = overlayOf(fills, POOL);
+          const comp = c.shares[i] ?? 300;
+          const q = fillQuote(plan({ venue: c.read.venue, kind: 'sell', inAmount: tokens, feeBps: c.fee as Bps }), c.read, ov, at(comp));
+          if (!isQuote(q)) {
+            continue; // nothing sold, nothing taken
+          }
+          const market = marketOf(c.read, ov, 1);
+          const free = marketOf(c.read, replay, 1);
+          assert.ok(typeof market === 'object' && typeof free === 'object');
+          const gross = grossOn(market, tokens);
+          // the haircut is inside the stored fee, once: the gross less the fee, less the share, is the output
+          assert.equal(q.out, minus(gross - q.venueFee, comp), 'the fill itself is as before');
+          fills.push(landed('sell', tokens, q));
+          given += gross;
+          exact += grossOn(free, tokens);
+          sales += 1n;
+          replay = { ...replay, quoteRemoved: exact, tokensAdded: replay.tokensAdded + tokens };
+          const got = overlayOf(fills, POOL);
+          for (const [what, truth] of [['on the market it was priced on', given], ['in the exact replay', exact]] as const) {
+            assert.ok(got.quoteRemoved >= truth, `${what}: ${got.quoteRemoved} removed, the formula gave ${truth}: ${show(c)}`);
+            assert.ok(got.quoteRemoved * 10_000n <= truth * 10_300n + 20_000n * sales, `${what}: ${got.quoteRemoved} removed for ${truth} in ${sales} sales: ${show(c)}`);
+          }
+          assert.deepEqual({ ...got, quoteRemoved: 0n }, { ...start, tokensAdded: replay.tokensAdded }, 'the tokens and our buy are as before');
+        }
+        several += sales >= 2n ? 1 : 0;
+      }),
+    );
+    assert.ok(several >= 600, `only ${several} of 1,000 cases had two sales or more`);
+  });
+
+  it('any landed sale: the least whole number whose 97% is at or above the output and one, and the fee as it is; each sale alone (P: floor for ceil, which the bounds above cannot see, and every other bug above)', () => {
+    const lamportsOut = fc.oneof(fc.bigInt({ min: 0n, max: 400n }), fc.bigInt({ min: 0n, max: 10n ** 12n }), fc.bigInt({ min: 0n, max: U64 }));
+    const sold = fc.record({ out: lamportsOut, fee: fc.oneof(fc.constant(0n), fc.bigInt({ min: 0n, max: 10n ** 12n })) });
+    fc.assert(
+      fc.property(fc.array(sold, { minLength: 1, maxLength: 5 }), (list) => {
+        const fillsOf = (l: typeof list): Fill[] => l.map((s) => landed('sell', 1n, { out: s.out, venueFee: s.fee }));
+        let sum = 0n;
+        for (const s of list) {
+          const full = overlayOf(fillsOf([s]), POOL).quoteRemoved - s.fee;
+          assert.ok(full * 9_700n >= (s.out + 1n) * 10_000n, `${full} for ${s.out} is too little`);
+          assert.ok((full - 1n) * 9_700n < (s.out + 1n) * 10_000n, `${full} for ${s.out} is not the least`);
+          sum += full + s.fee;
+        }
+        assert.equal(overlayOf(fillsOf(list), POOL).quoteRemoved, sum);
+      }),
+    );
+  });
+
+  it('a sale in 2 to 5 parts never brings more SOL than the whole at once, at one fee and one share (R510; P: the old rule; 50 for 300)', () => {
+    const oneList = (set: fc.Arbitrary<FeeParts>): fc.Arbitrary<PoolRead['fees']> => fc.array(set, { minLength: 1, maxLength: 3 }).map((sets) => ({ near: sets, all: sets }));
+    let compared = 0;
+    fc.assert(
+      fc.property(casesOf(readWith(oneList)), (c) => {
+        const fills = buyFirst(c);
+        const model = at(c.shares[0] ?? 300);
+        const sell = (tokens: bigint): ReturnType<typeof fillQuote> => fillQuote(plan({ venue: c.read.venue, kind: 'sell', inAmount: tokens, feeBps: c.fee as Bps }), c.read, overlayOf(fills, POOL), model);
+        const whole = sell(c.parts.reduce((a, b) => a + b, 0n));
+        if (!isQuote(whole)) {
+          return;
+        }
+        let total = 0n;
+        for (const tokens of c.parts) {
+          const q = sell(tokens);
+          if (isQuote(q)) {
+            fills.push(landed('sell', tokens, q));
+            total += q.out;
+          }
+        }
+        compared += 1;
+        assert.ok(total <= whole.out + 2n, `${total} in parts, ${whole.out} at once: ${show(c)}`);
+      }),
+    );
+    assert.ok(compared >= 600, `only ${compared} of 1,000 cases compared`);
   });
 });
 

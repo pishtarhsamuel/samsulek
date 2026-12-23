@@ -17,10 +17,19 @@
 // readFloor is taken from the module by name, so that on code without it only its own tests fail.
 // - R399 Two readings at the same moment do not go back: they are allowed. A slot that is unknown together with a moment that is
 //   wrong is not asked about: null and bad-time both end without a fill.
+// Step 3k-1 (PHASE3_DESIGN s.24.17; C85, C113): a landed sale takes out of the pool what the formula gave before the
+// competition share, that share at its largest: ceil((out + 1) x 10,000 / 9,700) + the venue fee. The numbers are by hand.
+// - R505 The rule caps nothing and refuses nothing new: an output of 2^64 - 1 is scaled past a u64 and returned, as a sum of
+//   fills past a u64 is today (the pricing refuses such an overlay, not overlayOf).
+// - R506 "The same checks and order": pool, inAmount, outAmount, venueFee, kind, status, a buy's fee over its input, on every
+//   fill, those that then move nothing included. The order is held by the message of a fill with two faults.
+// - R507 "C is read from config/caps.ts": the bound is pinned at 300 here, and the file must import and use TUNABLE_BOUNDS, for
+//   a 300 typed again would give the same numbers today. A raise of the bound changes the numbers of these tests on purpose.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { HARD_CAPS } from '../../../src/config/caps.ts';
+import { readFileSync } from 'node:fs';
+import { HARD_CAPS, TUNABLE_BOUNDS } from '../../../src/config/caps.ts';
 import { base58Of } from '../../../src/core/encode.ts';
 import { lamports, microLamportsPerCu, tokenUnits, type Bps, type Lamports } from '../../../src/core/units.ts';
 import { slot } from '../../../src/core/solana.ts';
@@ -984,7 +993,7 @@ describe('overlayOf: our own landed paper trades in this pool, which the chain n
       { pool: POOL, kind: 'buy', status: 'expired', inAmount: 50_000_000n, outAmount: 0n, venueFee: lamports(0n) },
       { pool: POOL, kind: 'close-account', status: 'landed', inAmount: 0n, outAmount: 0n, venueFee: lamports(0n) },
     ], POOL);
-    assert.deepEqual({ ...ov }, { quoteAdded: 49_850_000n, quoteRemoved: 19_060_000n, tokensRemoved: 1_000n, tokensAdded: 400n });
+    assert.deepEqual({ ...ov }, { quoteAdded: 49_850_000n, quoteRemoved: 19_647_630n, tokensRemoved: 1_000n, tokensAdded: 400n }); // 3k-1: 19,587,630 + 60,000
     assert.ok(Object.isFrozen(ov));
     assert.deepEqual({ ...overlayOf([], POOL) }, { ...NO_OVERLAY });
   });
@@ -994,7 +1003,7 @@ describe('overlayOf: our own landed paper trades in this pool, which the chain n
     const onA = { pool: other, kind: 'buy', status: 'landed', inAmount: 50_000_000n, outAmount: 1_000n, venueFee: lamports(150_000n) } as const;
     const onB = { pool: POOL, kind: 'sell', status: 'landed', inAmount: 400n, outAmount: 19_000_000n, venueFee: lamports(60_000n) } as const;
     // a mixed set is filtered, not refused: after a migration the old pool's fills must not block an exit
-    assert.deepEqual({ ...overlayOf([onA, onB], POOL) }, { quoteAdded: 0n, quoteRemoved: 19_060_000n, tokensRemoved: 0n, tokensAdded: 400n });
+    assert.deepEqual({ ...overlayOf([onA, onB], POOL) }, { quoteAdded: 0n, quoteRemoved: 19_647_630n, tokensRemoved: 0n, tokensAdded: 400n });
     assert.deepEqual({ ...overlayOf([onA], POOL) }, { ...NO_OVERLAY });
     assert.deepEqual({ ...overlayOf([onA, onB], other) }, { quoteAdded: 49_850_000n, quoteRemoved: 0n, tokensRemoved: 1_000n, tokensAdded: 0n });
     // the quote and the fill on pool B are those of pool B alone
@@ -1024,6 +1033,128 @@ describe('overlayOf: our own landed paper trades in this pool, which the chain n
     for (const pool of ['', 7, null, undefined, 'PoolA', `${POOL}1`]) {
       modelError(() => overlayOf([ok], pool as string), 'bad-overlay');
     }
+  });
+});
+
+describe('a landed sale leaves the pool without its competition share too, at its largest (C85, C113; s.24.17)', () => {
+  type Fill = Parameters<typeof overlayOf>[0][number];
+  const sale = (outAmount: bigint, fee: bigint, o: Partial<Fill> = {}): Fill => ({ pool: POOL, kind: 'sell', status: 'landed', inAmount: 400n, outAmount, venueFee: lamports(fee), ...o });
+  const removed = (...fills: Fill[]): bigint => overlayOf(fills, POOL).quoteRemoved;
+  const other = base58Of(new Uint8Array(32).fill(5));
+
+  it('one sale by hand: 19,000,000 out and 60,000 of fee take 19,647,630 (P: the old rule; floor for ceil; out for out + 1; 50 for 300; the fee scaled too; the fee twice)', () => {
+    // 19,000,001 x 10,000 / 9,700 = 19,587,629.89...: 19,587,630, and the fee as it is. The bugs give, in that order,
+    // 19,060,000; 19,647,629; 19,647,629; 19,155,479; 19,649,486 and 19,707,630
+    const ov = overlayOf([sale(19_000_000n, 60_000n)], POOL);
+    assert.deepEqual({ ...ov }, { quoteAdded: 0n, quoteRemoved: 19_647_630n, tokensRemoved: 0n, tokensAdded: 400n });
+    assert.ok(Object.isFrozen(ov));
+  });
+
+  it('the edges by hand: an output of 0 takes 2 and the fee; a division without a rest is not rounded up; the largest output is not capped (R505; P: out for out + 1; floor + 1 for ceil)', () => {
+    const cases: readonly (readonly [bigint, bigint])[] = [
+      [0n, 2n], // 1.03: a formula that gave 1 lamport pays 0 after any share
+      [1n, 3n], // 2.06
+      [32n, 35n], // 34.02: 34 before a share of 300 bps pays 32, and 32 x 10,000 / 9,700 rounds up to 33 only
+      [96n, 100n], // 97 x 10,000 / 9,700 = 100 exactly
+      [97n, 102n], // 101.03
+      [9_698n, 9_999n], // 9,998.97
+      [9_699n, 10_000n], // 10,000 exactly
+      [2n ** 64n - 1n, 19_017_261_931_659_331_563n], // 2^64 x 10,000 / 9,700 = ...562.9
+    ];
+    for (const [out, full] of cases) {
+      assert.equal(removed(sale(out, 0n)), full, `out ${out}`);
+      assert.equal(removed(sale(out, 7n)), full + 7n, `out ${out} and a fee of 7`);
+    }
+    // a sale's fee may pass its tokens: another unit
+    assert.equal(removed(sale(0n, 1_000n, { inAmount: 1n })), 1_002n);
+  });
+
+  it('several sales: each scaled alone, then summed, in the pool asked for only (P: the sum scaled; the other pool counted)', () => {
+    // 1 out: 3 each (2.06 rounded up), 9 in all; the sum of 3 scaled would be 4.12, so 5
+    assert.equal(removed(sale(1n, 10n), sale(1n, 20n), sale(1n, 30n)), 69n);
+    const fills = [
+      sale(19_000_000n, 60_000n),
+      sale(1n, 10n, { pool: other, inAmount: 7n }),
+      sale(9_699n, 5n, { inAmount: 30n }),
+      sale(0n, 3n, { pool: other, inAmount: 8n }),
+      sale(97n, 0n, { inAmount: 1n }),
+    ];
+    // 19,647,630 + 10,005 + 102; and 3 + 10 + 2 + 3
+    assert.deepEqual({ ...overlayOf(fills, POOL) }, { quoteAdded: 0n, quoteRemoved: 19_657_737n, tokensRemoved: 0n, tokensAdded: 431n });
+    assert.deepEqual({ ...overlayOf(fills, other) }, { quoteAdded: 0n, quoteRemoved: 18n, tokensRemoved: 0n, tokensAdded: 15n });
+  });
+
+  it('a buy, a failed or expired sale and a close are as before, whatever amounts they carry (P: a buy scaled; the status or the kind not asked)', () => {
+    const buy: Fill = { pool: POOL, kind: 'buy', status: 'landed', inAmount: 50_000_000n, outAmount: 19_000_000n, venueFee: lamports(150_000n) };
+    assert.deepEqual({ ...overlayOf([buy], POOL) }, { quoteAdded: 49_850_000n, quoteRemoved: 0n, tokensRemoved: 19_000_000n, tokensAdded: 0n });
+    for (const o of [{ status: 'failed' }, { status: 'expired' }, { kind: 'close-account' }] as const) {
+      assert.deepEqual({ ...overlayOf([sale(19_000_000n, 60_000n, o)], POOL) }, { ...NO_OVERLAY }, show(o));
+      assert.deepEqual({ ...overlayOf([sale(0n, 0n, o)], POOL) }, { ...NO_OVERLAY }, show(o));
+    }
+    // beside a sale that counts, they add nothing to it
+    const mixed = overlayOf([buy, sale(5n, 5n, { status: 'failed' }), sale(19_000_000n, 60_000n)], POOL);
+    assert.deepEqual({ ...mixed }, { quoteAdded: 49_850_000n, quoteRemoved: 19_647_630n, tokensRemoved: 19_000_000n, tokensAdded: 400n });
+  });
+
+  it('refuses what it refused, in the same order, on every fill (R506; P: the output checked after the fee; the checks only on the fills that count)', () => {
+    const says = (bad: unknown, what: RegExp): void => {
+      assert.throws(() => overlayOf([bad as Fill], POOL), (e) => e instanceof PaperModelError && e.code === 'bad-overlay' && what.test(e.message), show(bad));
+    };
+    const s = sale(19_000_000n, 60_000n);
+    for (const o of [{}, { status: 'failed' }, { kind: 'close-account' }, { pool: other }] as const) {
+      says({ ...s, ...o, outAmount: -1n }, /outAmount/);
+      says({ ...s, ...o, outAmount: 2n ** 64n }, /outAmount/);
+      says({ ...s, ...o, outAmount: 19_000_000 }, /outAmount/);
+      says({ ...s, ...o, venueFee: -1n }, /venueFee/);
+    }
+    says({ ...s, pool: 'PoolA', inAmount: -1n }, /names its pool/);
+    says({ ...s, inAmount: -1n, outAmount: -1n }, /inAmount/);
+    says({ ...s, outAmount: -1n, venueFee: -1n }, /outAmount/);
+    says({ ...s, venueFee: -1n, kind: 'swap' }, /venueFee/);
+    says({ ...s, kind: 'swap', status: 'stuck' }, /a buy, a sell or a close/);
+    says({ ...s, kind: 'buy', status: 'stuck', inAmount: 1n, venueFee: 2n }, /landed, failed or expired/);
+  });
+
+  it('the share is the config\'s upper bound, read from config/caps.ts (R507; P: 300 typed again; the lower bound)', () => {
+    assert.equal(TUNABLE_BOUNDS.paper.competitionBpsPerLeg[1], 300);
+    const text = readFileSync(new URL('../../../src/execution/paper-model.ts', import.meta.url), 'utf8');
+    assert.match(text, /import \{[^}]*\bTUNABLE_BOUNDS\b[^}]*\} from '\.\.\/config\/caps\.ts'/);
+    assert.match(text, /TUNABLE_BOUNDS\.paper\b/);
+  });
+
+  it('the next sale is priced on the pool without the whole amount, at 1x and in the shadow, which halves after the same overlay (P: the old rule; the haircut twice)', () => {
+    // 5 x 10^13 tokens into 100 SOL and 10^15 tokens: gross 4,761,904,761; fees 9,523,810 + 2,380,953 + 2,380,953; net
+    // 4,747,619,045; after 50 bps 4,723,880,949 (the plan's fee is the read's: no haircut)
+    const sell = plan({ kind: 'sell', inAmount: 5n * 10n ** 13n, feeBps: 30 as Bps });
+    const first = quoted(fillQuote(sell, READ, NO_OVERLAY, AT_FLOORS));
+    assert.deepEqual({ ...first }, { out: 4_723_880_949n, venueFee: 14_285_716n });
+    const ov = overlayOf([sale(first.out, first.venueFee, { inAmount: 5n * 10n ** 13n })], POOL);
+    // 4,723,880,950 x 10,000 / 9,700 = 4,869,980,360.8...
+    const byHand: Overlay = { quoteAdded: 0n, quoteRemoved: 4_869_980_361n + 14_285_716n, tokensRemoved: 0n, tokensAdded: 5n * 10n ** 13n };
+    assert.deepEqual({ ...ov }, byHand);
+    const s = refSwapSell(100n * SOL - byHand.quoteRemoved, 105n * 10n ** 13n, 5n * 10n ** 13n, 20n, 5n, 5n);
+    assert.deepEqual({ ...quoted(fillQuote(sell, READ, ov, AT_FLOORS)) }, { out: (s.net * 9_950n) / 10_000n, venueFee: s.fee });
+    assert.deepEqual(fillQuote(sell, READ, ov, SHADOW), oracle(sell, READ, byHand, SHADOW));
+    // a plan fee 1,000 bps above the read's: the haircut is in the stored fee once, so output and fee before the share add up to the gross
+    const dear = quoted(fillQuote({ ...sell, feeBps: 1_030 as Bps }, READ, NO_OVERLAY, AT_FLOORS));
+    // kept 4,747,619,045 x 0.9 = 4,272,857,140.5; the fee 14,285,716 + 474,761,905; out 4,272,857,140 x 0.995 = 4,251,492,854.3
+    assert.deepEqual({ ...dear }, { out: 4_251_492_854n, venueFee: 489_047_621n });
+    // 4,251,492,855 x 10,000 / 9,700 = 4,382,982,324.7...
+    assert.equal(removed(sale(dear.out, dear.venueFee)), 4_382_982_325n + 489_047_621n);
+  });
+
+  it('in two parts never more than at once; the old rule gave 1,070,386 lamports more on this pool (P: the old rule)', () => {
+    const half = 5n * 10n ** 13n;
+    const whole = quoted(fillQuote(plan({ kind: 'sell', inAmount: 2n * half, feeBps: 30 as Bps }), READ, NO_OVERLAY, AT_FLOORS));
+    assert.equal(whole.out, 9_018_318_179n);
+    const sell = plan({ kind: 'sell', inAmount: half, feeBps: 30 as Bps });
+    const one = quoted(fillQuote(sell, READ, NO_OVERLAY, AT_FLOORS));
+    const two = quoted(fillQuote(sell, READ, overlayOf([sale(one.out, one.venueFee, { inAmount: half })], POOL), AT_FLOORS));
+    // the old rule by the reference: only the output and the fee left the pool
+    const old = (refSwapSell(100n * SOL - one.out - one.venueFee, 10n ** 15n + half, half, 20n, 5n, 5n).net * 9_950n) / 10_000n;
+    assert.equal(one.out + old - whole.out, 1_070_386n, 'the case tells the two rules apart');
+    assert.equal(one.out + two.out, 9_012_800_710n);
+    assert.ok(one.out + two.out <= whole.out);
   });
 });
 

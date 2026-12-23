@@ -865,3 +865,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   runs a command also checks that the message really went through that test. Anything else runs nothing, stops buying and warns you.
 - Dec 23, the reviewers on step 3i, and the fixes: after a restart the bot now waits until it has seen normal FOMO activity again before
   that activity may count as a reason to buy, and one coin with made-up numbers can no longer cost it a whole minute of notes.
+- Dec 23, the plan for the last part of Phase 3: the program you start, the part that sells, and the Telegram stop commands. Its first
+  step (3k-1) made paper sales slightly more pessimistic: selling in parts looked a little better than it would really be.

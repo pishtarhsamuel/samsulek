@@ -16,7 +16,7 @@
 // Anything malformed throws a PaperModelError (fail closed: no fill); an empty or inconsistent pool is
 // 'bad-reserves' and a finished curve 'curve-complete', both no fill.
 import { createHmac } from 'node:crypto';
-import { HARD_CAPS } from '../config/caps.ts';
+import { HARD_CAPS, TUNABLE_BOUNDS } from '../config/caps.ts';
 import { isOwnId } from '../core/ids.ts';
 import { address, type Slot } from '../core/solana.ts';
 import { isMillis, isTimestamp } from '../core/time.ts';
@@ -480,9 +480,21 @@ function checkedOverlay(ov: Overlay): Overlay {
   };
 }
 
+/** The largest competition share the config allows; never lowered while a position with older sells is open. */
+const MOST_COMPETITION = BigInt(TUNABLE_BOUNDS.paper.competitionBpsPerLeg[1]);
+
+/**
+ * A sell's output before the competition share came off it (C85). The fill stores only what we got, rounded down, so this
+ * takes the largest share there can be: never less than the truth, at most about 2.6% and two lamports more.
+ */
+function beforeCompetition(out: bigint): bigint {
+  return ceilDiv((out + 1n) * BPS_ONE, BPS_ONE - MOST_COMPETITION);
+}
+
 /**
  * Our landed buys and sells in `pool` (s.4, Own impact): a buy adds its input less the venue fee and removes the
- * tokens it got; a sell adds its tokens and removes its output plus the venue fee. Failed and expired fills,
+ * tokens it got; a sell adds its tokens and removes its output before the competition share plus the venue fee (C85,
+ * PHASE3_DESIGN s.24.17). Failed and expired fills,
  * closes and the fills of any other pool move nothing (review AH, risk 1: a buy on the curve never moves the
  * quote of the pool it migrated to; a mixed set is filtered, not refused, so an exit after a migration still
  * runs). A malformed fill, or a pool that is not a non-empty string, throws bad-overlay.
@@ -527,7 +539,7 @@ export function overlayOf(fills: readonly OverlayFill[], pool: string): Overlay 
       tokensRemoved += output;
     } else if (kind === 'sell') {
       tokensAdded += input;
-      quoteRemoved += output + fee;
+      quoteRemoved += beforeCompetition(output) + fee; // the plan's haircut is in the fee already
     }
   }
   return Object.freeze({ quoteAdded, quoteRemoved, tokensRemoved, tokensAdded });

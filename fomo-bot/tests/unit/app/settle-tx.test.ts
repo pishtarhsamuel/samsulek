@@ -505,6 +505,19 @@ describe('app/settle-tx.ts: T3, the settlement transaction (step 8e)', () => {
     assert.throws(() => overlayFor(w.store, PS, 'PoolA'));
   });
 
+  it("overlayFor: a stored part sale takes the formula's amount out, the competition share at its largest (3k-1, C85; P: the old rule)", () => {
+    const w = txWorld();
+    const { buy } = openedWith(w);
+    const sell = submitted(w, approvedExit(w, { orderId: OR_SELL, inAmount: 400_000_000n }));
+    const out = settleTx(w.store, fillOf(sell, 'landed', [attempt(1, 'landed', 1_000_000_000n)]));
+    assert.equal(out.kind, 'settled', show(out));
+    assert.equal(readPosition(w.db, PS).tokenUnits, OUT - 400_000_000n);
+    // 1,000,000,001 x 10,000 / 9,700 = 1,030,927,836.08...: 1,030,927,837, and the fee of 687,500
+    assert.deepEqual(overlayFor(w.store, PS, POOL), { quoteAdded: buy.inAmount - 687_500n, quoteRemoved: 1_031_615_337n, tokensRemoved: OUT, tokensAdded: 400_000_000n });
+    assert.equal(readFill(w.db, OR_SELL)?.outAmount, 1_000_000_000n, 'the stored fill is as before');
+    assert.deepEqual(overlayFor(w.store, PS, OTHER_POOL), NO_OVERLAY);
+  });
+
   it('the engine deps it takes: the store only (no issuer, no redeemer)', () => {
     const w = txWorld();
     const plan = submitted(w, approvedBuy(w));
