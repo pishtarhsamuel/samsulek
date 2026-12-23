@@ -17,7 +17,7 @@ import { checkOwner, type OwnerUpdate } from '../../../src/telegram/auth.ts';
 import type { Db, Reader, Row, Tx } from '../../../src/storage/sqlite.ts';
 import { dump, migratedDb, storageError } from './helpers.ts';
 import { FAULT_CODES, faulty } from '../app/faulty-db.ts';
-import { KINDS, OTHER, OWNER, T, audit, move, nonceOf, one, overDb, pair, position, positionOf, rowOf, rows, sql, type SqlWorld } from './requests-world.ts';
+import { KINDS, OTHER, OWNER, T, audit, move, nonceOf, one, overDb, pair, position, positionOf, rowOf, rows, sql, type SqlWorld, insert, question, update } from './requests-world.ts';
 
 type Tap = Extract<OwnerUpdate, { kind: 'tap' }>;
 const MIN = 60_000;
@@ -141,6 +141,21 @@ describe('openRequest', () => {
       open(w, 2, 'kill');
       unchanged(w, 'an unknown position', () => assert.throws(() => open(w, 3, 'sell', T, positionOf(9))));
       unchanged(w, 'a used nonce', () => assert.throws(() => open(w, 1, 'panic')));
+    });
+  });
+});
+
+describe('requestByNonce and useRequest look at the newest 200 only (R6)', () => {
+  it('the 200th newest is still found; the 201st names nothing, for the limit and for the button (P: every row read; the oldest 200)', () => {
+    withWorld((w) => {
+      for (let n = 1; n <= 201; n += 1) {
+        insert(w, question(n, 'kill'));
+        if (n < 201) {
+          update(w, n, { finished_at: T + 1, outcome: 'superseded' });
+        }
+      }
+      const by = (n: number): ReturnType<typeof requestByNonce> => w.db.transaction((tx) => requestByNonce(tx, nonceOf(n)));
+      assert.deepEqual([by(1), by(2), by(201)], [null, { kind: 'kill', open: false }, { kind: 'kill', open: true }]);
     });
   });
 });

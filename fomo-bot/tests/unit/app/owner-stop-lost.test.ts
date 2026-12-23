@@ -107,6 +107,30 @@ describe('the stop commands, end to end', () => {
   });
 });
 
+describe('the newest order wins (R6)', () => {
+  it('any stop kills an older "End the pause?" button, also while paused already and with nothing to sell (P: the old button frees buying)', () => {
+    for (const [stop, held] of [['/pause', false], ['/panic', false], ['/panic', true], ['/kill', false]] as const) {
+      const w = world();
+      if (held) {
+        openPosition(w.db, P1, MINT);
+      }
+      assert.equal(run(w, text('/pause')), 'paused');
+      assert.equal(run(w, text('/resume pause')), 'confirm-open');
+      run(w, text(stop));
+      assert.equal(run(w, tap(1)), 'tap:expired', stop);
+      assert.equal(readFlags(w.db).pausedAt !== null, true, stop);
+      assert.equal(run(w, text('/resume pause')), 'confirm-open', 'a new question works');
+    }
+  });
+
+  it('a pause whose old question cannot be closed is not stored, and latches (P: the failure swallowed)', () => {
+    const w = world((d) => ({ ...d, db: failing(d.db, () => 1) }));
+    assert.equal(run(w, text('/pause')) === 'paused', false);
+    assert.equal(readFlags(w.db).pausedAt, null);
+    assert.deepEqual(w.latch.blocked().includes('pause-write-failed'), true);
+  });
+});
+
 describe('something around a stop fails', () => {
   it('the answer is lost after the stop was stored: the text claims nothing about what is stored', () => {
     let at = 0;

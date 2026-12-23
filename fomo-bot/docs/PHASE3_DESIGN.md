@@ -8768,9 +8768,9 @@ text (it could hold the token's address), latch entries and run the stop.
 | `fomo setup` | makes the folders, the database (`allowFresh`), config version 1 and the paper account. Prints the paper amount, wants it typed again, and says that it cannot be changed later (D7) | the database exists; not a TTY; the boot's path rules fail |
 | `fomo pair` | writes a code's hash, shows the code | not a TTY; not set up. It works while the bot runs |
 | `fomo kill` | makes the KILL file. Needs no lock, no database and no TTY. The bot sees it within a second, or at its next start | the run folder does not exist |
-| `fomo reset-halt [--clear-kill]` | takes the run lock, shows every halt and KILL in words, wants a code typed that it just drew, then `resetHalts` or `clearKill` or both, then deletes the KILL file | the bot runs; not a TTY; nothing is set; `resetHalts` refuses (a held jump) |
+| `fomo reset-halt [--clear-kill]` | takes the run lock, shows every halt and KILL in words, wants a code typed that it just drew, then `resetHalts` or `clearKill` or both; the KILL file goes only with `--clear-kill`, and only the one that was shown (R6: C147) | the bot runs; not a TTY; nothing is set; `resetHalts` refuses (a held jump) |
 
-`reset-halt` deletes the file only after the COMMIT. If it dies in between, the next start sets KILL again: safe, and doing it once more helps. `fomo.cmd` holds the three Node flags and the default data folder.
+`reset-halt --clear-kill` deletes the file only after the COMMIT. If it dies in between, the next start sets KILL again: safe, and doing it once more helps. `fomo.cmd` holds the three Node flags and the default data folder.
 `fomo.cmd` is a .cmd because Windows runs it without a change of the PowerShell policy.
 
 ### 24.6 The stop commands
@@ -8783,7 +8783,7 @@ text (it could hold the token's address), latch entries and run the stop.
 | What the message alone does | stops new buys, stored | **stops new buys, stored** (a pause), then asks | **the same**, then asks | nothing yet | nothing yet |
 | What the button does | - | stores KILL, source `telegram` | stores the order "sell everything that is open now" | stores the order "sell this one" | ends the pause; not KILL, not a halt, not a panic |
 | Sells | no | **no** | every position opened before the button, all of it, as `emergency` (10% cap) | that one, all of it, as `protective` (10% cap) | no |
-| Survives a restart | yes | yes | yes, until every such position is closed or the order gave up | the same | - |
+| Survives a restart | yes | yes | yes, until every such position is closed or gave up (each by itself, P208) | the same | - |
 | What ends it | /resume pause | only `fomo reset-halt --clear-kill` at the machine | itself; the pause stays | itself | - |
 | 20 a minute | does not count | does not count | does not count | does not count | counts |
 | 3 confirmed in 10 minutes | no | no | no | no | counts |
@@ -8810,7 +8810,7 @@ owner_requests (
 
 - One open question per chat (a partial unique index, as for `confirmations`). A /set question does not push out a /kill question, and the other way round.
 - Triggers: a row opens only for the paired owner. `confirmed_at` is set once, inside the 60 seconds, by the paired owner, and only when the newest audit row is that kind's owner row (`owner:kill`, `owner:panic`, `owner:sell`,
-  `owner:unpause`), which `audit_id` names. **So the engine cannot confirm a request for itself.** No row is ever changed back or deleted while open; closed ones are pruned after 30 days.
+  `owner:unpause`), which `audit_id` names. **So the engine cannot confirm a request for itself.** No row is ever changed back or deleted while open; closed ones are pruned after 30 days, questions nobody confirmed after one (R6).
 - The button and its effect are **one transaction**: owner row, `confirmed_at`, then KILL or the pause (each with its own row, as migration 1 and 2 ask). A crash leaves all of it or nothing.
 - /panic's row and the pause are written together. The exit loop reads open, confirmed requests each second.
 - `queueReply` accepts a nonce that is open in either table. A tap looks here first, then in `confirmations`.
@@ -8848,8 +8848,8 @@ If the database refuses the write of a stop command: buys are latched in memory 
   the position opened at or before `confirmed_at`. False: not-run `owner-order-missing`, a bug alert, no exit number used. So a mistake in the loop cannot lift the budget.
 - The early budget stop (`budget.left === 0n || budget.stopped`) applies only to `automatic`. risk/recheck.ts already leaves the budget, the 2-day stop and the sell simulation out for an owner. It is not changed.
 - **The pool is checked in T1 too**: `exitPoolAllowed(exitPoolRecord(tx, id), market.pool)`, else not-run `wrong-pool` with a bug alert.
-- An owner's order ends for a position after **10 settled orders without a landing** since `confirmed_at`, counted from the stored fills, so a restart does not start the count again (P182). Then the outcome is `gave-up`, the owner is told, and the position
-  is back with the automatic rules and their budget. RISK_POLICY sets no limit here, so this is stricter: 10 orders cost at most 10 x 3 x 125,000 = 3,750,000 lamports.
+- An owner's order ends for a position after **10 settled orders without a landing** since `confirmed_at`, counted from the stored fills, so a restart does not start the count again (P182). Then this position gave up (P208: decided per position; T1 counts too, P209), the owner is told, and the position
+  is back with the automatic rules; these may be off until the next Athens day, because the failed orders' fees count in their budget (R6: the message says so, and that /sell works at once). RISK_POLICY sets no limit here, so this is stricter: 10 orders cost at most 10 x 3 x 125,000 = 3,750,000 lamports.
 
 ### 24.8 The exit loop
 
@@ -8940,7 +8940,7 @@ One loop, every 1 s, all synchronous; each job in its own try, so one that throw
 | `observeDayTx` through `createDayWatch` | 5 s | also `observe()`, right before every buy (C53) |
 | orders held over 5 minutes | 1 s | one alert per order; nothing is done to it: the run ends by itself, and the reconciler leaves it alone |
 | loop lateness | 1 s | over 5 s late for 30 s: RESOURCES until 10 minutes are normal |
-| owner requests | 1 s | a /panic with no position left, or a /sell whose position is closed: `done` |
+| owner requests | 1 s | a /panic with no COVERED position left, or a /sell whose position is closed: `done`; with one that gave up: `gave-up` (P208) |
 | `applyDueTx` | 60 s | paper has nothing due today; `config-clock-behind` at most hourly |
 | openings without an order | 60 s | only when over 120 s old: `abandonOpeningTx` |
 | `reconcilePaperTx` | 5 min | with the shared `running`; also 130 s after a failed `recoverAtBoot` |
@@ -9176,7 +9176,7 @@ The Linux halves are proven here. The Windows halves are read in the sources and
   deletes `run/lock.sqlite` with node:fs: on Linux the holder's own close of the file drops the lock. An architecture rule names the file's one user. A local disk only.
 - **P195, the signals (P192 holds; 3k-8).** SIGINT with `on`, never `once` (with `once` the second Ctrl+C kills). SIGBREAK counts like SIGINT. No SIGHUP listener on Windows: it buys about 5 s against a stop of up to 30 s.
   The stop is tried through fomo.cmd too: cmd.exe may ask its own question and lose the exit code.
-- **P196, a gap (corrects the sleep row of s.24.11; 3k-5 and 3k-7).** On Windows the monotonic clock counts the sleep, so both clocks jump together: no clock halt is expected there, and old beats open DATA_STALE. On Linux the wall clock
+- **P196, a gap (corrects the sleep row of s.24.11; itself corrected in s.24.21; 3k-5 and 3k-7).** On Windows the monotonic clock counts the sleep, so both clocks jump together: no clock halt is expected there, and old beats open DATA_STALE. On Linux the wall clock
   jumps alone, and the guard judges it. So the loops look for a gap themselves: more than 5 s between two steps, on either clock.
   - Exit loop: after a gap every position gets its 60 s to find a mark again, as after a start (P185). Otherwise rule 5 would sell everything on waking before one fresh price was tried. Every other rule works at once with the first fresh mark.
     Only a gap does this, never a slow or failing read; two gaps within 10 minutes give it once.
@@ -9439,3 +9439,29 @@ An owner order's failed fees are booked and counted against the day's budget as 
 
 Tests: exit-pool, the exit-origin property and additions in ten files, all by the test author but four (the ended order asked for a dozen times, requestOver per position, two sells with the clock set back between them, the import rule of app/exit-pool.ts). The author's report corrected this section in five places before the join; the joined run found four more gaps in the code, fixed.
 Planted bugs: 76 on the author's trial version, 49 on the real code, all caught (one only after a new test: the newest by time). C40, C41, C47, C53, C54, C73 and C122: this step's part is done, the rest is 3k-5 to 3k-7's.
+
+### 24.21 Review R6 (2026-12-23): what it changes
+
+Both reviewers approved 3k-1 to 3k-3 (9c6a8ba) with findings; none stops 3k-4. All items "Accepted, for R6 to judge" of s.24.19 and s.24.20 are accepted by both, and C142 to C145 as worded. Built in the fix round:
+
+- **The newest order wins (risk F1).** /pause, /kill and /panic close an open "End the pause?" question in the pause's own transaction, also when buying is paused already and when there is nothing to sell. Before, the old button could free buying within its 60 s although a newer stop was sent.
+  If closing it fails, the pause is not stored: the latch and the fatal alert, as for any failed pause.
+- **A tap costs the same however many requests are kept (security F1).** A nonce is compared with the newest 200 rows only; a button of an older question names nothing. A question nobody confirmed is deleted after one day, a confirmed request after 30 days as before.
+- Accepted in writing: each confirmed /kill adds an audit row and checks the chain again, also when KILL was set already. It takes the owner's own two presses each time.
+
+**Decided for the later steps**
+
+- **P208, `gave-up` is per position (3k-5, 3k-7).** A /panic covers several positions. Ten failed orders of one must neither stop the sales of the others nor leave that one without a bound. Whether a position gave up is computed from its stored orders. The request ends when every covered position is closed or gave up: `gave-up` when at least one did, else `done`.
+  The message names each position that gave up, and says that its automatic sales may be off until the next Athens day and that /sell works at once.
+- **P209, T1 counts the ten orders itself (3k-5).** An owner's order skips the budget, the 2-day stop and the sell simulation, so this count alone bounds its fees. In its own transaction T1 counts the position's settled exit orders since the request was confirmed and after its last landing, by the order of the rows, never by time. At ten: not-run, a code of its own, no exit number.
+  It is a new, stricter limit. Where its number lives is decided in 3k-5: config/caps.ts only with the owner's OK.
+- **P196, corrected.** A gap clears the pool's 60 s high of every position: on Linux the monotonic clock stands still in a sleep, and an old high could start an emergency sale. The 60 s grace of rule 5 needs a gap of over 30 s, not 5 s, so that one long wait for the database does not grant it. Still once in 10 minutes. (3k-4 and 3k-5.)
+
+**New conditions**
+
+| # | Condition | Due |
+|---|---|---|
+| C146 | a superseded question's unsent reply is dropped or skipped, so the live buttons are shown in time; no stop is ever limited; `pruneRequests` is called once a day; `observe` handed to the entry step is proven synchronous; /help says "No answer means it was NOT done: send it again, or type fomo kill at the PC", and an unknown command that looks like a stop adds "Nothing was stopped"; /status names covered positions that gave up; the alerts for 401 and 409 name `fomo kill` | 3k-7 |
+| C147 | `reset-halt` without `--clear-kill` never touches the KILL file; a file that is there counts and is shown as KILL, also when the database has none; with the flag only the file seen at the question goes (same identity and time), a newer one stays and the command says so | 3k-8 |
+| C148 | the lock: `fomo setup` takes it too; it sits in the resolved path of the database's folder; the boot may `lstat` it, never open it; its device and inode are compared once a minute, a difference stops the bot (by Phase 7 at the latest; pc-check first shows whether Windows lets the held file go). The token: `Clear-Host` after it is typed, no transcript, no picture of that window; a wrong token, a failed request and an uncaught error print fixed codes only. The runbook: other programs of the same Windows user can read the data folder, and the token while the bot runs; a token that was ever shown: /revoke in BotFather; no answer to a stop means it was NOT done. One bot per wallet: Phase 8 | 3k-8 |
+| C149 | s.24.12 grows, before `fomo setup` runs on the owner's PC: reads as well as writes of any path with `fomo-bot/data` are refused (Read, Grep, Glob, shell), with a settings rule for the AppData folder; start.ts and setup.ts only when the command itself names a temp folder; no command of Claude's sets `FOMO_BOT_TOKEN`; A4 also matches `.\fomo.cmd`, a full path, `cmd /c fomo` and both slash forms. Each new rule has a test both ways. With the owner's approval prompt | 3k-9 |

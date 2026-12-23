@@ -240,18 +240,20 @@ describe('pruneRequests', () => {
     });
   });
 
-  it('deletes finished rows created over 30 days ago: not at 30 days, but one millisecond later, whenever they ended (P)', () => {
+  it('deletes finished rows: never confirmed ones created over a day ago (R6), confirmed ones over 30 days; not at that moment, but one millisecond later, whenever they ended (P)', () => {
     withWorld((w) => {
       const { running } = everyLife(w);
       sql(w, "UPDATE owner_requests SET finished_at = ?, outcome = 'expired' WHERE id = 12", T + 1);
       insert(w, question(13, 'kill', { created_at: T + 1 }));
       update(w, 13, { finished_at: T + 2, outcome: 'cancelled' });
       finish(w, 9, 'done', T + 30 * DAY);
-      unchanged(w, 'at 30 days and a millisecond less', () => assert.equal(prune(w, T + 30 * DAY - 1), 0));
+      unchanged(w, 'at a day', () => assert.equal(prune(w, T + DAY), 0));
+      assert.equal(prune(w, T + DAY + 1), 5);
+      assert.deepEqual(ids(w), [5, 6, 7, 8, ...running, 13]);
+      assert.equal(prune(w, T + DAY + 2), 1);
       unchanged(w, 'at 30 days', () => assert.equal(prune(w, T + 30 * DAY), 0));
-      assert.equal(prune(w, T + 30 * DAY + 1), 10);
-      assert.deepEqual(ids(w), [...running.filter((n) => n !== 9), 13]);
-      assert.equal(prune(w, T + 30 * DAY + 2), 1);
+      assert.equal(prune(w, T + 30 * DAY + 1), 5);
+      assert.deepEqual(ids(w), running.filter((n) => n !== 9));
     });
   });
 
@@ -301,10 +303,10 @@ describe('pruneRequests', () => {
     });
   });
 
-  it('property: over rows of any age and life, exactly the finished ones created over 30 days ago go, and no question past its time stays open', () => {
+  it('property: over rows of any age and life, exactly the finished ones created over 30 days ago, or a day when nobody confirmed them, go, and no question past its time stays open', () => {
     fc.assert(
       fc.property(
-        fc.array(fc.record({ age: fc.oneof(fc.integer({ min: 0, max: 60 * DAY }), fc.integer({ min: 30 * DAY - 2, max: 30 * DAY + 2 }), fc.integer({ min: 59_998, max: 60_002 })), life: fc.constantFrom('cancelled', 'done', 'running', 'open') }), { maxLength: 6 }),
+        fc.array(fc.record({ age: fc.oneof(fc.integer({ min: 0, max: 60 * DAY }), fc.integer({ min: 30 * DAY - 2, max: 30 * DAY + 2 }), fc.integer({ min: DAY - 2, max: DAY + 2 }), fc.integer({ min: 59_998, max: 60_002 })), life: fc.constantFrom('cancelled', 'done', 'running', 'open') }), { maxLength: 6 }),
         (made) => {
           withWorld((w) => {
             const now = T + 100 * DAY;
@@ -337,13 +339,13 @@ describe('pruneRequests', () => {
                 prune(w, Math.max(created_at, 0));
               }
               if (life === 'open') {
-                if (age <= 30 * DAY) {
+                if (age <= DAY) {
                   want.push(n);
                 }
                 sql(w, "UPDATE owner_requests SET finished_at = ?, outcome = 'superseded' WHERE id = ? AND finished_at IS NULL AND confirmed_at IS NULL AND ? < ?", created_at, n, i, made.length - 1);
                 continue;
               }
-              if (age <= 30 * DAY) {
+              if (age <= (life === 'cancelled' ? DAY : 30 * DAY)) {
                 want.push(n);
               }
             }

@@ -82,6 +82,7 @@ function say(m: Model, text: string, n: number, now: number, nonce: string): { r
   };
   if (text === 'pause' || text === 'kill' || text === 'panic') {
     next.paused = true;
+    close(next, (a) => a.kind === 'unpause' && a.life === 'open'); // the newest order wins (R6)
     if (text === 'pause') {
       step();
       return { states, code: m.paused ? 'already-paused' : 'paused' };

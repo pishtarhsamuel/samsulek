@@ -8,8 +8,10 @@ import { MAX_AUDIT_ID, cellOneOf, expectChanges, oneOf, wholeParam } from './rep
 import { StorageError, type Reader, type Tx } from './sqlite.ts';
 
 export const REQUEST_RULES = Object.freeze({
-  /** Finished requests are kept this long. */
+  /** Confirmed and finished requests are kept this long. */
   keepFinishedMs: 30 * 86_400_000,
+  /** Questions nobody confirmed: a day, as confirmations are (R6). */
+  keepUnconfirmedMs: 86_400_000,
 });
 
 export interface OwnerOrder {
@@ -29,7 +31,7 @@ const COVERS = `${ORDER_FOR} AND q.finished_at IS NULL`;
 const OVER = `${ORDER_FOR} AND q.finished_at IS NOT NULL`;
 const FINISH = "UPDATE owner_requests SET finished_at = ?, outcome = ? WHERE id = ? AND kind IN ('panic', 'sell') AND confirmed_at IS NOT NULL AND finished_at IS NULL";
 const EXPIRE = "UPDATE owner_requests SET finished_at = ?, outcome = 'expired' WHERE confirmed_at IS NULL AND finished_at IS NULL AND expires_at <= ?";
-const PRUNE = 'DELETE FROM owner_requests WHERE finished_at IS NOT NULL AND created_at < ?';
+const PRUNE = 'DELETE FROM owner_requests WHERE finished_at IS NOT NULL AND (created_at < ? OR (confirmed_at IS NULL AND created_at < ?))';
 
 /** The owner's confirmed, unfinished orders, oldest first. */
 export function activeOrders(r: Reader): readonly OwnerOrder[] {
@@ -71,12 +73,13 @@ export function finishRequest(tx: Tx, at: number, requestId: number, outcome: (t
 }
 
 /**
- * Closes every question past its 60 seconds as expired, then deletes finished requests asked over 30 days ago; how many
- * were deleted. An open order is never deleted, however old.
+ * Closes every question past its 60 seconds as expired, then deletes finished requests asked over 30 days ago, and those
+ * nobody confirmed after one day; how many were deleted. An open order is never deleted, however old.
  */
 export function pruneRequests(tx: Tx, at: number): number {
   const atParam = msParam(at);
   const before = intParam(Math.max(0, at - REQUEST_RULES.keepFinishedMs));
+  const unconfirmed = intParam(Math.max(0, at - REQUEST_RULES.keepUnconfirmedMs));
   tx.run(EXPIRE, atParam, atParam);
-  return tx.run(PRUNE, before);
+  return tx.run(PRUNE, before, unconfirmed);
 }

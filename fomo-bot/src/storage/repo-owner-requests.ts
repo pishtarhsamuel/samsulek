@@ -39,7 +39,7 @@ const SUPERSEDE_QUESTION = "UPDATE owner_requests SET finished_at = ?, outcome =
 const SUPERSEDE_UNPAUSE = "UPDATE owner_requests SET finished_at = ?, outcome = 'superseded' WHERE kind = 'unpause' AND confirmed_at IS NULL AND finished_at IS NULL";
 const OPEN =
   'INSERT INTO owner_requests (kind, position_id, nonce, chat_id, created_at, expires_at, confirmed_at, covers_to, audit_id, finished_at, outcome) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL)';
-const ROWS = 'SELECT id, kind, position_id, nonce, chat_id, created_at, expires_at, confirmed_at, finished_at FROM owner_requests ORDER BY id';
+const ROWS = 'SELECT id, kind, position_id, nonce, chat_id, created_at, expires_at, confirmed_at, finished_at FROM owner_requests ORDER BY id DESC LIMIT 200';
 const CLOSE = 'UPDATE owner_requests SET finished_at = ?, outcome = ? WHERE id = ? AND confirmed_at IS NULL AND finished_at IS NULL';
 const CONFIRM = 'UPDATE owner_requests SET confirmed_at = ?, covers_to = ?, audit_id = ?, finished_at = ?, outcome = ? WHERE id = ? AND confirmed_at IS NULL AND finished_at IS NULL';
 const SUPERSEDE_ORDERS = "UPDATE owner_requests SET finished_at = ?, outcome = 'superseded' WHERE confirmed_at IS NOT NULL AND finished_at IS NULL";
@@ -74,7 +74,10 @@ export function openRequest(tx: Tx, at: number, ownerId: bigint, nonce: string, 
   expectChanges(tx.run(OPEN, kind, position, nonce, ownerId, atParam, expiresParam), 1, 'the request');
 }
 
-/** The kept row a nonce names, or null: every row is compared, without an early exit. */
+/**
+ * The row a nonce names among the newest 200, or null: each of them is compared, without an early exit. An older question was
+ * superseded long ago, and a tap is read before any limit, so its cost must not grow with the table (R6).
+ */
 function rowOf(r: Reader, nonce: string): Row | null {
   let match: Row | null = null;
   for (const row of r.all(ROWS)) {
@@ -178,7 +181,7 @@ export function useRequest(tx: Tx, at: number, ownerId: bigint, tap: Extract<Own
   }
 }
 
-/** An open /resume pause question closed: a /set, /rollback or /resume question replaces it (P202). How many: 0 or 1. */
+/** An open /resume pause question closed: a /set, /rollback or /resume question (P202) or a newer stop (R6) replaces it. How many: 0 or 1. */
 export function supersedeUnpause(tx: Tx, at: number): number {
   return tx.run(SUPERSEDE_UNPAUSE, msParam(at));
 }

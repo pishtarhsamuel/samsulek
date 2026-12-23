@@ -11,7 +11,7 @@
 import { HARD_CAPS } from '../config/caps.ts';
 import { readActivePositions } from '../storage/repo-book.ts';
 import { readFlags } from '../storage/repo-flags.ts';
-import { confirmedUnpauses, openRequest, useRequest, type RequestKind, type RequestUse } from '../storage/repo-owner-requests.ts';
+import { confirmedUnpauses, openRequest, supersedeUnpause, useRequest, type RequestKind, type RequestUse } from '../storage/repo-owner-requests.ts';
 import { pause } from '../storage/repo-owner.ts';
 import { confirmedSince, queueReply, supersedeConfirmations } from '../storage/repo-telegram.ts';
 import type { Reader } from '../storage/sqlite.ts';
@@ -59,11 +59,14 @@ export function stopNotStored(deps: StopDeps, code: 'pause-write-failed' | 'kill
   alertSafely(deps.alerts, deps.latch, { code, severity: 'fatal' });
 }
 
-/** The pause, alone in its transaction: 'set', 'already' or, when it could not be stored, the answer. */
+/** The pause, in a transaction of its own with the end of an open /resume pause question: 'set', 'already' or, when it could not be stored, the answer. */
 function pauseFirst(deps: StopDeps, now: number, command: 'pause' | 'kill' | 'panic'): 'set' | 'already' | StopDone {
   let set: boolean;
   try {
-    set = deps.db.transaction((tx) => pause(tx, now, 'owner-telegram', command));
+    set = deps.db.transaction((tx) => {
+      supersedeUnpause(tx, now); // the newest order wins: an older "End the pause?" button is dead (R6), also when paused already
+      return pause(tx, now, 'owner-telegram', command);
+    });
   } catch (e) {
     stopNotStored(deps, 'pause-write-failed');
     return failed(deps, e, command, false);
