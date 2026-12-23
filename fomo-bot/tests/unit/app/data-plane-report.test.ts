@@ -155,7 +155,7 @@ describe('the report (s.21.2)', () => {
     for (const w of [1, 5, 15] as const) {
       same(r.windows[w], WHYS, `windows ${String(w)}`);
     }
-    same(r.signal, ['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'drops-unmeasured'], 'signal');
+    same(r.signal, ['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'rate-unproven', 'drops-unmeasured'], 'signal');
     for (const s of Object.values(r.signal)) {
       same(s, ['opened', 'openMs'], 'a reason');
     }

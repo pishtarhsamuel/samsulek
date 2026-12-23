@@ -31,6 +31,14 @@
 // - R491: (e) looks through further assertions and parentheses (`h as unknown as ...`); a target without the parameter, or
 //   with the other kind there, takes raw values too.
 // - R492: (a) also finds `x.d.json.ts`, and any case of the name (Windows and macOS ignore it).
+// The security review of step 3j, readings:
+// - R493: a raw list narrowed by a predicate of checked updates is one case of a wider hole: any fits the parameter of every
+//   function (`raw.map(same)`, `raw.forEach(take)`, `Promise<any>.then(same)` too). So the function is judged by the slot it
+//   is put in, as (e) judges a cast, and a real list of checked updates keeps passing, also through a generic pick.
+// - R494: the global object is never named at run time in src/, not even to read a member: two older passing cases
+//   (`globalThis.encodeURIComponent`, `globalThis.JSON`) are bad cases now. In a type it is erased and stays fine.
+// - R495: a bare name is a global unless the same file binds it at run time; a `declare` line, an interface or a binding in
+//   another file does not make it a local one.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -699,6 +707,7 @@ const NODE_BUILTIN_RULE = 'Node built-ins come only from the allowlist: node:cry
 const CODEGEN_DOOR = 'makes code from text or runs it elsewhere: node:module, node:repl, node:vm, node:cluster, node:worker_threads, node:child_process and node:inspector in no folder, and no process.binding, _linkedBinding, execve or dlopen (AK re-check, security 2; R1 security 2: the code-generation flag does not stop these)';
 const PROCESS_IMPORT = 'node:process is imported only as `process` (a default or namespace import of that name), never binding, _linkedBinding, execve, dlopen, _debugProcess, _debugEnd, kill, _kill, report or loadEnvFile by name, never re-exported or imported dynamically (AK re-check, security 2; R1 security 2; R1 re-check, security 1)';
 const BARE_PROCESS = 'a bare process (aliased, destructured, spread or handed on) reaches process.binding unseen: name its member (AK re-check, security 2)';
+const GLOBAL_OBJECT = 'the global object is never named: through it any global can be replaced, the WeakSet behind the runtime brand among them (review of step 3j, security 2)';
 const OWN_GLOBAL = 'the global object through its own member (globalThis.globalThis, global.global, globalThis.global) reaches every global past the named-member rules: name the member of globalThis or global directly (AK re-check, security 1)';
 /**
  * C28 (PHASE3_DESIGN s.10, A2): a log line's text is read in one place. chain/decode.ts hands log lines out as
@@ -1281,6 +1290,8 @@ export function checkSource(rel: string, text: string): string[] {
           (ts.isElementAccessExpression(p) && p.expression === node && ts.isStringLiteralLike(p.argumentExpression));
         if (!named) {
           problems.push(`${rel}: a bare ${node.text} (aliased, spread or handed on) reaches every global, the network's included: name its member`);
+        } else {
+          problems.push(`${rel}: ${node.text}: ${GLOBAL_OBJECT}`);
         }
       }
     }
@@ -3445,7 +3456,7 @@ describe('architecture: imports and determinism', () => {
       ['app/x.ts', "import type { WallClock } from '../core/clock.ts';\nexport const c = (w: WallClock): number => w.now();"],
       ['app/x.ts', "import type { IncomingMessage } from 'node:http';\nexport type M = IncomingMessage;"], // a type is erased
       ['app/x.ts', 'export const f = (deps: { fetch(): number }): number => deps.fetch();'], // a member named fetch is not the global
-      ['app/x.ts', 'export const s = (v: string): string => globalThis.encodeURIComponent(v);'], // a named member of globalThis
+      ['app/x.ts', 'export const s = (v: string): string => encodeURIComponent(v);'], // a global by its own name (R494)
       ['core/clock.ts', 'export const now = (): number => Date.now();'],
     ] as const) {
       assert.deepEqual(checkSource(rel, text), [], `${rel}: ${text}`);
@@ -3693,7 +3704,7 @@ describe('architecture: imports and determinism', () => {
       // process through globalThis in a type (an interface's heritage) is erased
       ['app/x.ts', 'export interface Proc extends globalThis.process { readonly tag: string }'],
       ['app/x.ts', 'export const o = { process: 1 };\nexport const v = o.process;'],
-      ['app/x.ts', "export const isWin = process.platform === 'win32';\nexport const g = globalThis.JSON;"],
+      ['app/x.ts', "export const isWin = process.platform === 'win32';\nexport const g = JSON;"],
       ['storage/x.ts', "import process from 'node:process';\nexport const isWin = process.platform === 'win32';"],
       ['app/x.ts', 'export type P = typeof process;'],
     ] as const) {
@@ -5603,6 +5614,76 @@ export interface CheckedUpdateResult {
   readonly helpers: ReadonlySet<string>;
 }
 
+/** What the global-name rule saw (review of step 3j, security 2). */
+export interface GlobalWriteResult {
+  readonly problems: string[];
+  /** Assignments to a bare name that were looked at. */
+  readonly writes: number;
+}
+
+const GLOBAL_WRITE = 'assigns to a global by its bare name: another module then gets the replacement, the runtime brand of telegram/auth.ts among them (review of step 3j, security 2)';
+
+/**
+ * No file of src/ replaces a global (review of step 3j, security 2): `WeakSet = Fake` in a module loaded before
+ * telegram/auth.ts would hand it a set that knows everything, and --frozen-intrinsics freezes what a global holds, not its
+ * name. Every write to a bare name (=, +=, ??= and the like, ++, --, a destructuring target, a for loop's target, also in
+ * parentheses or under an assertion) is to a name the same file binds at run time. The other way, through globalThis or
+ * global, is closed in checkSource: neither is ever named (Node has no third name for that object).
+ * What it does not see: the global object handed over by a library or a builtin under another name, and a write into what a
+ * global holds (`URL.prototype.x = ...`, `process.env = ...`): --frozen-intrinsics covers the ECMAScript ones only.
+ */
+export function globalWriteProblems(program: ts.Program, srcRoot: string): GlobalWriteResult {
+  const checker = program.getTypeChecker();
+  const problems: string[] = [];
+  let writes = 0;
+  /** The bare names an assignment's left side writes to. */
+  const targets = (e: ts.Node): readonly ts.Identifier[] => {
+    if (ts.isIdentifier(e)) {
+      return [e];
+    }
+    if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isTypeAssertionExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isSpreadElement(e) || ts.isSpreadAssignment(e)) {
+      return targets(e.expression);
+    }
+    if (ts.isArrayLiteralExpression(e)) {
+      return e.elements.flatMap(targets);
+    }
+    if (ts.isObjectLiteralExpression(e)) {
+      return e.properties.flatMap((p) => (ts.isPropertyAssignment(p) ? targets(p.initializer) : ts.isShorthandPropertyAssignment(p) ? [p.name] : targets(p)));
+    }
+    return []; // a member (the global object's is checkSource's), or a target with a default: an assignment of its own
+  };
+  /** The same file binds the name at run time. */
+  const isLocal = (id: ts.Identifier, sf: ts.SourceFile): boolean => {
+    const symbol = ts.isShorthandPropertyAssignment(id.parent) ? checker.getShorthandAssignmentValueSymbol(id.parent) : checker.getSymbolAtLocation(id);
+    return (symbol?.declarations ?? []).some((d) => d.getSourceFile() === sf && !isAmbient(d));
+  };
+  for (const sf of program.getSourceFiles()) {
+    const rel = path.relative(srcRoot, sf.fileName).split(path.sep).join('/');
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      continue;
+    }
+    const visit = (node: ts.Node): void => {
+      let left: ts.Node | null = null;
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+        left = node.left;
+      } else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
+        left = node.operand;
+      } else if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+        left = node.initializer; // a declaration there has no targets
+      }
+      for (const id of left === null ? [] : targets(left)) {
+        writes += 1;
+        if (!isLocal(id, sf)) {
+          problems.push(`${rel}: ${id.text} ${GLOBAL_WRITE}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return { problems, writes };
+}
+
 /**
  * The owner check is the only door to the owner's commands (ENGINE_DESIGN s.1.2, s.7): telegram/auth.ts
  * declares the brand CheckedUpdate, which OwnerUpdate and PairClaim carry, and outside that file nothing in
@@ -5614,7 +5695,9 @@ export interface CheckedUpdateResult {
  *   update meets), and no value of type any into such a T: that is how a generic helper makes one (step 3j, the root of
  *   the next items). TYPE_PARAMETER_HELPERS names the functions that do it for another reason;
  * - no assertion of a function that takes a checked update to one that takes anything else in its place (a handler cast
- *   to take raw values, through unknown too; step 3j (e));
+ *   to take raw values, through unknown too; step 3j (e)), and none handed over, returned or stored where one that takes
+ *   anything else is expected: any fits every parameter, so `raw.filter(isTap)`, `raw.map(same)` or `raw.forEach(take)` of
+ *   an any[] (Array.isArray makes one of unknown) passes raw values on as checked ones (review of step 3j, security 1);
  * - no object literal whose own or contextual type carries it;
  * - no class whose instances carry it;
  * - no value whose type is or holds any (JSON.parse, Reflect.get, an any[] or a Promise<any>) where a type that carries
@@ -5632,12 +5715,15 @@ export interface CheckedUpdateResult {
  *   parameter, and one of the receiver's type needs the receiver (step 3j (b), (d)).
  * No declaration file is in src/ (step 3j (a)), and one in the program is a problem, not skipped.
  * Depth is limited (6) and each type is looked at once. A tripwire for mistakes like the time-guard rule. What it does not
- * see: a Proxy or Reflect, method-parameter bivariance (a handler of checked updates assigned to a slot that takes raw
- * values), an object that holds a handler cast as a whole, a brand nested deeper than 6, a helper whose T is bounded by a
+ * see: a Proxy or Reflect, a copy with another text (`Object.assign({}, u, { text: 'x' })` typed as an OwnerUpdate: a new
+ * object, so the runtime brand refuses it), method-parameter bivariance where the handler is no expression of its own (a
+ * method written in a class or an object, or an object that holds one cast or assigned as a whole), a function handed over
+ * by a spread (`raw.map(...[same])`), a raw list picked from by a method of an object that holds an update (declared as
+ * unknown[]; its body needs an assertion, which is refused), a brand nested deeper than 6, a helper whose T is bounded by a
  * container (`T extends readonly unknown[]`), a result with two branded parts of which an input brings one, a type predicate
  * to never. What it refuses although it makes nothing: an empty collection of checked updates (`new Map<string,
- * OwnerUpdate>()`), a promise that resolves to one through its executor, and a generic function handed over as the callback
- * that passes one on (write the arrow). Behind it stands the runtime brand (PHASE3_DESIGN s.23.2):
+ * OwnerUpdate>()`), a promise that resolves to one through its executor, `us.every(isTap)` of a real list, and a generic
+ * function handed over as the callback that passes one on (write the arrow). Behind it stands the runtime brand (PHASE3_DESIGN s.23.2):
  * telegram/auth.ts keeps every update it made in a WeakSet, and app/owner.ts refuses any other. With RESTRICTED_FILES, only
  * app/telegram-loop.ts calls the check at all.
  */
@@ -5754,14 +5840,20 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
     const inputs = inputsOf(node);
     const receiver = receiverOf(node);
     const written = decl.parameters.filter((p) => p.name.getText() !== 'this');
+    const holdsOne = (x: ts.Expression): boolean => mints(checker.getNonNullableType(checker.getTypeAtLocation(x)));
     const from = (p: ts.ParameterDeclaration): readonly ts.Expression[] => {
       const at = written.indexOf(p);
       return at < 0 ? (receiver === undefined ? [] : [receiver]) : inputs.slice(at, p.dotDotDotToken === undefined ? at + 1 : undefined);
     };
     const result = ts.isConstructorDeclaration(decl) ? undefined : decl.type;
-    const bringing = (declared.typeParameters ?? []).filter((t, i) => given[i] !== undefined && carries(given[i]) && (result === undefined || names(result, t)));
+    // a predicate narrows, it makes nothing: it counts only beside a real source, the receiver or an argument whose parameter
+    // names a type parameter (one beside the list, in a parameter of type unknown, does not vouch for the list)
+    const params = declared.typeParameters ?? [];
+    const real =
+      (receiver !== undefined && holdsOne(receiver)) || decl.parameters.some((p) => p.type !== undefined && params.some((t) => names(p.type as ts.TypeNode, t)) && from(p).some(holdsOne));
+    const bringing = params.filter((t, i) => given[i] !== undefined && carries(given[i]) && (result === undefined || names(result, t)));
     if (bringing.length > 0) {
-      return !bringing.some((t) => decl.parameters.some((p) => p.type !== undefined && names(p.type, t) && from(p).some((x) => brings(checker.getTypeAtLocation(x)))));
+      return !bringing.some((t) => decl.parameters.some((p) => p.type !== undefined && names(p.type, t) && real && from(p).some((x) => brings(checker.getTypeAtLocation(x)))));
     }
     return receiver === undefined || !brings(checker.getTypeAtLocation(receiver));
   };
@@ -5779,7 +5871,7 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
   };
   /** The expression under parentheses and further assertions: `f as unknown as G` is a cast of f. */
   const castFrom = (e: ts.Expression): ts.Expression => (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e) || ts.isParenthesizedExpression(e) ? castFrom(e.expression) : e);
-  /** A function that takes a checked update, cast to one that takes something else (or nothing) in its place (e). */
+  /** A function that takes a checked update, cast to or put where one takes something else (or nothing) in its place (e). */
   const takesRaw = (from: ts.Type, to: ts.Type): boolean => {
     const targets = checker.getNonNullableType(to).getCallSignatures();
     return from.getCallSignatures().some((sig) =>
@@ -5844,6 +5936,18 @@ export function checkedUpdateProblems(program: ts.Program, srcRoot: string): Che
       if ((isCallLike(node) || (ts.isExpressionWithTypeArguments(node) && !ts.isHeritageClause(node.parent))) && (node.typeArguments ?? []).some((a) => carries(checker.getTypeFromTypeNode(a)))) {
         // a generic helper told to give a checked update (AJ re-check, security 2): `id<OwnerUpdate>(raw)`
         problems.push(`${rel}: a type argument that is a checked update: ${CHECKED_RULE}`);
+      }
+      if (ts.isExpression(node) && !ts.isParenthesizedExpression(node) && !inTypeContext(node) && !(ts.isIdentifier(node) && (isPropertyName(node) || isDeclarationName(node)))) {
+        // review of step 3j, security 1: a function judged by the slot it is put in (a cast's operand is (e)'s, above)
+        let user = node.parent;
+        while (ts.isParenthesizedExpression(user)) {
+          user = user.parent;
+        }
+        const own = checker.getTypeAtLocation(node);
+        const slot = own.getCallSignatures().length === 0 || ts.isAsExpression(user) || ts.isTypeAssertionExpression(user) ? undefined : checker.getContextualType(node);
+        if (slot !== undefined && takesRaw(own, slot)) {
+          problems.push(`${rel}: a function of checked updates where one that takes raw values is expected: ${CHECKED_RULE}`);
+        }
       }
       // review AK, security 2: the shapes that promise a checked update without making one
       if (ts.isTypePredicateNode(node) && node.type !== undefined && carries(checker.getTypeFromTypeNode(node.type))) {
@@ -6027,9 +6131,105 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
     assert.deepEqual(declarationFiles([...bad, ...fine]), bad);
   });
 
+  /** The program over src/, made once for the two tests below. */
+  let made: ts.Program | null = null;
+  const srcProgram = (): ts.Program => (made ??= ts.createProgram(sourceFiles().map((rel) => path.join(SRC, rel)), compilerOptions()));
+
+  it('no file of src/ assigns to a global by its bare name (review of step 3j, security 2)', () => {
+    const { problems, writes } = globalWriteProblems(srcProgram(), SRC);
+    assert.deepEqual(problems, []);
+    assert.ok(writes >= 300, `the rule saw ${writes} assignments to bare names`);
+  });
+
+  it('CANARY: the global object is never named, whatever is done with it: read, written, deleted, handed on, aliased (review of step 3j, security 2)', () => {
+    // why the rule is needed: the start flags leave the name itself writable (this runs under them)
+    const own = Object.getOwnPropertyDescriptor(globalThis, 'WeakSet');
+    assert.ok(own?.writable === true && Object.isFrozen(WeakSet.prototype));
+    const named = 'the global object is never named';
+    const bare = (what: string): string => `a bare ${what} (aliased, spread or handed on)`;
+    flaggedFor([
+      ['core/x.ts', 'globalThis.WeakSet = Fake as unknown as typeof WeakSet;', named], // the reviewer's
+      ['app/x.ts', 'global.WeakSet = Fake;', named],
+      ['app/x.ts', "globalThis['WeakSet'] = Fake;", named],
+      ['app/x.ts', '(globalThis as { WeakSet: unknown }).WeakSet = Fake;', bare('globalThis')],
+      ['app/x.ts', "const k = 'WeakSet';\nglobalThis[k] = Fake;", bare('globalThis')],
+      ['app/x.ts', 'globalThis.WeakSet ??= Fake;', named],
+      ['app/x.ts', 'globalThis.count++;', named],
+      ['app/x.ts', 'delete globalThis.WeakSet;', named],
+      ['app/x.ts', '[globalThis.WeakSet] = [Fake];', named],
+      ['app/x.ts', '({ a: globalThis.WeakSet } = o);', named],
+      ['app/x.ts', 'for (globalThis.WeakSet of [Fake]) { f(); }', named],
+      ['app/x.ts', 'Object.assign(globalThis, { WeakSet: Fake });', bare('globalThis')],
+      ['app/x.ts', "Object.defineProperty(global, 'WeakSet', { value: Fake });", bare('global')],
+      ['app/x.ts', 'Object.defineProperties(globalThis, { WeakSet: { value: Fake } });', bare('globalThis')],
+      ['app/x.ts', "Reflect.set(globalThis, 'WeakSet', Fake);", bare('globalThis')],
+      ['app/x.ts', "Reflect.defineProperty(global, 'WeakSet', { value: Fake });", bare('global')],
+      ['app/x.ts', 'const g = globalThis;\ng.WeakSet = Fake;', bare('globalThis')],
+      ['app/x.ts', 'export const o = { globalThis };', bare('globalThis')],
+      // a read alone is refused too (R494), the two that passed before among them
+      ['app/x.ts', 'export const s = (v: string): string => globalThis.encodeURIComponent(v);', named],
+      ['app/x.ts', 'export const g = globalThis.JSON;', named],
+      ['cli/x.ts', 'export const g = (): unknown => global.process.pid;', named],
+    ]);
+    for (const [rel, text] of [
+      ['app/x.ts', 'export type G = typeof globalThis;\nexport const f = (g: typeof globalThis | null): boolean => g === null;'], // a type is erased
+      ['app/x.ts', "export const o = { global: 1, globalThis: 2 };\nexport const n = o.global + o.globalThis + o['global'];"], // members of our own
+      ['app/x.ts', "export const seed = 'global';\nexport const known = new WeakSet<object>();"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `${rel}: ${text}`);
+    }
+  });
+
+  it('CANARY: each way to assign to a bare global name is caught, and a name the file binds is not (review of step 3j, security 2)', () => {
+    const FAKE = 'class Fake extends WeakSet<object> { override has(): boolean { return true; } }\n';
+    const why = (name: string): string => `${name} ${GLOBAL_WRITE}`;
+    const bad: Record<string, readonly [string, ...string[]]> = {
+      'app/g1.ts': [`${FAKE}WeakSet = Fake as unknown as typeof WeakSet;`, why('WeakSet')],
+      'app/g2.ts': [`${FAKE}export const f = (): void => { WeakSet ??= Fake as unknown as typeof WeakSet; };`, why('WeakSet')],
+      'app/g3.ts': [`${FAKE}(WeakSet as unknown) = Fake;`, why('WeakSet')],
+      'app/g4.ts': [`${FAKE}([WeakSet] = [Fake as unknown as typeof WeakSet]);`, why('WeakSet')],
+      'app/g5.ts': [`${FAKE}({ a: WeakSet } = { a: Fake as unknown as typeof WeakSet });`, why('WeakSet')],
+      'app/g6.ts': [`${FAKE}export const f = (o: { WeakSet: typeof WeakSet }): void => { ({ WeakSet } = o); };`, why('WeakSet')],
+      'app/g7.ts': [`${FAKE}export const f = (o: { a?: typeof WeakSet }): void => { ({ a: WeakSet = Fake as unknown as typeof WeakSet } = o); };`, why('WeakSet')],
+      'app/g8.ts': [`${FAKE}let n = 0;\n[n, ...(Array as unknown)] = [1, Fake];\nexport const m = n;`, why('Array')],
+      'app/g9.ts': [`${FAKE}for (WeakSet of [Fake as unknown as typeof WeakSet]) { void 0; }`, why('WeakSet')],
+      'app/g10.ts': ['for (escape in { a: 1 }) { void 0; }', why('escape')],
+      'app/g11.ts': ['NaN++;', why('NaN')],
+      'app/g12.ts': ['export const f = (): number => --Infinity;', why('Infinity')],
+      // names nothing declares, or only a promise, a type or another file does (R495)
+      'app/g13.ts': ['madeUp = 1;', why('madeUp')],
+      'app/g14.ts': ['declare let outside: number;\noutside = 1;', why('outside')],
+      'app/g15.ts': ['declare global { var shared: number }\nshared = 1;\nexport const x = 1;', why('shared')],
+      'app/g16.ts': [`interface WeakSet<T extends WeakKey> { readonly mine?: T }\nWeakSet = class {} as unknown as typeof WeakSet;`, why('WeakSet')],
+      'app/g17.ts': ['fromElsewhere = 2;', why('fromElsewhere')],
+      // a local of that name in one function does not excuse the global in the next
+      'app/g18.ts': [`${FAKE}export const f = (): number => { let WeakSet = 1; WeakSet = 2; return WeakSet; };\nexport const g = (): void => { WeakSet = Fake as unknown as typeof WeakSet; };`, why('WeakSet')],
+    };
+    const ok: Record<string, string> = {
+      // no import and no export, and still a module (package.json says so): its names are its own
+      'app/script.ts': 'let fromElsewhere = 1;\nfromElsewhere = 2;',
+      'app/ok.ts': [
+        'let n = 0;\nn = 1;\nn += 2;\nn++;\n--n;',
+        'let a = 0;\nlet b: number[] = [];\n[a, ...b] = [1, 2];\n({ a, b } = { a: 3, b: [] });\n({ x: a = 4 } = { x: 5 } as { x?: number });',
+        'for (a of [1, 2]) { n += a; }\nfor (const k in { z: 1 }) { n += k.length; }\nfor (const v of [1]) { n += v; }',
+        'export const f = (p: number): number => { p += 1; return p; };',
+        'const held: { v: number; WeakSet: unknown } = { v: 1, WeakSet: null };\nheld.v = 2;\nheld.WeakSet = null;\n[held.v] = [3];',
+        // a local that shadows a global is the local, and reading a global writes nothing
+        'export const shadow = (): number => { let WeakSet = 1; WeakSet = 2; return WeakSet; };',
+        'export const known = new WeakSet<object>();\nexport const total = n + b.length;',
+      ].join('\n'),
+    };
+    const { program, srcRoot } = virtualProgram({ ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), ...ok }, Object.keys(bad));
+    const { problems, writes } = globalWriteProblems(program, srcRoot);
+    for (const [rel, [text, ...whys]] of Object.entries(bad)) {
+      assert.deepEqual(problems.filter((p) => p.startsWith(`${rel}: `)), whys.map((w) => `${rel}: ${w}`), text);
+    }
+    assert.deepEqual(problems.filter((p) => p.startsWith('app/ok.ts:') || p.startsWith('app/script.ts:')), []);
+    assert.ok(writes > Object.keys(bad).length);
+  });
+
   it('nothing in src/ but telegram/auth.ts makes an OwnerUpdate or a PairClaim', () => {
-    const files = sourceFiles().map((rel) => path.join(SRC, rel));
-    const { problems, assertions, shapes, calls, helpers } = checkedUpdateProblems(ts.createProgram(files, compilerOptions()), SRC);
+    const { problems, assertions, shapes, calls, helpers } = checkedUpdateProblems(srcProgram(), SRC);
     assert.deepEqual(problems, []);
     assert.ok(assertions >= 50, `the rule saw ${assertions} assertions`);
     assert.ok(shapes >= 200, `the rule saw ${shapes} object literals and classes`);
@@ -6127,7 +6327,14 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
     const anyParam = 'a value of type any where a type parameter that can be a checked update is expected';
     const genericPred = 'a generic type predicate that makes a checked update of its argument';
     const handler = 'a handler of checked updates cast to take raw values';
+    const rawSlot = 'a function of checked updates where one that takes raw values is expected';
     const TAP = "Extract<OwnerUpdate, { readonly kind: 'tap' }>";
+    /** A function of checked updates and a pick with no receiver; FNS adds the predicate. */
+    const PICK = [
+      'const same = (u: OwnerUpdate): OwnerUpdate => u;',
+      'const pick = <T, S extends T>(_xs: readonly T[], _p: (x: T) => x is S): S | null => null;\n',
+    ].join('\n');
+    const FNS = `const isTap = (u: OwnerUpdate): u is ${TAP} => u.kind === 'tap';\n${PICK}`;
     const HOLD = 'interface Holder { readonly update: OwnerUpdate; readonly n: number }\n';
     const BOX = 'class Box<T> { readonly raw: unknown; v?: T; constructor(raw: unknown) { this.raw = raw; } }\n';
     const IS = 'const isA = <T,>(x: unknown, _like: T): x is T => x !== null;\n';
@@ -6187,13 +6394,39 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       'app/c42.ts': [`${HEAD}export const f = <T,>(x: unknown): readonly T[] => x as readonly T[];`, param],
       'app/c43.ts': [`${HEAD}export const f = <T,>(x: unknown): T | null => x as T | null;`, param],
       'app/c44.ts': [`${HEAD}export const f = <T,>(s: string): T => JSON.parse(s);`, anyParam],
+      // review of step 3j, security 1: Array.isArray makes any[] of unknown, and any fits a function of checked updates
+      'app/c47.ts': [`${HEAD}${FNS}export const f = (raw: unknown): readonly OwnerUpdate[] => (Array.isArray(raw) ? raw.filter(isTap) : []);`, inferred, rawSlot],
+      'app/c48.ts': [`${HEAD}${FNS}export const f = (raw: unknown): OwnerUpdate | undefined => (Array.isArray(raw) ? raw.find(isTap) : undefined);`, inferred, rawSlot],
+      'app/c49.ts': [`${HEAD}${FNS}export const f = (raw: unknown): OwnerUpdate | null => (Array.isArray(raw) ? pick(raw, isTap) : null);`, inferred, anyInto],
+      'app/c50.ts': [`${HEAD}${FNS}export const f = (raw: unknown): readonly OwnerUpdate[] => (Array.isArray(raw) ? raw.map(same) : []);`, rawSlot],
+      'app/c51.ts': [`${HEAD}${FNS}export const f = (raw: unknown): readonly OwnerUpdate[] => (Array.isArray(raw) ? raw.flatMap((u: OwnerUpdate) => [u]) : []);`, rawSlot],
+      'app/c52.ts': [`${HEAD}${FNS}export const f = (raw: unknown, take: (u: OwnerUpdate) => void): void => { if (Array.isArray(raw)) { raw.forEach((take)); } };`, rawSlot],
+      'app/c53.ts': [`${HEAD}${FNS}export const f = (p: Promise<any>): Promise<OwnerUpdate> => p.then(same);`, rawSlot],
+      'app/c54.ts': [`${HEAD}${FNS}export const loose: (x: any) => boolean = isTap;`, rawSlot],
+      // a method's parameter takes a narrower one without a word: the handler stands where raw values come in
+      'app/c55.ts': [`${HEAD}interface Slot { take(x: unknown): void }\nexport const s = (take: (u: OwnerUpdate) => void): Slot => ({ take });`, rawSlot],
+      'app/c56.ts': [`${HEAD}interface Slot { take(x: unknown): void }\nexport const s = (h: (u: OwnerUpdate) => void): Slot => ({ take: h });`, rawSlot],
+      // a receiver that holds an update of its own does not vouch for the raw list beside it
+      'app/c57.ts': [`${HEAD}${HOLD}${FNS}interface Host extends Holder { pick<T, S extends T>(xs: readonly T[], p: (x: T) => x is S): S | null }\nexport const f = (h: Host, raw: unknown): OwnerUpdate | null => (Array.isArray(raw) ? h.pick(raw, isTap) : null);`, anyInto],
+      'app/c58.ts': [`${HEAD}${FNS}export const f = (raw: unknown, ps: [typeof isTap]): readonly OwnerUpdate[] => (Array.isArray(raw) ? raw.filter(...ps) : []);`, inferred],
+      // the predicate alone is no source: the list it narrows is declared as anything
+      'app/c59.ts': [`${HEAD}${FNS}const pickAny = <T, S extends T>(_xs: readonly unknown[], _p: (x: T) => x is S): S | null => null;\nexport const f = (raw: readonly unknown[]): OwnerUpdate | null => pickAny(raw, isTap);`, inferred],
+      // a checked update beside the raw list does not vouch for it, and beside a real one a predicate from any still lies
+      'app/c60.ts': [`${HEAD}${FNS}const pickBy = <T, S extends T>(_xs: readonly unknown[], _like: unknown, _p: (x: T) => x is S): S | null => null;\nexport const f = (raw: readonly unknown[], like: OwnerUpdate): OwnerUpdate | null => pickBy(raw, like, isTap);`, inferred],
+      'app/c61.ts': [`${HEAD}${FNS}const pickOf = <T, S>(_like: T, _p: (x: any) => x is S): S | null => null;\nexport const f = (like: OwnerUpdate): OwnerUpdate | null => pickOf(like, (x: any): x is OwnerUpdate => x !== null);`, inferred, pred],
       // the list names a function of one file: beside it, and under its name elsewhere, it is caught
       'app/data-plane.ts': [`${HEAD}export function plus<T>(sum: T, more: T): T { return (Number(sum) + Number(more)) as T; }\nexport function add<T>(sum: T, more: T): T { return (Number(sum) + Number(more)) as T; }`, param],
       'app/c45.ts': [`${HEAD}export function plus<T>(sum: T, more: T): T { return (Number(sum) + Number(more)) as T; }`, param],
     };
     const ok: Record<string, string> = {
       'app/ok3j.ts': [
-        HEAD + HOLD + BOX + IS + H,
+        HEAD + HOLD + BOX + IS + H + PICK,
+        // review of step 3j, security 1: a real list of checked updates, whole or through a generic pick, and plain lists
+        'export const taps = (us: readonly OwnerUpdate[]): readonly OwnerUpdate[] => us.filter(isTap);\nexport const firstTap = (us: readonly OwnerUpdate[]): OwnerUpdate | undefined => us.find(isTap);',
+        'export const pickedTap = (us: readonly OwnerUpdate[]): OwnerUpdate | null => pick(us, isTap);\nexport const mapped = (us: readonly OwnerUpdate[]): readonly OwnerUpdate[] => us.map(same);',
+        'export const each = (us: readonly OwnerUpdate[], take: (u: OwnerUpdate) => void): void => us.forEach(take);\nexport const then1 = (p: Promise<OwnerUpdate>): Promise<OwnerUpdate> => p.then(same);',
+        `interface Slot { take(x: OwnerUpdate): void }\nexport const slot = (take: (u: OwnerUpdate) => void): Slot => ({ take });\nexport const onlyTaps: (u: ${TAP}) => unknown = same;`,
+        "export const words = (raw: unknown): readonly string[] => (Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []);",
         // (b) a checked update goes in, or none comes out
         'class Pass<T> { readonly v: T; constructor(v: T) { this.v = v; } get(): T { return this.v; } }',
         'export const boxed = (u: OwnerUpdate): OwnerUpdate => new Pass(u).get();',

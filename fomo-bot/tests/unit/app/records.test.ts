@@ -13,13 +13,18 @@
 //   What it counts for a minute with no coin the text does not say, so no test asks.
 // - R465 `pruned` is the rows deleted from all three tables.
 // - R466 readHours after close gives [], and reads nothing.
+// Changed for review R5 part 1 (s.22.14), before its code. P173: a coin with a sum over 2^64 - 1 is left out of the sample and
+// counted; P174: a cost over 2^53 - 1 is written as that.
+// - R502 a sample in which every coin was left out was "written" when its transaction ended well: `impossible` counts it.
+// - R503 a coin with no trade in 5 minutes and an impossible 15-minute sum is counted (settled in s.22.14 after the first version).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { RECORD_RULES, busiest, verdictRecordOf } from '../../../src/app/records.ts';
-import type { FlowMinuteRecord } from '../../../src/fomo/flow.ts';
+import { U64_MAX } from '../../../src/core/units.ts';
+import { createFlowBook, minuteRecordOf, type FlowMinuteRecord } from '../../../src/fomo/flow.ts';
 import { VERDICT_KEEP_MS, addVerdict } from '../../../src/storage/repo-safety.ts';
 import { FLOW_KEEP_MS, HOUR_KEEP_MS, addFlowSample, addHour } from '../../../src/storage/repo-flow.ts';
-import { mintOf } from '../fomo/flow-window-fixtures.ts';
+import { context, leg, mintOf } from '../fomo/flow-window-fixtures.ts';
 import { PASS_SUMMARY, TAG, VERSION, mintOf as vetMint, passChecks, rejectOf, verdictOf } from '../safety/vet-fixtures.ts';
 import { checkResult } from '../../../src/safety/policy.ts';
 import { count } from '../storage/helpers.ts';
@@ -90,6 +95,26 @@ describe('verdictRecordOf: what is written of a verdict', () => {
     assert.deepEqual(verdictRecordOf(verdictOf({ holders: { ...h, creatorBps: null } }), 42).holders, { ...PASS.holders, creatorBps: null });
   });
 
+  it('a cost over 2^53 - 1 is written as 2^53 - 1, each of the two on its own; that number and all under it as they are; the verdict is not touched, and the row is stored (P174; P: the larger one refused, which latches; one of the two; null as a number)', () => {
+    const MOST = Number.MAX_SAFE_INTEGER;
+    for (const [given, want] of [[0, 0], [351, 351], [MOST - 1, MOST - 1], [MOST, MOST], [MOST + 1, MOST], [1e20, MOST], [Number.MAX_VALUE, MOST], [null, null]] as const) {
+      for (const [atMin, atMax] of [[given, 351], [500, given], [given, given]] as const) {
+        const v = verdictOf({ estCostBps: Object.freeze({ atMin, atMax }) });
+        const r = verdictRecordOf(v, 42);
+        assert.deepEqual([r.costMinBps, r.costMaxBps], [atMin === given ? want : atMin, atMax === given ? want : atMax], `${String(atMin)}, ${String(atMax)}`);
+        assert.deepEqual(v.estCostBps, { atMin, atMax }, 'the verdict keeps the exact number');
+      }
+    }
+    const w = recordsWorld();
+    assert.equal(w.r.verdict(rejectOf('too-young', { estCostBps: Object.freeze({ atMin: null, atMax: 1e20 }) })), true);
+    assert.equal(w.r.verdict(rejectOf('too-young', { estCostBps: Object.freeze({ atMin: MOST + 1, atMax: MOST }) }, 1)), true);
+    assert.deepEqual(w.rows('SELECT cost_min_bps, cost_max_bps FROM safety_verdicts ORDER BY id'), [
+      { cost_min_bps: null, cost_max_bps: BigInt(MOST) },
+      { cost_min_bps: BigInt(MOST), cost_max_bps: BigInt(MOST) },
+    ]);
+    assert.deepEqual([w.told, w.tx.latch.blocked(), w.r.counts().failed], [[], [], 0]);
+  });
+
   it('each field of the verdict is read once, and the pool, the creator, the extension types and the account size are not read at all (P: a second read)', () => {
     const read: string[] = [];
     const v = new Proxy(verdictOf(), {
@@ -133,8 +158,8 @@ describe('busiest: the ten of a minute (P160)', () => {
     const quiet = minuteOf(1, 0, 0, { fifteen: { legs: 40, distinctBuyers: 12 } });
     const got = busiest([quiet, minuteOf(2, 0, 1)]);
     assert.deepEqual([got.coins, mintsOf(got.rows)], [1, [mintOf(2)]], 'a coin with sells alone has a leg and no buyer');
-    assert.deepEqual(busiest([quiet]), { coins: 0, rows: [] });
-    assert.deepEqual(busiest([]), { coins: 0, rows: [] });
+    assert.deepEqual(busiest([quiet]), { coins: 0, rows: [], impossible: 0 });
+    assert.deepEqual(busiest([]), { coins: 0, rows: [], impossible: 0 });
   });
 
   it('three rows a coin, each window its own numbers, the acceleration on the 1-minute row alone (P: on all three; sells for buys; the coverage taken)', () => {
@@ -162,6 +187,68 @@ describe('busiest: the ten of a minute (P160)', () => {
     const nulls = { medianBuyLamports: null, topBuyerShareBps: null, sameSlotBuyShareBps: null, identicalSizeShareBps: null };
     const bare = busiest([minuteOf(1, 3, 9, { one: nulls, accelerationBps: null })]).rows[0];
     assert.deepEqual([bare?.medianBuy, bare?.topBuyerBps, bare?.sameSlotBps, bare?.sameSizeBps, bare?.accelerationBps], [null, null, null, null, null]);
+  });
+});
+
+describe('busiest: a sum that cannot be (P173)', () => {
+  const OVER = U64_MAX + 1n;
+  const FIELDS = ['buyLamports', 'sellLamports', 'medianBuyLamports'] as const;
+  const WINDOWS = ['one', 'five', 'fifteen'] as const;
+  /** Coin i, `lamports` in one field of one window, all else ordinary. */
+  const with_ = (i: number, window: (typeof WINDOWS)[number], field: (typeof FIELDS)[number], lamports: bigint, buyers = 3): FlowMinuteRecord => minuteOf(i, buyers, 9, { [window]: { [field]: lamports } });
+
+  it('each field of each window: 2^64 - 1 is kept and written as it is, 2^64 leaves the coin out, all three rows, and it is counted (P: >= for >; one field or one window not looked at; the one window left out alone)', () => {
+    for (const window of WINDOWS) {
+      for (const field of FIELDS) {
+        const what = `${field} of ${window}`;
+        const most = busiest([with_(1, window, field, U64_MAX)]);
+        assert.deepEqual([most.coins, most.rows.length, most.impossible], [1, 3, 0], what);
+        const row = most.rows[WINDOWS.indexOf(window)];
+        assert.equal(field === 'medianBuyLamports' ? row?.medianBuy : row?.[field], U64_MAX, what);
+        assert.deepEqual(busiest([with_(1, window, field, OVER)]), { coins: 0, rows: [], impossible: 1 }, `${what}, as all there is`);
+      }
+    }
+  });
+
+  it('beside others it takes no place of the ten and is in no count of theirs, however many buyers it has (P: left out after the ten were chosen; counted in `coins`)', () => {
+    const ten = Array.from({ length: 10 }, (_v, i) => minuteOf(i, 20 - i));
+    const alone = busiest(ten);
+    assert.deepEqual([alone.coins, alone.rows.length, alone.impossible], [10, 30, 0]);
+    for (const window of WINDOWS) {
+      for (const field of FIELDS) {
+        const bad = with_(50, window, field, OVER, 99);
+        for (const coins of [[bad, ...ten], [...ten, bad]]) {
+          assert.deepEqual(busiest(coins), { ...alone, impossible: 1 }, `${field} of ${window}`);
+        }
+      }
+    }
+    const three = [with_(50, 'one', 'buyLamports', OVER, 99), with_(51, 'fifteen', 'sellLamports', 2n ** 70n), with_(52, 'five', 'medianBuyLamports', OVER, 0)];
+    assert.deepEqual(busiest([...three, ...ten]), { ...alone, impossible: 3 });
+  });
+
+  it('one coin with several such sums is one; a coin without a median is no such coin (P: counted by window; null refused)', () => {
+    const all = Object.fromEntries(FIELDS.map((f) => [f, OVER]));
+    assert.equal(busiest([minuteOf(1, 3, 9, { one: all, five: all, fifteen: all })]).impossible, 1);
+    const none = { medianBuyLamports: null };
+    const got = busiest([minuteOf(1, 3, 9, { one: none, five: none, fifteen: none })]);
+    assert.deepEqual([got.coins, got.rows.length, got.impossible], [1, 3, 0]);
+  });
+
+  it('a coin with no leg in 5 minutes and such a sum in 15 is counted, though it would have had no row (R503)', () => {
+    const quiet = minuteOf(1, 0, 0, { fifteen: { buyLamports: OVER } });
+    assert.deepEqual(busiest([quiet, minuteOf(2, 0, 1)]), { ...busiest([minuteOf(2, 0, 1)]), impossible: 1 });
+  });
+
+  it("the real flow book gives such a sum from two trades at 2^64 - 1 each, which a server may invent: the coin is left out", () => {
+    const book = createFlowBook();
+    const at = 1_000_000;
+    for (const [mint, lamports] of [[0, U64_MAX], [0, U64_MAX], [1, U64_MAX], [2, 5n]] as const) {
+      book.add(leg({ mint, at, user: mint, lamports }));
+    }
+    const coins = book.mints().map((m) => minuteRecordOf(book.snapshot(m, at + 20_000, context()) ?? assert.fail('a snapshot')));
+    assert.equal(coins.length, 3);
+    const got = busiest(coins);
+    assert.deepEqual([got.coins, got.impossible, [...mintsOf(got.rows)].sort()], [2, 1, [mintOf(1), mintOf(2)].sort()]);
   });
 });
 
@@ -271,6 +358,58 @@ describe('sample(coins)', () => {
       assert.deepEqual([rowsIn(w), w.begun()], [[0, 0, 0], 1]);
       assert.deepEqual([w.r.counts().pruned, w.r.counts().flowRows, w.r.counts().notLater], [5, 0, 0]);
     }
+  });
+
+  it('an invented sum (P173): the other coins are stored with their count, the pruning runs, `impossible` counts it; no fault, no pause, no alert, and the next minute is written (P: handed to the repository, which refuses the whole sample and latches)', () => {
+    const bad = (i: number): FlowMinuteRecord => minuteOf(i, 99, 9, { fifteen: { buyLamports: U64_MAX + 1n } });
+    const w = recordsWorld();
+    old(w);
+    w.r.sample([bad(60), minuteOf(1), bad(61), minuteOf(2)]);
+    assert.deepEqual(w.rows('SELECT DISTINCT mint, coins FROM flow_minutes ORDER BY mint'), [mintOf(1), mintOf(2)].sort().map((mint) => ({ mint, coins: 2n })));
+    assert.deepEqual(rowsIn(w), [0, 6, 0]);
+    const quiet = { verdicts: 0, hours: 0, noClock: 0, paused: 0, notLater: 0, failed: 0, slow: 0, longestMs: 0 };
+    assert.deepEqual(w.r.counts(), { ...quiet, samples: 1, flowRows: 6, pruned: 5, impossible: 2 });
+    w.pass(60_000);
+    w.r.sample([minuteOf(1), bad(60)]);
+    assert.deepEqual(w.r.counts(), { ...quiet, samples: 2, flowRows: 9, pruned: 5, impossible: 3 }, 'the next minute, not after a pause');
+    assert.deepEqual([w.told, w.tx.alerts.seen, w.tx.latch.blocked()], [[], [], []]);
+  });
+
+  it('nothing but invented sums: no row, the pruning all the same, counted, no fault and no pause (R502; P: an early return; counted only when rows were stored)', () => {
+    const w = recordsWorld();
+    old(w);
+    w.r.sample([minuteOf(60, 3, 9, { five: { sellLamports: U64_MAX + 1n } })]);
+    const { pruned, impossible, flowRows, notLater, failed, paused } = w.r.counts();
+    assert.deepEqual([rowsIn(w), w.begun(), { pruned, impossible, flowRows, notLater, failed, paused }], [[0, 0, 0], 1, { pruned: 5, impossible: 1, flowRows: 0, notLater: 0, failed: 0, paused: 0 }]);
+    assert.deepEqual([w.told, w.tx.alerts.seen, w.tx.latch.blocked()], [[], [], []]);
+    assert.equal(w.r.verdict(verdictOf()), true, 'no pause');
+  });
+
+  it('`impossible` counts only for a sample that was written: not at a clock that is not later, in a pause, without a trusted clock, after a fault or after close (P: counted before the write)', () => {
+    const coins = [minuteOf(1), minuteOf(60, 3, 9, { one: { medianBuyLamports: U64_MAX + 1n } })];
+    const w = recordsWorld();
+    w.r.sample(coins);
+    assert.equal(w.r.counts().impossible, 1);
+    w.r.sample(coins);
+    assert.deepEqual([w.r.counts().notLater, w.r.counts().impossible], [1, 1]);
+    w.pass(1_000);
+    w.k.trusted = false;
+    w.r.sample(coins);
+    assert.deepEqual([w.r.counts().noClock, w.r.counts().impossible], [1, 1]);
+    w.k.trusted = true;
+    w.k.fail = { at: 'commit', code: 'busy' };
+    w.r.sample(coins);
+    assert.deepEqual([w.r.counts().failed, w.r.counts().impossible], [1, 1]);
+    w.k.fail = null;
+    w.r.sample(coins);
+    assert.deepEqual([w.r.counts().paused, w.r.counts().impossible], [1, 1]);
+    w.pass(PAUSE);
+    w.r.sample(coins);
+    assert.deepEqual([w.r.counts().samples, w.r.counts().impossible], [2, 2]);
+    w.r.close();
+    w.pass(1_000);
+    w.r.sample(coins);
+    assert.equal(w.r.counts().impossible, 2);
   });
 
   it('a clock not later than the newest sample: nothing added, `notLater`, the pruning kept, no fault and no pause (P: the pruning rolled back; a pause)', () => {
@@ -416,10 +555,10 @@ describe('hours(rs) and readHours()', () => {
 });
 
 describe('counts() and close()', () => {
-  it('starts at nothing, has the eleven numbers, and an answer does not change later (P: the live object handed out)', () => {
+  it('starts at nothing, has the twelve numbers, and an answer does not change later (P: the live object handed out)', () => {
     const w = recordsWorld({ waitMs: 7, flushMs: 5 });
     const first = w.r.counts();
-    const zero = { verdicts: 0, samples: 0, flowRows: 0, hours: 0, pruned: 0, noClock: 0, paused: 0, notLater: 0, failed: 0, slow: 0, longestMs: 0 };
+    const zero = { verdicts: 0, samples: 0, flowRows: 0, hours: 0, pruned: 0, noClock: 0, paused: 0, notLater: 0, failed: 0, slow: 0, impossible: 0, longestMs: 0 };
     assert.deepEqual(first, zero);
     w.r.verdict(verdictOf());
     w.k.flushMs = 1;

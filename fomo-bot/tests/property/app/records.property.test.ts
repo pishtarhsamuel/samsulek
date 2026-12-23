@@ -4,7 +4,8 @@
 //     file: no creator tag, no pool, no holder, no creator address (C19, C112); made busy, it is not stored;
 // (3) any run of calls while the database, both clocks, the guard and the sinks do what they like: no function throws;
 //     `verdict` is true exactly when a row of it is there; a write is all or nothing; and none begins in a pause, on a
-//     clock that is not trusted, or after close.
+//     clock that is not trusted, or after close;
+// (4) a coin with an amount over 2^64 - 1 is left out and counted, and changes nothing for the others (P173, s.22.14).
 // Planted bugs: the sort by legs first or by text in another order; the pool or the creator's tag in a column; true
 // before the commit; a throw let through; a pause that ends early (each was seen caught in a throwaway copy).
 // fast-check prints the seed and the case.
@@ -13,6 +14,7 @@ import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { busiest } from '../../../src/app/records.ts';
 import { AddressError } from '../../../src/core/redact.ts';
+import { U64_MAX } from '../../../src/core/units.ts';
 import type { FlowMinuteRecord } from '../../../src/fomo/flow.ts';
 import type { HourReading } from '../../../src/fomo/anchors.ts';
 import { checkResult } from '../../../src/safety/policy.ts';
@@ -72,6 +74,34 @@ describe('the ten of a minute against a plain reference (P160)', () => {
       }),
       { numRuns: 500 },
     );
+  });
+});
+
+describe('an invented sum changes nothing for the others (P173)', () => {
+  it('for any coins and any amounts around 2^64 in any window: the answer is that of the coins whose nine amounts all fit, and the number of the others', () => {
+    const amount = fc.oneof({ weight: 6, arbitrary: fc.bigInt({ min: 0n, max: 10n ** 12n }) }, { weight: 2, arbitrary: fc.constantFrom(U64_MAX - 1n, U64_MAX) }, { weight: 1, arbitrary: fc.bigInt({ min: U64_MAX + 1n, max: 2n ** 80n }) });
+    const sums = fc.record({ buyLamports: amount, sellLamports: amount, medianBuyLamports: fc.option(amount) });
+    // legs from 1: whether a coin without a trade in 5 minutes may count as impossible the text does not say
+    const coin = fc.record({ buyers: fc.integer({ min: 0, max: 4 }), legs: fc.integer({ min: 1, max: 4 }), one: sums, five: sums, fifteen: sums });
+    let left = 0;
+    let kept = 0;
+    fc.assert(
+      fc.property(fc.array(coin, { maxLength: 24 }), (shapes) => {
+        const coins = shapes.map((s, i) => minuteOf(i, s.buyers, s.legs, { one: s.one, five: s.five, fifteen: s.fifteen }));
+        const fits = coins.filter((_c, i) => [shapes[i]?.one, shapes[i]?.five, shapes[i]?.fifteen].every((s) => Object.values(s ?? {}).every((x) => (x ?? 0n) < 2n ** 64n)));
+        const got = busiest(coins);
+        assert.deepEqual(got, { ...busiest(fits), impossible: coins.length - fits.length });
+        assert.equal(got.coins, fits.length);
+        left += got.impossible;
+        kept += got.coins;
+        const w = recordsWorld();
+        w.r.sample(coins);
+        assert.deepEqual([w.r.counts().failed, w.r.counts().slow, w.r.counts().impossible, w.r.counts().flowRows, w.told, w.tx.alerts.seen], [0, 0, got.impossible, got.rows.length, [], []]);
+        w.db.close();
+      }),
+      { numRuns: 60 },
+    );
+    assert.ok(left > 0 && kept > 0, `both kinds were met: ${String(left)} left out, ${String(kept)} kept`);
   });
 });
 
@@ -181,6 +211,13 @@ const op: fc.Arbitrary<Op> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ kind: fc.constant<'junk'>('junk'), fn: fc.constantFrom<'verdict' | 'sample' | 'hours'>('verdict', 'sample', 'hours'), given: fc.oneof(junk, fc.array(junk, { maxLength: 3 }), fc.constant(TOUCHY)) }) },
 );
 
+/** Runs first each time: rows of all three tables are old once the clock is set on, and only a sample may take them. */
+const OLD_ROWS: Op[] = [
+  { kind: 'change', k: { wall: 0 } }, { kind: 'verdict', i: 0 },
+  { kind: 'change', k: { wall: T } }, { kind: 'verdict', i: 1 }, { kind: 'sample', n: 0 },
+  { kind: 'hours', n: 2 }, { kind: 'sample', n: 2 }, { kind: 'verdict', i: 2 },
+  { kind: 'change', k: { wall: T + 400 * 86_400_000 } }, { kind: 'verdict', i: 3 }, { kind: 'hours', n: 3 }, { kind: 'sample', n: 1 },
+];
 const real = (v: unknown): unknown => (v === TOUCHY ? HOSTILE : v);
 const finite = (w: RecordsWorld): number | null => (typeof w.k.mono === 'number' && Number.isFinite(w.k.mono) ? w.k.mono : null);
 const rowsOf = (w: RecordsWorld): readonly number[] => ['safety_verdicts', 'flow_minutes', 'flow_baselines'].map((t) => Number(count(w.db, t)));
@@ -245,7 +282,7 @@ describe('whatever the database, the clocks, the guard, the sinks and the input 
             }
             case 'sample': {
               assert.equal(w.r.sample(Array.from({ length: o.n }, (_v, i) => minuteOf(i, i + 1))), undefined);
-              const added = (rowsOf(w)[1] ?? 0) - (before[1] ?? 0);
+              const added = w.r.counts().flowRows - counts.flowRows; // the file is held to it below
               assert.ok(added === 0 || added === 3 * o.n, `whole or nothing: ${String(added)}`);
               grew = [0, added, 0];
               break;
@@ -276,10 +313,17 @@ describe('whatever the database, the clocks, the guard, the sinks and the input 
               }
               break;
           }
-          assert.deepEqual(rowsOf(w), before.map((n, i) => n + (grew[i] ?? 0)), `${o.kind}: no other table`);
+          const now = w.r.counts();
+          // a clock that was set far on makes old rows of any table due: a sample may take those, and says how many it took
+          const pruned = now.pruned - counts.pruned;
+          const after = rowsOf(w);
+          const most = before.map((n, i) => n + (grew[i] ?? 0));
+          const sum = (ns: readonly number[]): number => ns.reduce((a, n) => a + n, 0);
+          assert.ok(pruned === 0 || o.kind === 'sample' || (o.kind === 'junk' && o.fn === 'sample'), `${o.kind}: only a sample prunes`);
+          assert.ok(after.every((n, i) => n <= (most[i] ?? 0)), `${o.kind}: no other table`);
+          assert.equal(sum(after), sum(most) - pruned, `${o.kind}: every row is accounted for`);
           assert.ok(w.begun() - begun <= 1, 'one transaction at most');
           assert.ok(allowed || w.begun() === begun, `${o.kind}: a write began when none may`);
-          const now = w.r.counts();
           for (const [k, n] of Object.entries(now)) {
             assert.ok(Number.isFinite(n) && n >= counts[k as keyof typeof counts], `${k} only grows`);
           }
@@ -291,7 +335,7 @@ describe('whatever the database, the clocks, the guard, the sinks and the input 
           w.db.close();
         }
       }),
-      { numRuns: 400 },
+      { numRuns: 400, examples: [[OLD_ROWS, false]] },
     );
     assert.ok(stored > 200 && refused > 200, `both were seen: ${String(stored)} and ${String(refused)}`);
   });

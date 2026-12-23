@@ -8216,7 +8216,7 @@ or some were refused. It never tries again: the bot then learns anew in 2 to 3 h
 
 - **How old**: `readHours` gives [now - 7 days, now); `load` judges again (a whole hour that has ended, ranges, no duplicate, at most 168) and refuses the rest. Both must hold.
 - **Wrong values**: a cell out of its type or range is `bad-cell`: no hour is loaded, the fault is reported (`bug`). A CHECK makes it impossible but for a damaged or edited file.
-- **What it can do at worst**: a baseline too low makes `rate-low` and DECODE slower to open. It opens nothing by itself: a loaded baseline only makes `baselineReady` true, one of the conditions of C114. Only hours proven good (P144) are ever stored.
+- **What it can do at worst**: a baseline too low makes `rate-low` and DECODE slower to open. A loaded baseline makes `baselineReady` true, one of the conditions of C114, before the marker rate has been judged in this process; P172 (s.22.14) keeps FOMO_SIGNAL open until it has. Only hours proven good (P144) are ever stored.
 - **FOMO moves its addresses**: the old ratios no longer fit, `ratio-moved` opens, crowd flow stops. Right, and it says so.
 
 | Clock case | What happens |
@@ -8400,6 +8400,58 @@ version and 42 in the committed code, all caught. Readings R460 to R479 stand in
 **3i-5** (measured as far as the build container allows, s.22.10): U46 and U49 are done. U48, and U47 again, are asked on the bot's own machine, together
 with C124.
 
+### 22.14 Review R5, part 1, and its fix round
+
+Both reviewers APPROVED WITH FINDINGS over c1bf603^..f781d9d (REVIEWS.md): 1 MEDIUM (risk 1), 4 LOW. Nothing trades on this yet. The fixes, tests first; each is
+stricter or keeps a fault smaller; no limit moves.
+
+- **P172** (risk 1, MEDIUM): with the hours loaded at the start, `baselineReady` is true in the first minute, but the marker rate is judged only after 10 minutes and `rate-low` is
+  forgotten at a restart. So FOMO_SIGNAL could close while the rate was still low. A new reason, **`rate-unproven`**, stands after 'logs-missing' in FomoSignalReason:
+  - open from the first step of the process, until one step (R500, R501: the silence itself now; the marker's own baseline, `ready` or not) in which there is a baseline, the 10-minute rate is judged (P117), the marker is not silent and the rate is at least the clear line
+    (`rateClearBps`, 70%). From that step on it is closed for the life of the process; `rate-low` and `marker-silent` do the rest as before.
+  - No baseline: it stays open. (`baselineReady` is false then, so crowd flow waits anyway.)
+  - It is **not** counted by P144: like 'drops-unmeasured' it says that something is not known, not that the hour was bad. Counted, the very first hours of a new bot would never teach a
+    baseline and the reason would never close. A rate that is really low opens `rate-low`, which does count.
+  - The two cases of the review: (a) the rate at 20% and a restart: open until 'rate-low' opens beside it; (b) 50% after a restart: open, as without the restart.
+  - Cost: after a start crowd flow waits at least 10 minutes for the rate and then FOMO_SIGNAL's own 5 quiet minutes. Selling and the other strategies do not wait for it.
+- **P173** (security 1, LOW; confirmed by running it): a data server that invents trades can make a coin's sum larger than any amount the chain can hold. `busiest` leaves such a coin out
+  (a window whose bought, sold or median lamports are over 2^64 - 1), of the rows and of `coins`, and gives their number; RecordCounts gains **`impossible`**, counted when the sample was
+  written, also when no other coin was in it (R502) and also for a coin without a trade in 5 minutes (R503). The other coins' rows and the pruning go on; no fault, no pause. The limit is a
+  constant of app/records.ts itself, which may not import core/units.ts at run time (A12).
+- **P174** (security 2, LOW, not reachable before C93): the two cost fields of a verdict row hold at most 2^53 - 1; a larger number is written as that. The verdict itself is judged on the exact number, as before.
+- (security 3, a note): a test over the migrated database: no table, index, or trigger but `safety_verdicts` and its own trigger names it, so a later migration is held to it too. A view cannot name it either: the wrapper refuses CREATE VIEW, in a migration too.
+
+**s.22.6 corrected**: "It opens nothing by itself" left out that the hours of learning were also the time in which the rate got judged; P172 puts that back.
+
+**New conditions:**
+- **C124 and U48 also** (risk 2, LOW): the share of the time spent in a pause of the recorder, and how many passes were voided for it. On a slow disk the 250 ms rule can make most passes unusable; that is
+  safe, but the paper result would then show too few entries for a reason that is not the strategy's. **Phase 5's report** shows `paused` and `slow` beside the number of passes, and `impossible`: above zero it is direct evidence that the data server invents trades.
+- **C130** (risk 3, LOW; before the bot first runs on the owner's machine): the runbook says how to go back to older code: stop the bot, keep the newer file, put the copy from before the
+  migration back, and check halts and positions by hand before the start, because everything written since is missing from the copy.
+- **C110's change** also waits for P172 being built (it is, with this round), and for C133.
+- **C133** (risk, on the fix round, LOW; before C110's change or the first crowd-flow entry, whichever is first; it adds to **C114**): `ratio-moved` is forgotten at a restart too, and an audit counts as fresh
+  and good by the marker page alone. With loaded hours and a signer or fee page that keeps failing, everything C114 asks can hold although no ratio was judged in this process. So: the newest audit, at most 10
+  minutes old, has **both** ratios, and the plane hands that over in its evidence; or a reason like `rate-unproven` for the ratios. Also for C114: a coin with an impossible sum (P173 keeps it out of
+  the notes only, `crowd()` still hands it on) is no signal.
+- **A restart shortens the recovery** (accepted by risk): without one `rate-low` clears after 30 minutes at 70%; after one, a rate measured afresh over 10 minutes at 70% and 5 quiet minutes are enough.
+- **For the next change of the recorder's tests** (risk, note): the records property takes `pruned` as the recorder reports it; add that it is 0 while the clock has not moved past a keep.
+
+Tests to write first (P: planted bugs aimed here): `rate-unproven` at each of its four conditions alone, at 69.99% and 70%, never back once closed, in both cases of the review with loaded hours
+through the plane (P); a new bot still learns its first baseline with it open (P: P144 counting it); the order of the reasons and every count of them (P); `busiest` at 2^64 - 1 and 2^64 in each field and window,
+alone, beside ten others and as all there is (P); the recorder then has no fault and no pause; the costs at and over 2^53 - 1; the database test.
+
+**As built (2026-12-23), with the fixes of review R5, part 2 (3j).** P172 to P174 as written, in fomo/anchors.ts, app/data-plane.ts and app/records.ts. Readings R493 to R504 stand in the test files.
+- Tests: data-plane-rate (new, 5: the review's two cases and a new bot, through the plane), anchors (132, 10 new), records (42, 9 new), schema-v4 (25, 2 new), the records property (4, 1 new).
+  Planted bugs: 58 by the tests' author, 9 more at the repaired property, 22 in the committed code; none left.
+- **A test that failed by chance** (about 1 run in 17, in f781d9d): the records property took the correct pruning of old rows after a jump of the clock for a change of another table. Every missing row must
+  match the `pruned` count now. The recorder was right.
+- **The brand rule** (security 1 of part 2): a function of checked updates is judged by the slot it is put in, and a predicate counts as a source only beside a real one. The hole was wider than the review saw
+  (`map`, `flatMap`, `forEach` and `then` on raw values too). **A new rule** (security 3 of part 2): src/ never names globalThis or global at run time and never assigns to a name the file does not bind.
+  import-graph.test.ts: 126; 90 planted bugs of the two rules, none left.
+- For the reviewers: two older passing cases (`globalThis.encodeURIComponent`, `globalThis.JSON`) are refused now; `us.every(isTap)` and `Array.from(us, same)` on real lists are refused though harmless, as before.
+- Not seen, written in the rules: a handler written as a method or held in an object assigned as a whole, a function handed over by a spread, a write into what a global holds (`URL.prototype.x = ...`), packages in
+  node_modules.
+
 ## 23. Step 3j: the runtime brand of a checked update, and the brand rule's gaps
 
 C50 (ENGINE_DESIGN s.36.1 security (c), s.36.2 (a) to (f) and (h)). Written 2026-12-23, UNREVIEWED until R5. No owner question.
@@ -8428,7 +8480,7 @@ export function isPairClaim(v: unknown): boolean;
 - **app/owner.ts**, `handleOwnerUpdate`: the first thing it does, before any field of `u` is read. When `isOwnerUpdate(u)` is not true: nothing of `u` is read, no command runs, no
   confirmation is touched, no transaction begins, no reply is queued. A fault goes to `faults.report('owner', classify(new TypeError(...)))` with a fixed text; that is
   `error:unexpected`, a bug: it latches entries and alerts. The answer is `{ code: <the fault's code>, answerQuery: null }`, frozen. As ever it does not throw.
-  The paired id is not asked again there: the check compared it, and T-functions and confirmations compare it again.
+  The paired id is not asked again there: the check compared it, and a confirmation compares it again. `/cancel`, which acts without one, does not: the loop checks and handles each update with no wait between, once (C132).
 - **app/telegram-loop.ts**, `tryClaim`: a claim goes to the store only when `isPairClaim` is true for the very object handed over; else it is dropped as `not-pair`. The store itself may not
   import telegram/ (its layer is core only). It still compares the code's hash in constant time, so a claim without the code is worth nothing.
 - **The import rule** (RESTRICTED_FILES, telegram/auth.ts): app/telegram-loop.ts as before, and app/owner.ts for the one name `isOwnerUpdate` (a static named import; checkOwner,
@@ -8479,3 +8531,8 @@ R480 to R492 stand in the test files. What came out on the way:
 - Still not seen, written in the rule: a predicate to `never`, a handler cast inside an object that holds it, a helper bounded by a container. The runtime brand stands behind them.
 - Refused though harmless, written there too: an empty collection of checked updates, a promise that resolves to one through its executor, a generic function handed over as a callback.
 - For the reviewers: a refused update leaves no `owner` decision line; the fault sink's alert and the entry latch are its record.
+- **C131** (R5 part 2, risk 1 and 2, both LOW; part 2's design, before /kill, /pause, /panic or /sell is built): (a) a refused update has its own code and its own fixed text, which says that nothing ran
+  and names the way at the server; (b) the design says what a refusal means for each stop command, as the entry latch ends at a restart and is no sale; (c) stop commands are exempt from
+  the loop's 20-a-minute limit.
+- **C132** (R5 part 2, security 2, LOW; before any command that acts without a confirmation: /pause, /kill, /sell, /panic): each checked update keeps the id of the owner it was checked for (a WeakMap
+  in telegram/auth.ts), the handler asks `isOwnerUpdate(u, ownerId)`, and an update can be used once.

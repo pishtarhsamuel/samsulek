@@ -20,7 +20,7 @@ import { VENUES } from '../../../src/risk/plan.ts';
 import { HOLDER_RULES } from '../../../src/safety/holders.ts';
 import type { RejectCode } from '../../../src/safety/policy.ts';
 import { VET_CHECKS, type ProbeOutcome, type VetVerdict } from '../../../src/safety/vet.ts';
-import { MIGRATIONS, migrate } from '../../../src/storage/migrations.ts';
+import { MIGRATIONS, migrate, migrateWith } from '../../../src/storage/migrations.ts';
 import { SCHEMA_V1 } from '../../../src/storage/schema-v1.ts';
 import { SCHEMA_V2 } from '../../../src/storage/schema-v2.ts';
 import { SCHEMA_V3 } from '../../../src/storage/schema-v3.ts';
@@ -439,6 +439,49 @@ describe('no person\'s mark fits any column (D13)', () => {
       }
     }
     assert.ok(tags.every((t) => t.length === 22));
+  });
+});
+
+describe('a stored verdict is a record, never a permission (s.22.14, security 3)', () => {
+  /** Everything of a database but the table itself whose name, table or SQL has `safety_verdicts` in it, in any case. */
+  const naming = (of: Db): readonly string[] =>
+    of
+      .all('SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name')
+      .filter((r) => `${String(r['name'])} ${String(r['tbl_name'])} ${String(r['sql'])}`.toLowerCase().includes('safety_verdicts'))
+      .map((r) => `${String(r['type'])} ${String(r['name'])}`)
+      .filter((x) => x !== 'table safety_verdicts');
+
+  it('over the whole migrated database, whatever its last migration: only its own trigger names it', () => {
+    assert.equal(db.get('SELECT max(version) AS v FROM schema_migrations')?.['v'], BigInt(MIGRATIONS.length), 'every migration there is');
+    assert.deepEqual(naming(db), ['trigger safety_verdicts_no_update']);
+  });
+
+  it('the search sees each kind of thing a later migration could add (P: a foreign key, an index, a trigger on it or on another table that asks it, in any case); a view the wrapper refuses, in a migration too', () => {
+    const later = (sql: string): Db => {
+      const other = memDb();
+      const next = MIGRATIONS.length + 1;
+      try {
+        migrateWith(other, [...MIGRATIONS, { version: next, name: `schema-v${String(next)}`, sql: `${sql};` }], { now: () => NOW, backupDir: null, nodeVersion: 'v26.13.0', allowFresh: true });
+        return other;
+      } catch (e) {
+        other.close();
+        throw e;
+      }
+    };
+    storageError(() => later('CREATE VIEW later AS SELECT mint FROM safety_verdicts'), 'denied');
+    for (const [sql, want] of [
+      ['CREATE TABLE later (v INTEGER REFERENCES safety_verdicts (id)) STRICT', 'table later'],
+      ['CREATE INDEX later ON safety_verdicts (mint)', 'index later'],
+      ['CREATE TRIGGER later BEFORE INSERT ON intents WHEN NOT EXISTS (SELECT 1 FROM SAFETY_VERDICTS) BEGIN SELECT RAISE(ABORT, \'no\'); END', 'trigger later'],
+      ['CREATE TRIGGER later AFTER DELETE ON safety_verdicts BEGIN SELECT 1; END', 'trigger later'],
+    ] as const) {
+      const other = later(sql);
+      try {
+        assert.deepEqual(naming(other), [want, 'trigger safety_verdicts_no_update'].sort(), sql);
+      } finally {
+        other.close();
+      }
+    }
   });
 });
 

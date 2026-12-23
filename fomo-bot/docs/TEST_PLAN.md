@@ -2130,6 +2130,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - import-graph.test.ts: the brand rule's gaps (a) to (f) and their root (A10), the handler's one import, the loop's question before the store.
    - Planted bugs: 112 in a trial version, 19 on the real code.
 
+   Done in review R5's fix round (s.22.14), readings R493 to R504:
+   - tests/unit/app/data-plane-rate.test.ts (new): a restart at 20% and at 50% of the marker's rate, a new bot's first baseline.
+   - anchors (unit and property), records (unit and property), schema-v4, data-plane-limits, data-plane-report, no-address: `rate-unproven`, impossible sums, capped costs, no later object naming safety_verdicts.
+   - import-graph.test.ts: raw values handed to a function of checked updates; no global object named, no global replaced.
+   - Planted bugs: 58 and 9 by the tests' author, 22 on the real code, 90 on the two source rules.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

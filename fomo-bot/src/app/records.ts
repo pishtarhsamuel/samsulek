@@ -28,11 +28,15 @@ export const RECORD_RULES = Object.freeze({
   pauseMs: 300_000,
   alertEveryMs: 3_600_000,
 });
+/** The largest amount the chain can hold (core/units.ts has the same; this file imports the writers and the faults alone, A12). */
+const U64_MAX = 2n ** 64n - 1n;
 
 export interface RecordCounts {
   readonly verdicts: number;
   readonly samples: number;
   readonly flowRows: number;
+  /** Coins left out of a written sample for an amount no chain can hold (P173). */
+  readonly impossible: number;
   readonly hours: number;
   readonly pruned: number;
   /** Calls that wrote nothing: the clock was not trusted; a pause; `at` not later than the newest. */
@@ -59,6 +63,9 @@ export interface RecordsOptions {
   readonly alerts: AlertSink;
 }
 
+/** A cost over what a number holds exactly is written as that (P174); the vet judged the exact one. */
+const capped = (bps: number | null): number | null => (bps === null ? null : Math.min(bps, Number.MAX_SAFE_INTEGER));
+
 /** The row of a finished vet: its codes and numbers, each read once; no creator, no pool, no check's numbers (P159). */
 export function verdictRecordOf(v: VetVerdict, at: number): VerdictRecord {
   const { checks, estCostBps, holders, probe, reason, ruleVersion } = v;
@@ -75,8 +82,8 @@ export function verdictRecordOf(v: VetVerdict, at: number): VerdictRecord {
     tokenProgram: v.tokenProgram,
     liquidity: v.liquidityLamports,
     poolMinTrade: v.poolMinTrade,
-    costMinBps: estCostBps.atMin,
-    costMaxBps: estCostBps.atMax,
+    costMinBps: capped(estCostBps.atMin),
+    costMaxBps: capped(estCostBps.atMax),
     holders:
       holders === null
         ? null
@@ -93,9 +100,13 @@ export function verdictRecordOf(v: VetVerdict, at: number): VerdictRecord {
   };
 }
 
-/** The coins traded in the last 5 minutes, and the windows of the ten with the most buyers (then legs, then name). */
-export function busiest(coins: readonly FlowMinuteRecord[]): { readonly coins: number; readonly rows: readonly FlowRow[] } {
-  const active = coins.flatMap((c) => {
+/**
+ * The coins traded in the last 5 minutes, and the windows of the ten with the most buyers (then legs, then name). A coin
+ * with an amount no chain can hold was made up by the data server: it is left out and counted, the others stay (P173).
+ */
+export function busiest(coins: readonly FlowMinuteRecord[]): { readonly coins: number; readonly rows: readonly FlowRow[]; readonly impossible: number } {
+  const possible = coins.filter((c) => c.windows.every((w) => w.buyLamports <= U64_MAX && w.sellLamports <= U64_MAX && (w.medianBuyLamports ?? 0n) <= U64_MAX));
+  const active = possible.flatMap((c) => {
     const five = c.windows.find((w) => w.minutes === 5);
     return five === undefined || five.legs === 0 ? [] : [{ c, buyers: five.distinctBuyers, legs: five.legs }];
   });
@@ -121,7 +132,7 @@ export function busiest(coins: readonly FlowMinuteRecord[]): { readonly coins: n
       accelerationBps: w.minutes === 1 ? c.accelerationBps : null,
     })),
   );
-  return { coins: active.length, rows };
+  return { coins: active.length, rows, impossible: coins.length - possible.length };
 }
 
 const hasFns = (v: unknown, ...names: readonly string[]): boolean =>
@@ -135,7 +146,7 @@ export function createRecords(o: RecordsOptions): Records {
   if (typeof db !== 'object' || db === null || !hasFns(clock, 'now') || !hasFns(guard, 'trusted') || !hasFns(mono, 'nowMs') || !hasFns(faults, 'report') || !hasFns(alerts, 'alert')) {
     throw new TypeError('the records need the database, the clock, the time guard, the monotonic clock, the fault sink and the alert sink');
   }
-  const n = { verdicts: 0, samples: 0, flowRows: 0, hours: 0, pruned: 0, noClock: 0, paused: 0, notLater: 0, failed: 0, slow: 0, longestMs: 0 };
+  const n = { verdicts: 0, samples: 0, flowRows: 0, impossible: 0, hours: 0, pruned: 0, noClock: 0, paused: 0, notLater: 0, failed: 0, slow: 0, longestMs: 0 };
   const storedVerdicts = new WeakSet<VetVerdict>();
   const storedHours = new Set<number>();
   let closed = false;
@@ -265,7 +276,7 @@ export function createRecords(o: RecordsOptions): Records {
         if (w === null) {
           return;
         }
-        const s = busiest(coins);
+        const { impossible, ...s } = busiest(coins);
         const { stored, pruned } = db.transaction((tx) => {
           const isStored = addFlowSample(tx, { at: w.now, ...s });
           const verdicts = pruneVerdicts(tx, w.now);
@@ -276,7 +287,10 @@ export function createRecords(o: RecordsOptions): Records {
         n.pruned += pruned;
         if (!stored) {
           n.notLater += 1;
-        } else if (s.rows.length > 0) {
+          return;
+        }
+        n.impossible += impossible;
+        if (s.rows.length > 0) {
           n.samples += 1;
           n.flowRows += s.rows.length;
         }

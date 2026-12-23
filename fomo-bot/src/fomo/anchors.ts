@@ -87,7 +87,7 @@ export interface MinuteCounts {
   readonly markerNotes: number;
   readonly liveMs: number;
   readonly decode: { readonly legs: number; readonly decoded: number };
-  /** A reason of FOMO_SIGNAL other than `drops-unmeasured` was open in it: the hour gives no reading. */
+  /** A reason of FOMO_SIGNAL other than `rate-unproven` and `drops-unmeasured` was open in it: the hour gives no reading. */
   readonly signalOpen: boolean;
 }
 
@@ -249,7 +249,7 @@ export function createBaselines(): BaselineBook {
   });
 }
 
-export type FomoSignalReason = 'marker-silent' | 'rate-low' | 'ratio-moved' | 'coverage-low' | 'logs-missing' | 'drops-unmeasured';
+export type FomoSignalReason = 'marker-silent' | 'rate-low' | 'ratio-moved' | 'coverage-low' | 'logs-missing' | 'rate-unproven' | 'drops-unmeasured';
 
 export const FOMO_SIGNAL_RULES = Object.freeze({
   silentMs: 600_000,
@@ -326,6 +326,7 @@ export function createFomoSignal(): { step(i: SignalInput): FomoSignal } {
   let goodSince: number | null = null;
   let silent = false;
   let rateLow = false;
+  let proven = false; // P172: the rate was once judged at or over the clear line; never undone
   /** Of the last audit that had one. */
   let coverageBps: number | null = null;
   const low = createAuditReason();
@@ -354,6 +355,7 @@ export function createFomoSignal(): { step(i: SignalInput): FomoSignal } {
       r.notes * 60_000 * 10_000 >= bps * perMin * r.liveMs;
     const quiet = silentLiveMs >= R.silentMs;
     const good = rate !== null && !quiet && (base === null || atLeast(rate, base, R.rateClearBps));
+    proven ||= good && base !== null;
     goodSince = good ? (goodSince ?? monoMs) : null;
     const recovered = goodSince !== null && monoMs - goodSince >= R.rateClearMs;
     silent = quiet || (silent && !recovered);
@@ -392,6 +394,7 @@ export function createFomoSignal(): { step(i: SignalInput): FomoSignal } {
         'ratio-moved': moved.open(),
         'coverage-low': low.open(),
         'logs-missing': i.logsMissingSince !== null && !(Number.isFinite(i.logsMissingSince) && i.monoMs - i.logsMissingSince < R.logsMissingMs),
+        'rate-unproven': !proven,
         'drops-unmeasured': !R.dropRateMeasured,
       };
       const reasons = (Object.keys(on) as FomoSignalReason[]).filter((r) => on[r]);

@@ -79,7 +79,7 @@ describe('what the baselines learn from (P144)', () => {
     return got;
   };
 
-  it("signalOpen: a minute in which any signal step had a measured reason open; 'drops-unmeasured' alone is none", async () => {
+  it("signalOpen: a minute in which any signal step had a measured reason open; 'rate-unproven' and 'drops-unmeasured' are none (P172; P: rate-unproven counted, so a new bot never learns)", async () => {
     assert.deepEqual(await minutesOf({}, () => undefined), [false, false, false]);
     // the logs are missing from the start: open at 40 s, gone by 50 s, all inside the first minute
     const back = (w: PlaneWorld): void => {
@@ -135,9 +135,11 @@ describe('the reasons of FOMO_SIGNAL in the report (C115)', () => {
     w.at(121_000, connect(false));
     await w.until(9_000);
     assert.deepEqual(w.report().signal['drops-unmeasured'], { opened: 0, openMs: 0 }, 'no signal step yet');
+    assert.deepEqual(w.report().signal['rate-unproven'], { opened: 0, openMs: 0 });
     await w.until(151_000);
     const s = w.report().signal;
     assert.deepEqual(s['drops-unmeasured'], { opened: 1, openMs: 140_000 }, 'from the first step on, C110');
+    assert.deepEqual(s['rate-unproven'], { opened: 1, openMs: 140_000 }, 'from the first step on, and no baseline here (P172)');
     // missing for 30 s at the step of 40 s, back by 50 s; missing again from about 62 s: open at 100 s, back by 130 s
     assert.deepEqual(s['logs-missing'], { opened: 2, openMs: 10_000 + 30_000 });
     assert.deepEqual(s['rate-low'], { opened: 0, openMs: 0 });

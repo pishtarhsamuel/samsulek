@@ -410,7 +410,9 @@ const GAPS: DataPlaneReport['gaps'] = Object.freeze({
 });
 const SKIPS: DataPlaneReport['audits']['skipped'] = Object.freeze({ 'feed-unknown': 0, 'page-short': 0, 'stream-down': 0, unread: 0 });
 const FLOW_MINUTES = Object.freeze([1, 5, 15] as const);
-const SIGNAL_REASONS: readonly FomoSignalReason[] = Object.freeze(['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'drops-unmeasured']);
+const SIGNAL_REASONS: readonly FomoSignalReason[] = Object.freeze(['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'rate-unproven', 'drops-unmeasured']);
+/** They say that something is not known yet, not that the hour was bad: such an hour still teaches a baseline (P144, P172). */
+const NOT_KNOWN: ReadonlySet<FomoSignalReason> = new Set<FomoSignalReason>(['rate-unproven', 'drops-unmeasured']);
 
 /** Adds every number of `more` to the same one of `sum`, however deep; both have the same shape. */
 function plus<T>(sum: T, more: T): T {
@@ -712,7 +714,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     }
     lastSignal = s;
     lastSignalAt = at;
-    minute.signalOpen ||= s.reasons.some((r) => r !== 'drops-unmeasured'); // P144: such an hour teaches no baseline
+    minute.signalOpen ||= s.reasons.some((r) => !NOT_KNOWN.has(r)); // P144: such an hour teaches no baseline
     health.signal(s);
     const now = ruleVersionOf(tunables());
     if (now !== version) {

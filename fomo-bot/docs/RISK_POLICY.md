@@ -314,7 +314,7 @@ All breakers stop entries only; exits continue. Every trip and clear is logged a
 | Breaker | Trips when | Stops | Clears |
 |---|---|---|---|
 | DATA_STALE | no slot notification for 5 s; RPC context more than 150 slots behind | all entries | 60 s healthy |
-| FOMO_SIGNAL | an anchor under 30% of its hour-of-day baseline for 10 min; marker/signer or fee/marker ratio moved over 20%; WS coverage under 80% | crowdflow | 30 min at 70% of baseline (paper); owner tap (live) |
+| FOMO_SIGNAL | an anchor under 30% of its hour-of-day baseline for 10 min; marker/signer or fee/marker ratio moved over 20%; WS coverage under 80%; after every start, until the marker was once seen at 70% of its baseline (P172) | crowdflow | 30 min at 70% of baseline (paper); owner tap (live) |
 | DECODE | decode rate 20 points below baseline for 10 min | crowdflow | 30 min normal |
 | RPC_ERRORS | errors over 20% in 2 min, or a P0 request denied | all entries | 5 min clean |
 | PROVIDER_BLOCKED | HTTP 403 | all entries | retry after 15 min |

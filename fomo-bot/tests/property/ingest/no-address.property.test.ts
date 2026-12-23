@@ -302,7 +302,7 @@ const CODES: ReadonlySet<string> = new Set([
   'note-unreadable', 'stale-note', 'ahead-note', 'note-broken', 'note-truncated', 'note-undecoded', 'over-limit', 'dedupe-overflow', 'pool-unresolved', 'mint-evicted',
   'gap-free', 'audited', 'pending', 'hard-gap', 'open-gap', 'slot-unknown', 'unaudited', 'too-few', 'coverage-low',
   'feed-unknown', 'page-short', 'unread', 'marker', 'signer', 'fee-account',
-  'marker-silent', 'rate-low', 'ratio-moved', 'drops-unmeasured',
+  'marker-silent', 'rate-low', 'ratio-moved', 'rate-unproven', 'drops-unmeasured',
 ]);
 
 function clean(r: Run): void {

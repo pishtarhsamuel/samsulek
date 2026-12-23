@@ -863,3 +863,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   after that check has been written down. If writing is slow or fails, the notes stop for five minutes; selling never waits for them.
 - Dec 23, part 3j: a second lock on your Telegram commands. The bot already checked that a message comes from you; now the part that
   runs a command also checks that the message really went through that test. Anything else runs nothing, stops buying and warns you.
+- Dec 23, the reviewers on step 3i, and the fixes: after a restart the bot now waits until it has seen normal FOMO activity again before
+  that activity may count as a reason to buy, and one coin with made-up numbers can no longer cost it a whole minute of notes.

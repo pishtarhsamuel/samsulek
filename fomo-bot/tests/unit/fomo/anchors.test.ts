@@ -9,7 +9,8 @@
 //
 // Where the design is silent the test says which reading it takes ("reading R90" to "reading R105"): each is for the main
 // session to answer. While FOMO_SIGNAL_RULES.dropRateMeasured is false the signal is always open, so the other reasons are
-// read through `reasons` (Drive.step returns them without 'drops-unmeasured', after checking it is there).
+// read through `reasons` (Drive.step returns them without 'drops-unmeasured', after checking it is there, and without
+// 'rate-unproven', after checking that it goes once at most and never comes back).
 //
 // Changed for review R4 part 1 (s.21.20), before its code. P142: `ratio-moved` and `coverage-low` open at one bad audit and
 // close only after 30 minutes of good ones with no hole over 10 minutes; no time without audits closes anything (the
@@ -27,6 +28,15 @@
 //   strict one is taken, and it is what P117 (c) already did.
 // - R354: a side without a baseline still has to be read: an audit whose page did not come says nothing, baseline or not.
 // - R355: `load` still takes a reading whose rate or decode share is null: P144 names 0 and "under 9,000" only.
+//
+// Changed for review R5 part 1 (s.22.14), before its code. P172: `rate-unproven` is open from the first step until one step
+// with a baseline, a judged rate, no silence and at least 70%; then never again. The plane's side of it (the two cases of the
+// review with loaded hours, a new bot's first baseline) is tests/unit/app/data-plane-rate.test.ts.
+// Planted bugs for it: closed from the start; each condition dropped; 70% missed by `>`; the 30% line taken; 30 minutes asked;
+// open again at a low rate, a silence or a lost baseline; the conditions met in different steps; its place in the order.
+// - R500: "the marker is not silent" is the silence itself, now (10 live minutes without a note), as in the 30 good minutes of
+//   `marker-silent`; it does not wait until that reason has closed, which keeps the signal open anyway.
+// - R501: "there is a baseline" is the marker's own (markerPerMin), `ready` or not, as `rate-low` takes it (R104).
 // Signatures are synthetic bytes (sha512 of a label; D13). The random sequences are in
 // tests/property/fomo/anchors.property.test.ts.
 import { describe, it } from 'node:test';
@@ -47,7 +57,7 @@ const DAY = 24 * HOUR;
 /** The brand only, not core/units.ts's bps(): a ratio may be over 10,000 (the fee account runs to 108% of the marker). */
 const b = (n: number): Bps => n as Bps;
 
-const REASONS: readonly string[] = Object.freeze(['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'drops-unmeasured']);
+const REASONS: readonly string[] = Object.freeze(['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'rate-unproven', 'drops-unmeasured']);
 const WORDS: ReadonlySet<string> = new Set([...REASONS, 'marker', 'signer', 'fee-account']);
 
 /** Frozen through, plain data members only, holding finite numbers, booleans, nulls and the listed words. */
@@ -487,7 +497,7 @@ describe('createBaselines: an hour is learned only when it was proven good (P144
       const baselines = book.current(t);
       const a = m % 5 === 0 ? ratioAudit(6_000, 10_300) : null;
       const s = signal.step({ monoMs: t - C, streamLive: true, markerNotes: 10, logsMissingSince: null, baselines, audit: a });
-      const open = s.reasons.some((r: FomoSignalReason) => r !== 'drops-unmeasured');
+      const open = s.reasons.some((r: FomoSignalReason) => r !== 'drops-unmeasured' && r !== 'rate-unproven'); // P144 with P172
       if (t < END) {
         assert.deepEqual([open, baselines.signerRatioBps, book.readings().length], [true, 8_700, 24], `minute ${String(m)}`);
       } else if (!open && closedAt === 0) {
@@ -822,15 +832,22 @@ class Drive {
   notes: number;
   signal: FomoSignal | null = null;
   since: number | null = null;
+  /** The step at which 'rate-unproven' was gone; null while it is open. */
+  proven: number | null = null;
 
   constructor(base: Baselines = NOTHING, notes = 0) {
     this.base = base;
     this.notes = notes;
   }
 
-  /** The reasons but 'drops-unmeasured', which must be there: open, first opened at the first step, frozen through. */
+  /**
+   * The reasons but the two that say something is not known: 'drops-unmeasured' must be there; 'rate-unproven' must be there
+   * from the first step, may go once, after 10 minutes and with a baseline, and never comes back (`proven` says when it went).
+   * Open, first opened at the first step, frozen through.
+   */
   step(at: number, o: Partial<SignalInput> = {}): Others {
-    const s: FomoSignal = this.machine.step(Object.freeze({ monoMs: T + at, streamLive: true, markerNotes: this.notes, logsMissingSince: null, baselines: this.base, audit: null, ...o }));
+    const i: SignalInput = Object.freeze({ monoMs: T + at, streamLive: true, markerNotes: this.notes, logsMissingSince: null, baselines: this.base, audit: null, ...o });
+    const s: FomoSignal = this.machine.step(i);
     this.since ??= T + at;
     this.signal = s;
     plain(s);
@@ -838,7 +855,13 @@ class Drive {
     assert.equal(s.open, true, 'open while the drop rate is not measured');
     assert.equal(s.since, this.since, 'open since the first step');
     assert.ok(s.reasons.includes('drops-unmeasured'));
-    return s.reasons.filter((r: FomoSignalReason) => r !== 'drops-unmeasured');
+    if (s.reasons.includes('rate-unproven')) {
+      assert.equal(this.proven, null, `rate-unproven is back at ${String(at)}`);
+    } else if (this.proven === null) {
+      assert.ok(T + at - this.since >= 600_000 && i.baselines.markerPerMin !== null, `rate-unproven gone too early, at ${String(at)}`);
+      this.proven = at;
+    }
+    return s.reasons.filter((r: FomoSignalReason) => r !== 'drops-unmeasured' && r !== 'rate-unproven');
   }
 
   /** Steps at from + every, ... up to `to`, each alike; every one must answer `expect`. */
@@ -850,9 +873,9 @@ class Drive {
 }
 
 describe('createFomoSignal: drops-unmeasured, open and since', () => {
-  it('the first step opens it: drops-unmeasured alone, not degraded, since that step', () => {
+  it('the first step opens it: rate-unproven and drops-unmeasured, not degraded, since that step', () => {
     const s = createFomoSignal().step({ monoMs: T, streamLive: true, markerNotes: 3, logsMissingSince: null, baselines: NOTHING, audit: null });
-    assert.deepEqual(s, { open: true, reasons: ['drops-unmeasured'], degraded: false, since: T });
+    assert.deepEqual(s, { open: true, reasons: ['rate-unproven', 'drops-unmeasured'], degraded: false, since: T });
     plain(s);
   });
 
@@ -875,11 +898,11 @@ describe('createFomoSignal: drops-unmeasured, open and since', () => {
     assert.equal(d.signal?.since, T);
   });
 
-  it('the reasons come in the order of FomoSignalReason, all six at once (reading R99)', () => {
+  it('the reasons come in the order of FomoSignalReason, all seven at once (reading R99; P: rate-unproven after drops-unmeasured, or before logs-missing)', () => {
     const d = new Drive(based({ markerPerMin: 10, signerRatioBps: b(8_700), feeRatioBps: b(10_300) }));
     d.step(0, { audit: audit(7_000, 1, 1) });
     d.step(10 * MIN, { audit: audit(7_000, 1, 1), logsMissingSince: T });
-    assert.deepEqual(d.signal?.reasons, ['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'drops-unmeasured']);
+    assert.deepEqual(d.signal?.reasons, ['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'rate-unproven', 'drops-unmeasured']);
   });
 
   it('two machines are independent', () => {
@@ -1200,6 +1223,154 @@ describe('createFomoSignal: rate-low, how it clears (P118)', () => {
     d.notes = 0;
     d.run(3_000_000, 3_300_000, MIN, []); // under 70% at once, 35 notes left at 3,300,000: 3.5 a minute
     assert.deepEqual(d.step(3_360_000), ['rate-low'], '28 left');
+  });
+});
+
+describe('createFomoSignal: rate-unproven, open until the rate was once seen good (P172)', () => {
+  /** A machine that made steps at 0, 1, ... 9 minutes, each after the first with `perStep` notes. */
+  const nine = (base: Partial<Baselines>, perStep: number, o: Partial<SignalInput> = {}): Drive => {
+    const d = new Drive(based(base), perStep);
+    d.step(0, { markerNotes: 0 });
+    for (let at = MIN; at <= 9 * MIN; at += MIN) {
+      d.step(at, o);
+    }
+    assert.equal(d.proven, null, 'nothing is judged yet');
+    return d;
+  };
+  const NEVER = null;
+
+  it('all four at their edges at once: 10 minutes after the first step, at 70%: closed at 600,000 ms, not at 599,999; at once, with no 30 minutes to wait (P: closed from the start; the clear time asked; > for >=)', () => {
+    const d = nine({ markerPerMin: 10 }, 7);
+    assert.deepEqual(d.step(599_999, { markerNotes: 0 }), []);
+    assert.equal(d.proven, NEVER);
+    assert.deepEqual(d.step(600_000), []);
+    assert.equal(d.proven, 600_000, '70 notes in 600,000 live ms against 10 a minute');
+    assert.deepEqual(d.signal?.reasons, ['drops-unmeasured']);
+  });
+
+  it('the rate alone: 7,000 of 10,000 closes it, 6,999 does not, and not for hours (P: 69.99% rounded up; the 30% line; no rate asked)', () => {
+    for (const [last, at] of [
+      [700, 600_000],
+      [699, NEVER],
+    ] as const) {
+      const d = nine({ markerPerMin: 1_000 }, 700); // 9 x 700, and 700 or 699 in the tenth minute
+      assert.deepEqual(d.step(600_000, { markerNotes: last }), []);
+      assert.equal(d.proven, at, `${String(last)} in the last minute`);
+    }
+    const under = nine({ markerPerMin: 1_000 }, 699);
+    under.run(540_000, 5 * HOUR, MIN, []);
+    assert.equal(under.proven, NEVER, '69.9% for five hours');
+    under.run(5 * HOUR, 5 * HOUR + 9 * MIN, MIN, [], { markerNotes: 700 });
+    assert.equal(under.proven, NEVER, 'one minute of 699 is left in the window');
+    under.step(5 * HOUR + 10 * MIN, { markerNotes: 700 });
+    assert.equal(under.proven, 5 * HOUR + 10 * MIN);
+  });
+
+  it('the baseline alone: without one it stays open whatever the rate, and it closes in the first step that has one, `ready` or not (R501; P: no baseline read as good, as for the 30 good minutes; `ready` asked)', () => {
+    for (const ready of [true, false]) {
+      const d = nine({ markerPerMin: null, signerRatioBps: b(8_700), feeRatioBps: b(10_300), decodeShareBps: b(9_900), ready }, 500);
+      d.run(540_000, 3 * HOUR, MIN, []);
+      assert.equal(d.proven, NEVER, `ready ${String(ready)}, and no rate to compare with`);
+      d.base = based({ markerPerMin: 10, ready });
+      assert.deepEqual(d.step(3 * HOUR + MIN), []);
+      assert.equal(d.proven, 3 * HOUR + MIN);
+    }
+  });
+
+  it('the judged rate alone: 449,999 live ms of the window are too few, 450,000 are enough (P: closed by a rate that is not judged)', () => {
+    const d = new Drive(based({ markerPerMin: 10 }), 100);
+    d.step(0);
+    d.run(0, 120_000, 30_000, [], { streamLive: false });
+    d.step(150_001, { streamLive: false });
+    d.run(150_000, 570_000, 30_000, []);
+    assert.deepEqual(d.step(600_000), []);
+    assert.equal(d.proven, NEVER, '449,999 live');
+    d.step(600_001);
+    assert.equal(d.proven, 600_001, '450,000 live');
+
+    const down = nine({ markerPerMin: 10 }, 100, { streamLive: false });
+    for (let at = 10 * MIN; at <= 2 * HOUR; at += MIN) {
+      down.step(at, { streamLive: false });
+    }
+    assert.equal(down.proven, NEVER, 'notes, and a stream that was never live');
+  });
+
+  it('the silence alone: against a baseline of 0 every rate is at 70%, and 10 silent minutes keep it open; the next note closes it, though marker-silent stays (R500; P: the silence not asked)', () => {
+    const d = nine({ markerPerMin: 0 }, 0);
+    assert.deepEqual(d.step(600_000), ['marker-silent']);
+    assert.deepEqual(d.step(660_000), ['marker-silent']);
+    assert.equal(d.proven, NEVER);
+    assert.deepEqual(d.step(720_000, { markerNotes: 1 }), ['marker-silent']);
+    assert.equal(d.proven, 720_000);
+    const spoken = nine({ markerPerMin: 0 }, 0);
+    spoken.step(599_000, { markerNotes: 1 });
+    assert.deepEqual(spoken.step(600_000), []);
+    assert.equal(spoken.proven, 600_000, 'the same with one note');
+  });
+
+  it('the four must hold in one and the same step: a rate that was good before there was a baseline proves nothing (P: each remembered on its own)', () => {
+    const d = nine({}, 10); // 100% of the baseline to come
+    d.run(540_000, 20 * MIN, MIN, []);
+    d.run(20 * MIN, 30 * MIN, MIN, [], { markerNotes: 5 });
+    d.base = based({ markerPerMin: 10 });
+    d.run(30 * MIN, 2 * HOUR, MIN, [], { markerNotes: 5 });
+    assert.equal(d.proven, NEVER, '50% ever since the baseline came');
+  });
+
+  it("the review's case (a), a machine started while the rate is at 20%: open for the 10 minutes in which nothing is judged, then beside rate-low, for hours (P: closed when rate-low opens)", () => {
+    const d = new Drive(based({ markerPerMin: 10, ready: true }), 2);
+    for (let at = 0; at < 10 * MIN; at += MIN) {
+      assert.deepEqual(d.step(at), []);
+      assert.deepEqual(d.signal?.reasons, ['rate-unproven', 'drops-unmeasured'], 'what it does not know, it says');
+    }
+    for (let at = 10 * MIN; at <= 3 * HOUR; at += MIN) {
+      d.step(at);
+      assert.deepEqual(d.signal?.reasons, ['rate-low', 'rate-unproven', 'drops-unmeasured'], `at ${String(at)}`);
+    }
+    // the rate comes back: at 70% this reason goes at once, rate-low 30 good minutes later
+    d.notes = 10;
+    d.run(3 * HOUR, 3 * HOUR + 36 * MIN, MIN, ['rate-low']);
+    assert.equal(d.proven, 3 * HOUR + 7 * MIN, '7 x 10 and 3 x 2 are 76 of 100; one step before 68');
+    assert.deepEqual(d.step(3 * HOUR + 37 * MIN), []);
+    assert.deepEqual(d.signal?.reasons, ['drops-unmeasured']);
+  });
+
+  it("the review's case (b), started at 50%: rate-low never opens, so this reason alone keeps it open, for as long as the rate stays there (P: under 30% asked; closed after 10 minutes)", () => {
+    const d = new Drive(based({ markerPerMin: 10, ready: true }), 5);
+    d.step(0);
+    for (let at = MIN; at <= 6 * HOUR; at += MIN) {
+      assert.deepEqual(d.step(at), []);
+      assert.deepEqual(d.signal?.reasons, ['rate-unproven', 'drops-unmeasured'], `at ${String(at)}`);
+    }
+  });
+
+  it('once closed it never opens again: a rate at 50%, at 20%, a silence, a stream down for hours, a lost baseline, one ten times as high, bad audits (P: open again at each)', () => {
+    const later: readonly [string, (d: Drive, at: number) => void][] = [
+      ['50%', (d, at) => void d.step(at, { markerNotes: 5 })],
+      ['20%', (d, at) => void d.step(at, { markerNotes: 2 })],
+      ['silent', (d, at) => void d.step(at, { markerNotes: 0 })],
+      ['down', (d, at) => void d.step(at, { markerNotes: 0, streamLive: false })],
+      ['no baseline', (d, at) => void d.step(at, { baselines: NOTHING })],
+      ['a higher baseline', (d, at) => void d.step(at, { baselines: based({ markerPerMin: 100 }) })],
+      ['bad audits', (d, at) => void d.step(at, { audit: audit(0, 1, 1, T + at) })],
+      ['logs missing', (d, at) => void d.step(at, { logsMissingSince: T })],
+    ];
+    for (const [what, go] of later) {
+      const d = nine({ markerPerMin: 10, signerRatioBps: b(8_700), feeRatioBps: b(10_300) }, 10);
+      d.step(10 * MIN);
+      assert.equal(d.proven, 10 * MIN, what);
+      for (let at = 11 * MIN; at <= 2 * HOUR; at += MIN) {
+        go(d, at); // Drive.step refuses it when it is back
+      }
+      assert.ok(!(d.signal?.reasons.includes('rate-unproven') ?? true), what);
+    }
+  });
+
+  it('a new machine knows nothing of the one before it: open again after a restart (P: remembered in the module)', () => {
+    const before = nine({ markerPerMin: 10 }, 10);
+    before.step(10 * MIN);
+    assert.equal(before.proven, 10 * MIN);
+    nine({ markerPerMin: 10 }, 10); // its nine steps are all open
   });
 });
 

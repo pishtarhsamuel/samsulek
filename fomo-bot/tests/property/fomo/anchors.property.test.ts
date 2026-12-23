@@ -3,7 +3,7 @@
 // history at each step instead of carrying a state forward:
 // - no input sequence, bad steps included, makes `open` false or drops 'drops-unmeasured' while dropRateMeasured is false;
 // - the reasons and `degraded` equal the reference's over random steps (250 ms to 2 minutes apart; live flags, notes,
-//   audits, baselines on and off), and the runs together open and clear each of the five other reasons;
+//   audits, baselines on and off), and the runs together open and clear each of the other reasons;
 // - current() and readings() equal the reference's over random hours, audits, loads, late calls and clocks gone back;
 // - every returned object is frozen through and holds finite numbers, booleans, nulls and the listed words only;
 // - readings() of one book, written as JSON and loaded into a new one, gives the same current();
@@ -11,6 +11,8 @@
 // Changed for review R4 part 1 (s.21.20), before its code: the reference opens the two audit reasons at one bad audit and
 // closes them after 30 minutes of good ones (P142: looked back over, audit by audit), makes a reading only from an hour
 // proven good and loads none with a rate of 0 or a decode share under 9,000 (P144).
+// Changed for review R5 part 1 (s.22.14), before its code: the reference has `rate-unproven` (P172), open until one step had a
+// baseline, a judged rate, no silence and 70%; no input brings it back (R500, R501).
 // Where the design is silent the reference takes the readings of tests/unit/fomo/anchors.test.ts (R90 to R107, R352 to R355), named
 // where they are used.
 import { describe, it } from 'node:test';
@@ -28,7 +30,7 @@ const MIN = 60_000;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const b = (n: number | null): Bps | null => n as Bps | null; // the brand only: a ratio may be over 10,000
-const WORDS: ReadonlySet<string> = new Set(['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'drops-unmeasured', 'marker', 'signer', 'fee-account']);
+const WORDS: ReadonlySet<string> = new Set(['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'rate-unproven', 'drops-unmeasured', 'marker', 'signer', 'fee-account']);
 
 /** Frozen through, plain data members only, holding finite numbers, booleans, nulls and the listed words. */
 function plain(v: unknown, path = 'value'): void {
@@ -159,6 +161,12 @@ function reference(steps: readonly SignalInput[]): { readonly reasons: readonly 
   };
   const latched = (k: number, opens: readonly boolean[]): boolean => lastWhere(k, (i) => opens[i] === true) > lastWhere(k, (i) => clears[i] === true);
 
+  /** P172: one step, this one or one before it, had all four: a baseline, a judged rate, no silence, 70%. */
+  const proven = all.map((i) => {
+    const base = step(i).baselines.markerPerMin;
+    return base !== null && rate[i]?.judged === true && silent[i] === false && against(i, base, 7_000) >= 0n;
+  });
+
   // the audits: judged for each rule on its own (P117 (c)), by the step's time (R105)
   const kind = all.map((i): 'moved' | 'normal' | null => {
     const { audit, baselines } = step(i);
@@ -198,6 +206,7 @@ function reference(steps: readonly SignalInput[]): { readonly reasons: readonly 
       ...(moved(k) ? ['ratio-moved'] : []),
       ...(uncovered(k) ? ['coverage-low'] : []),
       ...(missing !== null && at(k) - missing >= 30_000 ? ['logs-missing'] : []),
+      ...(proven.slice(0, k + 1).includes(true) ? [] : ['rate-unproven']),
       'drops-unmeasured',
     ];
     return { reasons, degraded: last >= 0 && (cover[last] ?? 0) < 9_500 };
@@ -315,7 +324,7 @@ describe('createFomoSignal: properties (s.20.10)', () => {
       }),
       { numRuns: 300, examples: EXAMPLES },
     );
-    for (const r of ['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing']) {
+    for (const r of ['marker-silent', 'rate-low', 'ratio-moved', 'coverage-low', 'logs-missing', 'rate-unproven']) {
       assert.ok((opened.get(r) ?? 0) > 0, `${r} opened in some run`);
       assert.ok((cleared.get(r) ?? 0) > 0, `${r} cleared in some run`);
     }
@@ -339,6 +348,7 @@ describe('createFomoSignal: properties (s.20.10)', () => {
         const twin = createFomoSignal(); // never given a bad step
         let now: number | null = null;
         let first: number | null = null;
+        let isProven = false;
         for (const o of list) {
           const monoMs: number = now === null ? (Number.isFinite(o.gap) ? 1_000_000 + Math.abs(o.gap) : o.gap) : now + o.gap;
           const input: SignalInput = {
@@ -365,6 +375,9 @@ describe('createFomoSignal: properties (s.20.10)', () => {
           const s: FomoSignal = machine.step(input);
           assert.equal(s.open, true);
           assert.ok(s.reasons.includes('drops-unmeasured'));
+          assert.ok(!(isProven && s.reasons.includes('rate-unproven')), 'P172: closed for the life of the machine');
+          isProven ||= !s.reasons.includes('rate-unproven');
+          assert.ok(!isProven || monoMs - first >= 600_000, 'not before the rate is judged');
           assert.equal(s.since, first);
           assert.equal(new Set(s.reasons).size, s.reasons.length, 'no reason twice');
           plain(s);
