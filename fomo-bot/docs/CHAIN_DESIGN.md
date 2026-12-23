@@ -1103,7 +1103,7 @@ Conditions for later steps (noted here, not reviewed yet):
   observation, app/snapshot.ts); the loop's own clock is the guarded one.
 - Phase 7 (cli/): the engine and the read client get the same `systemWall` and `systemMono`; the stream is
   made before the read client and handed to it.
-- Before Phase 7, for the owner: a computer that sleeps (the owner's PC, D4 (11)) wakes with its wall clock
+- (On Windows probably not so: VERIFIED_FACTS s.20, PHASE3_DESIGN s.24.18.) Before Phase 7, for the owner: a computer that sleeps (the owner's PC, D4 (11)) wakes with its wall clock
   ahead of its monotonic clock by the sleep's length, which is a halt here that only the owner lifts. On the
   VPS this does not happen. To decide with the Phase 7 setup guide (for example: after a long gap the bot
   starts again instead, its boot checks and the first reading deciding).

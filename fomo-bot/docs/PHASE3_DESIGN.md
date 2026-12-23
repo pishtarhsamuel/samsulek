@@ -9126,3 +9126,55 @@ For the owner to know, no decision needed:
 
 **Older texts to correct when this is built**: ARCHITECTURE s.8 (a /sell row, `/resume pause`, the pause at the first message), s.11 (409, the lock), s.12 (the next tick); ENGINE s.7 (409, the command list); RISK_POLICY s.9 (one sentence: the 10 orders of P182;
 "then pauses" becomes "pauses first"); CLAUDE.md of fomo-bot needs nothing.
+
+### 24.17 Step 3k-1 in detail: what a paper sale takes out of the pool (C85, C113)
+
+**The fault.** `fillAt` prices a sale in three steps: the venue's exact rule gives `p.out` and `p.venueFee`; the plan's extra fee takes a haircut off the output and adds the same amount to the venue fee; then the
+competition share comes off the output, rounded down, and is stored nowhere. `overlayOf` takes `out + venueFee` out of the pool, so the competition share stays in it. A later part sale of the same position then sees
+slightly more SOL than there would be: paper looks a little better than it should.
+
+**The haircut needs nothing** (the open point of s.24.14): it is already inside the stored venue fee. With `kept` the output after the haircut, `kept + venueFee = p.out + p.venueFee`, the whole amount of the formula. Only `kept - out` is missing.
+
+**The rule.** In `overlayOf`, for a landed sale in the pool asked for:
+
+    full = ceil((out + 1) x 10,000 / (10,000 - C))      C = TUNABLE_BOUNDS.paper.competitionBpsPerLeg's upper bound (300)
+    quoteRemoved += full + venueFee
+
+- **Never less than the truth**: `out = floor(kept x (10,000 - c) / 10,000)` with c at most C, so `kept < (out + 1) x 10,000 / (10,000 - c) <= full`.
+- **At most how much more**: with c at its lowest (50) about 2.6% of the output, and one lamport. It only makes a later sale of the same position look worse. No limit and no stored number changes.
+- C is read from config/caps.ts, not written again. The bound may be raised later; it must not be lowered while a position with older sales is open (its share could then be above the new bound).
+- Buys, failed and expired fills, closes and other pools: as today. What is refused with `bad-overlay`: as today, with the same checks and order.
+- `exactOut`, `exactQuote`, `fillQuote`, the shadow and safety/cost.ts do not change. The shadow halves the reserves after the same overlay.
+- Only one fill is ever short of this: a paper model made by hand with a share over C (the config cannot hold one).
+
+**ENGINE_DESIGN s.4, "Own impact"** says instead: `- sum of sells (the output before the competition share, at its largest, + venue fee)`; s.4's note 4 the same.
+
+**Tests to write first** (P: planted bugs aimed here):
+- one landed sale by hand: out 19,000,000 and fee 60,000 give quoteRemoved 19,647,630 (P: the old rule; floor for ceil; `out` for `out + 1`; 50 for 300; the fee scaled too; the haircut added twice). An output of 0: 2 and the fee.
+- several sales in one pool, and in two pools: each scaled alone, then summed (P: the sum scaled).
+- a buy, a failed or expired sale, a close: unchanged.
+- **the property**: random reads of both venues, 2 to 5 part sales one after the other, each priced by `fillQuote` on the overlay of the ones before, with random competition shares from 50 to 300, plan fees above and at the read's, at 1x:
+  the overlay's `quoteRemoved` is never below the sum of the amounts the formula gave (`fillQuote` with no share cannot be had, so the test works the whole amount out by itself: the exact rule's gross on the market after the exact replay), and at most
+  that times 10,300 / 10,000 and 2 lamports a sale more (P: each of the bugs above).
+- a sale in parts through the overlay never brings more SOL in total than the whole at once (P: the old rule, if it can break it; say so if it cannot).
+- C98's agreement tests (safety/cost-agreement) and the round-trip property hold unchanged.
+
+### 24.18 What the research of 2026-12-23 changes (U50, U51, U52, U55; VERIFIED_FACTS s.20)
+
+The Linux halves are proven here. The Windows halves are read in the sources and stay UNVERIFIED until `fomo.cmd check` on the owner's PC (C139). docs/research/pc-check.mjs is its base.
+
+- **P194, the run lock (P189 holds, with this added; 3k-8).** The handle lives in a module-level variable of storage/run-lock.ts: a handle nobody holds is garbage collected, and the lock with it. `journal_mode = DELETE`, then
+  `BEGIN EXCLUSIVE`; "busy" (errcode, low byte 5) at either step is "held", anything else throws. A busy timeout of 2 s, since Windows may free a dead process's lock late. Nothing in the bot, backups included, opens, copies or
+  deletes `run/lock.sqlite` with node:fs: on Linux the holder's own close of the file drops the lock. An architecture rule names the file's one user. A local disk only.
+- **P195, the signals (P192 holds; 3k-8).** SIGINT with `on`, never `once` (with `once` the second Ctrl+C kills). SIGBREAK counts like SIGINT. No SIGHUP listener on Windows: it buys about 5 s against a stop of up to 30 s.
+  The stop is tried through fomo.cmd too: cmd.exe may ask its own question and lose the exit code.
+- **P196, a gap (corrects the sleep row of s.24.11; 3k-5 and 3k-7).** On Windows the monotonic clock counts the sleep, so both clocks jump together: no clock halt is expected there, and old beats open DATA_STALE. On Linux the wall clock
+  jumps alone, and the guard judges it. So the loops look for a gap themselves: more than 5 s between two steps, on either clock.
+  - Exit loop: after a gap every position gets its 60 s to find a mark again, as after a start (P185). Otherwise rule 5 would sell everything on waking before one fresh price was tried. Every other rule works at once with the first fresh mark.
+    Only a gap does this, never a slow or failing read; two gaps within 10 minutes give it once.
+  - Run loop: a gap over 60 s opens RESOURCES for 10 minutes and gives one alert, `slept`, with its length.
+- **P197, the token (s.24.5 item 3 holds for the process and its later children).** No copy of the environment is made before the delete. The other fomo commands delete the name too. The runbook: after the last stop
+  `Remove-Item Env:FOMO_BOT_TOKEN`, then close the window. On a Linux server the starting value stays readable to the same user and root: Phase 7 decides how the token gets in (C140 also).
+- **The console**: the runbook asks for Windows Terminal, and says not to click into a classic window: selected text can hold back output, and with it the bot.
+
+**For the risk-guardian also**: P196, the 60 s after a gap. **For the security-auditor also**: P194, P197.

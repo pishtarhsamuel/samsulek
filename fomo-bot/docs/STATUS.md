@@ -180,7 +180,7 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
 **Part 2 is designed** (2026-12-23, PHASE3_DESIGN s.24, UNREVIEWED until R6; P175 to P193, C134 to C141, U50 to U56): the process entry, the run loop, the exit loop, and /pause, /kill, /panic and
 /sell in Telegram, none of which exist yet. Nine steps: 3k-1 (the overlay fix, C113), 3k-2 (stop commands), 3k-3 (what T1 checks), **R6**, 3k-4 (exit rules, marks), 3k-5 (exit loop), 3k-6 (held probe, slot
 poll), **R7**, 3k-7 (run loop), 3k-8 (the programs, run lock, runbook), **R8**, 3k-9 (guard hook with the owner's prompt, the owner's first run). One owner question (s.24.15: the first paper runs without
-Docker Desktop). Phase 3 is done when both parts are. **Next: 3k-1**, and U50, U51, U52 and U55 by the researcher. For the owner's step summaries: paper orders wait about a second longer an attempt, so that no result can
+Docker Desktop). Phase 3 is done when both parts are. U50, U51, U52 and U55 are researched (s.24.18; proven on Linux, to be tried on the owner's PC). **Next: 3k-1** (s.24.17). For the owner's step summaries: paper orders wait about a second longer an attempt, so that no result can
 use a price from before the decision, and paper orders lost to failed reads are counted beside every result (C123).
 The model question of 2026-12-22 is settled (2026-12-23): the owner stays on the stronger model. The two reviewers inherit the session's
 model; the owner agreed to pin them to the stronger one if the session ever moves to a cheaper model (.claude/agents/, not changed).
@@ -657,7 +657,7 @@ Branches:
 For the owner (no question open):
 - Make the GitHub repository private (D2); send the Helius email when you like; turn on GitHub 2FA before
   Phase 7.
-- Before Phase 7: a PC that sleeps wakes into a clock halt (CHAIN_DESIGN s.26); decide then how paper on
+- Before Phase 7: a PC that sleeps wakes into a clock halt on Linux, probably not on Windows (CHAIN_DESIGN s.26, PHASE3_DESIGN s.24.18); decide then how paper on
   the PC should handle it.
 - Later, before Phase 4's rug exits (PHASE3_DESIGN): should a creator ban survive a restart as a keyed
   fingerprint that cannot be turned back into the address (recommended: yes).

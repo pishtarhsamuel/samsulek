@@ -886,6 +886,34 @@ Init/Close events, ClaimCashbackEvent, ExtendAccountEvent, TradeEvent, BuyEvent,
 programs emit exactly these 59 (the public IDL is pump's published interface, not the deployed binary; s.19's 0 unknown
 in 15,036 notes is consistent with it). To confirm: a longer recording counting each name and its payload length.
 
+## 20. Phase 3 part 2: the run lock, signals, sleep, the environment (research 2026-12-23)
+
+For PHASE3_DESIGN s.24 (U50, U51, U52, U55; C120). Sources: **[node]** github.com/nodejs/node tag v26.13.0 (libuv 1.52.1 in
+deps/uv, SQLite 3.54.0 in deps/sqlite/sqlite3.c). **[ms]** MicrosoftDocs/sdk-api, win32 and Console-Docs on GitHub, no commit
+pinned. **[man]** mkerrisk/man-pages (master). **[sqlite]** sqlite.org, seen only through search. **[try]** real processes on
+Node 26.13.0, Linux 6.18, ext4. Blocked here: www.sqlite.org, learn.microsoft.com, man7.org. **Nothing was run on Windows.**
+
+| Fact | Value | Source | Checked | Confidence |
+|---|---|---|---|---|
+| U50: an exclusive transaction as run lock, Linux | `BEGIN EXCLUSIVE` held open keeps a second process out: errcode 5 in under 1 ms, or after the busy timeout. Same after 60 s idle and while the holder is stopped. After kill -9: 20 of 20 starts took it with timeout 0. 8 starts at once: one winner in each of 15 rounds. Leftover or garbage -journal and -wal files do no harm. Junk file: errcode 26; no folder: 14 | [try] | 2026-12-23 | HIGH |
+| U50: how the lock is lost while the process lives, Linux | (1) the DatabaseSync handle is garbage collected; (2) the holder itself opens and closes the lock file with node:fs (POSIX locks end at any close); (3) the file is deleted, and the next start makes a new one | [try]; sqlite3.c, comment on POSIX advisory locks | 2026-12-23 | HIGH |
+| U50: journal mode for a lock file | `delete`: EXCLUSIVE is a lock on the main file. In WAL, EXCLUSIVE equals IMMEDIATE, and -wal and -shm stay after a kill | [try]; [sqlite] lang_transaction.html | 2026-12-23 | HIGH (tried), MEDIUM (the WAL rule) |
+| U50: Windows | SQLite locks with LockFileEx (fail immediately), 3 tries on the pending byte because of indexing and antivirus software; every failure but an invalid handle is "busy". Locks of a terminated process are unlocked by the system, but the time "depends upon available system resources": use a busy timeout | sqlite3.c winLock; [ms] LockFileEx | 2026-12-23 | HIGH (texts); UNVERIFIED on a PC |
+| U50: network drives | SQLite's pages warn that file locking on network file systems is often broken; WAL does not work there. OneDrive: no official text found | [sqlite] faq.html, howtocorrupt.html | 2026-12-23 | MEDIUM |
+| Node has no file lock between processes | `worker_threads.locks` works inside one process; libuv's Windows flag UV_FS_O_EXLOCK is not exported by Node | [node] doc/api/fs.md, worker_threads.md, deps/uv/src/win/fs.c | 2026-12-23 | HIGH |
+| U51: Ctrl+C and Ctrl+Break on Windows | SIGINT and SIGBREAK, no time limit; without a listener the process ends. Two during a busy event loop can arrive as one | [node] deps/uv/src/win/signal.c, doc/api/process.md; [ms] handlerroutine.md | 2026-12-23 | HIGH (texts); UNVERIFIED on a PC |
+| U51: a 30 s async stop after SIGINT, Linux | Finished at 30.1 s, exit 0, with a second SIGINT after 5 s (listener set with `on`); with `once` the second one kills | [try] | 2026-12-23 | HIGH |
+| U51: closing the console window | SIGHUP if a listener is set, then the process is ended: after 5,000 ms (Microsoft) or "about 10 seconds" (Node, libuv). A 30 s stop cannot finish | [ms] handlerroutine.md; [node] process.md; nodejs/node issue 10165 | 2026-12-23 | HIGH (too short); the exact time UNVERIFIED |
+| U51: SIGTERM, log-off, shutdown on Windows | SIGTERM never arrives; process.kill ends the target at once; libuv ignores log-off and shutdown | [node] process.md, win/signal.c | 2026-12-23 | HIGH (texts); UNVERIFIED on a PC |
+| U52: monotonic clock during sleep, Windows | hrtime, performance.now and libuv's timers use QueryPerformanceCounter, which includes standby, hibernate and connected standby: it jumps with the wall clock, and overdue timers fire on waking | [node] win/util.c, win/core.c, win/detect-wakeup.c; [ms] acquiring-high-resolution-time-stamps.md | 2026-12-23 | HIGH (texts); UNVERIFIED on a PC |
+| U52: the same, Linux | CLOCK_MONOTONIC stands still while suspended; timers wait out the rest | [node] unix/linux.c; [man] clock_getres.2, epoll_wait.2 | 2026-12-23 | HIGH (texts), not tried |
+| U55: deleting a name from the process's environment, Linux | Gone for the process, new children, new Workers and diagnostic reports. `/proc/<pid>/environ` keeps the starting value, also for other processes of the user. A copy made before the delete still passes it on | [try]; [man] proc.5 | 2026-12-23 | HIGH |
+| U55: the same, Windows | Deleted from the process's own environment, so later children do not inherit it; no other process changes, so the shell (and the cmd.exe of a .cmd) keeps its copy. What a tool shows afterwards: UNVERIFIED | [node] win/util.c, src/node_env_var.cc; [ms] SetEnvironmentVariableW | 2026-12-23 | HIGH (texts); UNVERIFIED on a PC |
+
+Two things only GitHub reports say (LOW): cmd.exe asks "Terminate batch job (Y/N)?" after Ctrl+C in a .cmd file, and its exit
+code may be lost; a click that selects text in a classic console window can hold back the program's output, and with it the
+whole process. To be tried on the owner's PC with docs/research/pc-check.mjs (temp folder only, no network, no secrets).
+
 ## Superseded assumptions
 
 | Earlier assumption | Where | Now |
@@ -946,6 +974,7 @@ in 15,036 notes is consistent with it). To confirm: a longer recording counting 
 | FOMO's notes on the public stream can end in `Log truncated` at 10,000 B | agave default (s.10, s.11) | None of 15,036, though 451 held over 10,000 B (up to 13,801): the public node's limit is set higher (s.19) |
 | A second identical subscription can deliver duplicate notes (dedupe across `sub`s, C25) | PHASE3_DESIGN s.5.1 | It returns the same id and delivers each note once; one logsUnsubscribe ends both (agave v4.4.2; live, s.19) |
 | PumpSwap `virtual_quote_reserves` negative: not seen live | s.18 U38 (UNVERIFIED list) | 172 of 6,938 live Buy/Sell events were negative (s.19) |
+| A PC that sleeps wakes with its wall clock ahead of its monotonic clock: a clock halt | CHAIN_DESIGN s.26 | true for Linux; on Windows the monotonic clock counts the sleep, so no drift is expected (s.20; to be tried on the PC) |
 
 ## UNVERIFIED: design around these
 
@@ -988,3 +1017,7 @@ partly measured, in this sandbox only: 34 unplanned 1006 closes in 60 minutes, e
 unknown. Still UNVERIFIED: DFlow's id from DFlow's docs, OKX's router id from OKX's docs, the `prepare_vault` and
 `BiSoN...` programs, the drop rate and its cause on the VPS, the public node's exact log limit, and the FOMO rate over a
 whole day.
+
+Update 2026-12-23 (section 20): still UNVERIFIED, all on the owner's Windows PC: the run lock with two processes and a kill; Ctrl+C,
+also through a .cmd; the time after closing the window; sign-out; both clocks over a 5 minute sleep; whether tools still show a
+deleted environment name; whether selecting text in a classic console holds the process; OneDrive and an open SQLite file.
