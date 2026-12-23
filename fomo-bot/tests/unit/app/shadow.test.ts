@@ -551,7 +551,7 @@ describe('the shadow on the real plane: it reads, it counts, it keeps nothing', 
       assert.equal(run.report().data.vets.vets, 1);
       run.stop();
       assert.deepEqual(readdirSync(dir), []);
-      for (const maker of ['bootStorage', 'createEngineAuthority', 'createAnchorFile', 'createKillSentinel', 'createExitWatch']) {
+      for (const maker of ['bootStorage', 'createEngineAuthority', 'createAnchorFile', 'createKillSentinel', 'createExitWatch', 'createRecords']) {
         assert.ok(!made.includes(maker), maker);
       }
       assert.deepEqual(['createDataPlane', 'createTimeGuard', 'createSlotFeed'].map((m) => made.filter((x) => x === m).length), [1, 1, 1], 'one guard and one feed (P19)');
@@ -573,6 +573,7 @@ describe('the shadow on the real plane: it reads, it counts, it keeps nothing', 
     const run = spy.startReadOnlyShadow(options(p));
     const o = seen.o;
     assert.ok(o !== null);
+    assert.equal(o.records, null, 'nothing is stored, and no pass is usable (s.22.7)');
     assert.deepEqual([o.tunables() === DEFAULT_TUNABLES, o.openPositions(), o.rawWall === p.net.options.rawWall, o.mono === p.net.options.mono], [true, 0, true, true]);
     await p.net.until(400_000);
     const clock = (): number => run.report().data.health.breakers.clock.openMs;

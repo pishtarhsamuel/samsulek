@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import type * as planeFile from '../../../src/app/data-plane.ts';
-import type { DataPlane, DataPlaneOptions, DataPlaneReport } from '../../../src/app/data-plane.ts';
+import type { DataPlane, DataPlaneOptions, DataPlaneReport, PlaneRecords } from '../../../src/app/data-plane.ts';
 import type { Alert, LatchReason } from '../../../src/app/faults.ts';
 import type { HealthLog } from '../../../src/app/health.ts';
 import { SLOT_FEED_DEFAULTS, createSlotFeed } from '../../../src/app/slots.ts';
@@ -31,6 +31,9 @@ import { parseLossless, stringifyLossless, type Json } from '../../../src/core/j
 import { slot, type Address, type Slot } from '../../../src/core/solana.ts';
 import type { Tagger } from '../../../src/core/tags.ts';
 import { FOMO } from '../../../src/fomo/addresses.ts';
+import type { HourReading } from '../../../src/fomo/anchors.ts';
+import type { FlowMinuteRecord } from '../../../src/fomo/flow.ts';
+import type { VetVerdict } from '../../../src/safety/vet.ts';
 import { curveTrade, noteLines, poolTrade, synth, synthSig, topLevel } from '../fomo/flow-fixtures.ts';
 import { TAGGER, curveBuy, mintKey, poolBuy, poolKey, userKey } from '../ingest/notes-fixtures.ts';
 import type { Secret } from '../ingest/leak-scan.ts';
@@ -111,7 +114,36 @@ export interface Knobs {
   openPositions: number | null;
 }
 
+/** A recorder in memory (step 3i-4): it stores everything it is given, says so, and has the hours a test put in `stored`. */
+export interface MemoryRecords extends PlaneRecords {
+  readonly verdicts: { readonly at: number; readonly v: VetVerdict }[];
+  readonly samples: { readonly at: number; readonly coins: readonly FlowMinuteRecord[] }[];
+  readonly given: { readonly at: number; readonly rs: readonly HourReading[] }[];
+  /** When the stored hours were asked for. */
+  readonly loads: number[];
+  stored: readonly HourReading[];
+}
+export function memoryRecords(now: () => number = () => 0): MemoryRecords {
+  const m: MemoryRecords = {
+    verdicts: [],
+    samples: [],
+    given: [],
+    loads: [],
+    stored: [],
+    verdict: (v) => m.verdicts.push({ at: now(), v }) > 0,
+    sample: (coins) => void m.samples.push({ at: now(), coins }),
+    hours: (rs) => void m.given.push({ at: now(), rs }),
+    readHours: () => {
+      m.loads.push(now());
+      return m.stored;
+    },
+  };
+  return m;
+}
+
 export interface PlaneWorld {
+  /** What the plane was given to record with, unless `change` gave it another. */
+  readonly records: MemoryRecords;
   readonly plane: DataPlane;
   readonly options: DataPlaneOptions;
   readonly knobs: Knobs;
@@ -438,6 +470,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     },
   };
   const tagger: Tagger = TAGGER;
+  const records = memoryRecords(() => clock.mono - M0);
   const options: DataPlaneOptions = change({
     endpoint: PUBLIC_MAINNET,
     transport: { post },
@@ -490,6 +523,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     log,
     tagger,
     random: { unitInterval: () => 0 },
+    records,
     tunables: () => knobs.tunables,
     openPositions: () => knobs.openPositions,
   });
@@ -511,6 +545,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
   };
   return {
     plane,
+    records,
     options,
     knobs,
     clock,

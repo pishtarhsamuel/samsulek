@@ -351,9 +351,10 @@ function wiringMembers(sf: ts.SourceFile): Map<string, string> {
 describe('app/data-plane.ts: the file (R21, R22)', () => {
   // (3g-7, s.20.1: NEVER_SEEN "stays exported": required now, where it was only allowed)
   // (3h-5, s.21.2: createDataPlane and PLANE_RULES; its tests are data-plane-loops.test.ts and data-plane-report.test.ts)
-  it('exports createSafety, entryCostOf, entryVerdictOf, ruleVersionOf, NEVER_SEEN, createDataPlane and PLANE_RULES, nothing else (P: a stub probe exported; NEVER_SEEN removed)', () => {
+  // (3i-4, s.22.5: recorded, the wrap that makes a pass usable only when it is stored; data-plane-records.test.ts)
+  it('exports createSafety, entryCostOf, entryVerdictOf, ruleVersionOf, recorded, NEVER_SEEN, createDataPlane and PLANE_RULES, nothing else (P: a stub probe exported; NEVER_SEEN removed)', () => {
     const names = Object.keys(planeFile).sort();
-    const core = ['createDataPlane', 'createSafety', 'entryCostOf', 'entryVerdictOf', 'ruleVersionOf'];
+    const core = ['createDataPlane', 'createSafety', 'entryCostOf', 'entryVerdictOf', 'recorded', 'ruleVersionOf'];
     assert.ok(core.every((n) => names.includes(n)), show(names));
     assert.deepEqual(names, ['NEVER_SEEN', 'PLANE_RULES', ...core]);
     assert.ok(Object.isFrozen(planeFile.NEVER_SEEN));

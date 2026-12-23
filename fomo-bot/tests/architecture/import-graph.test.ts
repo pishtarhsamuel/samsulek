@@ -495,6 +495,12 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     files: [],
     why: 'the tally is handed its clock and the vet it counts and imports nothing at run time (s.21.12, A12)',
   },
+  // step 3i-3 (PHASE3_DESIGN s.22.8, A12): the recorder writes through the two repositories and sorts what went wrong; it is
+  // handed its clocks, its guard and its sinks, and reaches no order, no approval and no vet (types are free)
+  'app/records.ts': {
+    files: ['storage/repo-safety.ts', 'storage/repo-flow.ts', 'app/faults.ts'],
+    why: 'a stored verdict is a record: its writer reaches no order, no approval, no clock and no vet (s.22.8, A12)',
+  },
 };
 /**
  * Where A12 allows a file but only some of its values (step 3g-3, PHASE3_DESIGN s.20.1's import table: fomo/trades.ts
@@ -7385,6 +7391,69 @@ describe('architecture: step 3h-4 (PHASE3_DESIGN s.21.2 and s.21.12: the read pl
       ],
       [rel, 'export const f = 1_000;'], // the import is allowed, not demanded
     ]);
+  });
+});
+
+describe('architecture: step 3i-3 (PHASE3_DESIGN s.22.8: the recorder)', () => {
+  it('CANARY: A4, app/records.ts only from app/engine.ts at run time, by a static import, handed on by none', () => {
+    const only = 'app/records.ts may be imported at runtime only by app/engine.ts (';
+    const named = "import { createRecords } from './records.ts';\nexport const f = createRecords;";
+    flaggedFor([
+      ['app/data-plane.ts', named, only],
+      ['app/approve-tx.ts', named, only],
+      ['cli/x.ts', "import { createRecords } from '../app/records.ts';\nexport const f = createRecords;", only],
+      // the other forms, and a re-export by the file that may have it
+      ['app/x.ts', "import * as m from './records.ts';\nexport const f = m;", only],
+      ['app/x.ts', "import './records.ts';", only],
+      ['app/x.ts', "export const load = async (): Promise<unknown> => import('./records.ts');", only],
+      ['app/x.ts', "import { type Records, createRecords } from './records.ts';\nexport const f = createRecords;\nexport type R = Records;", only],
+      ['app/x.ts', "export { createRecords } from './records.ts';", only],
+      ['app/engine.ts', "export { createRecords } from './records.ts';", only],
+      ['app/engine.ts', "export * from './records.ts';", only],
+      ['app/engine.ts', "export const load = async (): Promise<unknown> => import('./records.ts');", only],
+      // look-alikes: of the importer, and of the file
+      ['app/Engine.ts', named, only],
+      ['app/engine2.ts', named, only],
+      ['app/x.ts', "import { createRecords } from './Records.ts';\nexport const f = createRecords;", only.replace('records.ts', 'Records.ts')],
+    ]);
+    for (const [rel, text] of [
+      ['app/engine.ts', "import { createRecords, type RecordCounts } from './records.ts';\nexport const f = createRecords;\nexport type C = RecordCounts;"],
+      ['app/x.ts', "import type { RecordCounts } from './records.ts';\nexport type C = RecordCounts;"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], text);
+    }
+  });
+
+  it('CANARY: A12, app/records.ts imports at run time the two repositories and the faults alone (types are free); no clock of its own', () => {
+    const rel = 'app/records.ts';
+    const runs = 'may import at runtime only storage/repo-safety.ts, storage/repo-flow.ts, app/faults.ts';
+    flaggedFor([
+      [rel, "import { insertBuyOrder } from '../storage/repo-orders.ts';\nexport const f = insertBuyOrder;", runs],
+      [rel, "import { persistHaltTx } from './approve-tx.ts';\nexport const f = persistHaltTx;", runs],
+      [rel, "import { systemTimers } from '../core/clock.ts';\nexport const f = systemTimers;", runs],
+      [rel, "import { VET_CHECKS } from '../safety/vet.ts';\nexport const f = VET_CHECKS;", runs],
+      [rel, "import { minuteRecordOf } from '../fomo/flow.ts';\nexport const f = minuteRecordOf;", runs],
+      [rel, "import { openDb } from '../storage/sqlite.ts';\nexport const f = openDb;", runs],
+      [rel, "import * as m from '../fomo/flow.ts';\nexport const f = m;", runs],
+      [rel, "import '../safety/vet.ts';", runs],
+      [rel, "export const load = async (): Promise<unknown> => import('../safety/vet.ts');", runs],
+      ['app/Records.ts', "import { VET_CHECKS } from '../safety/vet.ts';\nexport const f = VET_CHECKS;", runs],
+      [rel, 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
+      [rel, 'export const n = performance.now();', 'performance'],
+    ]);
+    assert.deepEqual(RUNTIME_IMPORTS_ONLY[rel]?.files, ['storage/repo-safety.ts', 'storage/repo-flow.ts', 'app/faults.ts'], 's.22.8: no more');
+    const text = [
+      "import { addVerdict } from '../storage/repo-safety.ts';",
+      "import { addHour } from '../storage/repo-flow.ts';",
+      "import { classify } from './faults.ts';",
+      "import type { MonoClock } from '../core/clock.ts';",
+      "import type { FlowMinuteRecord } from '../fomo/flow.ts';",
+      "import type { VetVerdict } from '../safety/vet.ts';",
+      "import type { Db } from '../storage/sqlite.ts';",
+      'export const f = [addVerdict, addHour, classify];',
+      'export type T = [MonoClock, FlowMinuteRecord, VetVerdict, Db];',
+    ].join('\n');
+    assert.deepEqual(checkSource(rel, text), []);
   });
 });
 

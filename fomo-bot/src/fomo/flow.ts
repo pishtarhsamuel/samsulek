@@ -23,7 +23,7 @@ import { touches, windowCompleteness, type AuditSegment, type Completeness, type
 
 export const FLOW_RULES = Object.freeze({
   settleMs: 10_000,
-  /** How often 3h takes the snapshots. */
+  /** s.5.3's pace for a reader of the snapshots. None exists yet: they are taken on demand and in the minute sample (P133). */
   everyMs: 5_000,
   maxMints: 2_000,
   /** Over all coins, the left-out ones too (live about 2,200 in 15 minutes). */

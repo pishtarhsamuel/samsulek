@@ -7,6 +7,8 @@
 // look older. Every production vet still rejects before the probe (P74: at 'cost-rule', until C93).
 // Four loops, each on its own timer chain (loops.ts): tick (the stream's notes into ingest), health (the breakers, the
 // FOMO signal, the settings), p0 (cluster, clock, rent) and p3 (the audit pages, new pools). Nothing here places an order.
+// What it sees is written down through `records` alone (3i-4, s.22.5): it opens no database, and a passed vet that was not
+// written down is handed on as a voided one, which no entry takes.
 import { createHash } from 'node:crypto';
 import { createBudgetGovernor } from '../chain/budget.ts';
 import { createReadClient, type OutcomeSink, type ReadClient, type ReadOutcome, type SlotReporter } from '../chain/client.ts';
@@ -26,12 +28,13 @@ import type { Tagger } from '../core/tags.ts';
 import { lamports, type Bps, type Lamports } from '../core/units.ts';
 import { exactQuote, type PoolRead, type PoolReader } from '../execution/paper-model.ts';
 import { FOMO, STREAM_LOGS } from '../fomo/addresses.ts';
-import { anchorOf, createBaselines, createFomoSignal, ratioBps, type AnchorReading, type AuditResult, type FomoSignal, type FomoSignalReason } from '../fomo/anchors.ts';
+import { anchorOf, createBaselines, createFomoSignal, ratioBps, type AnchorReading, type AuditResult, type FomoSignal, type FomoSignalReason, type HourReading } from '../fomo/anchors.ts';
 import { AUDIT_RULES, auditOf, type AuditSegment, type CompletenessWhy, type StreamAudit } from '../fomo/audit.ts';
 import { FirstSeenBook } from '../fomo/first-seen.ts';
-import { createFlowBook, type CrowdFlowSnapshot, type FlowLeg, type FlowSink, type LeftOut } from '../fomo/flow.ts';
+import { createFlowBook, minuteRecordOf, type CrowdFlowSnapshot, type FlowLeg, type FlowMinuteRecord, type FlowSink, type LeftOut } from '../fomo/flow.ts';
 import type { GapCode, GapEvent } from '../ingest/gaps.ts';
 import { createIngest, type IngestCounts, type PoolAnswer } from '../ingest/notes.ts';
+import type { Venue } from '../risk/plan.ts';
 import { attemptCost, reserveCapsInEffect, type ReserveCaps } from '../risk/reserve.ts';
 import { CACHE_RULES, createSafetyService, createVerdictCache, type SafetyService } from '../safety/cache.ts';
 import { COST_RULES, costAt, type Pricer } from '../safety/cost.ts';
@@ -40,7 +43,7 @@ import { HOLDER_RULES } from '../safety/holders.ts';
 import { MINT_RULES } from '../safety/mint.ts';
 import { EXTENSION_POLICY, PUMP_SUPPLY } from '../safety/policy.ts';
 import { PROBE_RULES, createProbe, type ProbeNotes, type ProbeService, type ProbeVenue, type UnitInterval } from '../safety/probe.ts';
-import { VET_CHECKS, passed, type FirstSeen, type KeptRentSource, type RuleSource, type VenueNotes, type VetVerdict } from '../safety/vet.ts';
+import { VET_CHECKS, passed, type FirstSeen, type KeptRentSource, type RuleSource, type VenueNotes, type VetRequest, type VetVerdict } from '../safety/vet.ts';
 import { EVENT_RULES } from '../venues/events.ts';
 import { FEE_RULES } from '../venues/fees.ts';
 import { METAPLEX_RULES } from '../venues/metaplex.ts';
@@ -252,6 +255,48 @@ export function entryCostOf(tunables: () => Tunables): EntryCost {
 
 // ---------------------------------------------------------------- the data plane (s.21)
 
+/** What the plane may do with storage (app/records.ts makes the real one). No function throws. */
+export interface PlaneRecords {
+  /** True exactly when this verdict is stored. */
+  verdict(v: VetVerdict): boolean;
+  /** Every coin's record of one minute sample. */
+  sample(coins: readonly FlowMinuteRecord[]): void;
+  /** Stores the hours not stored yet. */
+  hours(rs: readonly HourReading[]): void;
+  /** Oldest first; [] when there are none or they could not be read. */
+  readHours(): readonly HourReading[];
+}
+
+/**
+ * The safety service whose passes are written down first (P162): a pass goes through only when `records` said exactly true;
+ * else it is handed on in the form of a vet that was voided while it ran. Every other answer goes through as it is.
+ */
+export function recorded(s: SafetyService, records: Pick<PlaneRecords, 'verdict'> | null): SafetyService {
+  const isStored = (v: VetVerdict): boolean => {
+    try {
+      return records !== null && (records.verdict(v) as unknown) === true;
+    } catch {
+      return false;
+    }
+  };
+  return Object.freeze({
+    vet: async (r: VetRequest): Promise<VetVerdict | 'bad-request'> => {
+      const v = await s.vet(r);
+      if (v === 'bad-request' || v.busy !== null) {
+        return v;
+      }
+      const stored = isStored(v);
+      return stored || v.verdict === 'reject' ? v : Object.freeze({ ...v, verdict: 'reject', reason: 'busy', busy: 'voided', expiresAt: v.checkedAt });
+    },
+    voidVenue: (v: Venue): void => {
+      s.voidVenue(v);
+    },
+    voidAll: (): void => {
+      s.voidAll();
+    },
+  });
+}
+
 export interface DataPlaneOptions {
   readonly endpoint: ProviderEndpoint;
   readonly transport: HttpTransport;
@@ -271,6 +316,8 @@ export interface DataPlaneOptions {
   readonly random: UnitInterval;
   tunables(): Tunables;
   openPositions(): number | null;
+  /** null: nothing is stored, and no pass is usable (the read-only shadow, P169). */
+  readonly records: PlaneRecords | null;
 }
 
 /** Numbers and fixed codes only: no coin, pool, tag, slot or signature (D13). All since construction. */
@@ -384,7 +431,7 @@ const retryOf = (f: ChainFailure): number | null => (f.kind === 'denied' ? f.ret
  * is asked and no timer runs before start(). A TypeError for a missing part; after that nothing here throws.
  */
 export function createDataPlane(o: DataPlaneOptions): DataPlane {
-  const { endpoint, transport, socket, timers, mono, rawWall, clock, time, slotFeed, latch, alerts, log, tagger, random } = o; // each read once
+  const { endpoint, transport, socket, timers, mono, rawWall, clock, time, slotFeed, latch, alerts, log, tagger, random, records } = o; // each read once
   if (
     typeof endpoint !== 'object' ||
     !hasFns(transport, 'post') ||
@@ -394,16 +441,17 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     !hasFns(rawWall, 'now') ||
     !hasFns(clock, 'now') ||
     !hasFns(time, 'note') ||
-    !hasFns(time.guard, 'verdict') ||
+    !hasFns(time.guard, 'verdict', 'trusted') ||
     !hasFns(slotFeed, 'currentSlot', 'report') ||
     !hasFns(latch, 'set') ||
     !hasFns(alerts, 'alert') ||
     !hasFns(log, 'change') ||
     !hasFns(tagger, 'tag') ||
     !hasFns(random, 'unitInterval') ||
-    !hasFns(o, 'tunables', 'openPositions')
+    !hasFns(o, 'tunables', 'openPositions') ||
+    !(records === null || hasFns(records, 'verdict', 'sample', 'hours', 'readHours'))
   ) {
-    throw new TypeError('the data plane needs an endpoint, a transport, a socket factory, timers, its clocks, the time guard, the slot feed, the latch, the alerts, the log, a tagger, a random source, the settings and the open positions');
+    throw new TypeError('the data plane needs an endpoint, a transport, a socket factory, timers, its clocks, the time guard, the slot feed, the latch, the alerts, the log, a tagger, a random source, the settings, the open positions and the records (null for none)');
   }
   const tunables = (): Tunables => o.tunables();
 
@@ -555,7 +603,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   const rents = createRentBook({ mono });
   const vetting = createSafety({ client: vetReads, probeClient: client, firstSeen, mono, wall: clock, rent: rents.rent, tagger, random, tunables, notes: health.notes });
   const tally = createVetTally({ mono });
-  const safety = tally.wrap(vetting);
+  const safety = recorded(tally.wrap(vetting), records); // the tally inside: its counts are the vets' own
   const pools = createPoolReader({ client: poolReads, timers, mono, venues: health.notes });
 
   // ---------------------------------------------------------------- the tick
@@ -607,12 +655,42 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
       firstSeenMono: firstSeen.firstSeenMono(mint),
       evidence: Object.freeze({ fomoSignalOpen: lastSignal === null || lastSignal.open, baselineReady, auditAgeMs: audited === null ? null : at - audited.at, auditCoverageBps: audited?.coverageBps ?? null }),
     });
+  /** A recorder that throws against its contract changes nothing here: the loop's own throw would open DATA_STALE. */
+  const toRecords = (fn: (r: PlaneRecords) => void): void => {
+    try {
+      if (records !== null) {
+        fn(records);
+      }
+    } catch {
+      // it reports its own faults
+    }
+  };
+  let hoursLoaded = false;
+  /** Once a process, as soon as the wall clock is trusted, whatever comes back (s.22.6). */
+  const loadHours = (): void => {
+    const now = clock.now();
+    if (!hoursLoaded && time.guard.trusted(now)) {
+      hoursLoaded = true;
+      toRecords((r) => {
+        baselines.load(r.readHours(), now);
+      });
+    }
+  };
   const sample = (at: number): void => {
+    const coins: FlowMinuteRecord[] = [];
     for (const mint of flow.mints()) {
-      for (const w of snapshotOf(mint, at)?.windows ?? []) {
+      const s = snapshotOf(mint, at);
+      if (s === null) {
+        continue;
+      }
+      coins.push(minuteRecordOf(s));
+      for (const w of s.windows) {
         windows[w.minutes][w.why] += 1;
       }
     }
+    toRecords((r) => {
+      r.sample(coins);
+    });
     const suspects = flow.sharedSuspects(at);
     sharedSuspectsHighest = Math.max(sharedSuspectsHighest, suspects);
     if (suspects > 0) {
@@ -620,6 +698,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     }
   };
   const signalStep = (at: number, live: boolean): void => {
+    loadHours();
     const base = baselines.current(clock.now());
     baselineReady = base.ready;
     health.decodeBaseline(base.decodeShareBps);
@@ -640,6 +719,9 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
       version = now;
       vetting.voidAll(); // the settings changed (C91), or this is the first look at them
     }
+    toRecords((r) => {
+      r.hours(baselines.readings());
+    });
   };
   const healthStep = (): void => {
     health.step();

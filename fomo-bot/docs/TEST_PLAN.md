@@ -2117,6 +2117,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - repo-util.test.ts: the two scans (`assertRecord`). import-graph.test.ts: A9 by the whole statement, A18, A4's rows, each with its canaries.
    - Planted bugs: 152 in a trial version, 47 on the real code.
 
+   Done in steps 3i-3 and 3i-4 (s.22.4 to s.22.7, s.22.13; to be reviewed in R5), readings R460 to R479:
+   - tests/unit/app/records.test.ts and records-pause.test.ts: what each verdict, sample and hour becomes; the clock, the pause, the alert, each kind of
+     fault. Property: whatever the database, the clocks, the guard, the sinks and the input do, nothing throws and `verdict` is true exactly when stored.
+   - data-plane-records.test.ts, recorded.property.test.ts: a pass is usable only once it is stored; a broken recorder changes no breaker.
+   - engine-records.test.ts: the close order, a vet that ends late, the shadow without a recorder and without a file.
+   - Planted bugs: 113 in a trial version, 42 on the real code.
+
 ## 4. Property-based tests (fast-check)
 
 | Invariant | Generators | Property |

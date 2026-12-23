@@ -330,6 +330,20 @@ describe('the fault sink: what each scope does', () => {
     assert.deepEqual(w.latch.blocked(), []);
   });
 
+  it("'record' (step 3i-3, PHASE3_DESIGN s.22.4) is no exit site: a quiet or a busy fault there says nothing, a bug and a full disk do as everywhere (P: a note that waited alerts as a sale that failed)", () => {
+    const w = sinkWorld();
+    w.sink.report('record', fault('error:slot-unknown', 'intent'));
+    w.sink.report('record', fault('error:storage-busy', 'intent', { busy: true }));
+    assert.deepEqual(w.alerts, []);
+    w.sink.report('record', fault('error:storage-constraint', 'intent', { bug: true }));
+    w.sink.report('record', fault('error:storage-full', 'latch', { warn: true, disk: true }));
+    assert.deepEqual(w.alerts, [
+      { code: 'error:storage-constraint', severity: 'bug', codes: ['record'] },
+      { code: 'error:storage-full', severity: 'warn', codes: ['record'] },
+    ]);
+    assert.deepEqual(w.latch.blocked(), ['storage']);
+  });
+
   it('never throws: an alert sink or a callback that throws is contained, and latches bug', () => {
     const latch = createEntryLatch();
     const sink = createFaultSink({

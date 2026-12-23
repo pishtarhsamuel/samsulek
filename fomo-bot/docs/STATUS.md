@@ -167,8 +167,10 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
   took 6.8 s here and must be measured again on the bot's machine (U47, with C124).
 - **3i-2 is done** (2026-12-23): the code that writes and prunes the three tables, and the rules that no other file writes them and that no code
   reads a stored verdict (planted bugs 152 and 47, none left).
-Next: **3i-3 to 3i-5** (s.22.11: the writer, the wiring, the measurements left; tests first each), then **3j
-and R5**, which close Phase 3. For the owner's step summaries: paper orders wait about a second longer an attempt, so that no result can
+- **3i-3 and 3i-4 are done** (2026-12-23): the one recorder and its wiring. A coin that passes the safety check is usable only once that check is
+  stored; a fault or a slow write stops the notes for five minutes and never a sale (planted bugs 113 and 42, none left). **3i's code is complete.**
+  Of 3i-5, U48 and U47 again wait for the bot's own machine, with C124.
+Next: **3j** (s.11: the runtime brand of telegram/auth.ts per kind, the gaps of the brand rule; tests first) **and review R5**, which close Phase 3. For the owner's step summaries: paper orders wait about a second longer an attempt, so that no result can
 use a price from before the decision, and paper orders lost to failed reads are counted beside every result (C123).
 The model question of 2026-12-22 is settled (2026-12-23): the owner stays on the stronger model. The two reviewers inherit the session's
 model; the owner agreed to pin them to the stronger one if the session ever moves to a cheaper model (.claude/agents/, not changed).

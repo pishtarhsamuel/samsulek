@@ -98,10 +98,11 @@ describe('PLANE_RULES and construction', () => {
     const w = planeWorld(planeFile);
     const good = w.options;
     assert.doesNotThrow(() => createDataPlane(good));
-    const parts: readonly (keyof DataPlaneOptions)[] = ['endpoint', 'transport', 'socket', 'timers', 'mono', 'rawWall', 'clock', 'time', 'slotFeed', 'latch', 'alerts', 'log', 'tagger', 'random', 'tunables', 'openPositions'];
+    const parts: readonly (keyof DataPlaneOptions)[] = ['endpoint', 'transport', 'socket', 'timers', 'mono', 'rawWall', 'clock', 'time', 'slotFeed', 'latch', 'alerts', 'log', 'tagger', 'random', 'records', 'tunables', 'openPositions'];
     assert.deepEqual([...parts].sort(), Object.keys(good).sort());
     for (const part of parts) {
-      for (const bad of [undefined, null, ...(part === 'endpoint' ? [] : [{}])]) {
+      // null is an answer for the records (step 3i-4, s.22.5): nothing is stored; a forgotten one is refused
+      for (const bad of [undefined, ...(part === 'records' ? [] : [null]), ...(part === 'endpoint' ? [] : [{}])]) {
         assert.throws(() => createDataPlane({ ...good, [part]: bad } as unknown as DataPlaneOptions), TypeError, `${part}: ${String(bad)}`);
       }
     }
@@ -111,11 +112,19 @@ describe('PLANE_RULES and construction', () => {
       { time: { guard: good.time.guard } },
       { time: { note: good.time.note } },
       { time: { guard: {}, note: good.time.note } },
+      { time: { guard: { verdict: good.time.guard.verdict }, note: good.time.note } }, // the hours are loaded only by `trusted` (s.22.6)
+      { time: { guard: { trusted: good.time.guard.trusted }, note: good.time.note } },
       { slotFeed: { currentSlot: good.slotFeed.currentSlot } },
       { slotFeed: { report: good.slotFeed.report } },
+      ...(['verdict', 'sample', 'hours', 'readHours'] as const).flatMap((k) => [{ records: { ...good.records, [k]: undefined } }, { records: { ...good.records, [k]: true } }]),
     ]) {
       assert.throws(() => createDataPlane({ ...good, ...change } as unknown as DataPlaneOptions), TypeError, JSON.stringify(Object.entries(change).map(([k, v]) => [k, Object.keys(v)])));
     }
+    const { records: _r, ...without } = good;
+    void _r;
+    assert.throws(() => createDataPlane(without as unknown as DataPlaneOptions), TypeError, 'the field left out');
+    assert.throws(() => createDataPlane({ ...good, records: false } as unknown as DataPlaneOptions), TypeError);
+    assert.doesNotThrow(() => createDataPlane({ ...good, records: null }));
     assert.deepEqual([w.sent.length, w.sockets.length, w.timers()], [0, 0, 0]);
   });
 

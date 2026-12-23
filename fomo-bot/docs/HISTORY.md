@@ -859,3 +859,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   power cut in the middle leaves the old file whole. A full month of these notes takes about 200 MB of disk.
 - Dec 23, part 3i-2: the code that writes these notes and throws old ones away. It refuses any note that holds a person's address or
   anything like a password, and a test makes sure that no other part of the bot can read an old safety check as permission to buy.
+- Dec 23, parts 3i-3 and 3i-4: the bot now writes these notes while it watches. A coin that passes the safety check can be bought only
+  after that check has been written down. If writing is slow or fails, the notes stop for five minutes; selling never waits for them.

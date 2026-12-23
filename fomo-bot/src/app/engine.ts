@@ -33,6 +33,7 @@ import { createDataPlane, type DataPlane, type DataPlaneOptions, type DataPlaneR
 import { createExitWatch } from './exit-watch.ts';
 import { createEntryLatch, createFaultSink, type Alert, type AlertSink } from './faults.ts';
 import type { HealthLog } from './health.ts';
+import { createRecords, type RecordCounts } from './records.ts';
 import { createAnchorFile, createKillSentinel } from './run-files.ts';
 import { createSlotFeed, type SlotFeed, type SlotFeedOptions } from './slots.ts';
 import { readActiveConfig } from './snapshot.ts';
@@ -76,7 +77,9 @@ export interface PaperEngine {
   readonly report: BootReport;
   /** Made, not started: no request and no timer before its start(). */
   readonly data: DataPlane;
-  /** Stops the data plane, then closes the database; a second call does nothing. */
+  /** What Phase 3's records wrote, and what kept them from it (/status, C119). */
+  readonly records: { counts(): RecordCounts };
+  /** Stops the data plane, closes the records, then the database; a second call does nothing. */
   close(): void;
 }
 
@@ -163,6 +166,7 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
     const authority = createEngineAuthority({ db, clock, slots: slotFeed, rng, faults, latch, sentinel });
     assertPaperAuthority(authority);
     const { endpoint, transport, socket, timers } = data;
+    const records = createRecords({ db, clock, guard: guarded.guard, mono, faults, alerts });
     const plane = createDataPlane({
       endpoint,
       transport,
@@ -180,6 +184,7 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
       random: Object.freeze({ unitInterval: (): number => unitInterval() }),
       tunables: (): Tunables => readActiveConfig(db).tunables,
       openPositions: (): number => readActivePositions(db).length,
+      records,
     });
     const deps: EngineDeps = Object.freeze({
       mode: 'paper',
@@ -203,10 +208,11 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
       try {
         plane.stop();
       } finally {
+        records.close(); // a vet that ends late writes nothing
         db.close();
       }
     };
-    return Object.freeze({ deps, redeemer: authority.redeemer, slotFeed, time, ids, report: booted.report, data: plane, close });
+    return Object.freeze({ deps, redeemer: authority.redeemer, slotFeed, time, ids, report: booted.report, data: plane, records: Object.freeze({ counts: () => records.counts() }), close });
   } catch (e) {
     db.close();
     try {
@@ -283,6 +289,7 @@ export function startReadOnlyShadow(o: ShadowOptions): ShadowRun {
     random: Object.freeze({ unitInterval: (): number => unitInterval() }),
     tunables: (): Tunables => tunables,
     openPositions: (): number => 0,
+    records: null, // nothing is stored, and so no pass is usable (s.22.7)
   });
 
   /** When this run first saw each coin, also one that left the stream and came back; full, it takes no other (P154). */

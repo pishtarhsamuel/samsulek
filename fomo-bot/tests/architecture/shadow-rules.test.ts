@@ -471,6 +471,17 @@ describe('architecture: the read-only shadow (s.21.9, C115)', () => {
     assert.deepEqual(changed(/let isOver = false;/, 'let isOver = false;\n  const f = (createAnchorFile: () => void): unknown => createAnchorFile;\n  createAnchorFile();'), ['createAnchorFile', 'createAnchorFile (declared again inside)']);
   });
 
+  it("CANARY: the shadow makes no recorder: `createRecords` in its body, and the real file with its `records: null` replaced by a call, are refused (step 3i-4, s.22.7, s.22.8)", () => {
+    const head = "import { createRecords } from './records.ts';\n";
+    assert.deepEqual(shadowProblems(head + body('const records = createRecords({} as never); void records;')), ['createRecords']);
+    const text = read(ENGINE);
+    const from = text.indexOf(`function ${SHADOW}(`);
+    const own = text.slice(from);
+    assert.equal(own.split(/\brecords: null,/).length, 2, 'the shadow says it once: no recorder');
+    const other = text.slice(0, from) + own.replace(/\brecords: null,/, 'records: createRecords({} as never),');
+    assert.deepEqual(shadowProblems(other), ['createRecords']);
+  });
+
   it('it is named in app/engine.ts and cli/ only', () => {
     assert.deepEqual(naming(SHADOW).filter((f) => !f.startsWith('cli/')), [ENGINE]);
   });

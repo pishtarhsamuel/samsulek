@@ -499,6 +499,7 @@ const MAKERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'app/authority.ts': ['createEngineAuthority'],
   'app/run-files.ts': ['createAnchorFile', 'createKillSentinel'],
   'app/exit-watch.ts': ['createExitWatch'],
+  'app/records.ts': ['createRecords'],
 });
 let copies = 0;
 

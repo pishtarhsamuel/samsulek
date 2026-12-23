@@ -8386,3 +8386,16 @@ version and 47 in the committed code, all caught in the end. Readings R440 to R4
 - **For the reviewers:** the pass over the verdicts starts at the lowest id. One row there with a time in the future (a clock that was wrong and
   trusted) keeps every row from 1,000 ids later on, until it is old itself. In flow_minutes such a row makes each later sample "not later", which
   `notLater` counts. Both cost disk space or notes, never a decision. Nothing was changed.
+
+**3i-3 and 3i-4 (2026-12-23).** app/records.ts, the site `record` in app/faults.ts, `recorded` and the hand-overs in app/data-plane.ts, the recorder in
+app/engine.ts, as s.22.4 to s.22.7 have them. Tests: records (33), records-pause (21) and its property file (3), data-plane-records (19), engine-records (8),
+`recorded` as a property (1), and the changed files of the plane, the engine, the faults and the shadow. Planted bugs: 113 by the tests' author in a trial
+version and 42 in the committed code, all caught. Readings R460 to R479 stand in the test files. Settled on the way:
+- C32 wants each transaction written in place, so the three writes share their beginning (pause, clock) and their end (slow, pause), not one function.
+- A verdict already stored gives true in a pause and after close too: the interface says "true exactly when stored". Nothing is written then.
+- A stored hour read back at the start is not held to the 250 ms rule: s.22.4 speaks of writes. A throw there starts a pause.
+- **For the reviewers:** a lock held at the very moment the hours are first read is not tried again (s.22.6). The bot then learns anew in 2 to 3 hours
+  and no pass is usable for 5 minutes: slower, never less safe.
+
+**3i-5** (measured as far as the build container allows, s.22.10): U46 and U49 are done. U48, and U47 again, are asked on the bot's own machine, together
+with C124.
