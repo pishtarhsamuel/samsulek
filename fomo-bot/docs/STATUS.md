@@ -160,12 +160,13 @@ Done on 2026-12-20 and 21 (step 3g, research and design):
   must be repeated on the real machine (C124) before any paper result counts. It found one real bug (coins that had moved market).
 - **The second fix round** (2026-12-23, s.21.21, P152 to P157, every change stricter): built, planted bugs 91, none left that changes
   anything; both reviewers confirmed it (REVIEWS.md). **3h and R4 are done.**
-Next: **3i, 3j and R5**, which close Phase 3. First thing in 3i: C125 (a test that follows the shadow's imports all the way), before
-any storage is added. For the owner's step summaries: paper orders wait about a second longer an attempt, so that no result can
+- **Step 3i** (storage of what Phase 3 sees) is designed: PHASE3_DESIGN s.22, no owner question, unreviewed until R5. **3i-0 is done** (C125,
+  s.21.23: a test follows the read-only trial's imports all the way; planted bugs 14 and 97, all caught).
+Next: **3i-1 to 3i-5** (s.22.11: the tables, the two repositories, the writer, the wiring, the measurements; tests first each), then **3j
+and R5**, which close Phase 3. For the owner's step summaries: paper orders wait about a second longer an attempt, so that no result can
 use a price from before the decision, and paper orders lost to failed reads are counted beside every result (C123).
-Asked by the owner on 2026-12-22: when 3h is built and R4 has passed, tell them it is time to switch the session's model and
-give the commands again (they want a cheaper main model with a stronger advisor). The agents in .claude/agents/ inherit the
-session's model, so first ask whether to pin risk-guardian and security-auditor to the stronger one (a protected file).
+The model question of 2026-12-22 is settled (2026-12-23): the owner stays on the stronger model. The two reviewers inherit the session's
+model; the owner agreed to pin them to the stronger one if the session ever moves to a cheaper model (.claude/agents/, not changed).
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports
 (5), the security audit (6), the server paper soak (7, weeks of waiting by design) and live readiness (8) still ahead.

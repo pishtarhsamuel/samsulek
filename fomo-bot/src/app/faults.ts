@@ -10,12 +10,12 @@
 import { ConfigError } from '../config/tunables.ts';
 import { AmountError } from '../core/units.ts';
 import { RngError } from '../core/rng.ts';
+import { StorageError, type StorageErrorCode } from '../core/storage-error.ts';
 import { PAPER_MODEL_ERROR_CODES, PaperModelError } from '../execution/paper-model.ts';
 import { PlannerError } from '../execution/planner.ts';
 import { LedgerError } from '../portfolio/ledger.ts';
 import { SHADOW_ERROR_CODES, ShadowError } from '../portfolio/shadow.ts';
 import { RiskError } from '../risk/reserve.ts';
-import { StorageError, type StorageErrorCode } from '../storage/sqlite.ts';
 import type { Clock } from './slots.ts';
 
 export const APP_ERROR_CODES = Object.freeze([

@@ -413,14 +413,15 @@ signatures live only in typed `signature` columns.
 | schema_migrations, config_versions, flags, day_state, counters | migrations; every config version (json, author owner/ai-approved/default, parent, active); kill, halt reasons, pause, breakers, strategy modes (written only by /off, /paper, /golive and auto-demote); pending live loosenings with their 24 h time; the equity state of risk/daystate.ts (Athens day, day start, last equity, peak, the held-jump flag and the verified level of a confirmed jump with its time, the daily-stop day and streak), saved with the flags after every observation; entries per day and strategy |
 | intents, risk_decisions, approvals, orders, attempts, fills, cost_lines | entry and exit intents with inputs and reasons; decisions with checks; tokens (plan hash, mode, kind, expiry slot, consumed_at); order state machine; one row per cost item (venue fee, priority, tip, rent, failed attempt) |
 | positions, marks, equity_snapshots, shadow_fills, twin_trades, tournament_results | positions; sampled marks (feed the tournament); equity per minute; 2x-cost ledger; random twins; per-policy counterfactuals (shadow, twin and tournament rows have no order or token columns) |
-| tokens, safety_verdicts, creator_blocklist, flow_minutes, health_events, budget_usage | mint facts; verdicts with TTL; creators of rugged tokens (token level, not FOMO users); per-mint per-minute counts (no user tags); health; requests per provider/method/minute |
+| safety_verdicts, flow_minutes, flow_baselines (PHASE3_DESIGN s.22: only these three are built; tokens, creator_blocklist, health_events and budget_usage are not needed so far) | each finished vet's result (a record, never an approval); counts of the ten busiest coins once a minute (no user tags); FOMO's normal rates by hour |
 | telegram_auth, confirmations, outbox, audit_log, ai_reviews | owner id; nonces; alert queue; hash-chained log of config changes and dangerous commands; AI calls |
 
-Retention: flow_minutes 30 days, marks 90, trades forever. Raw decode samples (they hold FOMO
+Retention: flow_minutes and safety_verdicts 30 days, flow_baselines 8, marks 90, trades forever. Raw decode samples (they hold FOMO
 users' wallets, D1) stay in memory only (ring of 500); decoder error logs carry program,
 discriminator, error class and slot, never an address or signature. Daily `sqlite.backup()`
 to `data/backups/` (gitignored), keep 7; `quick_check` at start and daily. The weekly
-Telegram copy (decision 6) is scanned for secret patterns and not sent on a hit.
+Telegram copy (decision 6) is scanned for secret patterns and not sent on a hit; it leaves out
+flow_minutes and safety_verdicts (C128).
 
 ## 8. Telegram (owner only, long polling, no open port)
 

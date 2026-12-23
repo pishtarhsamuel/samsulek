@@ -8,7 +8,15 @@
 // - an inner name of the shadow that equals an import or a top-level name of app/engine.ts is refused, so no scope can hide one;
 // - a name on the list that comes from another file is bound to that file and to its own name there, and that file declares it;
 // - what is on the list from app/engine.ts itself is judged like the shadow's own body.
+// All the way since C125 (s.21.23): what those files import in turn, and so on, is judged too (reachProblems below).
 // Readings:
+// - R410: a chain ends at the refused file: what that file loads itself is not told. Each import of a refused file is told, from
+//   every file reached, by the shortest way to it.
+// - R411: `require` is refused by its name, called or not; `import type x = require()` is refused too, though Node drops it. The
+//   type `import('./x.ts').A` loads nothing and is allowed.
+// - R412: a path must name a .ts file of src/ letter by letter: another case, no ending, a `?` or a `%` is no such file, although
+//   Node or Windows may find one. A path that leaves src/ and comes back has left it.
+// - R413: a listed app/ file that only a whole `import type` or a refused file leads to is not reached.
 // - R375: isDataParts calls two more helpers of the file, isText and hasFns: they stand on the list too, and are judged the same.
 // - R376: "an import or a top-level name" holds for types as well: they take a name in the same file.
 // - R377: a name is the shadow's own only where its declaration can be seen, so a global hidden in another scope is refused too
@@ -18,6 +26,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import fc from 'fast-check';
 import ts from 'typescript';
 
 const SRC = path.resolve(import.meta.dirname, '../../src');
@@ -41,6 +50,15 @@ const FROM_FILES: Readonly<Record<string, string>> = Object.freeze({
 const OF_ENGINE: readonly string[] = Object.freeze(['isDataParts', 'SHADOW', 'isText', 'hasFns']);
 const PLAIN: readonly string[] = Object.freeze(['Object', 'Number', 'Map', 'Set', 'Promise', 'TypeError', 'undefined']);
 const SHADOW_MAY: ReadonlySet<string> = new Set([...Object.keys(FROM_FILES), ...OF_ENGINE, ...PLAIN]);
+
+// What the files it starts from may load, all the way (C125): there is no exception.
+const STARTS: readonly string[] = Object.freeze([...new Set(Object.values(FROM_FILES))]);
+const NO_FOLDER: readonly string[] = Object.freeze(['storage', 'signer', 'telegram', 'ops', 'cli', 'strategies', 'exits', 'research', 'reports', 'ai-review']);
+/** Of app/, these and no other; each must be reached. */
+const APP_MAY: readonly string[] = Object.freeze(
+  ['chain-health', 'data-jobs', 'data-plane', 'faults', 'health-alerts', 'health', 'loops', 'pool-reader', 'slots', 'tags', 'time-guard', 'vet-tally'].map((n) => `app/${n}.ts`),
+);
+const NODE_MAY: readonly string[] = Object.freeze(['node:crypto', 'crypto']);
 
 const parse = (text: string): ts.SourceFile => ts.createSourceFile('x.ts', text, ts.ScriptTarget.Latest, true);
 const functionOf = (file: ts.SourceFile, name: string): ts.FunctionDeclaration | undefined =>
@@ -109,6 +127,9 @@ function scopesIn(root: ts.Node): ReadonlyMap<ts.Node, ReadonlySet<string>> {
   return out;
 }
 
+/** The file under src/ (or the package) that `spec` names in the file `from`; it starts with `..` when it leaves src/. */
+const targetOf = (from: string, spec: string): string => (spec.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(from), spec)) : spec);
+
 interface TopLevel {
   /** An import: its file under src/ (or the package), and its name there. */
   readonly from: { readonly file: string; readonly name: string } | null;
@@ -125,8 +146,7 @@ function topLevelOf(file: ts.SourceFile): ReadonlyMap<string, readonly TopLevel[
   };
   for (const s of file.statements) {
     if (ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier)) {
-      const spec = s.moduleSpecifier.text;
-      const at = spec.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(ENGINE), spec)) : spec;
+      const at = targetOf(ENGINE, s.moduleSpecifier.text);
       const c = s.importClause;
       add(c?.name?.text, { from: { file: at, name: 'default' }, body: null });
       if (c?.namedBindings !== undefined && ts.isNamespaceImport(c.namedBindings)) {
@@ -221,6 +241,61 @@ export function shadowProblems(text: string): readonly string[] {
   };
   judge(shadow, '');
   return [...bad].sort();
+}
+
+/** What a file names to load when the bot runs (a whole `import type` is dropped, `import { type A }` is not), and the forms refused whatever they name. */
+function loadsOf(text: string): { readonly specs: readonly string[]; readonly forms: readonly string[] } {
+  const file = parse(text);
+  const specs = file.statements.flatMap((s) => {
+    const loads = (ts.isImportDeclaration(s) && s.importClause?.isTypeOnly !== true) || (ts.isExportDeclaration(s) && !s.isTypeOnly);
+    return loads && s.moduleSpecifier !== undefined && ts.isStringLiteral(s.moduleSpecifier) ? [s.moduleSpecifier.text] : [];
+  });
+  const forms = valuesIn(file).some((id) => id.text === 'require') ? ['require'] : [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      forms.push('import()');
+    } else if (ts.isImportEqualsDeclaration(n)) {
+      forms.push('import x = require()');
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(file);
+  return { specs, forms };
+}
+
+/** What the shadow's files reach, over a src/ given as text, that C125 refuses: each by the chain of files that leads to it. */
+export function reachProblems(src: ReadonlyMap<string, string>, starts: readonly string[] = STARTS): readonly string[] {
+  const bad = new Set<string>();
+  const reached = new Map<string, string>(); // each file, by the shortest chain to it
+  const reach = (rel: string, chain: string): void => {
+    if (rel.startsWith('..')) {
+      bad.add(`${chain} (outside src/)`);
+    } else if (!src.has(rel)) {
+      bad.add(`${chain} (no such file)`);
+    } else if (NO_FOLDER.some((f) => rel.startsWith(`${f}/`)) || (rel.startsWith('app/') && !APP_MAY.includes(rel)) || rel === 'risk/approval.ts') {
+      bad.add(chain);
+    } else if (!reached.has(rel)) {
+      reached.set(rel, chain);
+    }
+  };
+  for (const rel of starts) {
+    reach(rel, rel);
+  }
+  for (const [rel, chain] of reached) { // a Map also gives what is added on the way, so this goes level by level to the end
+    const { specs, forms } = loadsOf(src.get(rel) ?? '');
+    for (const form of forms) {
+      bad.add(`${chain} > ${form}`);
+    }
+    for (const spec of specs) {
+      const to = targetOf(rel, spec);
+      if (spec.startsWith('.')) {
+        reach(to, `${chain} > ${to}`);
+      } else if (!NODE_MAY.includes(spec)) {
+        bad.add(`${chain} > ${spec}`);
+      }
+    }
+  }
+  return [...bad, ...APP_MAY.filter((f) => !reached.has(f)).map((f) => `${f} (on the list, not reached)`)].sort();
 }
 
 /** The functions of a file that call `name`, each call once; `top` for a call outside every function declaration. */
@@ -398,6 +473,152 @@ describe('architecture: the read-only shadow (s.21.9, C115)', () => {
 
   it('it is named in app/engine.ts and cli/ only', () => {
     assert.deepEqual(naming(SHADOW).filter((f) => !f.startsWith('cli/')), [ENGINE]);
+  });
+});
+
+describe('architecture: what the read-only shadow loads, all the way (s.21.23, C125)', () => {
+  const base = path.posix.basename;
+  /** A small src/ that keeps to the rule: data-plane.ts loads the listed app/ files that are no start. `more` is added to its files. */
+  const world = (more: Readonly<Record<string, string>> = {}): Map<string, string> => {
+    const src = new Map([...STARTS, ...APP_MAY].map((f) => [f, '']));
+    src.set('app/data-plane.ts', APP_MAY.filter((f) => !STARTS.includes(f)).map((f) => `import './${base(f)}';\n`).join(''));
+    for (const [rel, text] of Object.entries(more)) {
+      src.set(rel, (src.get(rel) ?? '') + text);
+    }
+    return src;
+  };
+  const refused = (more: Readonly<Record<string, string>>, ...problems: readonly string[]): void => {
+    assert.deepEqual(reachProblems(world(more)), [...problems].sort(), JSON.stringify(more));
+  };
+
+  it('CANARY: a storage file one, two and three levels deep is refused, from whichever file it starts, by its chain', () => {
+    const db = { 'storage/db.ts': '' };
+    refused({ ...db, 'app/tags.ts': "import '../storage/db.ts';" }, 'app/tags.ts > storage/db.ts');
+    refused({ ...db, 'app/tags.ts': "import '../core/a.ts';", 'core/a.ts': "import '../storage/db.ts';" }, 'app/tags.ts > core/a.ts > storage/db.ts');
+    refused({ ...db, 'app/tags.ts': "import '../core/a.ts';", 'core/a.ts': "import './b.ts';", 'core/b.ts': "import '../storage/db.ts';" }, 'app/tags.ts > core/a.ts > core/b.ts > storage/db.ts');
+    for (const start of ['app/data-plane.ts', 'app/time-guard.ts', 'app/slots.ts', 'app/faults.ts', 'app/tags.ts', 'core/rng.ts', 'venues/pda.ts', 'venues/programs.ts']) {
+      refused({ ...db, [start]: "import '../storage/db.ts';" }, `${start} > storage/db.ts`);
+    }
+    // each import of it is told, by the shortest way, and nothing of what the refused file loads (R410)
+    refused(
+      { 'storage/db.ts': "import 'node:fs';", 'core/rng.ts': "import './a.ts';", 'venues/pda.ts': "import '../core/b.ts';", 'core/b.ts': "import './a.ts'; import '../storage/db.ts';", 'core/a.ts': "import './b.ts'; import '../storage/db.ts';" },
+      'core/rng.ts > core/a.ts > storage/db.ts',
+      'venues/pda.ts > core/b.ts > storage/db.ts',
+    );
+  });
+
+  it('CANARY: each refused folder, each other file of app/ and risk/approval.ts is refused; a start is judged like the rest', () => {
+    for (const folder of ['storage', 'signer', 'telegram', 'ops', 'cli', 'strategies', 'exits', 'research', 'reports', 'ai-review']) {
+      refused({ 'core/rng.ts': `import '../${folder}/x.ts';`, [`${folder}/x.ts`]: '' }, `core/rng.ts > ${folder}/x.ts`);
+    }
+    const named = ['engine', 'run-files', 'authority', 'storage-boot', 'approve-tx'].map((n) => `app/${n}.ts`);
+    for (const rel of new Set([...named, ...files.filter((f) => f.startsWith('app/') && !APP_MAY.includes(f)), 'app/new.ts', 'app/Tags.ts', 'app/sub/tags.ts', 'risk/approval.ts'])) {
+      refused({ 'app/slots.ts': `import '../${rel}';`, [rel]: '' }, `app/slots.ts > ${rel}`);
+    }
+    assert.deepEqual(reachProblems(world({ 'storage/db.ts': '', 'app/engine.ts': '' }), [...STARTS, 'storage/db.ts', 'app/engine.ts', 'core/gone.ts']), ['app/engine.ts', 'core/gone.ts (no such file)', 'storage/db.ts']);
+    refused({ 'app/slots.ts': "import '../risk/reserve.ts'; import '../core/storage-error.ts'; import '../core/approval.ts';", 'risk/reserve.ts': '', 'core/storage-error.ts': '', 'core/approval.ts': '' }); // allowed
+  });
+
+  it('CANARY: of Node only node:crypto, and no package', () => {
+    refused({ 'core/rng.ts': "import { randomBytes } from 'node:crypto'; import { createHash } from 'crypto';" }); // allowed
+    for (const spec of ['node:sqlite', 'node:fs', 'fs', 'node:fs/promises', 'node:module', 'node:crypto/x', 'left-pad', 'app/slots.ts', '#slots', '/app/slots.ts', 'file:///app/slots.ts']) {
+      refused({ 'core/rng.ts': `import '${spec}';` }, `core/rng.ts > ${spec}`);
+      refused({ 'core/rng.ts': `import type { A } from '${spec}';` });
+    }
+  });
+
+  it('CANARY: each form of import that Node loads is followed; a whole `import type` is not', () => {
+    const db = { 'storage/db.ts': '' };
+    for (const form of ['import', 'import a from', 'import { a } from', 'import { a as b } from', 'import * as a from', 'import a, { type B } from', 'import { type A } from', 'import { type A, type B } from', 'import {} from', 'import type from', 'export * from', 'export * as a from', 'export { a } from', 'export { default } from', 'export { type A } from', 'export {} from']) {
+      refused({ ...db, 'app/tags.ts': `const x = 1;\n${form} '../storage/db.ts';` }, 'app/tags.ts > storage/db.ts');
+    }
+    for (const text of ["import type { A } from '../storage/db.ts';", "import type A from '../storage/db.ts';", "import type * as A from '../storage/db.ts';", "export type { A } from '../storage/db.ts';", "export type * from '../storage/db.ts';", "type A = import('../storage/db.ts').A; let b: typeof import('../storage/db.ts');", "// import '../storage/db.ts';\nconst a = \"import '../storage/db.ts'\"; const b = { require: 1 }.require; export { a };"]) {
+      refused({ ...db, 'app/tags.ts': text });
+    }
+  });
+
+  it('CANARY: import(), require and import x = require() are refused wherever they stand and whatever they name (R411)', () => {
+    for (const [text, form] of [
+      ["void import('./slots.ts');", 'import()'],
+      ["const f = async (): Promise<unknown> => { if (f) { return await import('node:crypto'); } return 1; };", 'import()'],
+      ['class A { load(name: string): unknown { return import(name); } }', 'import()'],
+      ["const a = require('./slots.ts');", 'require'],
+      ["const f = (): unknown => require('node:crypto');", 'require'],
+      ['const load = require;', 'require'],
+      ["import a = require('./slots.ts');", 'import x = require()'],
+      ["import type a = require('./slots.ts');", 'import x = require()'],
+    ] as const) {
+      refused({ 'app/tags.ts': text }, `app/tags.ts > ${form}`);
+      refused({ 'app/tags.ts': "import '../core/a.ts';", 'core/a.ts': text }, `app/tags.ts > core/a.ts > ${form}`);
+    }
+  });
+
+  it('CANARY: a path out of src/, or one that names no file there, is refused, never skipped (R412)', () => {
+    for (const [spec, end] of [
+      ['../../x.ts', '../x.ts (outside src/)'],
+      ['../../../x.ts', '../../x.ts (outside src/)'],
+      ['../../src/app/slots.ts', '../src/app/slots.ts (outside src/)'], // out and back
+      ['./gone.ts', 'app/gone.ts (no such file)'],
+      ['./slots', 'app/slots (no such file)'],
+      ['./slots.js', 'app/slots.js (no such file)'],
+      ['./Slots.ts', 'app/Slots.ts (no such file)'],
+      ['./slots.ts?again', 'app/slots.ts?again (no such file)'],
+      ['./s%6cots.ts', 'app/s%6cots.ts (no such file)'],
+      ['.', 'app (no such file)'],
+    ] as const) {
+      refused({ 'app/tags.ts': `import '${spec}';` }, `app/tags.ts > ${end}`);
+    }
+  });
+
+  it('CANARY: a listed app/ file that is no longer reached is told (R413)', () => {
+    const drop = (rel: string, to: string): readonly string[] => {
+      const src = world();
+      const plane = src.get('app/data-plane.ts') ?? '';
+      const line = `import './${base(rel)}';\n`;
+      assert.equal(plane.split(line).length, 2, rel);
+      return reachProblems(src.set('app/data-plane.ts', plane.replace(line, to)));
+    };
+    for (const to of ['', "import type { A } from './health.ts';"]) {
+      assert.deepEqual(drop('app/health.ts', to), ['app/health.ts (on the list, not reached)'], to);
+    }
+  });
+
+  it('a loop of imports ends, and what lies behind it is still seen; any graph is judged as a plain search would', () => {
+    const loop = { 'app/tags.ts': "import './tags.ts'; import '../core/a.ts';", 'core/a.ts': "import './b.ts';", 'core/b.ts': "import './a.ts'; import '../app/tags.ts';" };
+    refused(loop);
+    refused({ ...loop, 'core/c.ts': "import '../storage/db.ts';", 'storage/db.ts': '', 'core/b.ts': `${loop['core/b.ts']} import './c.ts';` }, 'app/tags.ts > core/a.ts > core/b.ts > core/c.ts > storage/db.ts');
+    const node = fc.integer({ min: 0, max: 6 });
+    fc.assert(
+      fc.property(fc.uniqueArray(fc.tuple(node, node), { selector: String, maxLength: 14 }), fc.uniqueArray(node), (edges, toDb) => {
+        const more: Record<string, string> = { 'storage/db.ts': '', 'app/tags.ts': "import '../core/n0.ts';" };
+        for (let n = 0; n <= 6; n += 1) {
+          more[`core/n${n}.ts`] = edges.filter(([from]) => from === n).map(([, to]) => `import './n${to}.ts';`).join('') + (toDb.includes(n) ? "export * from '../storage/db.ts';" : '');
+        }
+        let seen = new Set([0]);
+        for (let i = 0; i < 7; i += 1) {
+          seen = new Set([...seen, ...edges.filter(([from]) => seen.has(from)).map(([, to]) => to)]);
+        }
+        const chains = reachProblems(world(more)).map((c) => c.split(' > '));
+        assert.deepEqual(chains.map((c) => c.at(-2)).sort(), toDb.filter((n) => seen.has(n)).map((n) => `core/n${n}.ts`).sort());
+        for (const chain of chains) { // and each step of a chain is an import that is there
+          assert.equal(chain[0], 'app/tags.ts');
+          chain.slice(1).forEach((to, i) => {
+            assert.ok(more[chain[i] ?? '']?.includes(`/${base(to)}'`), chain.join(' > '));
+          });
+        }
+      }),
+    );
+  });
+
+  const real = new Map(files.map((f) => [f, read(f)]));
+  it('the real src/ keeps to it', () => {
+    assert.deepEqual(reachProblems(real), []);
+  });
+
+  it('CANARY: the real src/ with app/faults.ts taking the class from storage/sqlite.ts again is refused', () => {
+    const faults = read('app/faults.ts').replace(/^(import \{ StorageError, .*) from '.*';$/m, "$1 from '../storage/sqlite.ts';");
+    assert.match(faults, /^import \{ StorageError, .* from '\.\.\/storage\/sqlite\.ts';$/m);
+    assert.deepEqual(reachProblems(new Map(real).set('app/faults.ts', faults)), ['app/faults.ts > storage/sqlite.ts']);
   });
 });
 

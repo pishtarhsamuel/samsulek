@@ -852,3 +852,6 @@ blocks; nothing can trade, and no key or account exists anywhere.
   the launch market are recognised. The trial read all 10,263 messages that reached it, but the build computer's live
   connection kept dropping and about one FOMO transaction in eight never arrived, so it must be repeated on the real machine
   before any pretend result counts.
+- Dec 23, step 3i, the plan and its first part: the bot will write down what each safety check said and how the ten busiest coins
+  were traded, as notes for later tuning, never as permission to buy. No person's address is kept. First, a stricter test now
+  makes sure that the parts behind the watch-only trial can never reach the bot's storage.

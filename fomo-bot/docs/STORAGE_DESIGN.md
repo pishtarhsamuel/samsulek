@@ -510,7 +510,8 @@ CREATE TRIGGER halt_reasons_clear BEFORE DELETE ON halt_reasons
 - `attempts`, `fills`, `cost_lines`: T3 settle, paper engine.
 - `marks`: exit loop.
 - `shadow_fills`, `twin_trades`, `tournament_results`: Phase 5.
-- `tokens` (mint facts), `safety_verdicts`, `flow_minutes`, `health_events`, `budget_usage`: Phase 3.
+- `safety_verdicts`, `flow_minutes`, `flow_baselines`: Phase 3 (PHASE3_DESIGN s.22). `tokens`, `health_events` and `budget_usage` were
+  planned here and are not built.
 - `breakers`: Phase 8 owner-tap breakers.
 - `telegram_auth`, `confirmations`, `outbox`: Telegram step.
 - `ai_reviews`, `ai_proposals` (the "approved at most once" column): Phase 5.

@@ -332,7 +332,7 @@ sequenceDiagram
     V->>RC: simulate(unsigned v0 sell_v3 or PumpSwap sell, payer = seller = the holder, P1)
     V->>V: judge by s.5.7 (attribution by the first failed line); on 6094 one sell_v2; forget the holder
   end
-  V-->>A: VetVerdict (codes and numbers), cached, written by 3i's repo after the address scan
+  V-->>A: VetVerdict (codes and numbers), cached; the data plane's wrap writes it down after the scans (s.22.5)
 ```
 
 (c) Health, every 10 s
@@ -446,8 +446,8 @@ sequenceDiagram
   newest successful stream audit). Phase 4's crowd flow may enter only on complete windows, with FOMO_SIGNAL closed,
   `baselineReady` true and `auditAgeMs` at most 10 minutes. This is how a skipped P3 audit fails closed without
   feeding a breaker (C49).
-- At most 2,000 tracked mints; the least recently traded is evicted with a `mint-evicted` gap for it. Persisted per
-  mint per minute (3i): counts and lamports only, no tags.
+- At most 2,000 tracked mints; the least recently traded is evicted with a `mint-evicted` gap for it. Persisted once
+  a minute for the ten busiest coins (changed by s.22.1, P160): counts and lamports only, no tags.
 
 ### 5.4 Health: baselines, anchors, the stream audit, breakers (app/health.ts, fomo/anchors.ts, fomo/audit.ts)
 
@@ -669,7 +669,8 @@ Phase 4's T1 caller accepts only a pass of the same pool and venue whose `expire
   decimal digits are not a base58 run of 32 passes it. A note's `Frame.data` holds traders' addresses as raw bytes, so
   no payload may reach a write in any form: the reader of a payload (3g) keeps only the typed fields it decodes, and a
   property test holds that no payload, encoded in any of those forms, appears in what 3g writes (C61). Every Phase 3
-  write runs `assertNoSecrets` on its stored text as well (3i, C61), as every step 8 write does.
+  write runs `assertNoSecrets` on its stored text as well (3i, C61), as every step 8 write does; the row's own mint is
+  checked as a canonical address instead (s.22.3, P165).
 - T1's creator is `verdict.creatorKey` (a 22-character tag, which passes T1's `isIdText`; T1 never stores it), never
   the address (ENGINE s.22.2: the entry step's request is never logged beyond T1's own rows).
 - Creator bans: Phase 3 writes none. The first writer is Phase 4's rug exits, after the owner's answer on how a ban
@@ -1009,7 +1010,7 @@ gates an entry or an exit, or the storage it writes). Reviewed two at a time; ea
 | 3g | - | (s.20) split into 3g-1 to 3g-7, s.20.19; C85 stays outside 3g (s.20.13). venues/events.ts ((s.19) created in 3f-1 with the two sell events; 3g adds the rest); fomo/addresses.ts, trades.ts, flow.ts, anchors.ts, audit.ts (pure rules, baselines); ingest/notes.ts, gaps.ts; app/tags.ts | events by (program id, discriminator), a CPMM and a DFlow `40c6...` event never decoded (P); 35- and 37-field TradeEvents, `newer` (P); every completeness flag, `pending` legs (P); tags differ across boot keys and expire at 15 min; dedupe across subs and generations (P); slot judgement (P); every gap code from its stats delta (P); a cloned line is `note-unreadable`, the next note decoded (P); windows, sybil shares, acceleration null when incomplete; baselines learned, none before 2 hours (P); each FOMO_SIGNAL reason opens and clears from its evidence (P); replay 1x and 10x, duplicates and shuffles identical | 3b, 3c; U22 |
 | 3h | M | (changed by s.21.12: seven parts, 3h-0 to 3h-6, with their files and tests) app/chain-health.ts, health.ts, data-plane.ts: counting by priority, breakers, the clock cadence, the health-loop alerts, the marker subscription | RPC_ERRORS at 20% of P0 to P2 results and on a P0 denial, 'TOKEN' and 'UNCOUNTED' ignored (P); a P3 failure, shed or timeout moves no breaker or counter (P); PROVIDER_BLOCKED and CLUSTER from the client's state (P); `logs-missing` alert and recycle (P); chainTime every 5 min into `time.note`, the retry; a buy refused right after `wall-mono-drift` (hard, P); every P0 rate within its cap; each health-loop alert (C52); the alert limiter; the data plane never calls `transaction` (P) | 3e, 3f, 3g |
 | R4 | | review of 3g and 3h; then the 30-minute shadow (s.2.3) | | |
-| 3i | M | storage migration 4 (`schema-v4.ts`), repo-safety.ts, repo-flow.ts | STRICT tables with CHECKs (codes from fixed lists, amounts as canonical text); writers only in their repos, rule A9 (P); `assertNoAddress` at each write (P); retention (flow 30 days); the pinned migration hash; the pre-migration copy check (C16 of 8a); no ALTER | 3e, 3g, 3h |
+| 3i | M | (s.22) split into 3i-0 to 3i-5, s.22.11. storage migration 4 (`schema-v4.ts`), repo-safety.ts, repo-flow.ts, app/records.ts | STRICT tables with CHECKs (codes from fixed lists, amounts as canonical text); writers only in their repos, rule A9 (P); `assertNoAddress` at each write (P); retention (flow 30 days); the pinned migration hash; the pre-migration copy check (C16 of 8a); no ALTER | 3e, 3g, 3h |
 | 3j | - | telegram/auth.ts: the runtime brand per kind (a WeakSet for owner updates, one for pairing claims; app/owner.ts refuses any other); the brand rule's gaps (a) to (f) (A10) | an update not made by `checkOwner` refused at the handler, a pairing claim refused as an owner update and the reverse (P); the canaries of ES s.36.2 (a) to (f): a .d.ts file, NewExpression and TaggedTemplateExpression, a generic predicate, an unrelated branded input, a handler cast, a predicate across kinds (P); the whole of src/ passes | - |
 | R5 | | review of 3i and 3j; then part 2's design | | |
 
@@ -6125,7 +6126,7 @@ New conditions:
 | C109 | s.20.6, research item 4 | the researcher records in VERIFIED_FACTS the names and discriminators of pump.json's 32 and pump_amm.json's 27 events at e244b35 (sha256("event:" + name), first 8 bytes); FLOW_EVENT_RULES' lists cite that row and a test pins the counts and each discriminator | before 3g-1 is final | VERIFIED_FACTS, venues/events.ts tests |
 | C110 | decision (a), U43 | the drop rate is measured where the bot will run (Phase 7's VPS soak, or a run from the owner's PC without the sandbox proxy) over at least 24 hours and recorded; then a reviewed change sets `dropRateMeasured` and the crowd-flow strategy design states whether it reads `complete` (rule (b)) or `gapFree` | before any crowd-flow entry (Phase 4 paper included) | VERIFIED_FACTS, fomo/anchors.ts, the strategy design |
 | C111 | s.20 | 3h wires 3g: one FirstSeenBook to createSafety and createIngest; one bootTagger; the marker subscription from STREAM_LOGS, never twice with the same params; tick every 250 ms with drainLogs(500), the feed slot and asked = 1; pendingPools / learnPools every 5 s at P3 'crowdflow'; anchors and auditOf every 2 minutes at P3 (limit 1,000 after the owner's yes, MAX_SIGNATURES with it); FOMO_SIGNAL to the breaker; DECODE against its baseline; VENUE_CHANGED (b) at five in 10 minutes; the `newer` and `sharedSuspects` info alerts; a tick throw to DATA_STALE and `bug`; IngestCounts in /status and the soak | 3h | app/engine.ts, app/health.ts, app/data-plane.ts |
-| C112 | s.20.8, s.20.10 | 3i stores minuteRecordOf rows and readings() (hourly), and loads readings at boot through `load`; storage row types declared in storage/ (A15); assertNoAddress (the row's own mint allowed) and assertNoSecrets at each write (C61, C64); more in s.21.20 | 3i | storage/repo-flow.ts |
+| C112 | s.20.8, s.20.10 | 3i stores minuteRecordOf rows (s.22.1: of the ten busiest coins, the fields listed there) and readings() (hourly), and loads readings at boot through `load`; storage row types declared in storage/ (A15); assertNoAddress (the row's own mint allowed) and assertNoSecrets at each write (C61, C64); more in s.21.20 | 3i | storage/repo-flow.ts |
 | C113 | C85, s.20.13 | C85's overlay fix is due before the first run that books paper fills (part 2's process entry or Phase 4's first paper run, whichever first), as its own M step with C98's property | that step | execution/paper-model.ts |
 | C114 | s.20.8, s.20.9 | Phase 4's crowd flow enters only on windows complete by the rule C110 names, FOMO_SIGNAL closed, `baselineReady`, `auditAgeMs` at most 10 minutes (P3's condition), and states how it treats a low `solLegShareBps`; sizes are venue parts, never a user's trade; more in s.21.20 | Phase 4 | the strategy design |
 | C115 | s.2.3 item 5 | R4's 30-minute shadow records, counts only: notes/s, gap codes, audits and coverage, the share of windows `complete` and `gapFree`, pending, resolved and unresolved legs, router mix, no-user legs by reason, sharedSuspects, first-seen size, vets ending at 'too-young' and at 'cost-rule' | after R4 | STATUS |
@@ -7825,3 +7826,532 @@ bot can be judged from this. The health rules did what they should: no entry was
   stream's lag behind HTTP. **If the stream trails HTTP by more than 5 slots in over 1% of
   samples, the risk-guardian looks at P156's floor again** (A, S0 and S1 would trail with it); if the 99th percentile of the answers' lag is above
   1,000 ms, the settle is raised.
+
+### 21.23 C125: the shadow's imports, followed all the way (2026-12-23; tests first, then code)
+
+A17 (s.21.9, P155) judges what startReadOnlyShadow names and where those names come from. It does not see what those files import in
+turn. Before this step that reached 70 files, one of them storage/sqlite.ts: app/faults.ts takes the class `StorageError` from it. No database is
+opened, but node:sqlite and node:fs are loaded, and a later import in app/slots.ts or app/time-guard.ts could reach a run file unseen.
+
+**The class gets a file of its own**, core/storage-error.ts: `StorageError`, `StorageErrorCode` and `cleanDetail` (now exported, sqlite.ts uses it too) move there unchanged
+(same texts, codes, name, 200 characters). It imports nothing. storage/sqlite.ts takes them from there and re-exports `StorageError`
+and `StorageErrorCode`, so storage/ and every other importer stay as they are and there is one class, whichever file it is taken from.
+app/faults.ts takes it from core/. app/telegram-loop.ts stays as it is (it uses storage anyway).
+
+**The rule (A17, one more part).** Start from the files A17's list names (`FROM_FILES`) and follow every import that is there when the
+bot runs. The files reached, the first ones included, must keep to this:
+1. No file of storage/, signer/, telegram/, ops/, cli/, strategies/, exits/, research/, reports/ or ai-review/.
+2. Of app/, only the files on an exact list: today chain-health, data-jobs, data-plane, faults, health-alerts, health, loops, pool-reader,
+   slots, tags, time-guard and vet-tally. So app/engine.ts, run-files.ts, authority.ts, storage-boot.ts, approve-tx.ts and every other app/
+   file are refused. The list says no more than is reached: a name on it that is not reached fails the test too.
+3. risk/approval.ts is refused.
+4. Of Node's own modules only node:crypto (with or without `node:`); a package is refused.
+There is no exception.
+
+**What counts as an import when the bot runs**: `import` and `export ... from` in every form, `import './x.ts'` alone, `export *`, and
+`import { type A } from './x.ts'`, because Node still loads the file (it drops the names, not the import). Only `import type ...` and `export type
+... from` as a whole do not count. An `import()` call, a `require` or an `import x = require()` in a reached file is refused, whatever it names.
+A path that leaves src/, or names no file there, is refused, never skipped.
+
+A refusal names the chain that led there (for example `app/faults.ts > storage/sqlite.ts`), so that the reader sees which import to remove.
+
+**Tests to write first**
+- The rule as a function over a set of files given as text, so that canaries need no file on disk; then the real src/.
+- Canaries, each alone: a storage file one, two and three levels deep; each refused folder; each app/ file named above; risk/approval.ts; node:sqlite,
+  node:fs, `fs`, a package; each form of import, `import { type A }` and `export *` among them; `import()`; a path out of src/, one that does not
+  exist; a loop of imports ends; a whole `import type` is allowed; a listed app/ file that is no longer reached.
+- The real src/ with app/faults.ts taking the class from storage/sqlite.ts again is refused (today's code fails here).
+- core/storage-error.ts: the class from both files is the same one, `instanceof` holds both ways, the text is cleaned and cut as before, it imports nothing.
+
+**As built (2026-12-23).** The rule is `reachProblems` in shadow-rules.test.ts, over a src/ given as text. Its readings are R410 to R414: a chain
+ends at the refused file; `require` is refused by name, called or not; a path must name a .ts file of src/ letter by letter; a listed app/
+file that only an `import type` leads to counts as not reached; the new file imports no type either. The real src/ reaches 70 files,
+none of storage/, and of Node only node:crypto. Planted bugs: 97 by the test's author in a trial copy, 14 in the committed code, all caught.
+What it does not say:
+- **It limits what the shadow's makers can reach, not what the process loads.** startReadOnlyShadow stands in app/engine.ts, which imports
+  storage for the paper engine, so node:sqlite and node:fs are still loaded in a process that runs the shadow. A17 keeps them out of its body.
+- The refused folders are a list, so a new top-level folder is not on it; import-graph.test.ts refuses a folder it does not know, and
+  `process.getBuiltinModule` in every file.
+
+## 22. The 3i design detail (UNREVIEWED, to review R5)
+
+### 22.0 In plain English
+
+The bot now writes three things to its database: what each safety check of a coin said, once a minute how the ten busiest coins
+were traded, and once an hour what "normal" looks like for FOMO's activity. The last one lets the bot wait minutes, not hours,
+after a restart before it knows what normal is. The rest is for tuning and for looking back.
+
+- These rows are notes, never permissions. No code in the bot reads a stored safety verdict back.
+- A coin whose passed check could not be written down is not bought. A failed write never opens a door, it only closes one.
+- No person's address, signature or tag is stored: numbers, a few fixed words, and the coin's own address.
+- When the disk is slow or the database is busy, the notes stop for five minutes, and entries with them. Exits go on.
+- About 6 MB a day, about 185 MB after a month; then the oldest leave.
+
+Nothing here changes a limit. There is no question for the owner.
+
+### 22.1 What is stored, and what is not
+
+| Table | One row is | Kept | Read back by |
+|---|---|---|---|
+| `safety_verdicts` | one finished vet | 30 days | nothing in the bot |
+| `flow_minutes` | one window (1, 5 or 15 minutes) of one coin in one minute sample | 30 days | nothing in the bot |
+| `flow_baselines` | one UTC hour's reading | 8 days | the data plane, once a start |
+
+**Which vets (P158).** Every finished vet, each verdict object once: passes and rejects. The brief (s.8) asks for every rejection with
+its reason, and a pass without its rejects shows nothing. It is cheap: the shadow made 29 in 30 minutes, and s.9's ceiling of one per
+10 s is 8,640 rows a day. Not stored: a `busy` answer (`queue-full`, `voided`), which judged no coin, and 'bad-request'. Both are counted by the tally already.
+
+**Which coins (P160).** The book holds up to 2,000 coins; the shadow sampled about 250 a minute. All of them, three windows each, would be
+about a million rows a day. So one sample stores the **10 coins with the most distinct buyers in their 5-minute window**
+(ties: more legs in that window, then the mint's text in code unit order) out of those with at least one leg in it. The choice uses only what was known at that
+moment, so it favours no coin that did well later. Each row also holds `coins`, how many had a leg, so a reader sees that the sample was cut.
+
+**Left out on purpose:**
+- `creatorKey` and every other tag, holders, owners, the pool's address (it follows from mint and venue), signatures, raw notes, gap lists.
+- **A check's `numbers`, its `why` included (P159)**: about 85 words in seven files would each have to be on a list. The reason, the
+  check that failed and the figures below answer "which rule, by how much". The words stay in the report's counts (vet-tally).
+- Of a window: `sells` (legs minus buys), `netLamports` (buys minus sells), `complete` (`why` is 'gap-free' or 'audited'), `gapFree`
+  (`why` is 'gap-free'), `coverageBps`, `gaps`, `lateTrades`, `legsWithUser` (legs minus no-user legs), `solLegShareBps`, and
+  `unsizedLegs` (inside `leftOutLegs`). FOMO_SIGNAL's state is not in the record either.
+- The tables `tokens`, `creator_blocklist`, `health_events` and `budget_usage` of ARCHITECTURE s.7: nothing needs them now.
+- **A price.** These rows do not say what a coin was worth later. The brief's "measure what rejected tokens did" needs price samples; that is Phase 4's (C127).
+
+### 22.2 Migration 4 (`storage/schema-v4.ts`)
+
+`SCHEMA_V4: Migration = { version: 4, name: 'schema-v4', sql }` and the frozen `SCHEMA_V4_COPIES`, built as schema-v3.ts builds its own.
+Three tables and three triggers. No index, no row, no ALTER, no foreign key. All three tables are STRICT.
+`text oneOf X` below means a CHECK `IN` the list X of the copies; `mint` is the new codec fragment of s.22.3.
+
+```sql
+CREATE TABLE safety_verdicts (
+  id INTEGER PRIMARY KEY CHECK (id >= 1),
+  at INTEGER NOT NULL              -- ms: when it was written down, so when the bot knew it
+  mint TEXT NOT NULL               -- mint
+  venue TEXT NOT NULL              -- oneOf venues
+  verdict TEXT NOT NULL            -- oneOf verdicts
+  reason TEXT                      -- null, or oneOf reasons
+  failed_check TEXT                -- null, or oneOf checks
+  rule_version TEXT                -- null, or exactly 'r1-' and 16 of 0-9a-f (19 characters)
+  slot INTEGER                     -- null, or slot
+  token_program TEXT               -- null, or oneOf tokenPrograms
+  liquidity TEXT                   -- u64OrNull
+  pool_min_trade TEXT              -- u64OrNull
+  cost_min_bps INTEGER             -- null, or 0 to 2^53 - 1
+  cost_max_bps INTEGER             -- the same
+  holder_accounts INTEGER          -- null, or 0 to 20,000
+  holder_owners INTEGER            -- the same
+  top10_bps INTEGER                -- null, or 0 to 10,000
+  largest_bps INTEGER              -- the same
+  venue_held_bps INTEGER           -- the same (HolderStats.excludedBps)
+  creator_bps INTEGER              -- the same
+  probe_outcome TEXT               -- null, or oneOf probeOutcomes
+  probe_attempts INTEGER           -- null, or 0 to 3
+  probe_loss_bps INTEGER           -- null, or -(2^53 - 1) to 2^53 - 1
+  CHECK ((verdict = 'pass') = (reason IS NULL))
+  CHECK (failed_check IS NOT NULL OR verdict = 'pass' OR reason = 'internal')
+  CHECK (verdict = 'reject' OR (failed_check IS NULL AND rule_version IS NOT NULL AND pool_min_trade IS NOT NULL AND probe_outcome IS 'pass'))
+  CHECK (the five holder columns before creator_bps are all null or all set)
+  CHECK (creator_bps IS NULL OR holder_accounts IS NOT NULL)
+  CHECK ((probe_outcome IS NULL) = (probe_attempts IS NULL))
+  CHECK (probe_loss_bps IS NULL OR probe_outcome IS NOT NULL)
+) STRICT
+
+CREATE TABLE flow_minutes (
+  at INTEGER NOT NULL              -- ms: when the sample was taken; its windows end 10 s before
+  mint TEXT NOT NULL               -- mint
+  minutes INTEGER NOT NULL         -- 1, 5 or 15
+  coins INTEGER NOT NULL           -- 1 to 2,000
+  why TEXT NOT NULL                -- oneOf whys
+  legs, buys, no_user_legs, sol_legs, distinct_buyers, distinct_sellers, left_out_legs   -- INTEGER NOT NULL, 0 to 20,000
+  buy_lamports, sell_lamports      -- TEXT NOT NULL, u64
+  median_buy TEXT                  -- u64OrNull
+  top_buyer_bps, same_slot_bps, same_size_bps   -- INTEGER, null or 0 to 10,000
+  acceleration_bps INTEGER         -- null, or 0 to 2^53 - 1
+  PRIMARY KEY (at, mint, minutes)
+  CHECK (buys <= legs AND no_user_legs <= legs AND sol_legs <= legs)
+  CHECK (acceleration_bps IS NULL OR minutes = 1)
+) STRICT, WITHOUT ROWID
+
+CREATE TABLE flow_baselines (
+  hour INTEGER PRIMARY KEY         -- ms, a whole UTC hour (hour % 3600000 = 0): the hour's start; known one hour later
+  marker_per_min INTEGER           -- null, or 1 to 1,000,000
+  decode_bps INTEGER               -- null, or 9,000 to 10,000
+  signer_ratio_bps, fee_ratio_bps  -- INTEGER, null or 0 to 1,000,000
+) STRICT
+```
+Real SQL has a CHECK where a remark stands here; scripts carry no comments. `flow_baselines.hour` is NOT NULL too.
+Each table has one trigger, `<table>_no_update`: BEFORE UPDATE, abort. Messages: 'a safety verdict is never changed', 'a flow row is
+never changed', 'a baseline hour is never changed'. A DELETE has no trigger, because the database cannot know the time; rule A9 holds it (s.22.8).
+
+**Why `at` and not the minute (P161).** A label rounded down to the minute would say that the bot knew something up to 59 s before it did.
+Research on such rows would look ahead. `at` is the true moment.
+
+**Why WITHOUT ROWID (P167).** The key is 50 of the row's 120 bytes. A second copy of it in an index would add about 40%. Rows arrive in key order.
+
+**The copies**, each tied to its source by a test, not by an import (storage/ takes no value from those folders):
+
+| Copy | Values | Source |
+|---|---|---|
+| `venues` | 3 | risk/plan.ts VENUES |
+| `verdicts` | pass, reject | VetVerdict |
+| `reasons` | every RejectCode but `busy`: 36 | safety/policy.ts |
+| `checks` | 13 | safety/vet.ts VET_CHECKS |
+| `tokenPrograms` | spl, token-2022 | venues/spl.ts |
+| `probeOutcomes` | 11 | safety/vet.ts ProbeOutcome |
+| `whys` | 9 | fomo/audit.ts CompletenessWhy |
+| `minutes` | 1, 5, 15 | fomo/flow.ts |
+| `maxCoins`, `maxLegs`, `maxAccounts` | 2,000; 20,000; 20,000 | FLOW_RULES, HOLDER_RULES |
+| the ranges of `flow_baselines` | above | fomo/anchors.ts readingOf |
+
+A test that reads a union type does it with a `Record<Union, 1>` in the test, so a new member does not compile until the test names it.
+**A new code later (P171)** needs a new migration: the CHECK lists are pinned and ALTER is refused. That migration makes a table of a new
+name; the old one is dropped after its 30 days or in the same script. A forgotten one fails the tie tests, and at run time the write is refused, so no buy.
+
+**The upgrade.** Nothing in `migrate` changes but the list: `MIGRATIONS = [V1, V2, V3, V4]`. What must hold, with a test each:
+- From 3 with rows in every table: the health check, one copy `pre-migration-v3-v4-<stamp>.sqlite`, checked by `checkCopy` at version 3 (8a's C16), then
+  migration 4 in its own transaction with its version row, then the health check. Every old row is byte for byte as before.
+- From 1 or 2: one copy, then each missing migration in order. Killed between two of them: the next start goes on from the last whole one, with a new copy.
+- Killed or failed inside migration 4: none of its tables and no version row; version 3 still opens with the old code.
+- A copy that is not sound: no migration runs, the file is kept as `.unsound.sqlite`, the start is refused.
+- Version 5 or a changed hash: `schema-newer`, `schema-edited`; the start is refused, nothing is written.
+- **The old code refuses a version 4 file** (`schema-newer`). Going back to the old build therefore means restoring the copy, by the owner's hand.
+- The engine's start sees it as `BootReport.schemaVersion` 4 and nothing else: no new required row, no new boot step.
+- The hash of `SCHEMA_V4.sql` is pinned as `PINNED_V4` in schema-v4.test.ts and listed in fixture-scan.test.ts, set by the author of the code and checked by both reviewers.
+
+### 22.3 The two repositories
+
+New shared parts:
+- codec.ts: `mint(c)`, the CHECK fragment: ASCII text of 32 to 44 characters, only base58 ones. `mintParam(v: string): string`: exactly a canonical 32-byte
+  address, else `bad-param`. The fragment is looser than the writer on purpose (SQL cannot decode base58), as for JSON.
+- repo-util.ts: `assertRecord(record: object, mint: string | null, what: string): void`, the two scans of C22 and C61, in this order: `mintParam(mint)`
+  when it is not null; `assertNoAddress(record, mint === null ? [] : [mint], what)`; `assertNoSecrets(text, what)` on every string in the record, inner ones too, each alone, **but the value of its field `mint`**. The labels are 'verdict-row', 'flow-row' and 'hour-row'.
+
+**The coin's own address is not searched for secrets (P165).** The secret filter refuses any text that holds a word such as "secret" or "apikey" in any case.
+A coin's maker chooses its address, and six letters are cheap to find. Such a coin would raise `bug`, and anyone could switch off all
+entries for the price of one coin. `mintParam` is the check for that field: 32 bytes as base58 are exactly what is wanted there. So these two files do not
+use `idParam` or `codeParam` for it. (T1 still refuses to buy such a coin, with a warning only: idParam.)
+
+```ts
+// storage/repo-safety.ts (types only from safety/ are allowed; it takes none: a plain record is enough)
+export type VerdictReason = (typeof SCHEMA_V4_COPIES.reasons)[number];        // and Venue, Check, Outcome alike
+export interface VerdictRecord {
+  readonly at: number;
+  readonly mint: string;
+  readonly venue: VerdictVenue;
+  readonly verdict: 'pass' | 'reject';
+  readonly reason: VerdictReason | null;
+  readonly failedCheck: VerdictCheck | null;
+  readonly ruleVersion: string | null;
+  readonly slot: bigint | null;
+  readonly tokenProgram: 'spl' | 'token-2022' | null;
+  readonly liquidity: bigint | null;
+  readonly poolMinTrade: bigint | null;
+  readonly costMinBps: number | null;
+  readonly costMaxBps: number | null;
+  readonly holders: { readonly accounts: number; readonly owners: number; readonly top10Bps: number; readonly largestBps: number; readonly venueHeldBps: number; readonly creatorBps: number | null } | null;
+  readonly probe: { readonly outcome: VerdictOutcome; readonly attempts: number; readonly lossBps: number | null } | null;
+}
+export const VERDICT_KEEP_MS = 2_592_000_000;                                 // 30 days
+export function addVerdict(tx: Tx, r: VerdictRecord): void;
+export function pruneVerdicts(tx: Tx, now: number): number;                   // rows deleted, at most 1,000
+
+// storage/repo-flow.ts
+export interface FlowRow {
+  readonly mint: string; readonly minutes: 1 | 5 | 15; readonly why: FlowWhy;
+  readonly legs: number; readonly buys: number; readonly noUserLegs: number; readonly solLegs: number;
+  readonly distinctBuyers: number; readonly distinctSellers: number; readonly leftOutLegs: number;
+  readonly buyLamports: bigint; readonly sellLamports: bigint; readonly medianBuy: bigint | null;
+  readonly topBuyerBps: number | null; readonly sameSlotBps: number | null; readonly sameSizeBps: number | null;
+  readonly accelerationBps: number | null;
+}
+export interface FlowSample { readonly at: number; readonly coins: number; readonly rows: readonly FlowRow[] }
+export interface HourRow { readonly hourUtcMs: number; readonly markerPerMin: number | null; readonly decodeShareBps: number | null; readonly signerRatioBps: number | null; readonly feeRatioBps: number | null }
+export const FLOW_KEEP_MS = 2_592_000_000;                                    // 30 days
+export const HOUR_KEEP_MS = 691_200_000;                                      // 8 days
+export function addFlowSample(tx: Tx, s: FlowSample): boolean;                // false: `at` is not later than the newest stored one
+export function addHour(tx: Tx, h: HourRow): boolean;                         // false: that hour is stored already (it stays as it was)
+export function readHours(r: Reader, now: number): readonly HourRow[];        // hours in [now - 7 days, now), the newest 168, oldest first
+export function pruneFlow(tx: Tx, now: number): { readonly flow: number; readonly hours: number };
+```
+
+**What each writer does, in this order.** Everything before step 5 happens before the first statement, so a refusal leaves nothing written.
+1. The fields of the type, the inner ones too, are read once into a plain frozen copy; any other field is not read. Not an object, a missing field (`undefined`), or a throwing getter: `bad-param`.
+2. `mintParam`: `bad-param`. 3. `assertNoAddress`: an AddressError. 4. `assertNoSecrets`: a SecretError.
+5. Every field against its list or range, then the CHECKs between fields of s.22.2: `bad-param`. A 22-character tag in any text field ends here.
+6. The write, with `expectChanges`.
+
+So the first fault decides: a foreign address in `reason` is an AddressError, a tag there is `bad-param`, a text with "sk-ant-" a SecretError.
+`addFlowSample` checks every row before it writes one. It refuses more than 30 rows, a (mint, minutes) twice, a mint without exactly its three windows,
+`coins` below the number of mints, and rows with `coins` 0. A sample of no rows writes nothing and returns true.
+`readHours` treats a cell it cannot read as `bad-cell` and gives none: a stored value is never guessed.
+
+**The deletes** (constant text, these and no others):
+```sql
+DELETE FROM safety_verdicts WHERE at < ? AND id < (SELECT min(id) FROM safety_verdicts) + 1000
+DELETE FROM flow_minutes WHERE at < ? AND at < (SELECT min(at) FROM flow_minutes) + 3600000
+DELETE FROM flow_baselines WHERE hour < ?
+```
+The parameter is `now` minus the keep time, at least 0. A row exactly that old stays. One pass takes at most 1,000 verdicts and one hour of samples (1,800 rows),
+so a bot that was off for a month catches up in half a day and no pass is long.
+
+**No reader of verdicts or flow rows (P168).** Nothing in the bot needs one, and a function that does not exist cannot turn a stored verdict into an approval (C99). The tests read with plain SQL.
+
+### 22.4 The writer: `app/records.ts`
+
+```ts
+// app/data-plane.ts: what the plane may do with storage; a new required field of DataPlaneOptions
+export interface PlaneRecords {
+  /** True exactly when this verdict is stored. Never throws. */
+  verdict(v: VetVerdict): boolean;
+  /** Every coin's record of one minute sample. Never throws. */
+  sample(coins: readonly FlowMinuteRecord[]): void;
+  /** Stores the hours not stored yet. Never throws. */
+  hours(rs: readonly HourReading[]): void;
+  /** Oldest first; [] when there are none or they could not be read. Never throws. */
+  readHours(): readonly HourReading[];
+}
+//   readonly records: PlaneRecords | null;      null: nothing is stored, and no pass is usable
+
+// app/records.ts
+export const RECORD_RULES = Object.freeze({ topCoins: 10, slowMs: 250, pauseMs: 300_000, alertEveryMs: 3_600_000 });
+export interface RecordCounts {
+  readonly verdicts: number; readonly samples: number; readonly flowRows: number; readonly hours: number; readonly pruned: number;
+  /** Calls that wrote nothing: the clock was not trusted; a pause; `at` not later than the newest. */
+  readonly noClock: number; readonly paused: number; readonly notLater: number;
+  readonly failed: number; readonly slow: number;
+  /** The longest write, in ms. */
+  readonly longestMs: number;
+}
+export interface Records extends PlaneRecords { counts(): RecordCounts; close(): void }
+export function createRecords(o: { readonly db: Db; readonly clock: Clock; readonly guard: TimeGuard; readonly mono: MonoClock; readonly faults: FaultSink; readonly alerts: AlertSink }): Records;
+```
+
+The file reads the clock, asks the guard, runs one transaction, and handles what goes wrong. It is made by `startPaperEngine` alone, after the fault sink and before the plane.
+
+**One write, the same for all three kinds:**
+1. After `close()`: nothing, silently. In a pause: nothing, `paused` + 1.
+2. `now = clock.now()`; `guard.trusted(now)` must be true, else nothing, `noClock` + 1 (P166). No alert: the CLOCK breaker says it already.
+3. `m0 = mono.nowMs()`, then one `db.transaction`, then `m1`.
+4. **It threw**: `failed` + 1, a pause starts, and the fault goes on by its kind:
+   - `busy`: not reported to the fault sink. Three busy faults in ten minutes store the disk halt, which only the owner lifts; a note that waited must not do that.
+   - every other: `faults.report('record', classify(e))`. An AddressError or SecretError is `error:unexpected`: the `bug` latch and alert (C64). A `bad-param` or `constraint` is a bug alert.
+     A full disk or an I/O error latches entries and stores the disk halt, as everywhere.
+5. **It took more than 250 ms** (`m1 - m0`, the lock's wait included): `slow` + 1 and a pause starts. What was written counts as written.
+6. A pause lasts 300 s from `m1`. A pause that starts for `busy` or slowness sends the alert `records-paused` (warn, `codes: ['busy']` or `['slow']`), at most once an hour.
+   When the monotonic clock cannot be read, the write counts as slow and the pause lasts until it can be read and 300 s have passed.
+
+`FaultSite` gains `'record'`. It is no exit site.
+
+**verdict(v)**: `busy` not null: false, nothing is written. A verdict object already stored (a WeakSet): true, nothing is written. Else `addVerdict` with
+`verdictRecordOf(v, now)`; true only after the commit, and only then the object is remembered, so a pass from the cache is tried again after a pause.
+`verdictRecordOf` reads each field of the verdict once:
+- `reason` as it is. `failedCheck`: the name of the first check whose result is not 'pass'; null when there is none.
+- `ruleVersion`: null for ''. `costMinBps`, `costMaxBps`: `estCostBps`. `holders`: null, or HolderStats' numbers without the slots and `queries`.
+- `probe`: null unless a check named 'sell-probe' is in the list (before that the summary's 'inconclusive' says only that no probe ran).
+- `creatorKey`, `pool`, `checks`, `extensionTypes`, the probe's slot and instruction are not taken.
+
+**sample(coins)**: keeps the coins with at least one leg in their 5-minute window, counts them (`coins`), takes the first 10 in P160's order, and makes three
+rows of each; the acceleration goes on the 1-minute row. Then in **one transaction**: `addFlowSample`, `pruneVerdicts`, `pruneFlow`. All or nothing, one disk flush a minute.
+With no such coin the pruning still runs. When `addFlowSample` says false, `notLater` + 1, and the pruning is kept.
+So the rows of one `at` are always a whole sample. Two neighbouring `at` more than 90 s apart mean that nothing was recorded between them, not that nothing was traded.
+(A minute in which no coin had a trade looks the same. The live stream had about 146 trades a minute.)
+
+**hours(rs)**: those whose hour is not in the set of stored hours, oldest first, one transaction for all; then they are in the set. A failed write tries again after the pause.
+**readHours()** gives the repository's rows as HourReadings and fills that set. It ignores a pause and asks no guard (the plane has asked). A throw is handled as in item 4, and the answer is [].
+
+### 22.5 Who calls it, and when
+
+```mermaid
+sequenceDiagram
+  participant E as Entry (Phase 4)
+  participant P as Data plane (the wrap)
+  participant S as Safety service
+  participant R as records.ts
+  participant D as SQLite
+  E->>P: safety.vet(request)
+  P->>S: vet
+  S-->>P: verdict (fresh, joined or from the cache)
+  alt busy or bad-request
+    P-->>E: as it is, nothing stored
+  else
+    P->>R: verdict(v)
+    R->>R: closed, paused, clock trusted?
+    R->>D: BEGIN, INSERT safety_verdicts, COMMIT
+    alt stored
+      R-->>P: true
+      P-->>E: the verdict
+    else not stored
+      R-->>P: false
+      P-->>E: a reject as it is, a pass as reject busy voided
+    end
+  end
+  Note over E: entryVerdictOf refuses everything but a fresh pass, then T1 and the risk engine
+```
+
+**In app/data-plane.ts:**
+- `safety` becomes `recorded(tally.wrap(vetting))`. The tally stays inside, so its counts are the vets' own. `recorded` hands 'bad-request', busy answers and rejects on
+  whatever the write did. A **pass** is handed on only when `records` is not null and `records.verdict(v)` gave exactly `true`; a throw is no.
+  Otherwise the caller gets `{...v, verdict: 'reject', reason: 'busy', busy: 'voided', expiresAt: v.checkedAt}`, frozen, the form safety/cache.ts gives a voided vet (P162).
+  `entryVerdictOf` refuses it on three fields. The cached verdict itself is not touched.
+- The minute sample hands `minuteRecordOf(snapshot)` of every coin to `records.sample`, after it has counted the windows.
+- The signal step (every 10 s) first asks, once a process, for the stored hours (s.22.6), then goes on as before, and at its end calls `records.hours(baselines.readings())`.
+- Each call stands in its own try/catch. A recorder that throws against its contract changes no breaker: the health loop's throw would open DATA_STALE.
+- The TypeError for a missing part covers `records`: null or an object with the four functions. `undefined` is refused, so a forgotten one is seen.
+
+**In app/engine.ts:** `startPaperEngine` makes the records and hands them in; `PaperEngine` gains `records: { counts(): RecordCounts }`; `close()` stops the plane, closes the records, then
+closes the database, so a vet that ends late writes nothing and raises nothing. `startReadOnlyShadow` passes `records: null`.
+
+**What this costs the exits (P164).** Everything runs on one thread, so a write holds up the tick and the exits while it lasts. No writer here is called by an exit, and none is waited for by one.
+Bounded: 1 write a minute, 1 an hour, and 1 per vet; each a few milliseconds of work plus one disk flush. After one slow or busy write there is none for 5 minutes.
+**Not bounded**: how long one flush takes, and the lock's wait of up to 5 s when another process (a terminal command) is writing. An exit in that moment would wait for the same lock with its own write,
+and the equity observation runs the same risk every few seconds already. A second handle with no wait would add a way to fail and give the exits nothing. Worker threads are forbidden in src/.
+
+### 22.6 Loading the hours after a start
+
+At the start the wall clock is not proven: the time guard says 'no-reading' until chainTime has answered. So the plane does not load at construction.
+In the signal step, while it has not loaded: `now = clock.now()`; when `time.guard.trusted(now)`, it calls `records.readHours()` and `baselines.load(rs, now)`, once, also when the answer was []
+or some were refused. It never tries again: the bot then learns anew in 2 to 3 hours, and crowd flow waits.
+
+- **How old**: `readHours` gives [now - 7 days, now); `load` judges again (a whole hour that has ended, ranges, no duplicate, at most 168) and refuses the rest. Both must hold.
+- **Wrong values**: a cell out of its type or range is `bad-cell`: no hour is loaded, the fault is reported (`bug`). A CHECK makes it impossible but for a damaged or edited file.
+- **What it can do at worst**: a baseline too low makes `rate-low` and DECODE slower to open. It opens nothing by itself: a loaded baseline only makes `baselineReady` true, one of the conditions of C114. Only hours proven good (P144) are ever stored.
+- **FOMO moves its addresses**: the old ratios no longer fit, `ratio-moved` opens, crowd flow stops. Right, and it says so.
+
+| Clock case | What happens |
+|---|---|
+| normal restart | the hours come back in the first signal step after the first good chainTime; the broken hour gives no reading (under 45 minutes) |
+| wall clock wrong at the start | not trusted: nothing loaded, stored or pruned until it is right |
+| the clock jumps ahead while running | the guard stops trusting at once: nothing is written, and above all nothing is pruned |
+| a small step back (under 2 s) | `addFlowSample` refuses an `at` not later than the newest; one sample is lost |
+| the bot was off for 8 days | the hours are too old: no baseline, as after the first start |
+
+Everything about age uses the guarded wall clock; everything about duration (the slow rule, the pause, the 60 s of the sample) the monotonic one. `FlowMinuteRecord.atMono` is never stored: it means nothing after a restart.
+
+### 22.7 The read-only shadow
+
+It stores nothing and cannot: its plane gets `records: null`, its body may not name `createRecords` (A17: the name is not on the list, and it stays off it), app/data-plane.ts may not import app/records.ts or storage/ (P155: the list does not change), and
+C125's test follows the imports. With `records` null every pass becomes `voided`, so even a shadow wired to an entry step by mistake could not buy. The report still counts the passes, because the tally is inside.
+
+### 22.8 Architecture rules
+
+| Rule | Change | Canaries (must be refused) |
+|---|---|---|
+| A9, imports | repo-safety.ts, repo-flow.ts at run time: storage/codec.ts, repo-util.ts, schema-v4.ts and the file C125 gives the class `StorageError`; **sqlite.ts leaves the list** (types only) | sqlite.ts, schema-v3.ts, each other, repo-flags.ts, repo-book.ts, node:fs, core/tags.ts, in each form the present canaries use |
+| A9, tables | OWN_TABLES: `safety_verdicts` for the one, `flow_minutes` and `flow_baselines` for the other; the list is exact | the other's table; intents; halt_reasons; an UPDATE of its own |
+| A9, deletes | the three WHERE texts of s.22.3, token by token | no WHERE; `WHERE at < ?` alone; `WHERE mint = ?`; an OR |
+| A9, conflicts | `ON CONFLICT (hour) DO NOTHING` in addHour only, as the present conflict rule allows | OR REPLACE, OR IGNORE |
+| **A18 (new)**, C99 | a stored verdict is never read: `safety_verdicts` stands in no SQL but schema-v4.ts's and repo-safety.ts's INSERT and DELETE | `SELECT verdict FROM safety_verdicts` in repo-safety.ts, repo-explain.ts and app/x.ts; a JOIN on it; a mixed-case name |
+| A4 (RESTRICTED_FILES) | repo-safety.ts and repo-flow.ts only from app/records.ts; app/records.ts only from app/engine.ts | app/data-plane.ts, app/approve-tx.ts, cli/x.ts; a re-export; a look-alike |
+| A12 (RUNTIME_IMPORTS_ONLY) | app/records.ts: storage/repo-safety.ts, storage/repo-flow.ts, app/faults.ts, no more | storage/repo-orders.ts, app/approve-tx.ts, core/clock.ts, safety/vet.ts, fomo/flow.ts as values |
+| A15 | unchanged: storage/ never names core/tags.ts, fomo/ or ingest/, not even as types; records.ts may name their types | as today |
+| A17 | unchanged; two canaries more | `createRecords` in the shadow's body; the real file with the shadow's `records: null` replaced by a call |
+
+The write rules' reader (`sqlWrites`) must read a subquery in a DELETE's WHERE. If it cannot, it must refuse, not pass; the canary of the OR covers it.
+A18 is a tripwire like the others: a later report that needs the table is a reviewed change of the rule, and runs outside the engine (C126).
+
+### 22.9 What can fail
+
+| What fails | How it is seen | What the bot does |
+|---|---|---|
+| another process holds the write lock | `busy` after up to 5 s | not stored, pause 5 min, `records-paused`; passes unusable; no halt from it alone |
+| a slow disk | the write took over 250 ms | stored; pause 5 min, `records-paused` |
+| disk full, I/O error | `full`, `io` | latch `storage` and the disk halt, as every write; entries off; exits as RISK_POLICY and D5 say |
+| the file is damaged | `corrupt`, `bad-cell` | latch, alert; never repaired by the bot |
+| the handle is broken | `poisoned` | fatal, as everywhere: the run loop exits, the boot checks |
+| a tag or an unknown code in a record | the code lists, then the CHECKs | refused, `bug` alert, no pass; five in ten minutes latch entries |
+| a foreign address in a record | `assertNoAddress` | refused, latch `bug`, alert (C22, C64) |
+| a secret-like text in a record | `assertNoSecrets` | the same |
+| a mint that spells "secret" | `mintParam` only | stored like any other; T1 refuses that coin |
+| the clock is not trusted | the guard | nothing written, pruned or loaded; passes unusable |
+| the stored hours cannot be read | `readHours` gives [] | learns anew; crowd flow waits |
+| killed during a write | SQLite's rollback | a whole sample or none; a verdict stored just before the kill buys nothing: after the restart a coin is vetted anew |
+| more than 10 active coins | `coins` above 10 | cut by rule; the row says so |
+| a new reject code without a migration | the tie test; else `bad-param` | does not build; else refused, no pass |
+| records.ts forgotten or null | TypeError for undefined; null | no pass is usable |
+| the pruning falls behind | `pruned`, the row counts | bounded passes catch up; nothing else depends on it |
+
+### 22.10 Budgets
+
+Reckoned from s.21.22 and row sizes counted by hand (2 to 10 bytes an amount or time, 44 a mint). **UNVERIFIED until U46 to U48.**
+
+| | Rows a day | Bytes a row | A day | At the end of its keep |
+|---|---|---|---|---|
+| flow_minutes | at most 43,200 (10 coins x 3 x 1,440) | about 135 | 5.8 MB | 1.30 million rows, 175 MB |
+| safety_verdicts, one a minute | 1,440 | about 210 | 0.3 MB | 9 MB |
+| safety_verdicts, s.9's ceiling | 8,640 | about 210 | 1.8 MB | 54 MB |
+| flow_baselines | 24 | about 30 | under 1 KB | 192 rows |
+
+The most it can be is about 230 MB. Freed pages are used again; the file does not shrink. Time a write, by the pattern of 17,280 rows pruned in 20 ms (STORAGE_DESIGN s.17.12): under 10 ms for a sample
+with its pruning, plus the flush.
+
+Still UNVERIFIED, each with its check:
+- **U46**: the real bytes a row and the file after 1.3 million flow rows and 50,000 verdicts. A script in the scratchpad after 3i-2, synthetic mints.
+- **U47**: `quick_check`, `foreign_key_check` and `VACUUM INTO` on that file: the start's time. If the checks need more than 10 s on the owner's server, the keep of flow_minutes goes down (a reviewed change).
+- **U48**: the time of one flush, of a sample's transaction and of its longest pruning pass, 1,000 times, on the machine the bot will use (with C124). If the 99th percentile is over 50 ms, the reviewers look again at P164.
+- **U49**: that SQLite reads the subquery of the deletes once, before the first row goes, and that STRICT with WITHOUT ROWID passes our authorizer and script rules. The first tests of 3i-1 and 3i-2 show it. If not: a rowid table with a plain primary key (about 55 bytes a row more).
+
+### 22.11 The parts, in build order
+
+Tests are written first, from this text alone (D14). P: property test.
+
+**3i-0** (main session, done: s.21.23): C125, and the class `StorageError` in a file of its own.
+
+**3i-1 The schema.** Files: storage/schema-v4.ts, storage/migrations.ts (the list), storage/codec.ts (`mint`, `mintParam`). Needs 3i-0.
+- the pinned hash; frozen; each copy equal to its source; the longest text of every list is at most 21 characters, so no tag fits one;
+- `mint`: P: every canonical address passes both; 31 and 45 characters, a 0, O, I, l, a NUL, a space, a number are refused by the fragment; 32 to 44 characters that are no 32 bytes by `mintParam`; "secret" inside a mint passes;
+- each column of each table at its edges by direct SQL: one inside, one outside; null where it may and may not be; text in an INTEGER, a blob; each CHECK between columns, both ways;
+- a tag (22 base64url characters) in each text column by direct SQL: refused; UPDATE of each table: refused; DELETE: allowed;
+- a rule version with 15, 17, upper-case hex, 'r2-': refused;
+- the upgrade: s.22.2's list, from 1, 2 and 3 with rows in every table; P: a fault at each write of the upgrade leaves version 3 and its rows whole; an old list of three migrations refuses the new file.
+
+**3i-2 The repositories.** Files: storage/repo-safety.ts, storage/repo-flow.ts, storage/repo-util.ts (`assertRecord`), import-graph.test.ts (A9, A18, the two A4 entries). Needs 3i-1.
+- P: every valid record is stored, and each cell read by plain SQL equals its field; P: every record with one field broken is refused with nothing written;
+- P (C22, C61, C64): a random address, a 64-byte signature as base58, a key-like text and a 22-character tag planted in each text field, one at a time: the error class of s.22.3 for each, no row; the messages repeat none of them;
+- the mint allowed in its own field only: in `reason` it is `bad-param`; a mint with "secret", "apikey" and "mnemonic" inside is stored; a foreign address as `mint` is just another coin (it cannot be told apart, and the caller takes it from the verdict);
+- getters: a field that answers differently the second time; a throwing one; a missing one; an extra field that holds an address (never read: the row is stored without it);
+- addFlowSample: 0, 3 and 30 rows; 31, 33; a coin with two windows, with one twice; `coins` below the coins and at 2,000 and 2,001; `at` equal to, before and after the newest; the last row bad: no row of the sample stays;
+- addHour twice with other numbers: false, the first stays; a half hour refused; readHours at both edges of 7 days, 168 and 169 hours, order, an empty table, a bad cell (through a file edited by the test);
+- the deletes: a row exactly at the keep, one ms older; 1,000 and 1,001 old verdicts; samples over 59, 60 and 61 minutes; a second pass goes on; an empty table; P: no pass deletes a row younger than its keep;
+- the canaries of s.22.8's A9, A18 and A4 rows.
+
+**3i-3 The writer.** Files: app/records.ts, app/faults.ts (the site). Needs 3i-2.
+- verdictRecordOf: each field; no 'sell-probe' check gives a null probe; an empty rule version; a reject of `internal` with no checks; P: any verdict the real vet gives over the present vet fixtures is stored or, if busy, is not; P: its creatorKey, planted, is in no cell of the file;
+- verdict: true only after a commit; twice the same object one row; the same coin in a second object a second row; busy ones; false in a pause, with an untrusted clock, after close; a pass refused in a pause is stored after it;
+- sample: P: the chosen ten equal a plain reference for any coins, whatever their order; ties by legs, then mint; a coin with no leg in 5 minutes but one in 15 is left out; none left: the pruning still runs; one transaction (count BEGINs); a fault at each write leaves nothing;
+- hours: new ones only; after a failure they come again; after readHours the loaded ones are not written again;
+- the pause: 250 and 250.1 ms; 299,999 and 300,000 ms after; a slow write that succeeded returns true; the alert once an hour, with its word; `busy` three times in ten minutes stores no halt and no latch; `full` does both; an AddressError latches `bug` and alerts (C64);
+- P: whatever the database, the clocks, the guard, the sink and the input do (throw, wrong types), no function throws, and `verdict` is true only when the row is there;
+- the canaries of s.22.8's A12 and A4 rows.
+
+**3i-4 The wiring.** Files: app/data-plane.ts, app/engine.ts, the shadow rules' canaries. Needs 3i-3.
+- `records` missing, undefined, without one function: a TypeError; null: allowed;
+- the wrap: a pass with true goes through, the same object; with false, a throw, null, 1 and 'true' it is the voided form, frozen, and `entryVerdictOf` gives null; a reject and a busy answer unchanged whatever the recorder did; P: over any verdict and any recorder, what comes out is a pass only if the recorder said true;
+- the entry step with the real T1 on a file database: a stored pass can buy on paper (with the tests' kept rent of 0), the same pass with a refused write cannot, and `safety_verdicts` edited to 'pass' by plain SQL changes nothing (C99);
+- the sample hands over every coin once a minute; the load happens once, only after the guard trusts, before the first use of the baselines; [] and a throw: once all the same; a second start of the engine on the same file has its baselines within the first signal steps;
+- a recorder that throws in each function: no breaker opens, every loop goes on; a write that takes 5 s: the next tick runs, and there is no second write for 5 minutes;
+- engine: close in s.22.5's order, a vet that ends after close writes and alerts nothing; the boot reports version 4; the shadow gets null and leaves no file.
+
+**3i-5 Measured** (main session, no code): U46, U47 here; U48 with C124. Then review R5.
+
+### 22.12 For the reviewers
+
+Points that need a decision from risk-guardian or security-auditor:
+- **P158** every finished vet is a row, once; busy answers are not. **P159** no `why`, no check numbers.
+- **P160** ten coins a sample, by distinct buyers in 5 minutes. It is a choice of what research will see: quieter coins, and a coin whose buyers have left, are not there. The rows can tune the crowd flow's floors, not show how the average coin ends.
+- **P161** the true time instead of the minute. **P162** an unrecorded pass is handed on in the form of a voided one, instead of a new word in safety/vet.ts.
+- **P163** a pause after one slow, busy or failed write; `busy` is kept from the fault sink. Entries stop with it. The other way, reporting it, lets notes store a halt that only the owner lifts.
+- **P164** the same database handle and its 5 s lock wait. The residual is s.22.5's last paragraph.
+- **P165** the coin's own mint is kept out of the secret filter. **P166** no write, no delete and no load without a trusted clock.
+- **P167** WITHOUT ROWID. **P168** no reader. **P169** `records: null` instead of a recorder that does nothing: one is seen in the types, the other looks like a working one.
+- **P170** 30 days for the verdicts too, passes included: what a trade was allowed on must be in the trade's own rows (C129). **P171** a new code needs a new migration.
+
+**Conditions met here when built**: C19, C22, C61 and C64 (their 3i halves), C112 and its additions of s.21.20, C125 (3i-0), s.21.8 (iii).
+
+**New conditions:**
+- **C126** (Phase 5's reports, and any later reader): `safety_verdicts` and `flow_minutes` are read outside the engine's process (a full pass over them would block the exits), or on a copy; never as an approval (C99, A18).
+- **C127** (Phase 4): "what rejected tokens did" needs price samples of rejected and entered coins at fixed times after the decision. These tables hold none. Until then no report may claim it.
+- **C128** (the step that builds the daily backup, the weekly Telegram copy and the daily `quick_check`): the weekly copy leaves `flow_minutes` and `safety_verdicts` out; seven daily copies need about 1.3 GB at the size above; the daily check is measured first, because it blocks the one thread.
+- **C129** (Phase 4's T1 caller): the entry's own inputs hold the verdict's numbers (liquidity, top ten, creator's share, cost, probe loss, rule version), so a trade can be explained after the verdict row has gone.
+- **C119** also: /status shows `records.counts()` and an open pause.
+
+**Owner questions**: none.
