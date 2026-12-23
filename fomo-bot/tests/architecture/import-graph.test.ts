@@ -152,6 +152,12 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => rel === 'app/approve-tx.ts' || rel === 'app/exit-loop.ts' || rel === 'app/run-loop.ts',
     who: 'app/approve-tx.ts, app/exit-loop.ts and app/run-loop.ts (the orders the engine carries out, s.24.19)',
   },
+  // step 3k-3 (PHASE3_DESIGN s.24.20): the pool a position may be sold in, asked by T1 and by the exit step, each on its own;
+  // the exit loop reads the record to choose the pool it asks for
+  'app/exit-pool.ts': {
+    allows: (rel) => ['app/approve-tx.ts', 'app/exit-step.ts', 'app/exit-loop.ts'].includes(rel),
+    who: 'app/approve-tx.ts (T1), app/exit-step.ts and app/exit-loop.ts',
+  },
   'app/owner-stop.ts': { allows: (rel) => rel === 'app/owner.ts', who: 'app/owner.ts (after the owner check, s.24.19)' },
   'storage/repo-pairing.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (`fomo pair` at the server)' },
   'storage/repo-owner.ts': {
@@ -8695,5 +8701,39 @@ describe('architecture: the data plane\'s own imports (review R4 part 2; PHASE3_
     allows("import { createHash } from 'node:crypto';\nimport { HARD_CAPS } from '../config/caps.ts';\nimport { createFlowBook } from '../fomo/flow.ts';\nimport { createLoop } from './loops.ts';\nexport const f = [createHash, HARD_CAPS, createFlowBook, createLoop];");
     // the engine keeps what it had
     assert.deepEqual(checkSource('app/engine.ts', "import { bootStorage } from './storage-boot.ts';\nexport const f = bootStorage;"), []);
+  });
+});
+
+describe('step 3k-3: the exit pool and the owner\'s orders (PHASE3_DESIGN s.24.20)', () => {
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+
+  it('CANARY: app/exit-pool.ts only from T1, the exit step and the exit loop at run time; its type is free', () => {
+    const only = 'app/exit-pool.ts may be imported at runtime only by app/approve-tx.ts (T1), app/exit-step.ts and app/exit-loop.ts';
+    const use = "import { exitPoolAllowed } from './exit-pool.ts';\nexport const f = (): unknown => exitPoolAllowed;";
+    flaggedFor([
+      ...['app/engine.ts', 'app/entry-step.ts', 'app/exit-watch.ts', 'app/owner.ts', 'app/run-loop.ts', 'app/exit-step2.ts', 'app/Exit-step.ts'].map((rel) => [rel, use, only] as const),
+      ['cli/x.ts', "import { exitPoolRecord } from '../app/exit-pool.ts';\nexport const f = (): unknown => exitPoolRecord;", only],
+      ['app/engine.ts', "import * as p from './exit-pool.ts';\nexport const f = (): unknown => p;", only],
+      ['app/engine.ts', "export { exitPoolAllowed } from './exit-pool.ts';", only],
+      ['app/engine.ts', "import './exit-pool.ts';", only],
+    ]);
+    allows([
+      ...['app/approve-tx.ts', 'app/exit-step.ts', 'app/exit-loop.ts'].map((rel) => [rel, use] as const),
+      ['app/engine.ts', "import type { ExitPoolRecord } from './exit-pool.ts';\nexport type R = ExitPoolRecord;"],
+    ]);
+  });
+
+  it('CANARY: storage/repo-requests.ts only from T1, the exit loop and the run loop at run time: the exit step and the steps of a trade cannot end an order', () => {
+    const only = 'storage/repo-requests.ts may be imported at runtime only by app/approve-tx.ts, app/exit-loop.ts and app/run-loop.ts';
+    const use = "import { finishRequest } from '../storage/repo-requests.ts';\nexport const f = (): unknown => finishRequest;";
+    flaggedFor([
+      ...['app/exit-step.ts', 'app/exit-pool.ts', 'app/entry-step.ts', 'app/paper-step.ts', 'app/engine.ts', 'app/owner-tx.ts', 'cli/x.ts'].map((rel) => [rel, use, only] as const),
+      ['app/engine.ts', "export { finishRequest } from '../storage/repo-requests.ts';", only],
+    ]);
+    allows([['app/exit-step.ts', "import type { OwnerOrder } from '../storage/repo-requests.ts';\nexport type O = OwnerOrder;"]]);
   });
 });

@@ -97,7 +97,7 @@ import {
   type EngineFile,
   type EngineWorld,
 } from './engine-world.ts';
-import { EXIT_MARKET, exitRequest, openPosition } from './tx-world.ts';
+import { EXIT_MARKET, SMALL_MARKET, SMALL_PLAN, boughtPosition, exitRequest, openPosition } from './tx-world.ts';
 import { T } from './world.ts';
 
 // ---------------------------------------------------------------- shared
@@ -618,7 +618,7 @@ describe('nothing of the plane stops an exit (s.21.5, invariant 21)', { skip: !P
         const leaves = (what: string, deps: EngineDeps = e.deps): void => {
           n += 1;
           const [id, mint] = [`ps_x${String(n)}`, `MintX${String(n)}`];
-          openPosition(e.deps.db, id, mint);
+          boughtPosition(e.deps.db, id, mint);
           atSlot(e, slotAt(w.net.clock.mono) + BigInt(n));
           const calls = more.asked;
           const o = approveExitTx(deps, exitNow(e, deps, id, mint));
@@ -1116,7 +1116,7 @@ describe("the caller's breakers beside the plane's (item 2)", { skip: !POSIX }, 
 describe('outages, repeats and restarts', { skip: !POSIX }, () => {
   it('the provider goes away under a healthy engine (HTTP and stream): no buy passes from the next slot that is missing on, a held position still sells, and ten minutes after it is back a buy passes again', async () => {
     await onHealthy(async (w, e) => {
-      openPosition(e.deps.db, 'ps_held', 'MintH');
+      boughtPosition(e.deps.db, 'ps_held', 'MintH');
       w.net.knobs.answer = () => TIMEOUT;
       w.net.knobs.refuseSockets = true;
       w.net.drop();
@@ -1140,7 +1140,10 @@ describe('outages, repeats and restarts', { skip: !POSIX }, () => {
       await w.net.advance(1_500_000);
       moneyCheck(e);
       assert.deepEqual(namesOf(e), ['FOMO_SIGNAL']);
-      approvedBuy(approveBuyTx(e.deps, buyNow(e, { windowStartMs: e.deps.clock.now() - 60_000 })));
+      // a small buy: the held position's own buy took 15,000 lamports of the 0.55 SOL, and the usual one is a tenth of it exactly
+      const { quotedOut } = SMALL_MARKET;
+      const { quote } = buyNow(e).market;
+      approvedBuy(approveBuyTx(e.deps, buyNow(e, { windowStartMs: e.deps.clock.now() - 60_000, market: { ...SMALL_MARKET, quote, quotedOut } }, SMALL_PLAN)));
     });
   });
 
@@ -1164,7 +1167,7 @@ describe('outages, repeats and restarts', { skip: !POSIX }, () => {
       const one = startPaperEngine(w.options);
       await healthy(w, one);
       approvedBuy(approveBuyTx(one.deps, buyNow(one)));
-      openPosition(one.deps.db, 'ps_held', 'MintH');
+      boughtPosition(one.deps.db, 'ps_held', 'MintH');
       const sent = w.net.sent.length;
       one.close();
       const two = startPaperEngine(w.options);

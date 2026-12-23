@@ -20,7 +20,7 @@
 //    with the code, a refusal line;
 // 8. T3 (app/settle-tx.ts settleTx), retried every 2 s while the database is busy, at most 5 times with the fill in
 //    memory; then the order stays submitted, entries latch (storage-busy) and an alert goes out;
-// 9. T3's lines and an info alert of the trade (codes only: never a seed, an id or an address); an exit that did not
+// 9. T3's lines and an info alert of the trade (codes and the position's own id: never a seed or an address); an exit that did not
 //    land or was not booked is told to the exit watch (five in a row raise exit-blocked).
 // The step never throws: anything thrown is the not-run 'step-error' or its fault's code, reported to the fault sink.
 // Paper only. createOverlaySource gives the exit step our own fills, each in its own order's pool.
@@ -362,7 +362,7 @@ async function runOrder(deps: PaperStepDeps, s: Submitted, gate: BuyGate): Promi
   // 9. the lines, the alert, the exit watch
   writeLines(deps, settleLines(plan, fill, settled, e.clock.now()));
   if (settled.kind === 'settled') {
-    alertSafely(e.alerts, e.latch, { code: plan.kind === 'buy' ? 'paper-buy' : plan.kind === 'sell' ? 'paper-sell' : 'paper-close', severity: 'info', codes: [`fill:${settled.fill}`, `position:${settled.status}`] });
+    alertSafely(e.alerts, e.latch, { code: plan.kind === 'buy' ? 'paper-buy' : plan.kind === 'sell' ? 'paper-sell' : 'paper-close', severity: 'info', codes: [plan.positionId, `fill:${settled.fill}`, `position:${settled.status}`] });
   }
   if (exit && (settled.kind !== 'settled' || settled.fill !== 'landed')) {
     exitFailed(e, positionId);

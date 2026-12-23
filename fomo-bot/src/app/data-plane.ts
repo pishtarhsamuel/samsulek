@@ -26,7 +26,7 @@ import { base58Exact } from '../core/encode.ts';
 import type { Address, Slot } from '../core/solana.ts';
 import type { Tagger } from '../core/tags.ts';
 import { lamports, type Bps, type Lamports } from '../core/units.ts';
-import { exactQuote, type PoolRead, type PoolReader } from '../execution/paper-model.ts';
+import { exactQuote, type PoolRead } from '../execution/paper-model.ts';
 import { FOMO, STREAM_LOGS } from '../fomo/addresses.ts';
 import { anchorOf, createBaselines, createFomoSignal, ratioBps, type AnchorReading, type AuditResult, type FomoSignal, type FomoSignalReason, type HourReading } from '../fomo/anchors.ts';
 import { AUDIT_RULES, auditOf, type AuditSegment, type CompletenessWhy, type StreamAudit } from '../fomo/audit.ts';
@@ -56,7 +56,7 @@ import type { AlertSink, EntryLatch } from './faults.ts';
 import { createAlertLimiter } from './health-alerts.ts';
 import { createHealth, type HealthCounts, type HealthLog } from './health.ts';
 import { createLoop, type Loop, type LoopName } from './loops.ts';
-import { createPoolReader, type PoolReadCounts } from './pool-reader.ts';
+import { createPoolReader, type PoolReadCounts, type ReasonedPoolReader } from './pool-reader.ts';
 import type { Clock, SlotFeed } from './slots.ts';
 import type { VerdictGuard } from './time-guard.ts';
 import { createVetTally, type VetCounts } from './vet-tally.ts';
@@ -364,7 +364,7 @@ export interface DataPlane {
   readonly breakers: BreakerSource;
   readonly rent: RentSource & AccountRent;
   readonly safety: SafetyService;
-  readonly pools: PoolReader;
+  readonly pools: ReasonedPoolReader;
   /** null: no trade of this coin in the last 15 minutes. */
   crowd(mint: Address): CrowdFlowSnapshot | null;
   mints(): readonly Address[];
@@ -937,7 +937,10 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     breakers: Object.freeze({ breakers: health.breakers }),
     rent: rents.rent,
     safety,
-    pools: Object.freeze({ read: pools.read }),
+    pools: Object.freeze({
+      read: (want, minSlot, priority) => pools.read(want, minSlot, priority),
+      readWhy: (want, minSlot, priority) => pools.readWhy(want, minSlot, priority),
+    } satisfies ReasonedPoolReader),
     crowd: (mint: Address): CrowdFlowSnapshot | null => {
       try {
         return snapshotOf(mint, mono.nowMs());

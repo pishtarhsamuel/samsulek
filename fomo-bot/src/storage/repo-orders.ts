@@ -8,10 +8,11 @@
 // token's hash, and never reads or stores the MAC. The order itself is written only by T2
 // (repo-redeem.ts). Only app/ may import this file (architecture rule).
 import { types } from 'node:util';
-import { STRATEGY_IDS, type StrategyId } from '../core/ids.ts';
+import { STRATEGY_IDS, isIdText, type StrategyId } from '../core/ids.ts';
+import { parseLossless } from '../core/json.ts';
 import { tokenUnits, type Lamports, type TokenUnits } from '../core/units.ts';
 import type { ApprovalToken } from '../risk/approval.ts';
-import type { PlanUrgency } from '../risk/plan.ts';
+import type { PlanUrgency, Venue } from '../risk/plan.ts';
 import type { SizeLimit, SizingCap } from '../risk/sizing.ts';
 import {
   amountParam,
@@ -37,6 +38,7 @@ import { advanceExitSeq, readPosition } from './repo-book.ts';
 import type { LedgerMode } from './repo-day.ts';
 import { cellOneOf, expectChanges, oneOf, required } from './repo-util.ts';
 import { SCHEMA_V1_COPIES } from './schema-v1.ts';
+import { SCHEMA_V4_COPIES } from './schema-v4.ts';
 import { StorageError, type Reader, type Row, type Tx } from './sqlite.ts';
 
 /** A flat record of named features: whole numbers, amounts, flags and codes. No lists, objects or addresses. */
@@ -466,6 +468,28 @@ export function exitsInFlight(r: Reader, positionId: string): ExitsInFlight {
     }
   }
   return Object.freeze({ count, sellTokens: tokenUnits(sold) });
+}
+
+const NEWEST_LANDED = "SELECT plan_json FROM orders WHERE position_id = ? AND status = 'landed' ORDER BY rowid DESC LIMIT 1";
+
+/**
+ * Where the position's last written landed order traded (its stored plan's venue and pool), or null without one
+ * (PHASE3_DESIGN s.24.20). By the order of the rows, never by time: a clock that stepped back brings no old pool back.
+ */
+export function newestLandedOf(r: Reader, positionId: string): { readonly venue: Venue; readonly pool: string } | null {
+  const row = r.get(NEWEST_LANDED, idParam(positionId));
+  if (row === undefined) {
+    return null;
+  }
+  const text = row['plan_json'];
+  const plan: unknown = typeof text === 'string' ? parseLossless(text) : null;
+  const fields = typeof plan === 'object' && plan !== null && !Array.isArray(plan) ? (plan as Readonly<Record<string, unknown>>) : {};
+  const venue = SCHEMA_V4_COPIES.venues.find((v) => v === fields['venue']);
+  const pool = fields['pool'];
+  if (venue === undefined || !isIdText(pool)) {
+    throw new StorageError('bad-cell', "the order's stored plan has no venue or pool to read");
+  }
+  return Object.freeze({ venue, pool });
 }
 
 function orderOf(r: Row): StoredOrder {

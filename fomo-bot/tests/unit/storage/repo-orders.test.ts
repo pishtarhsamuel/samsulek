@@ -22,6 +22,7 @@ import {
   insertEntryIntent,
   insertExitIntent,
   intentExists,
+  newestLandedOf,
   outstandingExitApprovals,
   type NewDecision,
   type NewEntryIntent,
@@ -31,6 +32,7 @@ import { writeOwnerConfig } from '../../../src/storage/repo-owner.ts';
 import { setUpConfig, setUpLedger } from '../../../src/storage/repo-server.ts';
 import type { Db, Tx } from '../../../src/storage/sqlite.ts';
 import { TEST_NOW, count, dump, migratedDb, storageError } from './helpers.ts';
+import { exitOrder, landBuy, type ExitOrder } from './landed-buy.ts';
 import { BUY, CLOSE, SELL, authority, issue, type Harness } from './money-fixtures.ts';
 
 const T = TEST_NOW;
@@ -125,6 +127,7 @@ describe('the orders file: only what it may do', () => {
       'insertEntryIntent',
       'insertExitIntent',
       'intentExists',
+      'newestLandedOf',
       'outstandingExitApprovals',
     ]);
     assert.deepEqual([...ORDER_STATUSES], ['approved', 'submitted', 'landed', 'failed', 'expired']);
@@ -660,5 +663,103 @@ describe('the approval readers of step 6d-2: exit tokens still usable, and when 
       storageError(() => outstandingExitApprovals(db, 'p1', 2n ** 63n), 'bad-param');
       storageError(() => buyTokenExpiry(db, 'bad id'), 'bad-param');
     });
+  });
+});
+
+describe('newestLandedOf: the pool of the last written landed order (step 3k-3, PHASE3_DESIGN s.24.20)', () => {
+  const O = T - 60_000;
+  const last = (db: Db, id = 'p1'): unknown => {
+    const got = db.transaction((tx) => newestLandedOf(tx, id));
+    return got === null ? null : { ...got };
+  };
+  const at = (pool: string, venue: 'pump-curve' | 'pumpswap' | 'raydium-cpmm' = 'pumpswap') => ({ venue, pool });
+  const exit = (db: Db, o: Partial<ExitOrder> & Pick<ExitOrder, 'pool' | 'status'>): void => exitOrder(db, { positionId: 'p1', venue: 'pumpswap', at: O + 20_000, ...o });
+
+  it('null for no position, no order, or a buy that is approved or submitted only (P: any status)', () => {
+    withDb((db, h) => {
+      assert.equal(last(db), null);
+      boughtUpToDecision(db);
+      const buy = issue(h, BUY);
+      db.transaction((tx) => insertApproval(tx, buy, canonicalPlan(BUY), T + 1));
+      db.transaction((tx) => tx.run('UPDATE approvals SET consumed_at = ?, consumed_slot = ? WHERE token_id = ?', BigInt(T + 2), 1_001n, buy.id));
+      db.transaction((tx) =>
+        tx.run(
+          "INSERT INTO orders (id, intent_id, token_id, position_id, mode, kind, status, plan_hash, plan_json, in_amount, min_out, max_spend, quote_slot, created_at, updated_at) VALUES ('order-1', 'intent-1', ?, 'p1', 'paper', 'buy', 'approved', ?, ?, ?, ?, ?, ?, ?, ?)",
+          buy.id,
+          planHash(BUY),
+          canonicalPlan(BUY),
+          BUY.inAmount.toString(),
+          BUY.minOut.toString(),
+          planMaxSpend(BUY).toString(),
+          BUY.quoteSlot,
+          BigInt(T + 2),
+          BigInt(T + 2),
+        ),
+      );
+      assert.equal(last(db), null, 'approved');
+      const move = (status: string): unknown => db.transaction((tx) => tx.run('UPDATE orders SET status = ? WHERE id = ?', status, 'order-1'));
+      move('submitted');
+      assert.equal(last(db), null, 'submitted');
+      move('landed');
+      assert.deepEqual(last(db), at('PoolA'));
+    });
+  });
+
+  it("a buy, a sell and a close, each the last one landed in turn; an order that is approved, submitted, failed or expired after it is not asked, nor another position's", () => {
+    withDb((db) => {
+      landBuy(db, { id: 'p1', mint: 'MintA', pool: 'Curve1', venue: 'pump-curve', openedAt: O, units: 300_000n });
+      landBuy(db, { id: 'p2', mint: 'MintB', pool: 'PoolB', openedAt: O + 5_000 });
+      assert.deepEqual([last(db), last(db, 'p2')], [at('Curve1', 'pump-curve'), at('PoolB')]);
+      exit(db, { pool: 'PoolF', status: 'failed' });
+      exit(db, { pool: 'PoolE', status: 'expired' });
+      assert.deepEqual(last(db), at('Curve1', 'pump-curve'), 'after a failed and an expired one');
+      exit(db, { pool: 'PoolS', status: 'landed', units: 100_000n });
+      assert.deepEqual(last(db), at('PoolS'));
+      exit(db, { pool: 'PoolR', venue: 'raydium-cpmm', status: 'landed', units: 200_000n }); // the last tokens
+      assert.equal(readPosition(db, 'p1').status, 'exiting');
+      assert.deepEqual(last(db), at('PoolR', 'raydium-cpmm'));
+      exit(db, { kind: 'close-account', pool: 'PoolC', status: 'landed' });
+      assert.deepEqual([last(db), last(db, 'p2')], [at('PoolC'), at('PoolB')]);
+      exit(db, { positionId: 'p2', pool: 'PoolG', status: 'approved' });
+      assert.deepEqual(last(db, 'p2'), at('PoolB'));
+    });
+  });
+
+  it('newest is the order of the rows: a sell written later is the last one although every time of it is before the buy\'s, whichever way the ids sort (P205; P: ORDER BY a time, or by the id)', () => {
+    for (const orderId of [`or_${'0'.repeat(32)}`, `or_${'f'.repeat(32)}`]) {
+      withDb((db) => {
+        landBuy(db, { id: 'p1', mint: 'MintA', pool: 'Curve1', venue: 'pump-curve', openedAt: O, landedAt: O + 14_000 });
+        exit(db, { pool: 'PoolS', status: 'landed', at: O, orderId });
+        const rows = db.all('SELECT kind, created_at, updated_at FROM orders ORDER BY updated_at');
+        assert.deepEqual(rows.map((r) => r['kind']), ['sell', 'buy'], 'the clock stepped back between them');
+        assert.deepEqual(last(db), at('PoolS'));
+      });
+    }
+  });
+
+  it('of two landed sells the one written last names the pool, although it was created before the other (P205; P: ORDER BY created_at)', () => {
+    withDb((db) => {
+      landBuy(db, { id: 'p1', mint: 'MintA', pool: 'Curve1', venue: 'pump-curve', openedAt: O, landedAt: O + 14_000 });
+      exit(db, { pool: 'PoolS', status: 'landed', at: O + 40_000 });
+      exit(db, { pool: 'PoolT', status: 'landed', at: O + 20_000 });
+      const rows = db.all("SELECT created_at FROM orders WHERE kind = 'sell' ORDER BY rowid");
+      assert.deepEqual(rows.map((r) => r['created_at']), [BigInt(O + 40_000), BigInt(O + 20_000)], 'the clock stepped back between them');
+      assert.deepEqual(last(db), at('PoolT'));
+    });
+  });
+
+  it('the answer is frozen; a plan without a known venue or an id-shaped pool is bad-cell, never a guess (P: the text cast)', () => {
+    withDb((db) => {
+      landBuy(db, { id: 'p1', mint: 'MintA', pool: 'PoolA', openedAt: O });
+      assert.ok(Object.isFrozen(db.transaction((tx) => newestLandedOf(tx, 'p1'))));
+      storageError(() => newestLandedOf(db, 'bad id'), 'bad-param');
+    });
+    const plan = { venue: 'pumpswap', pool: 'PoolA' };
+    for (const wrong of [{ pool: 'PoolA' }, { venue: 'pumpswap' }, { ...plan, venue: 'orca' }, { ...plan, venue: 'toString' }, { ...plan, venue: ['pumpswap'] }, { ...plan, pool: '' }, { ...plan, pool: 'bad pool' }, { ...plan, pool: 7 }, [], null, 'pumpswap']) {
+      const row = { plan_json: JSON.stringify(wrong) };
+      // a stored plan is never changed (a trigger), so the reader answers for a damaged file
+      const damaged = { get: () => row, all: () => [row] } as unknown as Db;
+      storageError(() => newestLandedOf(damaged, 'p1'), 'bad-cell');
+    }
   });
 });

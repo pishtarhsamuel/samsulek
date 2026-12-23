@@ -214,7 +214,7 @@ describe('the decision builders (step 8b)', () => {
       kind: 'decision',
       mode: 'paper',
       ref: { intentId: `ex_${'b'.repeat(40)}`, positionId: POSITION },
-      codes: ['exit:approved', 'urgency:protective', 'exit:stop-loss'],
+      codes: ['exit:approved', 'urgency:protective', 'origin:automatic', 'exit:stop-loss'], // the origin after the urgency (step 3k-3)
       nums: { fractionBps: 5_000, drawdownBps: 2_500, inputsLeftOut: 0, inputsAsOf: AT - 1_000, exitSeq: 4 },
       mint: MINT,
       pool: POOL,
@@ -222,13 +222,33 @@ describe('the decision builders (step 8b)', () => {
     assert.deepEqual(o, orderLine(sellPlan, AT));
     const refused = exitLines(exit(), { kind: 'refused', intentId: `ex_${'b'.repeat(40)}`, exitSeq: 4, problems: ['not-an-exit'] }, AT);
     assert.equal(refused.length, 1);
-    assert.deepEqual(refused[0]?.codes, ['exit:refused', 'not-an-exit', 'urgency:protective', 'exit:stop-loss']);
+    assert.deepEqual(refused[0]?.codes, ['exit:refused', 'not-an-exit', 'urgency:protective', 'origin:automatic', 'exit:stop-loss']);
     assert.ok(refused[0] !== undefined && !('mint' in refused[0]));
     assert.deepEqual(exitLines(exit(), { kind: 'not-run', code: 'auto-exits-stopped' }, AT)[0]?.codes, ['exit:not-run', 'auto-exits-stopped']);
     assert.deepEqual(exitLines(exit(), { kind: 'error', code: 'storage', scope: 'latch', recorded: true }, AT)[0]?.nums, { recorded: true });
     // 40 inputs still make at most 32 numbers
     const many = Object.fromEntries(Array.from({ length: 40 }, (_v, i) => [`n${i}`, i]));
     assert.ok(Object.keys(exitLines(exit({ inputs: many }), ok, AT)[0]?.nums ?? {}).length <= 32);
+  });
+
+  it("an owner's exit says origin:owner in the approved and the refused line, never the request's number, and no other line has an origin (step 3k-3; P: the number in the code)", () => {
+    const own = exit({ origin: { kind: 'owner', requestId: 987_654 } });
+    const intentId = `ex_${'b'.repeat(40)}`;
+    const answers: readonly ExitOutcome[] = [
+      { kind: 'approved', intentId, exitSeq: 4, token: {} as never, plan: { ...PLAN, kind: 'sell' } as CheckedPlan },
+      { kind: 'refused', intentId, exitSeq: 4, problems: ['not-an-exit'] },
+      { kind: 'not-run', code: 'error:owner-order-over' },
+      { kind: 'error', code: 'error:risk', scope: 'intent', recorded: true },
+    ];
+    const lines = answers.map((o) => exitLines(own, o, AT));
+    assert.deepEqual(lines.map((l) => l[0]?.codes), [
+      ['exit:approved', 'urgency:protective', 'origin:owner', 'exit:stop-loss'],
+      ['exit:refused', 'not-an-exit', 'urgency:protective', 'origin:owner', 'exit:stop-loss'],
+      ['exit:not-run', 'error:owner-order-over'],
+      ['exit:error', 'error:risk', 'scope:intent'],
+    ]);
+    const text = JSON.stringify(lines, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v));
+    assert.ok(!text.includes('987654'), text);
   });
 
   it('every line the builders make is written whole by the real log: no stub', () => {

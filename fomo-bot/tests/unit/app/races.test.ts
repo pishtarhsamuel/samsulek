@@ -27,7 +27,7 @@ import { setStrategyMode, writeOwnerConfig } from '../../../src/storage/repo-own
 import type { Db } from '../../../src/storage/sqlite.ts';
 import { fileDb, removeDir, tempDir } from '../storage/helpers.ts';
 import { T, setUpDb } from './world.ts';
-import { SLOT, SMALL_MARKET, SMALL_PLAN, entryRequest, openPosition, txWorld } from './tx-world.ts';
+import { SLOT, SMALL_MARKET, SMALL_PLAN, entryRequest, boughtPosition, txWorld } from './tx-world.ts';
 
 const url = (rel: string): string => pathToFileURL(path.resolve(import.meta.dirname, rel)).href;
 const NO_SECRETS = url('../../setup/no-secrets.ts');
@@ -301,7 +301,7 @@ describe('races on one database file (C3)', () => {
     try {
       const file = path.join(dir, 'bot.sqlite');
       const a = txWorld(setUpDb(file));
-      openPosition(a.db, 'ps_1');
+      boughtPosition(a.db, 'ps_1');
       const reader = fileDb(file, false); // 100 ms busy timeout: a wait would end in busy
       const seen = a.db.transaction((tx) => {
         tx.run("UPDATE positions SET exit_seq = 5 WHERE id = 'ps_1'"); // uncommitted

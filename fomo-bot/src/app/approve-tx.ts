@@ -41,8 +41,10 @@ import {
   type IntentInputs,
 } from '../storage/repo-orders.ts';
 import { exitFillsOf } from '../storage/repo-reconcile.ts';
+import { requestCovers, requestOver } from '../storage/repo-requests.ts';
 import type { Db } from '../storage/sqlite.ts';
 import { exitBudgetOf, exitPlanCapsOf } from './caps.ts';
+import { exitPoolAllowed, exitPoolRecord } from './exit-pool.ts';
 import type { ExitWatch } from './exit-watch.ts';
 import type { AnchorStore } from './run-files.ts';
 import { AppError, classify, isSecretRefusal, type Alert, type AlertSink, type EntryLatch, type FaultScope, type FaultSink, type KillSentinel, type LatchReason } from './faults.ts';
@@ -124,11 +126,11 @@ export type EntryOutcome =
   | { readonly kind: 'not-run'; readonly latched: readonly LatchReason[] }
   | { readonly kind: 'error'; readonly code: string; readonly scope: FaultScope; readonly recorded: boolean };
 
-/** The owner's /sell and /panic come with Phase 3 (s.16.11 D7). */
-export interface ExitOrigin6d {
-  readonly kind: 'automatic';
-  readonly sellSimPassed: boolean;
-}
+/**
+ * Whose exit it is (PHASE3_DESIGN s.24.7): the bot's own, or the owner's /panic or /sell, named by its stored request. T1
+ * proves an owner's from the row itself; the claim alone lifts nothing.
+ */
+export type ExitOrigin = { readonly kind: 'automatic'; readonly sellSimPassed: boolean } | { readonly kind: 'owner'; readonly requestId: number };
 export interface ExitMarket {
   readonly quote: QuoteContext;
   readonly quotedOut: bigint;
@@ -144,7 +146,7 @@ export interface ExitRequest {
   readonly reasons: readonly string[];
   readonly inputs: IntentInputs;
   readonly inputsAsOf: number | null;
-  readonly origin: ExitOrigin6d;
+  readonly origin: ExitOrigin;
   /** Untrusted; built for peekExitIntent's intent id. */
   readonly plan: OrderPlan;
   readonly market: ExitMarket;
@@ -220,7 +222,18 @@ function readEntry(req: EntryRequest): EntryParts {
   return Object.freeze({ strategy, mode, mint, creator, sizeHint, windowStartMs, positionId, confidenceBps, inputsAsOf, reasons, inputs, plan, market: Object.freeze({ ...market }), intentId });
 }
 
-/** The exit request, each field read once into a frozen copy; only an automatic exit exists in 6d. */
+function readOrigin(origin: ExitOrigin): ExitOrigin {
+  const { kind, sellSimPassed, requestId } = origin as { readonly kind: unknown; readonly sellSimPassed?: unknown; readonly requestId?: unknown };
+  if (kind === 'automatic') {
+    return Object.freeze({ kind, sellSimPassed: sellSimPassed as boolean }); // risk judges it
+  }
+  if (kind !== 'owner' || typeof requestId !== 'number' || !Number.isSafeInteger(requestId) || requestId < 1) {
+    throw new AppError('bad-request', "an exit is automatic, or the owner's with the number of its stored request");
+  }
+  return Object.freeze({ kind, requestId });
+}
+
+/** The exit request, each field read once into a frozen copy. */
 function readExit(req: ExitRequest): ExitRequest {
   if (notObject(req)) {
     throw new AppError('bad-request', 'an exit request is an object');
@@ -229,11 +242,11 @@ function readExit(req: ExitRequest): ExitRequest {
   if (notObject(origin) || notObject(market)) {
     throw new AppError('bad-request', "an exit carries its origin and the engine's own market read");
   }
-  const { kind, sellSimPassed } = origin;
-  if ((kind as string) !== 'automatic') {
-    throw new AppError('bad-request', "only automatic exits exist until the owner's /sell and /panic arrive with Phase 3");
-  }
   const { quote, quotedOut, pool, attemptsAllowed, simulatedCu } = market;
+  if (notObject(pool)) {
+    throw new AppError('bad-request', 'an exit names its pool');
+  }
+  const { id, venue, quoteMint } = pool; // copied, so the pool that is checked is the pool risk judges
   return Object.freeze({
     positionId,
     fractionBps,
@@ -241,9 +254,9 @@ function readExit(req: ExitRequest): ExitRequest {
     reasons,
     inputs,
     inputsAsOf,
-    origin: Object.freeze({ kind, sellSimPassed }),
+    origin: readOrigin(origin),
     plan,
-    market: Object.freeze({ quote, quotedOut, pool, attemptsAllowed, simulatedCu }),
+    market: Object.freeze({ quote, quotedOut, pool: Object.freeze({ id, venue, quoteMint }), attemptsAllowed, simulatedCu }),
   });
 }
 
@@ -444,7 +457,7 @@ type ExitResult =
 const AUTO_STOPPED: readonly PlanProblem[] = Object.freeze(['auto-exits-stopped']);
 const AUTO_STOPPED_OUTCOME: ExitOutcome = Object.freeze({ kind: 'not-run', code: 'auto-exits-stopped' });
 
-/** T1 for an exit (s.16.5.2): no flag is read, every exit fact is re-read inside the transaction. */
+/** T1 for an exit (s.16.5.2): no flag is read, every exit fact is re-read inside the transaction, the owner's order and the pool among them (step 3k-3). */
 export function approveExitTx(deps: EngineDeps, req: ExitRequest): ExitOutcome {
   return exitOnce(deps, req, false);
 }
@@ -469,10 +482,21 @@ function exitOnce(deps: EngineDeps, req: ExitRequest, retried: boolean): ExitOut
         // an exit loop that raced a settlement or asked too early is told, never latched as a bug
         throw new AppError('position-not-sellable', 'only an open or exiting position is sold');
       }
-      read.position = p;
       if (p.mode !== 'paper') {
+        read.position = p;
         throw new AppError('live-not-built', 'only paper positions exist until Phase 8');
       }
+      // whose order it is and where it sells, from the rows themselves (step 3k-3): a no uses no exit number
+      const { origin } = x;
+      if (origin.kind === 'owner' && !requestCovers(tx, origin.requestId, p.id)) {
+        throw requestOver(tx, origin.requestId, p.id)
+          ? new AppError('owner-order-over', "the owner's order ended meanwhile")
+          : new AppError('owner-order-missing', "no confirmed, open order of the owner's covers this position");
+      }
+      if (!exitPoolAllowed(exitPoolRecord(tx, p.id), x.market.pool)) {
+        throw new AppError('wrong-pool', "a position is sold only in the pool of its own landed orders, or its coin's canonical pool");
+      }
+      read.position = p;
       const seq = p.exitSeq;
       const intentId = exitIntentId(p.id, seq);
       const inFlight = exitsInFlight(tx, p.id);
@@ -481,11 +505,11 @@ function exitOnce(deps: EngineDeps, req: ExitRequest, retried: boolean): ExitOut
       // C55 (RISK_POLICY s.3a; step 8f): the budget of the Athens day and the 2-day stop, from this position's
       // own exit fills, read in this transaction
       const budget = exitBudgetOf(exitFillsOf(tx, p.id), now);
-      if (budget.left === 0n || budget.stopped) {
+      if (origin.kind === 'automatic' && (budget.left === 0n || budget.stopped)) {
         // risk would refuse every automatic exit as auto-exits-stopped or exit-fee-budget, and no retry
         // today can change that: nothing is written, so a loop that keeps asking never uses up the
-        // position's exit numbers (review U, risk 1). The owner's /sell (Phase 3) is no automatic exit
-        // and is not stopped here.
+        // position's exit numbers (review U, risk 1). The owner's /sell and /panic are no automatic exits
+        // and are not stopped here.
         return { kind: 'stopped', positionId: p.id };
       }
       const context: PlanContext = Object.freeze({
@@ -509,7 +533,11 @@ function exitOnce(deps: EngineDeps, req: ExitRequest, retried: boolean): ExitOut
           quotedOut: x.market.quotedOut,
           inFlightSellTokens: inFlight.sellTokens,
           inFlightExits: inFlight.count + outstanding,
-          origin: Object.freeze({ kind: 'automatic' as const, budgetLeft: budget.left, automaticStopped: budget.stopped, sellSimPassed: x.origin.sellSimPassed }),
+          origin: Object.freeze(
+            origin.kind === 'owner'
+              ? { kind: 'owner' as const }
+              : { kind: 'automatic' as const, budgetLeft: budget.left, automaticStopped: budget.stopped, sellSimPassed: origin.sellSimPassed },
+          ),
         }),
       });
       const decision = approveExit({ plan: x.plan, context }, deps.issuer);
@@ -541,6 +569,9 @@ function exitOnce(deps: EngineDeps, req: ExitRequest, retried: boolean): ExitOut
     return Object.freeze({ kind: 'approved', intentId: result.intentId, exitSeq: result.exitSeq, token: result.token, plan: result.plan });
   } catch (err) {
     const f = classify(err);
+    if (err instanceof AppError && err.code === 'owner-order-over') {
+      return Object.freeze({ kind: 'not-run', code: f.code }); // P203: no fault and no failed exit; the loop asks again with the newer order
+    }
     deps.faults.report('t1-exit', f);
     const p = read.position;
     if (parts === null || p === null) {

@@ -388,7 +388,7 @@ export function paper(w: EngineWorld, e: PaperEngine, seed: string, deps: Engine
   const verdict: SafetyVerdict = Object.freeze({ pool, poolMinTrade: lamports(20_000_000n), newPositionP95ExitCost: lamports(125_000n), wsolHelper: false, tokenAccountBytes: 165 });
   const fees = { p75: () => microLamportsPerCu(100_000n) };
   const pools = e.data.pools;
-  const entry: EntryStepDeps = { engine: deps, pools, fees, accountRent: e.data.rent, cost: { costBpsAt: () => 450 }, ids: e.ids };
+  const entry: EntryStepDeps = { engine: deps, pools, fees, accountRent: e.data.rent, cost: { costBpsAt: () => 450 }, observe: () => undefined, ids: e.ids };
   const exit: ExitStepDeps = { engine: deps, pools, fees, overlays: createOverlaySource(deps), ids: e.ids };
   let settles = 0;
   let asked: Asked = { age: null, quoteSlot: 0n, feeds: [], reads: [], waits: [] };

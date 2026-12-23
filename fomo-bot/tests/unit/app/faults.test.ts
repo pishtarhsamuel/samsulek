@@ -88,6 +88,11 @@ describe('classify: each throw to its code, scope and alerts', () => {
       'stale-opening-has-order': fault('error:stale-opening-has-order', 'intent', { warn: true }),
       'live-not-built': fault('error:live-not-built', 'intent', { bug: true }),
       'bad-request': fault('error:bad-request', 'intent', { bug: true }),
+      // step 3k-3 (PHASE3_DESIGN s.24.20): an exit that names no order of the owner or another pool is a bug of that exit;
+      // an order that ended while the exit waited for its read is not (P203)
+      'owner-order-missing': fault('error:owner-order-missing', 'intent', { bug: true }),
+      'wrong-pool': fault('error:wrong-pool', 'intent', { bug: true }),
+      'owner-order-over': fault('error:owner-order-over', 'intent'),
       'entry-count-mismatch': fault('error:entry-count-mismatch', 'latch', { bug: true }),
     } as const;
     for (const [code, want] of Object.entries(expect)) {

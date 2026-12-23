@@ -3282,7 +3282,7 @@ export type EntryOutcome =
   | { readonly kind: 'error'; readonly code: string; readonly scope: FaultScope; readonly recorded: boolean };
 export function approveBuyTx(deps: EngineDeps, req: EntryRequest): EntryOutcome;
 
-export type ExitOrigin6d = { readonly kind: 'automatic'; readonly sellSimPassed: boolean };
+export type ExitOrigin6d = { readonly kind: 'automatic'; readonly sellSimPassed: boolean }; // since 3k-3 ExitOrigin, with the owner's order (PHASE3_DESIGN s.24.20)
 export interface ExitMarket {
   readonly quote: QuoteContext; readonly quotedOut: bigint; readonly pool: ApprovedPool;
   readonly attemptsAllowed: number; readonly simulatedCu: number | null;

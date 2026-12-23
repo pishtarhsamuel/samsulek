@@ -11,12 +11,13 @@ import { createEntryLatch, createFaultSink, type EntryLatch } from '../../../src
 import type { AnchorStore, AuditAnchor } from '../../../src/app/run-files.ts';
 import { bps, lamports, microLamportsPerCu, type Lamports } from '../../../src/core/units.ts';
 import type { Mark } from '../../../src/portfolio/equity.ts';
-import type { OrderPlan } from '../../../src/risk/plan.ts';
+import type { OrderPlan, Venue } from '../../../src/risk/plan.ts';
 import { insertOpening } from '../../../src/storage/repo-book.ts';
 import { insertSnapshot } from '../../../src/storage/repo-observe.ts';
 import { setStrategyMode } from '../../../src/storage/repo-owner.ts';
 import type { Db } from '../../../src/storage/sqlite.ts';
 import { WSOL } from '../risk/fixtures.ts';
+import { landBuy } from '../storage/landed-buy.ts';
 import { BUY, SELL } from '../storage/money-fixtures.ts';
 import { T, recordingAlerts, setUpDb, testClock, testRng, testSentinel, type RecordingAlerts, type TestClock, type TestSentinel } from './world.ts';
 
@@ -173,12 +174,21 @@ export function entryRequest(over: Partial<EntryRequest> = {}, plan: Partial<Ord
   };
 }
 
-/** An open position holding tokens, as T3 will leave it (the buy settled), written by hand. */
+/**
+ * An open position holding tokens, written by hand and at no cost: no order, so no pool. For what only reads or values a
+ * position (the day, the owner's views); T1 and the exit step refuse to sell it (PHASE3_DESIGN s.24.20): sell a
+ * boughtPosition.
+ */
 export function openPosition(db: Db, id: string, mint = 'MintA', units = 400_000n): void {
   db.transaction((tx) => insertOpening(tx, { id, mint, strategy: 'momentum', mode: 'paper', openedAt: T - 10_000, maxSpend: lamports(30_000_000n) }, lamports(125_000n)));
   db.transaction((tx) =>
     tx.run("UPDATE positions SET status = 'open', max_spend = NULL, token_units = ?, tokens_bought = ?, updated_at = ? WHERE id = ?", units.toString(), units.toString(), BigInt(T - 9_000), id),
   );
+}
+
+/** An open position as T3 leaves it: its buy landed in `pool`, the one it may be sold in (PHASE3_DESIGN s.24.20). */
+export function boughtPosition(db: Db, id: string, mint = 'MintA', units = 400_000n, pool = 'PoolA', venue: Venue = 'pumpswap'): void {
+  landBuy(db, { id, mint, pool, venue, units, openedAt: T - 10_000 });
 }
 
 /** An automatic sell of the position's 400,000 tokens, built for the exit number peekExitIntent gives. */

@@ -8,7 +8,7 @@
 // checkedRead (C46). Every null is counted under exactly one code, every success under none.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { POOL_READ_CODES, createPoolReader, type CountingPoolReader, type PoolReadCode, type PoolReadCounts } from '../../../src/app/pool-reader.ts';
+import { POOL_READ_CODES, createPoolReader, type CountingPoolReader, type PoolReadCode, type PoolReadCounts, type PoolReadWhy } from '../../../src/app/pool-reader.ts';
 import type { ReadClient } from '../../../src/chain/client.ts';
 import type { Account } from '../../../src/chain/decode.ts';
 import type { ChainResult } from '../../../src/chain/rpc.ts';
@@ -1034,5 +1034,97 @@ describe('errors: a client or clock that throws is error; the reader never throw
       Object.values(c.refused).reduce((a, b) => a + b, 0),
       nulls,
     );
+  });
+});
+
+describe('readWhy: the read with its reason; read is the same without it (step 3k-3, PHASE3_DESIGN s.24.20)', () => {
+  interface Asked {
+    readonly want: unknown;
+    readonly minSlot?: unknown;
+    readonly priority?: 'P0' | 'P1' | 'P3';
+  }
+  const first = (w: { readonly accounts: Accounts }): Account => w.accounts[0] as Account;
+  const at = (h: Harness, change: () => void): void => void h.script.push((keys) => (change(), Promise.resolve(okAnswer(keys.map((k) => h.chain.get(k) ?? null), SLOT))));
+  /** One world per code: what goes wrong, and the read that meets it. */
+  const WORLDS: Readonly<Record<PoolReadCode | 'good curve' | 'good pool', (h: Harness) => Asked | Promise<Asked>>> = {
+    'good curve': () => ({ want: CURVE.want }),
+    'good pool': () => ({ want: POOL.want, priority: 'P0' }),
+    'venue-unsupported': () => ({ want: { ...POOL.want, venue: 'raydium-cpmm' } }),
+    missing: (h) => (h.chain.delete(CURVE.want.pool), { want: CURVE.want }),
+    newer: (h) => (h.chain.set(CURVE.want.pool, first(curveWorld({ curveLen: 207 }))), { want: CURVE.want, priority: 'P0' }),
+    malformed: (h) => (h.chain.set(CURVE.want.pool, acct(PROGRAM.pumpswap, buildCurve(206, { quoteMint: null }))), { want: CURVE.want }),
+    'quote-not-sol': (h) => (h.chain.set(CURVE.want.pool, acct(PROGRAM.pump, buildCurve(206, { quoteMint: keyBytes(2) }))), { want: CURVE.want }),
+    'fee-unexpected': (h) => (h.chain.set(CURVE.keys[1] as Address, acct(PROGRAM.pumpFees, buildFeeConfig({ flat: [1n, 95n, 30n] }))), { want: CURVE.want }),
+    'not-canonical': () => ({ want: { ...POOL.want, pool: keyOf(9) } }),
+    'wrong-mint': () => ({ want: { ...CURVE.want, pool: curvePda(mintOf(5)) } }),
+    'venue-disabled': (h) => (h.chain.set(POOL.keys[5] as Address, acct(PROGRAM.pumpswap, buildSwapGlobalConfig({ disableFlags: 1 }))), { want: POOL.want }),
+    'curve-complete': (h) => (h.chain.set(CURVE.want.pool, acct(PROGRAM.pump, buildCurve(206, { ...EMPTIED, quoteMint: null }))), { want: CURVE.want }),
+    'read-failed': (h) => (h.script.push(() => Promise.resolve(failed)), { want: CURVE.want }),
+    timeout: (h) => (at(h, () => void (h.mono.now += 6_001)), { want: CURVE.want }),
+    'below-min': () => ({ want: CURVE.want, minSlot: SLOT + 1n }),
+    'slot-back': async (h) => {
+      await answered(h, CURVE.want);
+      h.slot.value = (SLOT - 1n) as Slot;
+      return { want: CURVE.want };
+    },
+    'no-context': (h) => ((h.slot.value = null), { want: CURVE.want }),
+    'bad-input': () => ({ want: null }),
+    error: (h) => (h.script.push(() => Promise.reject(new Error('down'))), { want: CURVE.want }),
+  };
+  const ask = (h: Harness, how: 'read' | 'readWhy', a: Asked): Promise<unknown> => h.reader[how](a.want as ReadTarget, (a.minSlot ?? 0n) as Slot, a.priority ?? 'P1');
+
+  for (const [name, world] of Object.entries(WORLDS)) {
+    it(`${name}: both ask the client the same, count once under the same code and leave the same memory; the reason is said`, async () => {
+      const [plain, why] = [harness(), harness()];
+      const [a, b] = [await world(plain), await world(why)];
+      const [was, wasWhy] = [plain.reader.counts(), why.reader.counts()];
+      const got = (await ask(plain, 'read', a)) as PoolRead | null;
+      const told = (await ask(why, 'readWhy', b)) as PoolReadWhy;
+      const good = name.startsWith('good');
+      assert.ok(Object.isFrozen(told));
+      assert.deepEqual({ ...told }, good ? { read: got, judged: true } : { code: name });
+      assert.equal(got !== null, good);
+      const moved = diff(was, plain.reader.counts());
+      assert.deepEqual([moved.answered, moved.refused], good ? [1, {}] : [0, { [name]: 1 }]);
+      assert.deepEqual(diff(wasWhy, why.reader.counts()), moved, 'one count each (P: read counts again)');
+      assert.deepEqual([why.calls, why.log, why.notes, [...why.touched]], [plain.calls, plain.log, plain.notes, [...plain.touched]]);
+      // what each remembers: the slot of the pool and its learned keys, seen by the next read, one slot earlier
+      for (const h of [plain, why]) {
+        h.slot.value = (SLOT - 1n) as Slot;
+        h.script.length = 0;
+        h.calls.length = 0;
+      }
+      const target = { want: b.want === null ? CURVE.want : b.want };
+      assert.deepEqual(await ask(why, 'readWhy', target), await ask(plain, 'readWhy', target));
+      assert.deepEqual([why.calls, why.reader.counts()], [plain.calls, plain.reader.counts()]);
+    });
+  }
+
+  it('every code of the reader has its world here', () => {
+    assert.deepEqual(Object.keys(WORLDS).filter((k) => !k.startsWith('good')).sort(), [...POOL_READ_CODES].sort());
+  });
+
+  it('judged says what the client said of the slot, and is true for exactly true only (P: always true)', async () => {
+    for (const [said, want] of [[true, true], [false, false], ['yes', false], [undefined, false]] as const) {
+      const h = harness();
+      h.script.push(() => Promise.resolve({ ...okAnswer(CURVE.accounts, SLOT), judged: said } as unknown as Result));
+      const got = await h.reader.readWhy(CURVE.want, 0n as Slot, 'P1');
+      assert.ok('read' in got, String(said));
+      assert.equal(got.judged, want, String(said));
+      assert.equal(checkedRead(got.read, CURVE.want) !== 'bad-read' && Object.isFrozen(got) && Object.isFrozen(got.read), true);
+    }
+  });
+
+  it('it never throws, whatever it is given; the bound that fires is a timeout', async () => {
+    const h = harness();
+    const hostile = new Proxy({}, { get: () => { throw new Error('hostile'); } });
+    for (const a of [{ want: hostile }, { want: undefined }, { want: CURVE.want, minSlot: -1n }, { want: CURVE.want, minSlot: 'x' }, { want: CURVE.want, priority: 'P2' as 'P1' }]) {
+      assert.deepEqual({ ...((await ask(h, 'readWhy', a)) as object) }, { code: 'bad-input' });
+    }
+    h.script.push(never);
+    const waiting = h.reader.readWhy(CURVE.want, 0n as Slot, 'P0');
+    await settle();
+    h.fire();
+    assert.deepEqual({ ...(await waiting) }, { code: 'timeout' });
   });
 });

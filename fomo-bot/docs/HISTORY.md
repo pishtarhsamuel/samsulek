@@ -869,3 +869,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   step (3k-1) made paper sales slightly more pessimistic: selling in parts looked a little better than it would really be.
 - Dec 23, part 3k-2: the Telegram stop commands. /pause stops new buys at once. /kill and /panic also stop them at once and then ask you to
   confirm: /kill can only be lifted at your PC, /panic sells everything. /sell sells one coin. The part that carries out the sales comes later.
+- Dec 23, part 3k-3: before every sale the bot now checks, at the last moment, that a sale "by your order" really has your order behind it, and
+  that it sells in the pool where the coin is held. Your own order also sells when the day's budget for failed sales is used up.

@@ -70,6 +70,7 @@ function deps(w: TxWorld, read: PoolRead, cost: unknown): EntryStepDeps {
     fees: { p75: () => microLamportsPerCu(100_000n) },
     accountRent: { rentFor: (b: number) => (b === 165 ? lamports(2_074_080n) : null) },
     cost,
+    observe: () => undefined,
     ids: {
       positionId: () => `ps_${(n += 1).toString(16).padStart(32, '0')}`,
       orderId: () => `or_${(n += 1).toString(16).padStart(32, '0')}`,

@@ -10,7 +10,8 @@
 // 5. the plan (execution/planner.ts) for the preview's size, or, when the preview refused, for the pool's minimum,
 //    so T1 records the refusal once and spends the window; with it the cost rule's figure at that size on the same
 //    read (deps.cost, PHASE3_DESIGN s.18.7), which T1 judges;
-// 6. T1, which re-reads, sizes again and re-checks on its own snapshot, and refuses a plan the world moved past.
+// 6. the day's money check (deps.observe, C53) and, with nothing between them, T1, which re-reads, sizes again and
+//    re-checks on its own snapshot, and refuses a plan the world moved past. A check that throws: no buy.
 // A failed, wrong or malformed read (execution/paper-model.ts checkedRead, right after the read), an unknown rent,
 // a read or fee config too old for T1, no quote, or a preview that failed runs nothing and records nothing: the
 // strategy may ask again. The step never throws (review AH, security F1 and risk 3): anything that throws outside
@@ -75,6 +76,8 @@ export interface EntryStepDeps {
   readonly fees: FeeSource;
   readonly accountRent: AccountRent;
   readonly cost: EntryCost;
+  /** The run loop's money check (app/run-loop.ts observe, C53): a stop it sets is one T1 sees. */
+  readonly observe: () => void;
   /** From the engine's Rng. */
   readonly ids: { positionId(): string; orderId(): string };
 }
@@ -265,5 +268,7 @@ async function entryOnce(deps: EntryStepDeps, signal: EntrySignal, verdict: Safe
     plan,
     market: Object.freeze({ ...market, quotedOut, costBps }),
   });
-  return Object.freeze({ kind: 'sent', request, outcome: approveBuyTx(e, request), previewed: preview.ok });
+  deps.observe();
+  const outcome = approveBuyTx(e, request);
+  return Object.freeze({ kind: 'sent', request, outcome, previewed: preview.ok });
 }

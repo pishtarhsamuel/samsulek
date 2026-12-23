@@ -7,11 +7,13 @@
 // - R525: a question is past its 60 seconds from expires_at on, as for the button; that very run of the prune may delete it.
 // - R526: a request id, a position id, a time or an outcome that is no such thing is bad-param (0 and less name no row); a request that is not a
 //   running order throws, whatever the error is called, and writes nothing.
+// - R563 (step 3k-3, s.24.20): requestOver is about orders, so a used kill or unpause, confirmed and finished at once, is not
+//   "over": it was never an order (P203), and T1 must call an exit that names one a bug.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { readFlags, setKill } from '../../../src/storage/repo-flags.ts';
-import { activeOrders, finishRequest, pruneRequests, requestCovers } from '../../../src/storage/repo-requests.ts';
+import { activeOrders, finishRequest, pruneRequests, requestCovers, requestOver } from '../../../src/storage/repo-requests.ts';
 import { useRequest } from '../../../src/storage/repo-owner-requests.ts';
 import { checkOwner } from '../../../src/telegram/auth.ts';
 import { dump, migratedDb, storageError } from './helpers.ts';
@@ -31,6 +33,7 @@ function withWorld(fn: (w: SqlWorld) => void): void {
   }
 }
 const covers = (w: SqlWorld, request: number, n: number): boolean => w.db.transaction((tx) => requestCovers(tx, request, positionOf(n)));
+const over = (w: SqlWorld, request: number, n = 1): boolean => w.db.transaction((tx) => requestOver(tx, request, positionOf(n)));
 const finish = (w: SqlWorld, request: number, outcome: 'done' | 'superseded' | 'gave-up' = 'done', at = T + 9_000): void => w.db.transaction((tx) => finishRequest(tx, at, request, outcome));
 const prune = (w: SqlWorld, at: number): number => w.db.transaction((tx) => pruneRequests(tx, at));
 const ids = (w: SqlWorld): number[] => rows(w).map((r) => Number(r.id));
@@ -60,6 +63,51 @@ function everyLife(w: SqlWorld): { readonly running: readonly number[]; readonly
   insert(w, question(12, 'panic'));
   return { running: [9, 10, 11], rest: [1, 2, 3, 4, 5, 6, 7, 8, 12] };
 }
+
+describe('requestOver (step 3k-3): an order that ended', () => {
+  it('a panic that ended was an order for the positions it covered, not for one opened after it (P: any position)', () => {
+    withWorld((w) => {
+      position(w, 1);
+      position(w, 2);
+      confirmed(w, 1, 'panic');
+      finish(w, 1);
+      const covered = [over(w, 1, 1), over(w, 1, 2)];
+      assert.deepEqual(covered, [true, true]);
+      position(w, 3, 'open', T + 3_600_000);
+      assert.equal(over(w, 1, 3), false);
+    });
+  });
+
+  it('true for a confirmed panic or sell however it ended; not for a running one, a question, a question that ended, a used kill or unpause, an unknown id (P: finished alone; confirmed alone)', () => {
+    withWorld((w) => {
+      assert.equal(over(w, 1), false, 'no row at all');
+      const { running } = everyLife(w); // 7 a panic that gave up, 8 a sell that is done
+      assert.deepEqual(ids(w).filter((n) => over(w, n)), [7, 8]);
+      for (const n of running) {
+        finish(w, n, 'superseded');
+        assert.equal(over(w, n, n === 9 ? 2 : 1), true, String(n));
+      }
+      assert.equal(over(w, 99), false);
+      assert.deepEqual([over(w, 9, 1), over(w, 8, 2)], [false, false], "another position's sell was never an order for this one");
+      assert.equal(over(w, 7, 3), false, 'nor for a position that is not there');
+      storageError(() => w.db.transaction((tx) => requestOver(tx, 7, 'CANARY')), 'bad-param');
+    });
+  });
+
+  it('an order is never covering and over at once; it writes nothing; an id that is none is bad-param, or false', () => {
+    withWorld((w) => {
+      position(w, 1);
+      confirmed(w, 1, 'sell');
+      assert.deepEqual([covers(w, 1, 1), over(w, 1)], [true, false]);
+      finish(w, 1);
+      assert.deepEqual([covers(w, 1, 1), over(w, 1)], [false, true]);
+      unchanged(w, 'a read', () => over(w, 1));
+      for (const id of [0, -1, 1.5, Number.NaN, '1', null]) {
+        storageError(() => over(w, id as number), 'bad-param');
+      }
+    });
+  });
+});
 
 describe('activeOrders', () => {
   it('gives the confirmed, unfinished panics and sells, by id, frozen, with exactly their four fields; nothing else', () => {

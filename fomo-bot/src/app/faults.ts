@@ -34,6 +34,10 @@ export const APP_ERROR_CODES = Object.freeze([
   // T3 (step 8e): a fill that is malformed or not its order's, and a stored book that differs from the next ledger
   'bad-fill',
   'settle-mismatch',
+  // T1's own checks of an exit (step 3k-3): whose order it is, and where it sells
+  'owner-order-missing',
+  'owner-order-over',
+  'wrong-pool',
 ] as const);
 export type AppErrorCode = (typeof APP_ERROR_CODES)[number];
 
@@ -215,6 +219,8 @@ function appFault(code: AppErrorCode): Fault {
       return fault(name, 'latch', { bug: true });
     case 'live-not-built':
     case 'bad-request':
+    case 'owner-order-missing':
+    case 'wrong-pool':
       return fault(name, 'intent', { bug: true });
     case 'rent-unknown':
     case 'p95-below-base-fee':

@@ -126,6 +126,7 @@ function rig(o: { readonly cost?: unknown; readonly reads?: readonly unknown[]; 
     fees: { p75: () => microLamportsPerCu(100_000n) },
     accountRent: { rentFor: (b: number) => (b === bytes ? rent : null) },
     ...('cost' in o ? { cost: o.cost } : { cost: { costBpsAt: () => 450 } }),
+    observe: () => undefined,
     ids: {
       positionId: () => `ps_${(n += 1).toString(16).padStart(32, '0')}`,
       orderId: () => `or_${(n += 1).toString(16).padStart(32, '0')}`,

@@ -35,7 +35,8 @@ import { attemptsOf, readFill } from '../../../src/storage/repo-settle.ts';
 import { StorageError, type Db, type Tx } from '../../../src/storage/sqlite.ts';
 import { WSOL } from '../risk/fixtures.ts';
 import { count } from '../storage/helpers.ts';
-import { WINDOW, entryRequest, txWorld, MARKET, type TxWorld } from './tx-world.ts';
+import { exitOrder } from '../storage/landed-buy.ts';
+import { WINDOW, boughtPosition, entryRequest, txWorld, MARKET, type TxWorld } from './tx-world.ts';
 import { T } from './world.ts';
 
 const MINT = base58Of(new Uint8Array(32).fill(7));
@@ -267,8 +268,15 @@ function paperWorld(seeds: readonly string[] = LANDING): PaperWorld {
     ids,
     running: probe.running,
   };
-  const entry: EntryStepDeps = { engine: w.deps, pools, fees, accountRent: { rentFor: (bytes) => (bytes === 165 ? lamports(2_039_280n) : null) }, cost: { costBpsAt: () => 450 }, ids };
-  const exit: ExitStepDeps = { engine: w.deps, pools, fees, overlays: createOverlaySource(w.deps), ids };
+  const entry: EntryStepDeps = { engine: w.deps, pools, fees, accountRent: { rentFor: (bytes) => (bytes === 165 ? lamports(2_039_280n) : null) }, cost: { costBpsAt: () => 450 }, observe: () => undefined, ids };
+  const reasoned = {
+    // the exit step asks for the reason of a read that gave none (PHASE3_DESIGN s.24.20)
+    readWhy: async (want: ReadTarget, minSlot: bigint) => {
+      const read = await pools.read(want, minSlot);
+      return read === null ? { code: 'read-failed' as const } : { read, judged: true };
+    },
+  };
+  const exit: ExitStepDeps = { engine: w.deps, pools: reasoned, fees, overlays: createOverlaySource(w.deps), ids };
   return { w, deps, entry, exit, lines, probe };
 }
 
@@ -351,7 +359,8 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
     assert.equal(settle?.mint, MINT);
     assert.equal(settle?.pool, POOL);
     assert.ok(p.lines.every((l) => !JSON.stringify(l.codes).includes('sd_')), 'no seed in any code');
-    assert.ok(p.w.alerts.seen.some((a) => a.code === 'paper-buy' && a.severity === 'info'), show(p.w.alerts.seen));
+    // step 3k-3 (PHASE3_DESIGN s.24.20): the position first, so the owner's message can name the coin
+    assert.deepEqual(p.w.alerts.seen, [{ code: 'paper-buy', severity: 'info', codes: [plan.positionId, 'fill:landed', 'position:open'] }]);
     assert.deepEqual(p.w.latch.blocked(), []);
     assert.ok(p.probe.heldAtWaits.length > 0 && p.probe.heldAtWaits.every((held) => held.length === 1 && held[0] === plan.orderId), 'the order is held while it runs');
     assert.deepEqual([...p.probe.running], [], 'and released after its settlement');
@@ -380,7 +389,24 @@ describe('app/paper-step.ts: from T1 to a booked paper trade (step 8e)', () => {
     const book = readBook(p.w.db, 'paper');
     assert.ok(book.account.sol < 550_000_000n, 'a round trip loses at least its fees');
     assert.equal(readPosition(p.w.db, positionId).realized, book.account.sol - 550_000_000n);
-    assert.ok(p.w.alerts.seen.some((a) => a.code === 'paper-sell'));
+    assert.deepEqual(p.w.alerts.seen.at(-1), { code: 'paper-sell', severity: 'info', codes: [positionId, 'fill:landed', 'position:closed'] });
+  });
+
+  it("each trade's alert names its position first: a sell that does not land, a part sold, a close (step 3k-3; P: only the buy's; the position after the fill)", async () => {
+    const id = `ps_${'c7'.repeat(16)}`;
+    const tradeAlerts = (p: PaperWorld): unknown[] => p.w.alerts.seen.filter((a) => a.code.startsWith('paper-')).map((a) => [a.code, a.severity, a.codes]);
+    const failing = paperWorld([FAILING]);
+    boughtPosition(failing.w.db, id, MINT, 400_000n, POOL);
+    assert.equal((await paperStep(failing.deps, await approvedExit(failing, id))).kind, 'settled');
+    assert.deepEqual(tradeAlerts(failing), [['paper-sell', 'info', [id, 'fill:failed', 'position:open']]]);
+    // every token sold, the account still open: the next exit closes it
+    const closing = paperWorld();
+    boughtPosition(closing.w.db, id, MINT, 400_000n, POOL);
+    exitOrder(closing.w.db, { positionId: id, pool: POOL, venue: 'pumpswap', status: 'landed', units: 400_000n, at: T - 5_000 });
+    const close = await approvedExit(closing, id);
+    assert.equal(planOf(close).kind, 'close-account');
+    assert.equal((await paperStep(closing.deps, close)).kind, 'settled');
+    assert.deepEqual(tradeAlerts(closing), [['paper-close', 'info', [id, 'fill:landed', 'position:closed']]]);
   });
 
   it('a refused T1 outcome writes its lines and runs nothing', async () => {

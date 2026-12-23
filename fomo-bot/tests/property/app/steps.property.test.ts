@@ -12,7 +12,7 @@ import { slot } from '../../../src/core/solana.ts';
 import { bps, lamports, microLamportsPerCu, tokenUnits, type Lamports } from '../../../src/core/units.ts';
 import { NO_OVERLAY, type Overlay, type PoolRead } from '../../../src/execution/paper-model.ts';
 import { WSOL } from '../../unit/risk/fixtures.ts';
-import { WINDOW, openPosition, txWorld } from '../../unit/app/tx-world.ts';
+import { WINDOW, boughtPosition, txWorld } from '../../unit/app/tx-world.ts';
 import { T } from '../../unit/app/world.ts';
 
 fc.configureGlobal({ numRuns: 1_000 }); // TEST_PLAN.md s.4 (this file's process only)
@@ -120,6 +120,7 @@ describe('the entry and exit steps never throw (review AH, security F1 and risk 
             fees: { p75: () => answer(p75, microLamportsPerCu(100_000n)) },
             accountRent: { rentFor: () => answer<Lamports | null>(rent, lamports(2_074_080n)) },
             cost: { costBpsAt: () => 450 },
+            observe: () => undefined,
             ids: {
               positionId: () => answer(posId, `ps_${(n += 1).toString(16).padStart(32, '0')}`),
               orderId: () => answer(orderId, `or_${(n += 1).toString(16).padStart(32, '0')}`),
@@ -135,15 +136,16 @@ describe('the entry and exit steps never throw (review AH, security F1 and risk 
 
   it('exitStep: any read, fee source, overlay source, id source, signal or pool ends in an outcome; a not-run after the position read is told to the exit watch', async () => {
     await fc.assert(
-      fc.asyncProperty(readArb, act, act, act, bent(EXIT), fc.oneof(bent(POOL), bent(CURVE_POOL)), async (read, p75, overlay, orderId, signal, approved) => {
+      // the pool the position was bought in is the one offered, before it is bent: a position of a curve is sold on the curve
+      fc.asyncProperty(readArb, act, act, act, bent(EXIT), fc.constantFrom(POOL, CURVE_POOL).chain((own) => fc.tuple(fc.constant(own.venue), bent(own))), async (read, p75, overlay, orderId, signal, [venue, approved]) => {
         const w = txWorld();
-        openPosition(w.db, POSITION);
+        boughtPosition(w.db, POSITION, 'MintA', 400_000n, 'PoolA', venue);
         const failed: string[] = [];
         let n = 0;
         const out = await exitStep(
           {
             engine: { ...w.deps, exitWatch: { approved: () => undefined, refused: () => undefined, failed: (id) => void failed.push(id) } },
-            pools: { read: () => pool(read) },
+            pools: { readWhy: () => pool(read).then((r) => (r === null ? { code: 'read-failed' as const } : { read: r, judged: true })) },
             fees: { p75: () => answer(p75, microLamportsPerCu(150_000n)) },
             overlays: { overlayOf: () => answer<Overlay>(overlay, NO_OVERLAY) },
             ids: { orderId: () => answer(orderId, `or_${(n += 1).toString(16).padStart(32, '0')}`) },
@@ -152,7 +154,7 @@ describe('the entry and exit steps never throw (review AH, security F1 and risk 
           approved as typeof POOL,
         );
         assert.ok(typeof out === 'object' && out !== null && KINDS.has(out.kind));
-        if (out.kind === 'not-run' && ['bad-read', 'wrong-read', 'pool-read-failed', 'stale-read', 'overlay-error', 'no-quote'].includes(out.code)) {
+        if (out.kind === 'not-run' && ['wrong-pool', 'bad-read', 'wrong-read', 'pool-read-failed', 'stale-read', 'overlay-error', 'no-quote'].includes(out.code)) {
           assert.deepEqual(failed, [POSITION]);
         }
       }),

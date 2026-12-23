@@ -202,6 +202,7 @@ describe('a verdict on its way to T1, with the real recorder on a database file 
       fees: { p75: () => microLamportsPerCu(100_000n) },
       accountRent: { rentFor: (bytes) => (bytes === 165 ? RENT_165 : bytes === 170 ? RENT_170 : null) },
       cost: KEPT_RENT_ZERO_COST,
+      observe: () => undefined,
       ids: { positionId: () => id('ps'), orderId: () => id('or') },
     };
   }

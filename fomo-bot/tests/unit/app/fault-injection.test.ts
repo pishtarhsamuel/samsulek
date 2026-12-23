@@ -15,7 +15,7 @@ import type { Db, StorageErrorCode } from '../../../src/storage/sqlite.ts';
 import { count } from '../storage/helpers.ts';
 import { FAULT_CODES, faulty } from './faulty-db.ts';
 import { testRng } from './world.ts';
-import { entryRequest, exitRequest, openPosition, txWorld, type TxWorld } from './tx-world.ts';
+import { entryRequest, exitRequest, boughtPosition, txWorld, type TxWorld } from './tx-world.ts';
 
 const CODES = FAULT_CODES; // the handle itself is tests/unit/app/faulty-db.ts (shared with the day transactions)
 
@@ -78,29 +78,35 @@ describe('exhaustive fault injection into the app/ transactions (C3)', () => {
   it('T1 exit: a fault before the position is read writes nothing; after it, the refusal uses up the number (busy excepted)', () => {
     const make = (): TxWorld => {
       const w = txWorld();
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       return w;
     };
+    /** The statements whose fault runs nothing: the position, and the pool it was bought in (PHASE3_DESIGN s.24.20). */
+    const before = new Set<number>();
     const n = sweep(
       make,
       (w, db) => approveExitTx(withDb(w, db), exitRequest(w.deps, 'ps_1')),
       (w, code, k, result) => {
         const busy = code === 'busy';
-        if (k === 1) {
-          // the first statement reads the position
+        if ((result as { readonly kind: string }).kind === 'not-run') {
+          before.add(k);
           assert.deepEqual(result, { kind: 'not-run', code: `error:storage-${code}` });
           assert.equal(readPosition(w.db, 'ps_1').exitSeq, 0);
-          assert.equal(count(w.db, 'intents'), 0n);
+          assert.equal(count(w.db, 'intents'), 1n);
         } else {
           assert.deepEqual(result, { kind: 'error', code: `error:storage-${code}`, scope: disk(code) ? 'latch' : 'intent', recorded: !busy });
           assert.equal(readPosition(w.db, 'ps_1').exitSeq, busy ? 0 : 1);
-          assert.equal(count(w.db, 'intents'), busy ? 0n : 1n);
+          assert.equal(count(w.db, 'intents'), busy ? 1n : 2n);
         }
-        assert.deepEqual(['approvals', 'orders'].map((t) => count(w.db, t)), [0n, 0n]);
+        // one row of each is the position's own landed buy
+        assert.deepEqual(['approvals', 'orders'].map((t) => count(w.db, t)), [1n, 1n]);
         assert.deepEqual(haltsOf(w), disk(code) ? ['disk-db'] : []);
       },
     );
     assert.ok(n >= 8, `the exit ran ${n} statements`);
+    // the first ones, and no other: 2 statements, or 3 when the pool's own reader reads the position again
+    assert.deepEqual([...before], Array.from({ length: before.size }, (_v, i) => i + 1));
+    assert.ok(before.size === 2 || before.size === 3, `${before.size} statements before the position counts as read`);
   });
 
   it('T2: a fault in the token store refuses the redeem and writes no order; the token stays unused', () => {

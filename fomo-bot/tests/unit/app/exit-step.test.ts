@@ -3,19 +3,33 @@
 // (P0, exits first), quotes the sell with our own overlay on the math the fill uses, plans floor(sellable x
 // fraction / 10,000) (C8), and hands the plan to T1, which re-reads everything and approves reduce-only exits
 // under any flag. Written before src/app/exit-step.ts, on the approval world of tx-world.ts.
+// Step 3k-3 (PHASE3_DESIGN s.24.20) adds the pool check before any read, the reason of a failed read, the owner's orders and
+// three codes the exit watch hears. Readings:
+// - R569: `why` is 'error' for a reader that throws, rejects, or answers neither a read nor one of the 17 codes (a name every
+//   object has, such as toString, is not one); an answer whose `read` is something else than a read stays bad-read.
+// - R570: a position that is not open or exiting is position-not-sellable before its pool is asked: an opening one has no
+//   landed order, and that is no bug.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { exitIntentId, persistKillTx } from '../../../src/app/approve-tx.ts';
+import { POOL_READ_CODES, type PoolReadWhy } from '../../../src/app/pool-reader.ts';
 import * as stepFile from '../../../src/app/exit-step.ts';
 import { exitStep, type ExitSignal, type ExitStepDeps } from '../../../src/app/exit-step.ts';
 import { slot } from '../../../src/core/solana.ts';
 import { bps, lamports, microLamportsPerCu, tokenUnits } from '../../../src/core/units.ts';
 import { NO_OVERLAY, type Overlay, type PoolRead } from '../../../src/execution/paper-model.ts';
-import { insertOpening } from '../../../src/storage/repo-book.ts';
+import { insertOpening, readPosition } from '../../../src/storage/repo-book.ts';
+import { finishRequest } from '../../../src/storage/repo-requests.ts';
 import type { FeeParts } from '../../../src/venues/math.ts';
 import { refSwapSell } from '../../reference/venue-chain.ts';
 import { WSOL } from '../risk/fixtures.ts';
-import { SLOT, openPosition, txWorld, type TxWorld } from './tx-world.ts';
+import { dump } from '../storage/helpers.ts';
+import { landBuy } from '../storage/landed-buy.ts';
+import { confirmed, overDb, pair } from '../storage/requests-world.ts';
+import { PROGRAM } from '../venues/layouts.ts';
+import { keyBytesOf, refFindPda, utf8 } from '../venues/pda-ref.ts';
+import { base58Of } from '../../../src/core/encode.ts';
+import { SLOT, boughtPosition, txWorld, type TxWorld } from './tx-world.ts';
 import { T } from './world.ts';
 
 const fp = (lp: number, protocol: number, creator: number): FeeParts => Object.freeze({ lpBps: bps(lp), protocolBps: bps(protocol), creatorBps: bps(creator) });
@@ -58,6 +72,8 @@ const SIGNAL: ExitSignal = Object.freeze({
 interface Probe {
   readonly reads: { venue: string; pool: string; mint: string; priority: string }[];
   read: PoolRead | null | 'throw';
+  /** The reader's whole answer, when set: what `read` would say is not asked. */
+  answer: (() => Promise<PoolReadWhy>) | null;
   overlay: Overlay | 'throw';
   readonly overlayAsks: [string, string][];
   /** A number is malformed (the planner refuses it); 'throw' is a fee source that throws. */
@@ -69,8 +85,8 @@ interface Probe {
 
 function stepWorld(): { w: TxWorld; deps: ExitStepDeps; probe: Probe } {
   const w = txWorld();
-  openPosition(w.db, OPEN);
-  const probe: Probe = { reads: [], read: READ, overlay: NO_OVERLAY, overlayAsks: [], p75: 150_000n, ids: 'ok', watch: [] };
+  boughtPosition(w.db, OPEN);
+  const probe: Probe = { reads: [], read: READ, answer: null, overlay: NO_OVERLAY, overlayAsks: [], p75: 150_000n, ids: 'ok', watch: [] };
   let n = 0;
   const watch = w.deps.exitWatch;
   const deps: ExitStepDeps = {
@@ -83,9 +99,15 @@ function stepWorld(): { w: TxWorld; deps: ExitStepDeps; probe: Probe } {
       },
     },
     pools: {
-      read: (want, _minSlot, priority) => {
+      readWhy: (want, _minSlot, priority) => {
         probe.reads.push({ venue: want.venue, pool: want.pool, mint: want.mint, priority });
-        return probe.read === 'throw' ? Promise.reject(new Error('node down')) : Promise.resolve(probe.read);
+        if (probe.answer !== null) {
+          return probe.answer();
+        }
+        if (probe.read === 'throw') {
+          return Promise.reject(new Error('node down'));
+        }
+        return Promise.resolve(probe.read === null ? { code: 'read-failed' as const } : { read: probe.read, judged: true });
       },
     },
     fees: {
@@ -191,7 +213,7 @@ describe('exitStep: the position, the pool read, the quote with our overlay, the
 
   it('nothing to sell, a position that is not open or exiting, a bad signal: not run, no exit number used', async () => {
     const tiny = stepWorld();
-    openPosition(tiny.w.db, SMALL, 'MintB', 9_999n);
+    boughtPosition(tiny.w.db, SMALL, 'MintB', 9_999n);
     tiny.probe.read = { ...READ, mint: 'MintB' };
     // 9,999 x 1 / 10,000 = 0: nothing to sell
     assert.deepEqual(await exitStep(tiny.deps, { ...SIGNAL, positionId: SMALL, fractionBps: 1 }, POOL), { kind: 'not-run', code: 'nothing-to-sell' });
@@ -208,10 +230,11 @@ describe('exitStep: the position, the pool read, the quote with our overlay, the
     for (const w of [tiny.w, opening.w, missing.w, bad.w]) {
       assert.equal(w.db.get("SELECT COUNT(*) AS n FROM intents WHERE kind = 'exit'")?.['n'], 0n);
     }
-    // none of these is a blocked exit: the exit watch hears nothing
-    for (const probe of [tiny.probe, opening.probe, missing.probe, bad.probe]) {
+    // none of these is a blocked exit: the exit watch hears nothing. A position that cannot be read is one (step 3k-3)
+    for (const probe of [tiny.probe, opening.probe, bad.probe]) {
       assert.deepEqual(probe.watch, []);
     }
+    assert.deepEqual(missing.probe.watch, [`failed:${NOBODY}`]);
   });
 
   it('a failed, wrong or stale read, an unreadable overlay, no quote, an unknown slot: not run, nothing written', async () => {
@@ -230,10 +253,11 @@ describe('exitStep: the position, the pool read, the quote with our overlay, the
     for (const [code, set] of cases) {
       const { w, deps, probe } = stepWorld();
       set(probe, w);
-      assert.deepEqual(await exitStep(deps, SIGNAL, POOL), { kind: 'not-run', code }, code);
+      const why = probe.read === null ? { why: 'read-failed' } : probe.read === 'throw' ? { why: 'error' } : {}; // that code alone says why
+      assert.deepEqual({ ...(await exitStep(deps, SIGNAL, POOL)) }, { kind: 'not-run', code, ...why }, code);
       assert.equal(w.db.get("SELECT COUNT(*) AS n FROM intents WHERE kind = 'exit'")?.['n'], 0n, code);
-      // every not-run after the position read counts toward exit-blocked (review AH, risk 2); an unknown slot does not
-      assert.deepEqual(probe.watch, code === 'slot-unknown' ? [] : [`failed:${OPEN}`], code);
+      // each leaves a sellable position unsold and counts toward exit-blocked (review AH, risk 2; an unknown slot since 3k-3)
+      assert.deepEqual(probe.watch, [`failed:${OPEN}`], code);
     }
   });
 
@@ -326,5 +350,164 @@ describe('exitStep: a blocked exit is always heard, and the step never throws (r
       const out = await exitStep(deps, signal as unknown as ExitSignal, pool as unknown as typeof POOL);
       assert.equal(out.kind, 'not-run');
     }
+  });
+});
+
+describe('exitStep: the pool is checked before anything is read (step 3k-3, PHASE3_DESIGN s.24.20)', () => {
+  const [COIN, CURVE_POOL] = [7, 9].map((n) => base58Of(new Uint8Array(32).fill(n))) as [string, string];
+  const maker = refFindPda([utf8('pool-authority'), keyBytesOf(COIN)], PROGRAM.pump).address;
+  /** The canonical PumpSwap pool of COIN, by the reference of the PDA tests. */
+  const HOME: string = refFindPda([utf8('pool'), Uint8Array.of(0, 0), keyBytesOf(maker), keyBytesOf(COIN), keyBytesOf(WSOL)], PROGRAM.pumpswap).address;
+
+  it('another pool, venue or quote mint than the position was bought in: wrong-pool, a bug at t1-exit, the watch told, no read, nothing written (P: left to T1, after the read)', async () => {
+    for (const other of [{ id: 'PoolB' }, { venue: 'pump-curve' as const }, { venue: 'raydium-cpmm' as const }, { quoteMint: 'MintB' }]) {
+      const { w, deps, probe } = stepWorld();
+      const before = dump(w.db);
+      assert.deepEqual(await exitStep(deps, SIGNAL, { ...POOL, ...other }), { kind: 'not-run', code: 'wrong-pool' }, show(other));
+      assert.deepEqual([probe.reads, probe.overlayAsks, probe.watch], [[], [], [`failed:${OPEN}`]], show(other));
+      assert.deepEqual(w.alerts.seen, [{ code: 'error:wrong-pool', severity: 'bug', codes: ['t1-exit'] }]);
+      assert.equal(dump(w.db), before);
+    }
+  });
+
+  it('a position bought on a curve is sold there, or in the canonical pool of its mint, not in another PumpSwap pool; one without a landed order nowhere', async () => {
+    const coin = `ps_${'e5'.repeat(16)}`;
+    const cases = [
+      [{ id: HOME, venue: 'pumpswap' }, true],
+      [{ id: CURVE_POOL, venue: 'pump-curve' }, true],
+      [{ id: 'PoolA', venue: 'pumpswap' }, false],
+    ] as const;
+    for (const [where, sold] of cases) {
+      const { w, deps, probe } = stepWorld();
+      landBuy(w.db, { id: coin, mint: COIN, pool: CURVE_POOL, venue: 'pump-curve', openedAt: T - 9_000 });
+      const sets = [fp(0, 95, 30)]; // a curve has no lp part
+      const curve = { virtualQuote: lamports(30_000_000_000n), virtualToken: tokenUnits(1_073_000_000_000_000n), realToken: tokenUnits(793_100_000_000_000n), complete: false };
+      probe.read = { ...READ, venue: where.venue, pool: where.id, mint: COIN, ...(where.venue === 'pump-curve' ? { curve, effectiveQuote: null, fees: { near: sets, all: sets } } : {}) };
+      const out = await exitStep(deps, { ...SIGNAL, positionId: coin }, { ...POOL, ...where });
+      assert.equal(out.kind === 'sent' ? out.outcome.kind : out.code, sold ? 'approved' : 'wrong-pool', show(out));
+      assert.deepEqual(probe.reads, sold ? [{ venue: where.venue, pool: where.id, mint: COIN, priority: 'P0' }] : []);
+    }
+    const { w, deps, probe } = stepWorld();
+    w.db.transaction((tx) => insertOpening(tx, { id: coin, mint: COIN, strategy: 'momentum', mode: 'paper', openedAt: T - 9_000, maxSpend: lamports(30_000_000n) }, lamports(125_000n)));
+    assert.deepEqual(await exitStep(deps, { ...SIGNAL, positionId: coin }, POOL), { kind: 'not-run', code: 'position-not-sellable' }, 'opening: R570');
+    assert.deepEqual([w.alerts.seen, probe.watch], [[], []]);
+    w.db.transaction((tx) => tx.run("UPDATE positions SET status = 'open', max_spend = NULL, token_units = '400000', tokens_bought = '400000' WHERE id = ?", coin));
+    assert.deepEqual(await exitStep(deps, { ...SIGNAL, positionId: coin }, POOL), { kind: 'not-run', code: 'wrong-pool' });
+    assert.deepEqual(probe.reads, []);
+  });
+
+  it('a pool the caller changes while the step waits for its read is not the pool it sells in (P: the caller\'s object read again)', async () => {
+    const { deps, probe } = stepWorld();
+    const mine = { ...POOL } as { id: string; venue: 'pumpswap'; quoteMint: string };
+    probe.answer = async () => {
+      mine.id = 'PoolB';
+      return { read: READ, judged: true };
+    };
+    const out = await exitStep(deps, SIGNAL, mine);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+    assert.deepEqual([out.outcome.plan.pool, out.request.market.pool.id], ['PoolA', 'PoolA']);
+  });
+});
+
+describe('exitStep: why a pool read failed (step 3k-3)', () => {
+  it('each of the 17 codes of the reader comes out as `why`, frozen, and the watch is told', async () => {
+    assert.equal(new Set(POOL_READ_CODES).size, 17);
+    for (const code of POOL_READ_CODES) {
+      const { deps, probe } = stepWorld();
+      probe.answer = () => Promise.resolve({ code });
+      const out = await exitStep(deps, SIGNAL, POOL);
+      assert.deepEqual({ ...out }, { kind: 'not-run', code: 'pool-read-failed', why: code });
+      assert.ok(Object.isFrozen(out));
+      assert.deepEqual(probe.watch, [`failed:${OPEN}`]);
+    }
+  });
+
+  it('a reader that answers neither a read nor a code it knows, or throws: `error`, never a throw nor its text (R569; P: the code passed on as it comes)', async () => {
+    const boom = (): never => {
+      throw new Error('node down');
+    };
+    const answers: readonly (() => unknown)[] = [
+      boom,
+      () => Promise.reject(new Error('node down')),
+      ...[undefined, null, 7, '', 'timeout', [], {}, { code: 'nope' }, { code: '' }, { code: 'toString' }, { code: '__proto__' }, { code: 'constructor' }, { code: 7 }, { code: ['timeout'] }, { code: null }, { read: null }, { read: undefined, judged: true }].map((v) => () => Promise.resolve(v)),
+      () => Promise.resolve(Object.defineProperty({}, 'code', { get: boom })),
+      () => Promise.resolve(Object.defineProperty({}, 'read', { get: boom })),
+    ];
+    for (const [i, answer] of answers.entries()) {
+      const { w, deps, probe } = stepWorld();
+      probe.answer = answer as () => Promise<PoolReadWhy>;
+      const out = await exitStep(deps, SIGNAL, POOL);
+      assert.deepEqual({ ...out }, { kind: 'not-run', code: 'pool-read-failed', why: 'error' }, `answer ${i}`);
+      assert.deepEqual(probe.watch, [`failed:${OPEN}`], `answer ${i}`);
+      assert.equal(readPosition(w.db, OPEN).exitSeq, 0);
+    }
+  });
+
+  it('a read whose slot could not be judged is sold on all the same (P206, P: an unjudged read refused)', async () => {
+    const { deps, probe } = stepWorld();
+    probe.answer = () => Promise.resolve({ read: READ, judged: false });
+    const out = await exitStep(deps, SIGNAL, POOL);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+  });
+});
+
+describe('exitStep: what the exit watch hears (step 3k-3)', () => {
+  it('five unknown slots in a row raise exit-blocked, and so do five positions that cannot be read (P: the two codes silent)', async () => {
+    for (const code of ['slot-unknown', 'read-error'] as const) {
+      const { w, deps, probe } = stepWorld();
+      const positionId = code === 'slot-unknown' ? OPEN : NOBODY;
+      if (code === 'slot-unknown') {
+        w.slot.value = null;
+      }
+      const blocked = (): number => w.alerts.seen.filter((a) => a.code === 'exit-blocked' && a.codes?.[0] === positionId).length;
+      for (let i = 1; i <= 5; i += 1) {
+        assert.deepEqual(await exitStep(deps, { ...SIGNAL, positionId }, POOL), { kind: 'not-run', code });
+        assert.equal(blocked(), i < 5 ? 0 : 1, `${code} ${i}`);
+      }
+      assert.deepEqual([probe.watch, probe.reads], [Array.from({ length: 5 }, () => `failed:${positionId}`), []]);
+    }
+  });
+
+  it('an unknown slot with a text that is no position id of the engine\'s: nothing is told to the watch (P: any text in the alert)', async () => {
+    for (const positionId of ['ps 1', 'ps_open1', `ps_${'A1'.repeat(16)}`, `or_${'a1'.repeat(16)}`, '', 7, null, undefined, [OPEN]]) {
+      const { w, deps, probe } = stepWorld();
+      w.slot.value = null;
+      assert.deepEqual(await exitStep(deps, { ...SIGNAL, positionId } as unknown as ExitSignal, POOL), { kind: 'not-run', code: 'slot-unknown' }, String(positionId));
+      assert.deepEqual([probe.watch, w.alerts.seen], [[], []], String(positionId));
+    }
+  });
+});
+
+describe("exitStep: an owner's order (step 3k-3)", () => {
+  const owner = { ...SIGNAL, origin: { kind: 'owner' as const, requestId: 1 }, reasons: ['panic'] };
+  const ownerWorld = (): ReturnType<typeof stepWorld> => {
+    const s = stepWorld();
+    const rows = overDb(s.w.db);
+    pair(rows);
+    confirmed(rows, 1, 'panic');
+    return s;
+  };
+
+  it('reaches T1 as the owner\'s, and is approved without a sell simulation (P: the origin made automatic on the way)', async () => {
+    const { w, deps } = ownerWorld();
+    const out = await exitStep(deps, owner, POOL);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+    assert.deepEqual({ ...out.request.origin }, { kind: 'owner', requestId: 1 });
+    assert.deepEqual(w.alerts.seen, []);
+  });
+
+  it('that was superseded while the step waited for its pool read: T1 answers owner-order-over, no alert, no exit number, nothing written (P: the order asked before the wait only)', async () => {
+    const { w, deps, probe } = ownerWorld();
+    let after = '';
+    probe.answer = async () => {
+      await Promise.resolve();
+      w.db.transaction((tx) => finishRequest(tx, T + 5_000, 1, 'superseded'));
+      after = dump(w.db);
+      return { read: READ, judged: true };
+    };
+    const out = await exitStep(deps, owner, POOL);
+    assert.ok(out.kind === 'sent', show(out));
+    assert.deepEqual({ ...out.outcome }, { kind: 'not-run', code: 'error:owner-order-over' });
+    assert.deepEqual([w.alerts.seen, readPosition(w.db, OPEN).exitSeq, dump(w.db) === after], [[], 0, true]);
   });
 });

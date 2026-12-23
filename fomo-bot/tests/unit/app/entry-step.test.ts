@@ -6,7 +6,7 @@
 // src/app/entry-step.ts, on the approval world of tx-world.ts. Every address below is fake.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { entryIntentId } from '../../../src/app/approve-tx.ts';
+import { entryIntentId, persistKillTx } from '../../../src/app/approve-tx.ts';
 import * as stepFile from '../../../src/app/entry-step.ts';
 import { entryStep, type EntrySignal, type EntryStepDeps, type SafetyVerdict } from '../../../src/app/entry-step.ts';
 import { slot, type Slot } from '../../../src/core/solana.ts';
@@ -66,10 +66,13 @@ interface Probe {
   /** A number is malformed (the planner refuses it); 'throw' is a fee source that throws. */
   p75: bigint | null | number | 'throw';
   ids: 'ok' | 'throw-position' | 'throw-order';
+  /** What the owner's flags are read with, right before T1 (step 3k-3); how often it was called. */
+  observe: () => void;
+  observed: number;
 }
 
 function stepWorld(w: TxWorld = txWorld()): { w: TxWorld; deps: EntryStepDeps; probe: Probe } {
-  const probe: Probe = { reads: [], read: READ, rent: lamports(2_074_080n), p75: 100_000n, ids: 'ok' }; // not the wSOL helper's 2,039,280
+  const probe: Probe = { reads: [], read: READ, rent: lamports(2_074_080n), p75: 100_000n, ids: 'ok', observe: () => undefined, observed: 0 }; // not the wSOL helper's 2,039,280
   let n = 0;
   const deps: EntryStepDeps = {
     engine: w.deps,
@@ -92,6 +95,10 @@ function stepWorld(w: TxWorld = txWorld()): { w: TxWorld; deps: EntryStepDeps; p
     },
     accountRent: { rentFor: (bytes) => (bytes === 165 ? probe.rent : null) },
     cost: { costBpsAt: () => 450 },
+    observe: () => {
+      probe.observed += 1;
+      probe.observe();
+    },
     ids: {
       positionId: () => {
         if (probe.ids === 'throw-position') {
@@ -337,5 +344,84 @@ describe('entryStep: a hostile read or a throwing part is a not-run, never a thr
       const out = await entryStep(deps, signal as unknown as EntrySignal, verdict as unknown as SafetyVerdict);
       assert.equal(out.kind, 'not-run');
     }
+  });
+});
+
+describe('entryStep: the last look before T1 (step 3k-3, PHASE3_DESIGN s.24.20)', () => {
+  const intents = (w: TxWorld): unknown => w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'];
+
+  it('observe is called once, after everything the step waits for and draws, before T1 writes; no promise job runs between the two (P: await between; P: observed first)', async () => {
+    const { w, deps, probe } = stepWorld();
+    const seen: unknown[] = [];
+    probe.observe = () => {
+      seen.push([probe.reads.length, intents(w), w.latch.blocked().length]);
+      probe.p75 = 'throw'; // the plan is made already
+      probe.ids = 'throw-order'; // and so are its ids
+      queueMicrotask(() => {
+        seen.push('job');
+        w.latch.set('storage'); // had T1 waited for one promise job, it would refuse
+      });
+    };
+    const out = await entryStep(deps, SIGNAL, VERDICT);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+    assert.deepEqual([seen, probe.observed], [[[1, 0n, 0], 'job'], 1]);
+  });
+
+  it('a stop that observe finds refuses the buy: recorded by T1, no approval (P: T1 on what the preview saw)', async () => {
+    const stops: readonly ((w: TxWorld) => void)[] = [(w) => w.latch.markKill(), (w) => w.latch.set('storage'), (w) => void (w.sentinel.on = true), (w) => void persistKillTx(w.store, 'cli')];
+    for (const [i, stop] of stops.entries()) {
+      const { w, deps, probe } = stepWorld();
+      probe.observe = () => stop(w);
+      const out = await entryStep(deps, SIGNAL, VERDICT);
+      assert.ok(out.kind === 'sent' && out.outcome.kind !== 'approved', `${i}: ${show(out)}`);
+      assert.equal(out.previewed, true, 'the preview saw no stop');
+      assert.equal(w.db.get('SELECT COUNT(*) AS n FROM approvals')?.['n'], 0n);
+    }
+  });
+
+  it('an observe that throws: step-error, a bug at t1-buy, no buy and nothing recorded (P: swallowed)', async () => {
+    const { w, deps, probe } = stepWorld();
+    probe.observe = () => {
+      throw new Error('flags unreadable');
+    };
+    assert.deepEqual(await entryStep(deps, SIGNAL, VERDICT), { kind: 'not-run', code: 'step-error' });
+    assert.deepEqual(w.alerts.seen.map((a) => [a.code, a.severity, a.codes]), [['error:unexpected', 'bug', ['t1-buy']]]);
+    assert.equal(intents(w), 0n);
+    // a step without one buys nothing either: the member is required
+    const none = stepWorld();
+    assert.equal((await entryStep({ ...none.deps, observe: undefined as unknown as () => void }, SIGNAL, VERDICT)).kind, 'not-run');
+    assert.equal(intents(none.w), 0n);
+  });
+
+  it('it is not called on any earlier end; a refused preview still goes to T1, so it is', async () => {
+    const ends: readonly (readonly [string, (p: Probe, w: TxWorld) => void, Partial<EntrySignal>?])[] = [
+      ['latched', (_p, w) => w.latch.set('storage')],
+      ['slot-unknown', (_p, w) => void (w.slot.value = null)],
+      ['bad-request', () => undefined, { mint: 'bad mint' }],
+      ['pool-read-failed', (p) => void (p.read = null)],
+      ['wrong-read', (p) => void (p.read = { ...READ, pool: 'PoolB' })],
+      ['bad-read', (p) => void (p.read = 7 as unknown as PoolRead)],
+      ['rent-unknown', (p) => void (p.rent = null)],
+      ['stale-read', (p) => void (p.read = { ...READ, contextSlot: slot(SLOT - 24n) })],
+      ['no-quote', (p) => void (p.read = { ...READ, tokenReserve: tokenUnits(0n) })],
+      ['preview-error', (_p, w) => w.clock.advance(31_000)],
+      ['step-error', (p) => void (p.p75 = 'throw')],
+      ['step-error', (p) => void (p.ids = 'throw-order')],
+    ];
+    for (const [code, set, signal = {}] of ends) {
+      const { w, deps, probe } = stepWorld();
+      set(probe, w);
+      assert.deepEqual(await entryStep(deps, { ...SIGNAL, ...signal }, VERDICT), { kind: 'not-run', code });
+      assert.equal(probe.observed, 0, code);
+    }
+    const { deps, probe } = stepWorld();
+    await entryStep(deps, SIGNAL, VERDICT);
+    assert.equal((await entryStep(deps, SIGNAL, VERDICT)).kind, 'duplicate');
+    assert.equal(probe.observed, 1);
+    const killed = stepWorld();
+    killed.w.sentinel.on = true;
+    killed.w.latch.markKill();
+    const out = await entryStep(killed.deps, SIGNAL, VERDICT);
+    assert.deepEqual([out.kind, killed.probe.observed], ['sent', 1]);
   });
 });

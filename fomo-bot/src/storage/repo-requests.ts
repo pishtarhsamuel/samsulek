@@ -23,8 +23,10 @@ export interface OwnerOrder {
 const ORDERS = ['panic', 'sell'] as const;
 const ENDS = ['done', 'superseded', 'gave-up'] as const;
 const ACTIVE = "SELECT id, kind, position_id, confirmed_at FROM owner_requests WHERE kind IN ('panic', 'sell') AND confirmed_at IS NOT NULL AND finished_at IS NULL ORDER BY id";
-const COVERS =
-  "SELECT count(*) AS n FROM owner_requests AS q JOIN positions AS p ON p.id = ? WHERE q.id = ? AND q.confirmed_at IS NOT NULL AND q.finished_at IS NULL AND ((q.kind = 'sell' AND q.position_id = p.id) OR (q.kind = 'panic' AND p.opened_at <= q.covers_to))";
+const ORDER_FOR =
+  "SELECT count(*) AS n FROM owner_requests AS q JOIN positions AS p ON p.id = ? WHERE q.id = ? AND q.confirmed_at IS NOT NULL AND ((q.kind = 'sell' AND q.position_id = p.id) OR (q.kind = 'panic' AND p.opened_at <= q.covers_to))";
+const COVERS = `${ORDER_FOR} AND q.finished_at IS NULL`;
+const OVER = `${ORDER_FOR} AND q.finished_at IS NOT NULL`;
 const FINISH = "UPDATE owner_requests SET finished_at = ?, outcome = ? WHERE id = ? AND kind IN ('panic', 'sell') AND confirmed_at IS NOT NULL AND finished_at IS NULL";
 const EXPIRE = "UPDATE owner_requests SET finished_at = ?, outcome = 'expired' WHERE confirmed_at IS NULL AND finished_at IS NULL AND expires_at <= ?";
 const PRUNE = 'DELETE FROM owner_requests WHERE finished_at IS NOT NULL AND created_at < ?';
@@ -39,13 +41,24 @@ export function activeOrders(r: Reader): readonly OwnerOrder[] {
   );
 }
 
-/** Whether this request is a confirmed, unfinished order that covers this position: the proof T1 asks for (P183). */
-export function requestCovers(r: Reader, requestId: number, positionId: string): boolean {
+/** The parameters of the two questions about one request and one position. */
+function pairOf(requestId: number, positionId: string): readonly [string, bigint] {
   const id = wholeParam(requestId, 1, MAX_AUDIT_ID, 'a request id');
   if (!isOwnId('position', positionId)) {
     throw new StorageError('bad-param', 'expected a position id');
   }
-  const row = r.get(COVERS, positionId, id);
+  return [positionId, id];
+}
+
+/** Whether this request is a confirmed, unfinished order that covers this position: the proof T1 asks for (P183). */
+export function requestCovers(r: Reader, requestId: number, positionId: string): boolean {
+  const row = r.get(COVERS, ...pairOf(requestId, positionId));
+  return row !== undefined && intCell(row, 'n', 0, 1) === 1;
+}
+
+/** Whether it was such an order and ended: one that ended while a sale for it was prepared is no bug (P203). */
+export function requestOver(r: Reader, requestId: number, positionId: string): boolean {
+  const row = r.get(OVER, ...pairOf(requestId, positionId));
   return row !== undefined && intCell(row, 'n', 0, 1) === 1;
 }
 

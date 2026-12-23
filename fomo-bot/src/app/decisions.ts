@@ -116,7 +116,7 @@ export function entryLines(req: EntryRequest, out: EntryOutcome, at: number): re
 /** The lines of one exit request: T1's decision with the exit's own numbers (and the order when approved). */
 export function exitLines(req: ExitRequest, out: ExitOutcome, at: number): readonly DecisionInput[] {
   const asked = { fractionBps: req.fractionBps, ...inputNums(req.inputs), ...time(req.inputsAsOf) };
-  const codes = [`urgency:${req.urgency}`, ...req.reasons];
+  const codes = [`urgency:${req.urgency}`, `origin:${req.origin.kind}`, ...req.reasons];
   switch (out.kind) {
     case 'approved': {
       const ref = { intentId: out.intentId, positionId: req.positionId };

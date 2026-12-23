@@ -99,6 +99,7 @@ function stepDeps(tw: TxWorld, w: World): EntryStepDeps {
     fees: { p75: () => microLamportsPerCu(100_000n) },
     accountRent: { rentFor: (bytes) => (bytes === 165 ? RENT_165 : bytes === 170 ? RENT_170 : null) },
     cost: KEPT_RENT_ZERO_COST, // 3e-4: the cost rule at the plan's size on this read, with the kept-rent seam at 0 as the vet's (R1)
+    observe: () => undefined,
     ids: {
       positionId: () => `ps_${(n += 1).toString(16).padStart(32, '0')}`,
       orderId: () => `or_${(n += 1).toString(16).padStart(32, '0')}`,

@@ -37,11 +37,16 @@ import { readFlags, readHalts, setHalt, setKill, setPaused } from '../../../src/
 import { verifyAuditChain } from '../../../src/storage/repo-audit.ts';
 import { insertOpening, readPosition } from '../../../src/storage/repo-book.ts';
 import { exitFillsOf } from '../../../src/storage/repo-reconcile.ts';
+import { finishRequest } from '../../../src/storage/repo-requests.ts';
 import { StorageError, type Db, type Tx } from '../../../src/storage/sqlite.ts';
 import { count, dump } from '../storage/helpers.ts';
+import { exitOrder, landBuy } from '../storage/landed-buy.ts';
 import { CLOSE } from '../storage/money-fixtures.ts';
+import { confirmed, insert, overDb, pair, positionOf, question, update, type SqlWorld } from '../storage/requests-world.ts';
+import { PROGRAM } from '../venues/layouts.ts';
+import { keyBytesOf, refFindPda, utf8 } from '../venues/pda-ref.ts';
 import { T, testKeyBytes } from './world.ts';
-import { EXIT_MARKET, MARKET, RENT, SLOT, WINDOW, entryRequest, exitRequest, openPosition, txWorld, type TxWorld } from './tx-world.ts';
+import { EXIT_MARKET, MARKET, RENT, SLOT, WINDOW, boughtPosition, entryRequest, exitRequest, openPosition, txWorld, type TxWorld } from './tx-world.ts';
 
 function withWorld(fn: (w: TxWorld) => void): void {
   const w = txWorld();
@@ -340,7 +345,7 @@ describe('T1 buy: refusals and errors are recorded', () => {
 describe('T1 exit', () => {
   it('approved: the exit intent uses up the number, the decision and the token; mint and mode come from the position', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       const o = exitApproved(approveExitTx(w.deps, exitRequest(w.deps, 'ps_1')));
       assert.equal(o.exitSeq, 0);
       assert.equal(o.intentId, exitIntentId('ps_1', 0));
@@ -356,7 +361,7 @@ describe('T1 exit', () => {
 
   it('refused: the number is used up too, and the owner is told (review T, risk 4)', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       const o = approveExitTx(w.deps, exitRequest(w.deps, 'ps_1', {}, { slippageBps: 600 as never }));
       assert.deepEqual(o.kind === 'refused' ? [o.exitSeq, [...o.problems]] : o, [0, ['slippage-above-cap']]);
       assert.equal(readPosition(w.db, 'ps_1').exitSeq, 1);
@@ -367,7 +372,7 @@ describe('T1 exit', () => {
 
   it("a plan built for a stale number is refused plan:wrong-intent and uses that number up", () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       const stale = exitRequest(w.deps, 'ps_1');
       approveExitTx(w.deps, exitRequest(w.deps, 'ps_1', {}, { slippageBps: 600 as never })); // uses number 0
       const o = approveExitTx(w.deps, stale);
@@ -378,7 +383,7 @@ describe('T1 exit', () => {
 
   it('an unused exit token that is still valid blocks a second exit; an expired one does not; a used one counts as its order (C51)', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       const first = exitApproved(approveExitTx(w.deps, exitRequest(w.deps, 'ps_1')));
       const second = approveExitTx(w.deps, exitRequest(w.deps, 'ps_1', {}, { orderId: 'order-9' }));
       assert.ok(second.kind === 'refused' && second.problems.includes('exit-in-flight'));
@@ -396,7 +401,7 @@ describe('T1 exit', () => {
 
   it('no flag stops an exit: KILL, a halt, the pause, the latch and the KILL file (s.9)', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       w.db.transaction((tx) => {
         setKill(tx, T - 3, 'cli');
         setHalt(tx, 'disk-db', T - 2);
@@ -411,7 +416,7 @@ describe('T1 exit', () => {
 
   it("an owner's exit, and an unknown slot, run nothing: no exit number used, even after an hour of retries (review T, risk 5)", () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       const before = dump(w.db);
       const owner = approveExitTx(w.deps, { ...exitRequest(w.deps, 'ps_1'), origin: { kind: 'owner' } as never });
       assert.deepEqual({ ...owner }, { kind: 'not-run', code: 'error:bad-request' });
@@ -432,7 +437,7 @@ describe('T1 exit', () => {
 
   it('a secret-looking input of the exit planner alerts as a bug and the sale goes ahead without it (review T, security on D1; C31)', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       const secret = hexOf(testKeyBytes(1));
       const o = exitApproved(approveExitTx(w.deps, exitRequest(w.deps, 'ps_1', { inputs: { why: secret } })));
       assert.equal(o.exitSeq, 0);
@@ -445,7 +450,7 @@ describe('T1 exit', () => {
 
   it('an error after the position was read is recorded and uses up the number; a missing position runs nothing', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       const o = approveExitTx(w.deps, exitRequest(w.deps, 'ps_1', { plan: null as never }));
       assert.deepEqual({ ...o }, { kind: 'error', code: 'error:risk', scope: 'intent', recorded: true });
       assert.equal(readPosition(w.db, 'ps_1').exitSeq, 1);
@@ -461,7 +466,7 @@ describe('T1 exit', () => {
 
   it('a malformed exit request runs nothing; a live position is refused (paper only) and uses up its number', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       const good = exitRequest(w.deps, 'ps_1');
       for (const req of [null, { ...good, origin: null }, { ...good, market: null }]) {
         assert.deepEqual({ ...approveExitTx(w.deps, req as never) }, { kind: 'not-run', code: 'error:bad-request' });
@@ -478,7 +483,7 @@ describe('T1 exit', () => {
 
   it('an alert sink that throws latches entries as a bug and never stops the exit', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       w.db.transaction((tx) => tx.run("UPDATE positions SET exit_seq = 9999 WHERE id = 'ps_1'"));
       const loud: EngineDeps = {
         ...w.deps,
@@ -495,7 +500,7 @@ describe('T1 exit', () => {
 
   it('a sale whose sell simulation did not pass is refused (RISK_POLICY s.3a)', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       const o = approveExitTx(w.deps, exitRequest(w.deps, 'ps_1', { origin: { kind: 'automatic', sellSimPassed: false } }));
       assert.ok(o.kind === 'refused' && o.problems.includes('sell-sim-not-passed'), JSON.stringify(o.kind));
     });
@@ -503,7 +508,7 @@ describe('T1 exit', () => {
 
   it('errors after the position was read count toward exit-blocked too (planted bug, run29)', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       for (let i = 0; i < 5; i += 1) {
         const o = approveExitTx(w.deps, exitRequest(w.deps, 'ps_1', { plan: null as never }));
         assert.equal(o.kind, 'error');
@@ -517,7 +522,7 @@ describe('T1 exit', () => {
 
   it('an exiting position (every token sold) gets its account close approved (planted bug, run30)', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       // what T3 will do once the last token is sold, written by hand: the account close is what is left
       w.db.transaction((tx) => tx.run("UPDATE positions SET status = 'exiting', token_units = '0', tokens_sold = '400000' WHERE id = 'ps_1'"));
       const { intentId: _intent, positionId: _position, ...close } = CLOSE;
@@ -544,7 +549,7 @@ describe('T1 exit', () => {
 
   it('an approved exit ends the run of refusals: no exit-blocked after it (review T, risk 4)', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       for (let i = 0; i < 4; i += 1) {
         approveExitTx(w.deps, exitRequest(w.deps, 'ps_1', {}, { slippageBps: 600 as never }));
       }
@@ -559,7 +564,7 @@ describe('T1 exit', () => {
 
   it('exit number 10,000 warns (C53)', () => {
     withWorld((w) => {
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       w.db.transaction((tx) => tx.run("UPDATE positions SET exit_seq = 9999 WHERE id = 'ps_1'"));
       exitApproved(approveExitTx(w.deps, exitRequest(w.deps, 'ps_1')));
       assert.equal(EXIT_SEQ_ALERT, 10_000);
@@ -636,8 +641,8 @@ function realOrders(w: TxWorld) {
     assert.equal(out.kind, 'settled', show(out));
     return fill.networkFee;
   };
-  const ask = (p: Held, plan: Partial<OrderPlan> = {}, market: ExitRequest['market'] = BUDGET_MARKET): ExitOutcome =>
-    approveExitTx(w.deps, exitRequest(w.deps, p.id, { market }, { orderId: next('or'), mint: p.mint, pool: BUDGET_POOL, tokenAccount: `AtaOf${p.mint}`, ...plan }));
+  const ask = (p: Held, plan: Partial<OrderPlan> = {}, market: ExitRequest['market'] = BUDGET_MARKET, over: Partial<ExitRequest> = {}): ExitOutcome =>
+    approveExitTx(w.deps, exitRequest(w.deps, p.id, { market, ...over }, { orderId: next('or'), mint: p.mint, pool: BUDGET_POOL, tokenAccount: `AtaOf${p.mint}`, ...plan }));
   return {
     /** Positions 1 to n, bought for real (990,000,000 tokens each): every buy approved before any settles (no marks needed). */
     buy(count: number): readonly Held[] {
@@ -653,16 +658,16 @@ function realOrders(w: TxWorld) {
       }
       return bought.map(({ id, mint }) => Object.freeze({ id, mint }));
     },
-    /** T1 for one automatic sell of 400,000 tokens. */
+    /** T1 for one sell of 400,000 tokens: automatic unless `over` names the owner's order. */
     ask,
     /** An exit approved and settled as not landed after `sent` attempts; returns the fees it burnt. */
-    fail(p: Held, plan: Partial<OrderPlan> = {}, sent = 3, status: 'failed' | 'expired' = 'failed', market: ExitRequest['market'] = BUDGET_MARKET): bigint {
-      const approvedPlan = redeemed(ask(p, plan, market));
+    fail(p: Held, plan: Partial<OrderPlan> = {}, sent = 3, status: 'failed' | 'expired' = 'failed', market: ExitRequest['market'] = BUDGET_MARKET, over: Partial<ExitRequest> = {}): bigint {
+      const approvedPlan = redeemed(ask(p, plan, market, over));
       return settled(approvedPlan, fillOf(approvedPlan, status, sent));
     },
     /** A sell that lands on its first attempt (400,000 tokens unless the plan says otherwise). */
-    land(p: Held, plan: Partial<OrderPlan> = {}): void {
-      const approvedPlan = redeemed(ask(p, plan));
+    land(p: Held, plan: Partial<OrderPlan> = {}, over: Partial<ExitRequest> = {}): void {
+      const approvedPlan = redeemed(ask(p, plan, BUDGET_MARKET, over));
       settled(approvedPlan, fillOf(approvedPlan, 'landed', 1, 1_000_000_000n));
     },
     /** The whole day's budget burnt by exits without a tip: 60,000 + 17 x 195,000 = 3,375,000. */
@@ -856,7 +861,7 @@ describe('the small writes: the refusal record, KILL and halts', () => {
       assert.equal(recordRefusalTx(w.deps, { kind: 'entry', req }, 'error:storage-busy', null), 'recorded');
       assert.equal(recordRefusalTx(w.deps, { kind: 'entry', req }, 'error:storage-busy', SLOT), 'duplicate');
       assert.equal(decisionOf(w.db, req.plan.intentId)?.['slot'], 0n);
-      openPosition(w.db, 'ps_1');
+      boughtPosition(w.db, 'ps_1');
       assert.equal(recordRefusalTx(w.deps, { kind: 'exit', req: exitRequest(w.deps, 'ps_1') }, 'error:risk', SLOT), 'recorded');
       assert.equal(decisionOf(w.db, exitIntentId('ps_1', 0))?.['slot'], SLOT);
       assert.equal(readPosition(w.db, 'ps_1').exitSeq, 1);
@@ -949,5 +954,382 @@ describe('the small writes: the refusal record, KILL and halts', () => {
       assert.deepEqual(readHalts(w.db).map((h) => h.reason), ['disk-db']);
       assert.ok(w.latch.blocked().includes('storage'));
     });
+  });
+});
+
+// ---------------------------------------------------------------- the owner's orders and the pool (PHASE3_DESIGN s.24.20; step 3k-3)
+// Written before the code. Readings:
+// - R564: a request that was a kill or an unpause was never an order (P203), so an exit naming one is `owner-order-missing`.
+// - R565: a live position stays "as today" (step 1 is "its status and mode"): live-not-built is recorded and uses the number,
+//   before the order and the pool are asked.
+// - R566: "quiet" is no alert at all for one owner-order-over, although every other quiet fault at t1-exit warns. What the exit
+//   watch does with a row of them is not fixed here.
+// - R567: a finished sell of ANOTHER position was never an order for this one: missing (requestOver asks for the position too).
+// - R568: the pool's three fields are read once, before they are checked: risk gets what was checked.
+
+const AUTOMATIC = Object.freeze({ kind: 'automatic' as const, sellSimPassed: true });
+const ownerOrder = (requestId: number): ExitRequest['origin'] => ({ kind: 'owner', requestId });
+
+/** A world with the paired owner; `rows` writes the owner's requests by plain SQL (requests-world.ts). */
+function withOwner(fn: (w: TxWorld, rows: SqlWorld) => void): void {
+  withWorld((w) => {
+    const rows = overDb(w.db);
+    pair(rows);
+    fn(w, rows);
+  });
+}
+/** Position n, bought 10 s before T unless told otherwise, in PoolA. */
+function held(w: TxWorld, n: number, openedAt = T - 10_000): string {
+  const id = positionOf(n);
+  landBuy(w.db, { id, mint: `Mint${n}`, pool: 'PoolA', openedAt });
+  return id;
+}
+const sellOf = (w: TxWorld, id: string, origin: ExitRequest['origin'], over: Partial<ExitRequest> = {}, plan: Partial<OrderPlan> = {}): ExitOutcome => {
+  const { mint } = readPosition(w.db, id);
+  return approveExitTx(w.deps, exitRequest(w.deps, id, { origin, ...over }, { mint, tokenAccount: `AtaOf${mint}`, ...plan }));
+};
+/** T1 answers this not-run, writes not one row and uses no exit number; the alerts it raised. */
+function runsNothing(w: TxWorld, id: string, code: string | readonly string[], ask: () => ExitOutcome, why = ''): readonly (readonly [string, string, unknown])[] {
+  const [before, seq, seen] = [dump(w.db), readPosition(w.db, id).exitSeq, w.alerts.seen.length];
+  const o = ask();
+  assert.equal(o.kind, 'not-run', `${why}: ${show(o)}`);
+  const said = o.kind === 'not-run' ? o.code : '';
+  assert.deepEqual({ ...o }, { kind: 'not-run', code: said }, why);
+  assert.ok((typeof code === 'string' ? [code] : code).includes(said), `${why}: ${said}`);
+  assert.equal(dump(w.db), before, `${why}: a row was written`);
+  assert.equal(readPosition(w.db, id).exitSeq, seq, why);
+  return w.alerts.seen.slice(seen).map((a) => [a.code, a.severity, a.codes] as const);
+}
+const bugAt = (code: string): unknown => [[code, 'bug', ['t1-exit']]];
+
+describe("T1 exit: an owner's order (step 3k-3)", () => {
+  it('approved for a confirmed, unfinished /sell of the position and for a /panic that covers it: one exit number, the token, no alert', () => {
+    withOwner((w, rows) => {
+      const [a, b] = [held(w, 1), held(w, 2)];
+      confirmed(rows, 1, 'sell');
+      confirmed(rows, 2, 'panic', { created_at: T - 9_000 });
+      for (const [id, request] of [[a, 1], [b, 2]] as const) {
+        const o = exitApproved(sellOf(w, id, ownerOrder(request)));
+        assert.deepEqual([o.exitSeq, o.token.kind, o.plan.positionId, readPosition(w.db, id).exitSeq], [0, 'sell', id, 1]);
+        assert.equal(decisionOf(w.db, o.intentId)?.['approved'], 1n);
+      }
+      assert.deepEqual([w.alerts.seen, w.latch.blocked()], [[], []]);
+    });
+  });
+
+  const never: readonly (readonly [string, (rows: SqlWorld) => void])[] = [
+    ['no such request', () => undefined],
+    ['a question', (rows) => void insert(rows, question(1, 'sell'))],
+    ['a question that ended unconfirmed', (rows) => void (insert(rows, question(1, 'sell')), update(rows, 1, { finished_at: T, outcome: 'expired' }))],
+    ['a /sell confirmed for another position', (rows) => confirmed(rows, 1, 'sell', { position_id: positionOf(2) })],
+    ["a kill's row (R564)", (rows) => confirmed(rows, 1, 'kill')],
+    ["an unpause's row (R564)", (rows) => confirmed(rows, 1, 'unpause')],
+  ];
+  for (const [what, write] of never) {
+    it(`${what}: owner-order-missing, a bug alert, no latch, nothing written (P: the proof not asked; the request found but not read)`, () => {
+      withOwner((w, rows) => {
+        const id = held(w, 1);
+        held(w, 2);
+        write(rows);
+        assert.deepEqual(runsNothing(w, id, 'error:owner-order-missing', () => sellOf(w, id, ownerOrder(1))), bugAt('error:owner-order-missing'));
+        assert.deepEqual(w.latch.blocked(), []);
+        exitApproved(sellOf(w, id, AUTOMATIC)); // the position is still sold by the bot's own exits
+      });
+    });
+  }
+
+  it('a /panic covers the position opened in the very millisecond it was confirmed, not one opened a millisecond after (P: the time of the row not asked)', () => {
+    withOwner((w, rows) => {
+      confirmed(rows, 1, 'panic', { created_at: T - 20_000 }); // covers_to: T - 19,000
+      const [inside, after] = [held(w, 1, T - 19_000), held(w, 2, T - 18_999)];
+      exitApproved(sellOf(w, inside, ownerOrder(1)));
+      assert.deepEqual(runsNothing(w, after, 'error:owner-order-missing', () => sellOf(w, after, ownerOrder(1))), bugAt('error:owner-order-missing'));
+    });
+  });
+
+  it('an order finished as done, superseded or gave-up: owner-order-over, no alert, no latch, nothing written (P203, P: over told as a bug)', () => {
+    for (const kind of ['sell', 'panic'] as const) {
+      for (const end of ['done', 'superseded', 'gave-up'] as const) {
+        withOwner((w, rows) => {
+          const id = held(w, 1);
+          confirmed(rows, 1, kind);
+          w.db.transaction((tx) => finishRequest(tx, T + 2_000, 1, end));
+          assert.deepEqual(runsNothing(w, id, 'error:owner-order-over', () => sellOf(w, id, ownerOrder(1)), `${kind} ${end}`), []);
+          assert.deepEqual(w.latch.blocked(), []);
+        });
+      }
+    }
+  });
+
+  it('an order that ended is no failed exit: however often it is asked for, no exit-blocked, no bug storm, no fault (P: told to the exit watch or the fault sink)', () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'panic');
+      w.db.transaction((tx) => finishRequest(tx, T + 2_000, 1, 'superseded'));
+      for (let n = 0; n < 12; n += 1) {
+        assert.deepEqual({ ...sellOf(w, id, ownerOrder(1)) }, { kind: 'not-run', code: 'error:owner-order-over' });
+      }
+      assert.deepEqual([w.alerts.codes(), w.latch.blocked()], [[], []]);
+      assert.equal(readPosition(w.db, id).exitSeq, 0);
+    });
+  });
+
+  it('a finished /sell of another position was never an order for this one: missing, a bug (R567)', () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      held(w, 2);
+      confirmed(rows, 1, 'sell', { position_id: positionOf(2) });
+      w.db.transaction((tx) => finishRequest(tx, T + 2_000, 1, 'done'));
+      runsNothing(w, id, 'error:owner-order-missing', () => sellOf(w, id, ownerOrder(1)));
+    });
+  });
+
+  it('a request number that is no whole number from 1, and any other origin: bad-request, nothing written (P: the number passed on as it comes)', () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'sell');
+      const wrong: readonly unknown[] = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, '1', '', null, undefined, true, 1n, [1], {}].map((requestId) => ({ kind: 'owner', requestId }));
+      for (const origin of [...wrong, { kind: 'owner' }, { requestId: 1 }, { kind: 'OWNER', requestId: 1 }, { kind: 'panic', requestId: 1 }, { kind: null }, 'owner', {}]) {
+        assert.deepEqual(runsNothing(w, id, 'error:bad-request', () => sellOf(w, id, origin as ExitRequest['origin']), show(origin)), bugAt('error:bad-request'));
+        w.clock.advance(601_000); // five of them in ten minutes latch entries (faults.test.ts)
+      }
+      w.slot.value = SLOT;
+      exitApproved(sellOf(w, id, ownerOrder(1)));
+    });
+  });
+
+  it('asked in this order: the position first, then the order, then the pool, then the budget', () => {
+    withOwner((w, rows) => {
+      const foreign = { market: { ...EXIT_MARKET, pool: { ...EXIT_MARKET.pool, id: 'PoolX' } } };
+      // an opening position has no order and no landed buy: it is still "not sellable", which is no bug
+      assert.equal(approveBuyTx(w.deps, entryRequest({ positionId: positionOf(3), mint: 'Mint3' })).kind, 'approved');
+      const opening = runsNothing(w, positionOf(3), 'error:position-not-sellable', () => sellOf(w, positionOf(3), ownerOrder(9), foreign));
+      assert.ok(opening.length > 0 && opening.every(([, severity]) => severity === 'warn'), show(opening));
+      const id = held(w, 1);
+      runsNothing(w, id, 'error:owner-order-missing', () => sellOf(w, id, ownerOrder(9), foreign, { pool: 'PoolX' }));
+      confirmed(rows, 1, 'sell');
+      runsNothing(w, id, 'error:wrong-pool', () => sellOf(w, id, ownerOrder(1), foreign, { pool: 'PoolX' }));
+      w.slot.value = null;
+      runsNothing(w, id, 'error:slot-unknown', () => sellOf(w, id, ownerOrder(9), foreign));
+    });
+  });
+
+  it('a live position is refused as before the order and the pool are asked: recorded, its number used (R565)', () => {
+    withOwner((w) => {
+      const id = positionOf(4);
+      w.db.transaction((tx) => insertOpening(tx, { id, mint: 'MintL', strategy: 'momentum', mode: 'live', openedAt: T - 10_000, maxSpend: lamports(30_000_000n) }, lamports(125_000n)));
+      w.db.transaction((tx) => tx.run("UPDATE positions SET status = 'open', max_spend = NULL, token_units = '400000', tokens_bought = '400000' WHERE id = ?", id));
+      assert.deepEqual({ ...sellOf(w, id, ownerOrder(9), {}, { mode: 'live' }) }, { kind: 'error', code: 'error:live-not-built', scope: 'intent', recorded: true });
+      assert.equal(readPosition(w.db, id).exitSeq, 1);
+    });
+  });
+
+  it("needs no sell simulation, where the bot's own sale does; the origin's fields of the other kind change nothing (P: the owner's order asked for one)", () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'sell');
+      const o = sellOf(w, id, { kind: 'automatic', sellSimPassed: false, requestId: 1 } as unknown as ExitRequest['origin']);
+      assert.ok(o.kind === 'refused' && o.problems.includes('sell-sim-not-passed'), show(o));
+      exitApproved(sellOf(w, id, { kind: 'owner', requestId: 1, sellSimPassed: false } as unknown as ExitRequest['origin'], {}, { orderId: 'order-3' }));
+    });
+  });
+
+  it('keeps to every other rule of an exit: too much slippage and a second sale while one is out are refused, and use the number (P: the owner waves risk through)', () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'sell');
+      const wide = sellOf(w, id, ownerOrder(1), {}, { slippageBps: 600 as never });
+      assert.equal(wide.kind, 'refused', show(wide));
+      exitApproved(sellOf(w, id, ownerOrder(1), {}, { orderId: 'order-3' }));
+      const second = sellOf(w, id, ownerOrder(1), {}, { orderId: 'order-4' });
+      assert.ok(second.kind === 'refused' && second.problems.includes('exit-in-flight'), show(second));
+      assert.equal(readPosition(w.db, id).exitSeq, 3);
+    });
+  });
+
+  it('a sale retried without its inputs is still the owner\'s, asked again: approved with the budget spent; an order that ended in between is over (P: the retry automatic; the retry not asked)', () => {
+    const secret = { reasons: ['take-profit'], inputs: { note: 'a'.repeat(64) } };
+    withOwner((w, rows) => {
+      const o = realOrders(w);
+      const [p] = o.buy(1) as [Held];
+      o.spendAll(p);
+      confirmed(rows, 1, 'sell', { position_id: p.id });
+      const good = exitApproved(o.ask(p, {}, BUDGET_MARKET, { ...secret, origin: ownerOrder(1) }));
+      assert.equal(one(w.db, 'SELECT reasons_json FROM intents WHERE id = ?', good.intentId)?.['reasons_json'], '{"reasons":["inputs-refused"]}');
+      assert.ok(w.alerts.seen.some((a) => a.code === 'exit-inputs-refused'));
+    });
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'sell');
+      const ending: EngineDeps = {
+        ...w.deps,
+        alerts: {
+          alert: (a) => {
+            if (a.code === 'exit-inputs-refused') {
+              w.db.transaction((tx) => finishRequest(tx, T + 2_000, 1, 'superseded')); // between the two tries
+            }
+          },
+        },
+      };
+      const o = approveExitTx(ending, exitRequest(w.deps, id, { ...secret, origin: ownerOrder(1) }, { mint: 'Mint1', tokenAccount: 'AtaOfMint1' }));
+      assert.deepEqual({ ...o }, { kind: 'not-run', code: 'error:owner-order-over' });
+      assert.deepEqual([readPosition(w.db, id).exitSeq, one(w.db, "SELECT count(*) AS n FROM intents WHERE kind = 'exit'")?.['n']], [0, 0n]);
+    });
+  });
+
+  it("a fault after the checks is recorded for an owner's exit as for any other: the number used, the code its reason (P: its own copy of the request refused)", () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'sell');
+      const o = sellOf(w, id, ownerOrder(1), { plan: null as never });
+      assert.ok(o.kind === 'error' && o.recorded, show(o));
+      assert.equal(readPosition(w.db, id).exitSeq, 1);
+      assert.equal(one(w.db, 'SELECT reasons_json FROM intents WHERE id = ?', exitIntentId(id, 0))?.['reasons_json'], `{"reasons":["${o.code}"]}`);
+    });
+  });
+});
+
+describe("T1 exit: the owner's orders and the fee budget (step 3k-3)", () => {
+  it("the day's budget spent, and the 2-day stop: the bot's own exits run nothing as before, the owner's /sell is approved (P: the early stop for both)", () => {
+    withOwner((w, rows) => {
+      const o = realOrders(w);
+      const [p, q] = o.buy(2) as [Held, Held];
+      confirmed(rows, 1, 'sell', { position_id: p.id });
+      confirmed(rows, 2, 'sell', { position_id: q.id });
+      o.spendAll(p);
+      const auto = (h: Held, why: string): unknown => runsNothing(w, h.id, 'auto-exits-stopped', () => o.ask(h), why);
+      auto(p, 'spent');
+      const elsewhere = { ...BUDGET_MARKET, pool: { ...BUDGET_MARKET.pool, id: 'PoolX' } };
+      runsNothing(w, p.id, 'error:wrong-pool', () => o.ask(p, { pool: 'PoolX' }, elsewhere), 'the pool is asked before the budget');
+      exitApproved(o.ask(p, {}, BUDGET_MARKET, { origin: ownerOrder(1) }));
+      w.clock.set(MIDNIGHT - 2_000); // 23:59:58 in Athens
+      o.fail(q);
+      w.clock.set(MIDNIGHT + DAY); // two Athens days later, the budget of that day whole
+      auto(q, 'the 2-day stop');
+      const sold = exitApproved(o.ask(q, {}, BUDGET_MARKET, { origin: ownerOrder(2) }));
+      assert.equal(sold.token.kind, 'sell');
+    });
+  });
+
+  it("what a failed owner's sale paid is missing from the budget of the next automatic one: 255,000 left would do, 60,000 do not; a landed one costs it nothing and ends the 2-day count (P: the owner's fees not counted)", () => {
+    withOwner((w, rows) => {
+      const o = realOrders(w);
+      const [p, q] = o.buy(2) as [Held, Held];
+      confirmed(rows, 1, 'sell', { position_id: p.id });
+      confirmed(rows, 2, 'sell', { position_id: q.id });
+      for (let k = 0; k < 16; k += 1) {
+        w.clock.advance(1_000);
+        o.fail(p);
+        o.fail(q);
+      }
+      // 16 x 195,000 = 3,120,000 of 3,375,000 burnt: a standard plan's worst fees, 198,000, fit in what is left
+      assert.equal(o.fail(p, {}, 3, 'failed', BUDGET_MARKET, { origin: ownerOrder(1) }), 195_000n);
+      const short = o.ask(p);
+      assert.ok(short.kind === 'refused' && short.problems.includes('exit-fee-budget'), show(short));
+      o.land(q, {}, { origin: ownerOrder(2) });
+      const fits = exitApproved(o.ask(q));
+      assert.equal(fits.token.kind, 'sell');
+    });
+    withOwner((w, rows) => {
+      const o = realOrders(w);
+      const [p] = o.buy(1) as [Held];
+      confirmed(rows, 1, 'sell', { position_id: p.id });
+      o.fail(p);
+      w.clock.set(MIDNIGHT + DAY);
+      runsNothing(w, p.id, 'auto-exits-stopped', () => o.ask(p));
+      o.land(p, {}, { origin: ownerOrder(1) });
+      exitApproved(o.ask(p));
+    });
+  });
+});
+
+describe('T1 exit: only in the pool of the last landed order, or the canonical one after a curve (step 3k-3)', () => {
+  const [COIN, OTHER_COIN, CURVE_POOL, POOL_1, POOL_2] = [7, 13, 9, 21, 22].map((n) => base58Of(new Uint8Array(32).fill(n))) as [string, string, string, string, string];
+  /** The canonical PumpSwap pool of a mint, by the reference of the PDA tests. */
+  const canonical = (mint: string): string => {
+    const maker = refFindPda([utf8('pool-authority'), keyBytesOf(mint)], PROGRAM.pump).address;
+    return refFindPda([utf8('pool'), Uint8Array.of(0, 0), keyBytesOf(maker), keyBytesOf(mint), keyBytesOf(EXIT_MARKET.pool.quoteMint)], PROGRAM.pumpswap).address;
+  };
+  const HOME = canonical(COIN);
+  const ID = `ps_${'a1'.repeat(16)}`;
+  type Pool = ExitRequest['market']['pool'];
+  const pool = (id: string, venue: Pool['venue'] = 'pumpswap', quoteMint = EXIT_MARKET.pool.quoteMint): Pool => ({ id, venue, quoteMint });
+  /** T1 asked for a sell in `p`; the plan names the same pool, so nothing but the record can refuse it. */
+  const sellIn = (w: TxWorld, p: Pool, origin: ExitRequest['origin'] = AUTOMATIC, inAmount = 400_000n): ExitOutcome => sellOf(w, ID, origin, { market: { ...EXIT_MARKET, pool: p } }, { pool: p.id, venue: p.venue, orderId: `or_${'e1'.repeat(16)}`, inAmount });
+  const bought = (w: TxWorld, p: Pool): void => landBuy(w.db, { id: ID, mint: COIN, pool: p.id, venue: p.venue, openedAt: T - 60_000 });
+  const refused = (w: TxWorld, p: Pool, why: string, origin: ExitRequest['origin'] = AUTOMATIC): void => {
+    const alerts = runsNothing(w, ID, 'error:wrong-pool', () => sellIn(w, p, origin), why);
+    assert.deepEqual(alerts.filter(([code]) => code !== 'exit-blocked'), bugAt('error:wrong-pool'), why); // five in a row also block
+    assert.deepEqual(w.latch.blocked(), [], why);
+    w.clock.advance(601_000); // each alone: five in ten minutes latch entries
+  };
+
+  it('a PumpSwap position: its own pool; no other pool, venue or quote mint, and never a curve, for the owner neither (P: T1 takes the pool the caller names)', () => {
+    withOwner((w, rows) => {
+      bought(w, pool(POOL_1));
+      confirmed(rows, 1, 'sell', { position_id: ID });
+      for (const origin of [AUTOMATIC, ownerOrder(1)]) {
+        refused(w, pool(POOL_2), 'another pool of the venue', origin);
+        refused(w, pool(POOL_1, 'raydium-cpmm'), 'the right id, another venue', origin);
+        refused(w, pool(POOL_1, 'pump-curve'), 'a curve', origin);
+        refused(w, pool(POOL_1, 'pumpswap', OTHER_COIN), 'another quote mint', origin);
+        refused(w, pool(HOME), 'the canonical pool of its mint: it was not bought there', origin);
+      }
+      exitApproved(sellIn(w, pool(POOL_1)));
+    });
+  });
+
+  it('a curve position: its curve and, migrated, the canonical pool of its mint; no other PumpSwap pool, not another mint\'s (P: any PumpSwap pool after a curve)', () => {
+    for (const own of [pool(CURVE_POOL, 'pump-curve'), pool(HOME)]) {
+      withWorld((w) => {
+        bought(w, pool(CURVE_POOL, 'pump-curve'));
+        refused(w, pool(POOL_1), 'a pool that is not canonical');
+        refused(w, pool(canonical(OTHER_COIN)), 'the canonical pool of another mint');
+        refused(w, pool(CURVE_POOL), "the curve's id as a PumpSwap pool");
+        refused(w, pool(HOME, 'pump-curve'), 'the canonical id as a curve');
+        assert.equal(exitApproved(sellIn(w, own)).plan.pool, own.id);
+      });
+    }
+  });
+
+  it('a position without a landed order is not sold (P: no record, no question)', () => {
+    withWorld((w) => {
+      openPosition(w.db, ID, COIN);
+      refused(w, pool(POOL_1), 'nothing landed');
+      refused(w, pool(HOME), 'nothing landed, the canonical pool');
+    });
+  });
+
+  it('after a sell that landed in the canonical pool only that pool is left, although every time of the sell is before the buy\'s (P205, P: the newest by time); one that failed there moves nothing (P: any order)', () => {
+    withWorld((w) => {
+      landBuy(w.db, { id: ID, mint: COIN, pool: CURVE_POOL, venue: 'pump-curve', openedAt: T - 60_000, landedAt: T - 50_000 });
+      exitOrder(w.db, { positionId: ID, pool: HOME, venue: 'pumpswap', status: 'failed', at: T - 40_000 });
+      const again = exitApproved(sellIn(w, pool(CURVE_POOL, 'pump-curve'))); // the curve is still its pool
+      assert.equal(w.authority.redeemer.redeem(again.token, again.plan).ok, true);
+    });
+    withWorld((w) => {
+      landBuy(w.db, { id: ID, mint: COIN, pool: CURVE_POOL, venue: 'pump-curve', openedAt: T - 60_000, landedAt: T - 50_000 });
+      exitOrder(w.db, { positionId: ID, pool: HOME, venue: 'pumpswap', status: 'landed', at: T - 60_000 }); // the clock stepped back
+      refused(w, pool(CURVE_POOL, 'pump-curve'), 'the curve it left');
+      exitApproved(sellIn(w, pool(HOME), AUTOMATIC, 300_000n)); // 100,000 of 400,000 were sold there
+    });
+  });
+
+  it('the pool is read once: one that names another pool the second time is never sold in (R568; P: the check on one read, risk on the next)', () => {
+    for (const field of ['id', 'venue', 'quoteMint'] as const) {
+      withWorld((w) => {
+        bought(w, pool(POOL_1));
+        const [first, then] = [pool(POOL_1), pool(POOL_2, 'raydium-cpmm', OTHER_COIN)];
+        for (const good of [1, 2, 3, 4]) {
+          let reads = 0;
+          const shifty = { ...first } as Pool;
+          Object.defineProperty(shifty, field, { enumerable: true, get: () => ((reads += 1) <= good ? first[field] : then[field]) });
+          const o = sellOf(w, ID, AUTOMATIC, { market: { ...EXIT_MARKET, pool: shifty } }, { pool: field === 'id' ? then.id : first.id, venue: field === 'venue' ? then.venue : first.venue, orderId: `or_${String(good).repeat(32)}` });
+          assert.notEqual(o.kind === 'approved' && field !== 'quoteMint', true, `${field} after ${good} reads: ${show(o)}`);
+          w.clock.advance(601_000);
+          w.slot.value = SLOT;
+        }
+      });
+    }
   });
 });

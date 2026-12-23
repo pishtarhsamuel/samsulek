@@ -9350,3 +9350,92 @@ Tests: 168 in ten new files and 18 in old ones, all by the test author but ten (
 
 Found on the way (not of this step): the full run failed once in tests/property/app/health.property.test.ts, by a random case of the 3h-2 test. The bot was right, the test's model was not: evidence told while no clock could be read counts from the first look that can,
 also when another part fails at that look. The model now says so; the case and 45,000 fresh ones pass.
+
+### 24.20 Step 3k-3 in detail: what T1 and the exit step check (C2, C40, C41, C47, C53, C54, C73, C81, C122 in part)
+
+s.24.7 decides what is checked. This part fixes names, order and codes. Nothing here starts an exit by itself: the exit loop (3k-5) does.
+
+**Changed against s.24.4 and s.24.7**
+
+- **P203, an order that ended meanwhile is no bug.** Between the loop's read of the orders and T1 lies a pool read of up to 6 s. In that time the owner may press /sell or /panic again, and the older order is `superseded`. T1 then answers `owner-order-over` without an
+  alert, and the loop asks again with the new order. Only an order that was never one, or covers another position, is `owner-order-missing`: a bug alert. Otherwise the owner's second press would alert as a bug.
+- **P204, the pool record has no `migrated`.** Nothing reads it. `ExitPoolRecord` = `{ venue, pool, mint }`.
+- **P205, "newest" is the order written last** (the order of the rows, as /why reads them), not the latest time: a clock that stepped back cannot bring back the pool of before the move.
+- **P206, the exit step may sell on a read that was not judged.** It checks the read's slot against the feed itself (`stale-read`). Only a mark needs `judged` (3k-4).
+
+**storage/repo-requests.ts** gains `requestOver(r: Reader, requestId: number, positionId: string): boolean`: a /panic or /sell that was confirmed, covered this position as `requestCovers` asks it, and is finished. Anything else is false: an unknown id, a question however it ended, a used kill or unpause, another position's sell.
+
+**storage/repo-orders.ts** gains `newestLandedOf(r: Reader, positionId: string): { readonly venue: Venue; readonly pool: string } | null`: from the stored plan of the position's last written order with status `landed` (buy, sell or close); null without one. A plan
+without a known venue or an id-shaped pool: `bad-cell`.
+
+**app/exit-pool.ts** (new; only app/approve-tx.ts, app/exit-step.ts and app/exit-loop.ts import it)
+
+```ts
+export interface ExitPoolRecord { readonly venue: Venue; readonly pool: string; readonly mint: string }
+/** The pool of the position's newest landed order, with the position's own mint; null: no landed order. A position that is not there: row-missing. */
+export function exitPoolRecord(r: Reader, positionId: string): ExitPoolRecord | null;
+/** True for exactly the record's pool; for a pump-curve record also for the canonical PumpSwap pool of its mint, computed now. Nothing else; never throws for plain values. */
+export function exitPoolAllowed(rec: ExitPoolRecord | null, pool: ApprovedPool): boolean;
+```
+
+`exitPoolAllowed`: the venue, the id and the quote mint (wSOL) must all match, exactly. A null record, a value that is no pool, a mint that is no address: false. A PumpSwap record never allows a curve.
+
+**app/approve-tx.ts**
+
+`ExitOrigin` replaces `ExitOrigin6d`: `{ kind: 'automatic', sellSimPassed: boolean } | { kind: 'owner', requestId: number }`. `readExit` copies it; another kind, or a request id that is not a whole number from 1: `bad-request`. T1, inside its transaction, in this order:
+1. slot, position, its status and mode: as today;
+2. `owner`: `requestCovers(tx, requestId, p.id)`; false: `requestOver(tx, requestId, p.id)` true: throw `owner-order-over`; else throw `owner-order-missing`;
+3. `exitPoolAllowed(exitPoolRecord(tx, p.id), x.market.pool)`; false: throw `wrong-pool`;
+4. the budget: the early stop (`left === 0n || stopped`) for `automatic` only;
+5. the rest as today; risk gets `{ kind: 'owner' }` for an owner order.
+
+2 and 3 are thrown before the position counts as read, so: not-run, nothing written, no exit number. The codes in the outcome are the faults' (`error:owner-order-missing`, `error:owner-order-over`, `error:wrong-pool`). Three new AppError codes: `owner-order-missing` and `wrong-pool` are a bug of this intent (an alert; five in ten minutes latch entries, as every bug does), `owner-order-over`
+is told to no one: not to the fault sink, not to the exit watch. The caller's pool is copied field by field when the request is read, so the pool that is checked is the pool risk judges. A sale that is retried without its inputs keeps its origin and is checked again.
+
+An owner order's failed fees are booked and counted against the day's budget as every sale's; the budget of a later automatic exit is smaller by them.
+
+**app/exit-step.ts**
+
+- `ExitSignal.origin: ExitOrigin`. `ExitStepDeps.pools: Pick<ReasonedPoolReader, 'readWhy'>`.
+- In step 2's transaction also the pool record; not allowed: the not-run `wrong-pool` (new code) and the fault `wrong-pool`, before any read.
+- `pool-read-failed` carries `why: PoolReadCode` (a reader that throws, or answers with neither a read nor a known code: `error`). No other not-run has the field.
+- `BLOCKED` gains `slot-unknown`, `read-error` and `wrong-pool`. For the first two the position was not read: the watch gets the signal's position id when it has the grammar of one, else nothing.
+
+**app/pool-reader.ts**: `ReasonedPoolReader extends PoolReader` with `readWhy(want, minSlot, priority): Promise<PoolReadWhy>`, `PoolReadWhy = { read, judged } | { code }`, frozen. `CountingPoolReader extends ReasonedPoolReader`. `read` is `readWhy` without the reason: one read, one count, the same state changes. Never throws.
+
+**app/entry-step.ts**: `EntryStepDeps.observe: () => void`, required, called once, directly before `approveBuyTx`, with no wait between them. A throw: `step-error`, no buy. It is not called when the step ends earlier. (The run loop hands in the real one in 3k-7.)
+
+**app/paper-step.ts**: the three trade alerts (`paper-buy`, `paper-sell`, `paper-close`) carry the position id as the first of `codes`.
+
+**app/decisions.ts** `exitLines`: one more code, `origin:automatic` or `origin:owner`, after the urgency, in the approved and refused lines. The request's number is not in it.
+
+**The tests' own worlds.** Many tests sell a position that was opened by plain SQL without a landed order. With 3 in T1 such a position has no pool and is refused. The worlds get a landed buy (its intent, decision, token, order and fill) in the pool they sell in. No check is made softer for a test.
+
+**Tests to write first** (P: a planted bug goes there)
+- T1 with an owner order, each alone: no row; a question; confirmed for another position; a kill's or an unpause's row; a /panic and a position opened one ms after `covers_to` (P); finished as done, superseded and gave-up (P: `owner-order-over`, no alert); not a whole number, 0, a text. Each: not-run, not one row written, the exit number the same.
+- the budget: spent, and the 2-day stop: automatic not-run as before; owner approved (P); after an owner sale that failed the budget left is smaller (P); an owner order does not need the sell simulation, an automatic one does.
+- the pool: a foreign pool on the same venue; the right id with the other venue; another quote mint; for a curve record the canonical pool (allowed), a non-canonical PumpSwap pool, the canonical pool of another mint; for a PumpSwap record the curve; no landed order; a newest landed order whose time is before the older one's (P205, P); a failed newer order in another pool does not
+  count (P); T1 and the exit step each alone (P: one of the two removed).
+- a request superseded while the step waits for its pool read: `owner-order-over`, no alert, no number (P).
+- the exit step: `why` for each of the 17 codes; the watch for each of the ten codes that count, and for the three that do not; a hostile reader; five `slot-unknown` in a row raise `exit-blocked` (P).
+- the pool reader: `read` and `readWhy` give the same for all 17 codes and for a good read, one count each; `judged` true and false; frozen.
+- the entry step: the order observe, then T1, in one tick (P); a throw; not called on each earlier end; a halt that observe sets refuses the buy (P).
+- the paper step's three alerts; the lines' origin.
+- architecture: who may import app/exit-pool.ts and storage/repo-requests.ts; canaries.
+- property: random origins, requests, pools and budgets against a small model: an owner approval exists only for a confirmed, unfinished request that covers the position; every approved exit is in the record's pool or the canonical one; a not-run changes no row.
+
+**As built (2026-12-23).** Everything above, with these additions and corrections:
+
+- **Both proofs ask for the position.** `requestOver` takes the position too: a /sell of another coin, a used kill or an unpause never was an order for this position, so it is `owner-order-missing` (a bug), not `owner-order-over`.
+- **The caller's pool is copied**, in T1 when the request is read and in the exit step at its start: the pool that is checked is the pool that is read, judged and sold in.
+- **A live position is refused first**, as before this step: recorded, its number used, before the order and the pool are asked.
+- **A reader that answers without a read** (none, null) is `pool-read-failed` with `why: 'error'`; a read of another coin or pool stays `wrong-read`.
+- The 17 reasons are written out in app/exit-step.ts (its import rule allows no run-time import of the pool reader); a type and a test hold the two lists together.
+- An order that ended (`owner-order-over`) is told to neither the fault sink nor the exit watch: asked for a dozen times it raises no `exit-blocked` and latches nothing.
+- Readings R560 to R570 (heads of the test files).
+
+**Accepted, for R6 to judge**: five `owner-order-missing` or `wrong-pool` in ten minutes latch new entries, as every bug of ours does (exits go on). On a refusal line with very many problems the `origin:` code can fall off the end, as any late code can.
+`observe` is typed `() => void`: a promise it returned would not be waited for; the run loop that hands it in is ours (3k-7).
+
+Tests: exit-pool, the exit-origin property and additions in ten files, all by the test author but four (the ended order asked for a dozen times, requestOver per position, two sells with the clock set back between them, the import rule of app/exit-pool.ts). The author's report corrected this section in five places before the join; the joined run found four more gaps in the code, fixed.
+Planted bugs: 76 on the author's trial version, 49 on the real code, all caught (one only after a new test: the newest by time). C40, C41, C47, C53, C54, C73 and C122: this step's part is done, the rest is 3k-5 to 3k-7's.

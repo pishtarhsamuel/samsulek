@@ -1,7 +1,7 @@
 // The real PoolReader of step 8 (PHASE3_DESIGN s.16.3 and s.5.10; ENGINE_DESIGN s.4): one getMultipleAccounts per
 // read (two for a PumpSwap pool's first read: the pool alone first, to learn its vaults), at the priority asked (P0
 // exits, P1 entries and buy attempts, P3 the 2x shadow), ended after 6 s on the monotonic timers whatever the client
-// does (C45). It never throws: every failure is null, counted under one code (C68), and every answer is a frozen read
+// does (C45). It never throws: every failure is null (readWhy: its code), counted under one code (C68), and every answer is a frozen read
 // that passes checkedRead (C46: ingest/pools.ts's property test; the callers check it again). State (the learned vault
 // keys, the last slot per pool) changes only when a read ends inside its bound, so a late answer changes nothing. A
 // 'newer' layout seen at P0 or P1 is noted for VENUE_CHANGED; a P3 read never feeds a venue note (C49). Restricted
@@ -51,7 +51,15 @@ export interface PoolReadCounts {
   readonly refused: Readonly<Record<PoolReadCode, number>>;
 }
 
-export interface CountingPoolReader extends PoolReader {
+/** A read with whether the client judged its slot against the feed's (C2, C81), or why there is none (C122). */
+export type PoolReadWhy = { readonly read: PoolRead; readonly judged: boolean } | { readonly code: PoolReadCode };
+
+/** `read`, with the reason: the same call, bound, counts and memory. */
+export interface ReasonedPoolReader extends PoolReader {
+  readWhy(want: ReadTarget, minSlot: Slot, priority: 'P0' | 'P1' | 'P3'): Promise<PoolReadWhy>;
+}
+
+export interface CountingPoolReader extends ReasonedPoolReader {
   counts(): PoolReadCounts;
 }
 
@@ -100,9 +108,9 @@ export function createPoolReader(o: {
   let answered = 0;
   let nearMulti = 0;
 
-  const miss = (code: PoolReadCode): null => {
+  const miss = (code: PoolReadCode): PoolReadWhy => {
     refused[code] += 1;
-    return null;
+    return Object.freeze({ code });
   };
 
   const remember = <V>(map: Map<string, V>, key: string, value: V, max: number): void => {
@@ -168,7 +176,7 @@ export function createPoolReader(o: {
     }
   };
 
-  const read = async (wantIn: ReadTarget, minSlot: Slot, priority: 'P0' | 'P1' | 'P3'): Promise<PoolRead | null> => {
+  const readWhy = async (wantIn: ReadTarget, minSlot: Slot, priority: 'P0' | 'P1' | 'P3'): Promise<PoolReadWhy> => {
     try {
       const want = targetOf(wantIn);
       if (want === null || (priority !== 'P0' && priority !== 'P1' && priority !== 'P3') || typeof minSlot !== 'bigint' || minSlot < 0n) {
@@ -231,14 +239,20 @@ export function createPoolReader(o: {
       if (parsed.fees.near.length >= 2) {
         nearMulti += 1;
       }
-      return parsed;
+      return Object.freeze({ read: parsed, judged });
     } catch {
       return miss('error');
     }
   };
 
+  const read = async (want: ReadTarget, minSlot: Slot, priority: 'P0' | 'P1' | 'P3'): Promise<PoolRead | null> => {
+    const r = await readWhy(want, minSlot, priority);
+    return 'read' in r ? r.read : null;
+  };
+
   return Object.freeze({
     read,
+    readWhy,
     counts: (): PoolReadCounts => Object.freeze({ answered, nearMulti, refused: Object.freeze({ ...refused }) }),
   });
 }

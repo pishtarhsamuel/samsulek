@@ -2,33 +2,36 @@
 // out. In this order:
 // 1. nothing while the slot is unknown or the request is malformed (no flag is read: exits run under KILL, a
 //    halt, a pause and latched entries);
-// 2. the position, its sells in flight and the exit caps, read in one transaction that writes nothing; only an
-//    open or exiting position is sold;
+// 2. the position, its sells in flight, the exit caps and the pool of its landed orders, read in one transaction that
+//    writes nothing; only an open or exiting position is sold, and only where it was bought (app/exit-pool.ts);
 // 3. the engine's own pool read (P0: exits first), checked at once (execution/paper-model.ts checkedRead), and our
 //    own landed trades in that pool alone (the overlay: review AH, risk 1), then the quote: the read's sell fee and
 //    slot, and execution/paper-model.ts's exactOut, the math the fill uses;
 // 4. the plan (execution/planner.ts): floor(sellable x fraction / 10,000) of min(ledger, chain) less the sells in
 //    flight (C8), or the account close of an exiting position;
 // 5. T1, which re-reads the position and the exit number inside its own transaction and approves a valid
-//    reduce-only exit whatever the flags.
+//    reduce-only exit whatever the flags. It proves an owner's order and checks the pool again itself.
 // A failed, wrong, malformed or stale read, an unreadable overlay, no quote or nothing to sell runs nothing and uses
-// no exit number: the exit loop asks again. Every such not-run after the position read, and any throw there (the
-// planner, the fee source, the id draw), is told to the exit watch, so five in a row raise exit-blocked (review AH,
-// risk 2); an unreadable overlay and a throw are also t1-exit faults. The step never throws (review AH, security F1
-// and risk 3): anything thrown is the not-run 'step-error'. Paper only (the chain's tokens are the ledger's).
+// no exit number: the exit loop asks again; a failed read carries the reader's reason (C122). Every such not-run, an
+// unknown slot and an unreadable position among them, and any throw after the position read (the planner, the fee
+// source, the id draw), is told to the exit watch, so five in a row raise exit-blocked (review AH, risk 2); an
+// unreadable overlay and a throw are also t1-exit faults. The step never throws (review AH, security F1 and risk 3):
+// anything thrown is the not-run 'step-error'. Paper only (the chain's tokens are the ledger's).
 import { HARD_CAPS } from '../config/caps.ts';
 import { isOwnId } from '../core/ids.ts';
 import { slot as slotOf } from '../core/solana.ts';
 import type { Bps, TokenUnits } from '../core/units.ts';
-import { PAPER_RULES, checkedRead, exactOut, quoteFeeBps, type FeeSource, type Overlay, type PoolRead, type PoolReader } from '../execution/paper-model.ts';
+import { PAPER_RULES, checkedRead, exactOut, quoteFeeBps, type FeeSource, type Overlay, type PoolRead } from '../execution/paper-model.ts';
 import { exitSize, planExit } from '../execution/planner.ts';
 import type { PlanUrgency } from '../risk/plan.ts';
 import type { ApprovedPool, PlanCaps } from '../risk/recheck.ts';
 import { readPosition, type StoredPosition } from '../storage/repo-book.ts';
 import { exitsInFlight, type IntentInputs } from '../storage/repo-orders.ts';
-import { approveExitTx, exitIntentId, type EngineDeps, type ExitOrigin6d, type ExitOutcome, type ExitRequest } from './approve-tx.ts';
+import { approveExitTx, exitIntentId, type EngineDeps, type ExitOrigin, type ExitOutcome, type ExitRequest } from './approve-tx.ts';
 import { exitPlanCapsOf } from './caps.ts';
-import { classify } from './faults.ts';
+import { exitPoolAllowed, exitPoolRecord } from './exit-pool.ts';
+import { AppError, classify } from './faults.ts';
+import type { PoolReadCode, ReasonedPoolReader } from './pool-reader.ts';
 import { readActiveConfig } from './snapshot.ts';
 
 /** What the exit loop asks for (Phase 3 makes it): a position, a fraction and why. */
@@ -39,7 +42,7 @@ export interface ExitSignal {
   readonly reasons: readonly string[];
   readonly inputs: IntentInputs;
   readonly inputsAsOf: number | null;
-  readonly origin: ExitOrigin6d;
+  readonly origin: ExitOrigin;
 }
 
 /** Our own landed paper trades of a position in one pool, from its fills in that pool only (step 8e wires it). */
@@ -49,7 +52,7 @@ export interface OverlaySource {
 
 export interface ExitStepDeps {
   readonly engine: EngineDeps;
-  readonly pools: PoolReader;
+  readonly pools: Pick<ReasonedPoolReader, 'readWhy'>;
   readonly fees: FeeSource;
   readonly overlays: OverlaySource;
   /** From the engine's Rng. */
@@ -61,6 +64,7 @@ export type ExitNotRun =
   | 'bad-request'
   | 'read-error'
   | 'position-not-sellable'
+  | 'wrong-pool'
   | 'pool-read-failed'
   | 'wrong-read'
   | 'bad-read'
@@ -71,13 +75,36 @@ export type ExitNotRun =
   | 'step-error';
 
 export type ExitStepOutcome =
-  | { readonly kind: 'not-run'; readonly code: ExitNotRun }
+  | { readonly kind: 'not-run'; readonly code: Exclude<ExitNotRun, 'pool-read-failed'> }
+  | { readonly kind: 'not-run'; readonly code: 'pool-read-failed'; readonly why: PoolReadCode }
   | { readonly kind: 'sent'; readonly request: ExitRequest; readonly outcome: ExitOutcome };
 
 /** Slots of margin for T1: a read older than the freshness window less this is not sent (as the entry step). */
 const SLOT_MARGIN = 2;
 
-const notRun = (code: ExitNotRun): ExitStepOutcome => Object.freeze({ kind: 'not-run', code });
+const notRun = (code: Exclude<ExitNotRun, 'pool-read-failed'>): ExitStepOutcome => Object.freeze({ kind: 'not-run', code });
+/** The reader's reasons (a Record of its type: one missing here does not compile); this file loads nothing of the reader. */
+const WHYS: Readonly<Record<PoolReadCode, true>> = {
+  'venue-unsupported': true,
+  missing: true,
+  newer: true,
+  malformed: true,
+  'quote-not-sol': true,
+  'fee-unexpected': true,
+  'not-canonical': true,
+  'wrong-mint': true,
+  'curve-complete': true,
+  'venue-disabled': true,
+  'read-failed': true,
+  timeout: true,
+  'below-min': true,
+  'slot-back': true,
+  'no-context': true,
+  'bad-input': true,
+  error: true,
+};
+const knownWhy = (code: unknown): PoolReadCode => (typeof code === 'string' && Object.hasOwn(WHYS, code) ? (code as PoolReadCode) : 'error');
+const readFailed = (why: PoolReadCode): ExitStepOutcome => Object.freeze({ kind: 'not-run', code: 'pool-read-failed', why });
 
 function fresh(read: PoolRead, current: bigint, caps: PlanCaps): boolean {
   const window = BigInt(Math.max(0, Math.min(caps.planFreshSlots, HARD_CAPS.planFreshSlots) - SLOT_MARGIN));
@@ -85,7 +112,7 @@ function fresh(read: PoolRead, current: bigint, caps: PlanCaps): boolean {
   return ok(read.contextSlot) && ok(read.feeConfigSlot);
 }
 
-/** The position the step read, once it has: a not-run or a throw after it is told to the exit watch. */
+/** The position the step is about, once it is known by its id's grammar: what keeps it unsold is told to the exit watch. */
 interface Seen {
   positionId: string | null;
 }
@@ -116,13 +143,16 @@ export async function exitStep(deps: ExitStepDeps, signal: ExitSignal, pool: App
   return out;
 }
 
-/** The not-runs after the position read that leave a sellable position unsold: each counts toward exit-blocked. */
-const BLOCKED: ReadonlySet<ExitNotRun> = new Set<ExitNotRun>(['pool-read-failed', 'wrong-read', 'bad-read', 'stale-read', 'overlay-error', 'no-quote', 'step-error']);
+/** The not-runs that leave a sellable position unsold: each counts toward exit-blocked (RISK_POLICY s.9). */
+const BLOCKED: ReadonlySet<ExitNotRun> = new Set<ExitNotRun>(['slot-unknown', 'read-error', 'wrong-pool', 'pool-read-failed', 'wrong-read', 'bad-read', 'stale-read', 'overlay-error', 'no-quote', 'step-error']);
 
-async function exitOnce(deps: ExitStepDeps, signal: ExitSignal, pool: ApprovedPool, seen: Seen): Promise<ExitStepOutcome> {
+async function exitOnce(deps: ExitStepDeps, signal: ExitSignal, poolIn: ApprovedPool, seen: Seen): Promise<ExitStepOutcome> {
+  const pool: ApprovedPool = Object.freeze({ id: poolIn.id, venue: poolIn.venue, quoteMint: poolIn.quoteMint }); // copied: the pool checked is the pool sold in
   const e = deps.engine;
   const current = e.slots.currentSlot();
   if (current === null) {
+    const id: unknown = signal.positionId;
+    seen.positionId = isOwnId('position', id) ? id : null;
     return notRun('slot-unknown');
   }
   const { positionId, fractionBps, urgency, reasons, inputs, inputsAsOf, origin } = signal; // each read once
@@ -130,19 +160,22 @@ async function exitOnce(deps: ExitStepDeps, signal: ExitSignal, pool: ApprovedPo
     return notRun('bad-request');
   }
 
-  // 2. the position, its sells in flight and the caps, in one transaction that writes nothing
+  // 2. the position, its sells in flight, the caps and its pool, in one transaction that writes nothing
   let p: StoredPosition;
   let inFlightTokens: bigint;
   let caps: PlanCaps;
+  let poolOk: boolean;
   try {
     const r = e.db.transaction((tx) => {
       const position = readPosition(tx, positionId);
-      return { position, inFlight: exitsInFlight(tx, position.id), caps: exitPlanCapsOf(readActiveConfig(tx).tunables) };
+      return { position, inFlight: exitsInFlight(tx, position.id), caps: exitPlanCapsOf(readActiveConfig(tx).tunables), poolOk: exitPoolAllowed(exitPoolRecord(tx, position.id), pool) };
     });
     p = r.position;
     inFlightTokens = r.inFlight.sellTokens;
     caps = r.caps;
+    poolOk = r.poolOk;
   } catch (err) {
+    seen.positionId = positionId;
     e.faults.report('t1-exit', classify(err));
     return notRun('read-error');
   }
@@ -150,17 +183,25 @@ async function exitOnce(deps: ExitStepDeps, signal: ExitSignal, pool: ApprovedPo
     return notRun('position-not-sellable');
   }
   seen.positionId = p.id;
+  if (!poolOk) {
+    e.faults.report('t1-exit', classify(new AppError('wrong-pool', 'the exit loop named a pool that is not the position\'s')));
+    return notRun('wrong-pool');
+  }
 
   // 3. the engine's own read, our overlay, the quote
   const back = BigInt(HARD_CAPS.planFreshSlots - SLOT_MARGIN);
   let raw: unknown;
   try {
-    raw = await deps.pools.read({ venue: pool.venue, pool: pool.id, mint: p.mint }, slotOf(current > back ? current - back : 0n), 'P0');
+    const r = await deps.pools.readWhy({ venue: pool.venue, pool: pool.id, mint: p.mint }, slotOf(current > back ? current - back : 0n), 'P0');
+    if (!('read' in r)) {
+      return readFailed(knownWhy(r.code));
+    }
+    if ((r.read as unknown) === null || (r.read as unknown) === undefined) {
+      return readFailed('error');
+    }
+    raw = r.read; // the read's slot is checked against the feed below, judged or not (P206)
   } catch {
-    raw = null;
-  }
-  if (raw === null) {
-    return notRun('pool-read-failed');
+    return readFailed('error');
   }
   const read: PoolRead | 'wrong-read' | 'bad-read' = checkedRead(raw, { venue: pool.venue, pool: pool.id, mint: p.mint });
   if (typeof read === 'string') {
