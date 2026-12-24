@@ -169,6 +169,8 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => rel === 'app/exit-loop.ts' || rel === 'cli/start.ts',
     who: 'app/exit-loop.ts and cli/start.ts (which makes the one book)',
   },
+  // step 3k-5b (s.24.23): the exit loop is made once, by the start; neither the engine nor the run loop makes a second one
+  'app/exit-loop.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (one exit loop per process, s.24.23)' },
   'app/owner-stop.ts': { allows: (rel) => rel === 'app/owner.ts', who: 'app/owner.ts (after the owner check, s.24.19)' },
   'storage/repo-pairing.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (`fomo pair` at the server)' },
   'storage/repo-owner.ts': {
@@ -334,6 +336,16 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
   'app/marks.ts': {
     files: ['execution/paper-model.ts', 'exits/universal.ts', 'config/caps.ts', 'core/time.ts', 'core/units.ts', 'app/caps.ts'],
     why: 'a mark is worked out from what it is handed: no storage, no pool reader, no clock, no step (s.24.22)',
+  },
+  // step 3k-5b (s.24.23): the exit loop reaches a sale only through the exit step and the paper step: not T1 itself (of
+  // app/approve-tx.ts it takes alertSafely alone, NAMED_IMPORTS_ONLY), not T2 or T3, no real clock, nothing of Telegram's
+  'app/exit-loop.ts': {
+    files: [
+      'app/loops.ts', 'app/marks.ts', 'app/exit-step.ts', 'app/exit-pool.ts', 'app/paper-step.ts', 'app/approve-tx.ts', 'app/caps.ts', 'app/faults.ts', 'app/snapshot.ts',
+      'exits/universal.ts', 'storage/repo-book.ts', 'storage/repo-orders.ts', 'storage/repo-requests.ts', 'config/caps.ts', 'core/day.ts', 'core/solana.ts', 'core/time.ts',
+      'venues/pda.ts', 'venues/programs.ts',
+    ],
+    why: 'it decides when an exit is tried, and sells only through the exit step and the paper step (s.24.23)',
   },
   'app/shadow-step.ts': {
     files: ['execution/paper-exec.ts', 'execution/paper-model.ts', 'portfolio/shadow.ts', 'storage/repo-shadow.ts', 'app/faults.ts'],
@@ -598,6 +610,8 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate', 'takeOwnerUpdate'], 'storage/repo-requests.ts': ['activeOrders', 'requestCovers'] },
   // step 3k-2: the owner's requests ask who the paired owner is, and reach nothing else of Telegram's records
   'storage/repo-owner-requests.ts': { 'storage/repo-telegram.ts': ['readOwnerId'] },
+  // step 3k-5b: the exit loop sends its alerts as T1 does, and approves nothing itself
+  'app/exit-loop.ts': { 'app/approve-tx.ts': ['alertSafely'] },
 };
 
 /**
@@ -8002,8 +8016,9 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
         'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
         'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate', 'takeOwnerUpdate'], 'storage/repo-requests.ts': ['activeOrders', 'requestCovers'] },
         'storage/repo-owner-requests.ts': { 'storage/repo-telegram.ts': ['readOwnerId'] },
+        'app/exit-loop.ts': { 'app/approve-tx.ts': ['alertSafely'] },
       },
-      'seven files, eleven targets (the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the last two: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts: step 3k-5a, its canary at the end)',
+      'eight files, twelve targets (the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
@@ -8912,5 +8927,146 @@ describe('step 3k-5a: what /status reads of the orders, and who may have a loop 
       ['app/run-loop.ts', make],
       ['app/exit-loop.ts', "import { createLoop, type LoopOptions } from './loops.ts';\nexport const f = (o: LoopOptions<'exits'>): unknown => createLoop(o);"],
     ]);
+  });
+});
+
+describe('step 3k-5b: the exit loop, who makes it, what it takes and what it can reach (PHASE3_DESIGN s.24.23)', () => {
+  // Readings: R633: "meets no file" counts the start's own imports too, by the names in lower case (Windows and macOS ignore
+  // the case). R634: a "member name" is one read, declared, written in an object, or taken apart by a pattern; the plain word
+  // in a comment, a string that is no member name, or a longer name is free.
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+  const LOOP = 'app/exit-loop.ts';
+  const runs = `${LOOP}: may import at runtime only app/loops.ts`;
+
+  /** The files of src/ a text imports at run time: static, bare, re-exported, and dynamic with a literal. */
+  const runTimeFiles = (rel: string, text: string): string[] => {
+    const out: string[] = [];
+    const add = (spec: ts.Expression | undefined): void => {
+      if (spec !== undefined && ts.isStringLiteralLike(spec) && spec.text.startsWith('.')) {
+        out.push(path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec.text)));
+      }
+    };
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && node.importClause?.isTypeOnly !== true) {
+        add(node.moduleSpecifier);
+      } else if (ts.isExportDeclaration(node) && !node.isTypeOnly) {
+        add(node.moduleSpecifier);
+      } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        add(node.arguments[0]);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true));
+    return out;
+  };
+  /** Every file met from `start`, with the way to it. */
+  const reach = (start: string, read: (rel: string) => string): ReadonlyMap<string, string> => {
+    const met = new Map<string, string>();
+    const todo: (readonly [string, string])[] = [[start, start]];
+    for (let next = todo.pop(); next !== undefined; next = todo.pop()) {
+      const [rel, way] = next;
+      if (!met.has(rel)) {
+        met.set(rel, way);
+        runTimeFiles(rel, read(rel)).forEach((to) => todo.push([to, `${way} > ${to}`]));
+      }
+    }
+    return met;
+  };
+  const NEVER = new Set(['app/telegram-loop.ts', 'app/owner.ts', 'app/owner-stop.ts', 'app/shadow-step.ts']);
+  const forbidden = (met: ReadonlyMap<string, string>): string[] =>
+    [...met].filter(([rel]) => rel.toLowerCase().startsWith('telegram/') || NEVER.has(rel.toLowerCase())).map(([, way]) => way);
+
+  /** The members named `idle` or `pending`: a counter of an executor that a loop must not wait on. */
+  const heldWords = (text: string): string[] => {
+    const out: string[] = [];
+    const word = (n: ts.Node | undefined): void => {
+      if (n !== undefined && (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && (n.text === 'idle' || n.text === 'pending')) {
+        out.push(n.text);
+      }
+    };
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertyAccessExpression(node)) {
+        word(node.name);
+      } else if (ts.isElementAccessExpression(node)) {
+        word(node.argumentExpression);
+      } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+        word(node.propertyName ?? node.name);
+      } else if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node) || ts.isPropertySignature(node) || ts.isMethodSignature(node) || ts.isMethodDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isAccessor(node)) {
+        word(ts.isComputedPropertyName(node.name) ? node.name.expression : node.name);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile('x.ts', text, ts.ScriptTarget.Latest, true));
+    return out;
+  };
+
+  it('CANARY: only cli/start.ts makes the loop, and nobody hands it on', () => {
+    const only = `${LOOP} may be imported at runtime only by cli/start.ts`;
+    const make = "import { createExitLoop } from '../app/exit-loop.ts';\nexport const f = (): unknown => createExitLoop;";
+    flaggedFor([
+      ...['app/engine.ts', 'app/run-loop.ts', 'app/Exit-loop.ts', 'app/telegram-loop.ts', 'app/owner.ts', 'cli/setup.ts', 'cli/Start.ts'].map((rel) => [rel, make, only] as const),
+      ['cli/start.ts', "export { createExitLoop } from '../app/exit-loop.ts';", only],
+      ['cli/start.ts', "export * from '../app/exit-loop.ts';", only],
+      ['cli/start.ts', "export const load = async (): Promise<unknown> => import('../app/exit-loop.ts');", only],
+    ]);
+    allows([
+      ['cli/start.ts', make],
+      ['app/run-loop.ts', "import type { ExitLoop } from './exit-loop.ts';\nexport type L = ExitLoop;"],
+    ]);
+  });
+
+  it('CANARY: what the loop takes: alertSafely alone of T1, no settling, no real clock, nothing of Telegram; the owner ends no order', () => {
+    const one = 'takes only alertSafely from app/approve-tx.ts';
+    flaggedFor([
+      [LOOP, "import { approveExitTx } from './approve-tx.ts';\nexport const f = (): unknown => approveExitTx;", one],
+      [LOOP, "import { alertSafely, approveExitTx } from './approve-tx.ts';\nexport const f = (): unknown => [alertSafely, approveExitTx];", one],
+      [LOOP, "import { approveExitTx as alertSafely } from './approve-tx.ts';\nexport const f = (): unknown => alertSafely;", one],
+      [LOOP, "import * as t1 from './approve-tx.ts';\nexport const f = (): unknown => t1.alertSafely;", one],
+      [LOOP, "import { settleTx } from './settle-tx.ts';\nexport const f = (): unknown => settleTx;", runs],
+      [LOOP, "import { createTelegramLoop } from './telegram-loop.ts';\nexport const f = (): unknown => createTelegramLoop;", runs],
+      [LOOP, "import { systemWall } from '../core/clock.ts';\nexport const f = (): unknown => systemWall;", runs],
+      [LOOP, "import { createShadowRunner } from './shadow-step.ts';\nexport const f = (): unknown => createShadowRunner;", runs],
+      ['app/owner.ts', "import { finishRequest } from '../storage/repo-requests.ts';\nexport const f = (): unknown => finishRequest;", 'takes only activeOrders, requestCovers'],
+    ]);
+    allows([
+      [LOOP, "import { alertSafely } from './approve-tx.ts';\nexport const f = (): unknown => alertSafely;"],
+      [LOOP, "import { exitStep } from './exit-step.ts';\nimport { paperStep } from './paper-step.ts';\nexport const f = (): unknown => [exitStep, paperStep];"],
+      [LOOP, "import type { MonoClock, Timers } from '../core/clock.ts';\nexport type C = [MonoClock, Timers];"],
+    ]);
+  });
+
+  it('from the loop no way leads to Telegram, to the owner\'s commands or to the shadow', () => {
+    const met = reach(LOOP, (rel) => readFileSync(path.join(SRC, rel), 'utf8'));
+    assert.deepEqual(forbidden(met), []);
+    for (const rel of ['app/exit-step.ts', 'app/paper-step.ts', 'app/settle-tx.ts', 'storage/sqlite.ts']) {
+      assert.ok(met.has(rel), `the walk goes through ${rel}`);
+    }
+  });
+
+  it('CANARY: a chain of two files that ends at the Telegram loop is found, by an import, a re-export or a dynamic one; a type is no way', () => {
+    const made = (middle: string): string[] => {
+      const texts: Readonly<Record<string, string>> = { [LOOP]: "import { a } from './a.ts';\nexport const f = a;", 'app/a.ts': "export * from '../storage/b.ts';", 'storage/b.ts': middle };
+      return forbidden(reach(LOOP, (rel) => texts[rel] ?? ''));
+    };
+    const way = (end: string): string[] => [`${LOOP} > app/a.ts > storage/b.ts > ${end}`];
+    assert.deepEqual(made("import { x } from '../app/telegram-loop.ts';\nexport const a = x;"), way('app/telegram-loop.ts'));
+    assert.deepEqual(made("export { a } from '../app/Owner.ts';"), way('app/Owner.ts'));
+    assert.deepEqual(made("export const a = async (): Promise<unknown> => import('../telegram/transport.ts');"), way('telegram/transport.ts'));
+    assert.deepEqual(made("import '../app/shadow-step.ts';\nimport { a as c } from '../app/a.ts';\nexport const a = c;"), way('app/shadow-step.ts')); // and a circle ends
+    assert.deepEqual(made("import type { X } from '../app/telegram-loop.ts';\nexport type A = X;\nexport const a = 1;"), []);
+  });
+
+  it('the loop and its two steps name no member `idle` or `pending`; CANARY: each way to name one is seen', () => {
+    for (const rel of [LOOP, 'app/exit-step.ts', 'app/paper-step.ts']) {
+      assert.deepEqual(heldWords(readFileSync(path.join(SRC, rel), 'utf8')), [], rel);
+    }
+    for (const bad of ['x.idle();', 'x?.pending;', "x['idle'];", 'const { pending } = x;', 'const { idle: i } = x;', 'const o = { pending: 1 };', 'interface I { idle(): void }', 'type T = { readonly pending: number };', "const o = { ['idle']: 1 };"]) {
+      assert.equal(heldWords(bad).length, 1, bad);
+    }
+    assert.deepEqual(heldWords("// idle\nconst a = x.idleMs; say('pending'); x.running;"), []);
   });
 });

@@ -875,3 +875,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   minute, or 30 minutes without a 10% gain. If a number is missing or broken, the bot sells too early, never too late. Nothing uses them yet.
 - Dec 24, part 3k-5a: your own sell order now stops for a coin after ten failed sales, so it cannot burn fees for ever, and /status shows which of
   your orders still run. Also fixed: with a slow data server the bot could have thrown away a fresh price as "too old" and not sold.
+- Dec 24, part 3k-5b: the part that sells. It watches every open coin once a second, starts a sale when a rule or your order says so, waits and
+  tries again when one fails, and tells you when it cannot sell. The bot still does not start it: that comes with 3k-8.

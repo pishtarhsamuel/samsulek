@@ -8687,22 +8687,7 @@ export function exitCall(f: HeldFacts, t: Pick<Tunables['exits'], 'hardStopBps' 
 export type ExitOrigin = { readonly kind: 'automatic'; readonly sellSimPassed: boolean } | { readonly kind: 'owner'; readonly requestId: number };
 
 // app/exit-loop.ts
-export interface ExitLoopDeps {
-  readonly engine: EngineDeps; readonly pools: ReasonedPoolReader; readonly steps: ExitStepDeps;
-  readonly paper: PaperStepDeps; readonly marks: MarkBook;
-  /** Fire and forget; never awaited by a sale. */
-  readonly held: (p: HeldRequest) => Promise<HeldOutcome>;
-  /** What the plane knows, to name why nothing can be sold. */
-  readonly why: () => 'provider-blocked' | 'cluster' | 'slot' | null;
-  readonly mono: MonoClock; readonly timers: Timers;
-}
-export interface ExitLoop {
-  start(): void;
-  /** No new read or order; the orders already running go on. */
-  stop(): void;
-  running(): number;
-  report(): { readonly marked: number; readonly orders: number; readonly waiting: Readonly<Record<string, number>>; readonly cannotSell: readonly string[] };
-}
+// ExitLoopDeps and ExitLoop: as in s.24.23 (step 3k-5b)
 
 // safety/probe.ts, handed on by createSafety and DataPlane
 export interface HeldRequest { readonly mint: string; readonly venue: ProbeVenue; readonly pool: string; readonly tokens: bigint }
@@ -8874,7 +8859,7 @@ sequenceDiagram
   S->>T1: plan
   T1-->>S: approved, refused or not-run
   S-->>X: outcome
-  X->>R: when approved: use, run, book
+  X->>R: every answer of T1 (P230): its lines; when approved: use, run, book
   R-->>X: landed, failed, expired: sets the next wait
 ```
 
@@ -10019,3 +10004,26 @@ That a plain read in WAL mode never waits holds for SQLite in general; one case 
 
 Tests, by the test author from this section alone: 66 new ones in ten files and a property over random histories; two joined by the main session (inputs that are no record; the words of a /sell that gave up). Changed old ones: an export list, a fixture's new field, the import tables; no assertion was weakened.
 Planted bugs: 87 on the author's trial version, 27 of 28 (the one left changes no answer: a buy has no exit number) on the real code. C144 and C159 are met; P208's end of a request and everything else is 3k-5b's.
+
+**3k-5b as built (2026-12-24).** `app/exit-loop.ts` with its rules, and the ten alert texts in telegram/format.ts. Where the plan left something open:
+
+- The world of a step is read in this order, plainly: positions, config, the owner's orders. Memory is kept for `open` and `exiting` positions alone: an `opening` one would else come out of its buy with a minute without a price behind it, and be sold at once.
+- A wait begins when the try ended. A call of a higher rank, or another request, goes at once when no order of the position reached T1 yet. The quick failures in a row are those of sales; anything else a try ends with starts them again, and only a landing starts the lost ones again.
+- The first `curve-complete` in a mark ends a quick wait only. For an `exiting` position the first one goes to the new pool at the next step, later ones after 5 minutes.
+- `worthless-exit` together with a spent budget: the day's wait.
+- An answer of `fee-budget`'s kind when the time is unknown: the wait takes the first day it learns, and ends with the next one.
+- A position whose own part throws (its pool's record, a reader that breaks its word) is left alone for 15 s, its marks too. So one such position fails one step in fifteen, never five in a row, and does not turn off entries by itself; the t1-exit fault is told each time.
+- The end of an owner's order that cannot be written is an `owner` fault and tried again after 15 s; it fails no step.
+- `exits-blind-pool` before any answer says `why:none-yet`. When all are priced again the 30 minutes are forgotten: the next blindness is a new one, told at once.
+- `exit-loop-failed` carries the code of the last fault: a throw while the world is read is told nowhere else.
+- `report().waiting` counts the waits that were set, by kind; a refusal stands in `notSold` as `plan:<its first problem>`; a sale approved and not landed is `lost`, also when it ended without a fill.
+- `needsReconcile()` counts 130 s from the first step that saw the order without a run.
+- `sellSimPassed` for an `exiting` position is what the probe said last; risk does not ask it there.
+- `stop()` while a sale reads its pool: that one sale goes on to its end.
+- Readings R608 to R634 (heads of the test files).
+
+Not shown by a test of the loop: `bad-request`, `nothing-to-sell`, `error:bad-request`, `error:owner-order-missing` and `halted` (a real step cannot reach them from here; their waits are read off the same table). KILL, the halts, the pause and the breakers are tested, and no line of the loop asks for any of them.
+
+Tests, by the test author from this section alone: 111 new ones (six files for the loop, a property over 60 random histories, the ten texts, five architecture rules). On the real code two of them failed at first: a reader that throws at once was asked again after 5 s, not 15 (a bug, fixed), and the code in `exit-loop-failed` (the test now asks for it).
+The main session joined six more, for planted bugs that nothing had noticed: a give-up while another exit order is in flight, a /panic beside a /sell, a live position, the mark of a sold one, the log line of a refusal, a position's throw as the fifth failed step.
+One older list changed: NAMED_IMPORTS_ONLY has app/exit-loop.ts with `alertSafely` alone. Planted bugs: 95 on the author's trial version, 93 caught (the two left change no answer); 69 of 72 (the other three change no answer today) on the real code.

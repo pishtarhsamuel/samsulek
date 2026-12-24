@@ -355,12 +355,16 @@ fresh quote: after 60 s of stale marks an exit turns protective, which means it 
 next fresh quote within the 10% cap, never on an old price. Slippage cap: normal 1% to 5%,
 protective and emergency from the normal cap to 10%. The fee reserve pays and the governor
 never sheds them. An exit is either owner-ordered (an authenticated /panic or /sell: not
-budget-limited, its fees still recorded) or automatic (bound by the failed-fee budget of
-s.3a, the 2-day stop, a passing sell simulation, and never a sell that expects nothing). Its
-urgency is the exit intent's: a plan cannot label itself emergency.
-Exit intents are keyed by (position, exitSeq), so a failed exit is always re-issued. /panic
-sells every position within the emergency cap, then pauses. A position unsellable for 5 min
-is stuck, valued 0, and retries per section 3a; live, the owner gets manual steps.
+budget-limited, its fees still recorded, and at most 10 settled orders per position and
+request without a landing, limit 32) or automatic (bound by the failed-fee budget of s.3a,
+the 2-day stop, a sell simulation that passed, the newest that gave an answer: the one before
+the buy or a later one of the held position; an unclear one is no answer; and never a sell
+that expects nothing). Its urgency is the exit intent's: a plan cannot label itself emergency.
+Exit intents are keyed by (position, exitSeq), so a failed exit is asked for again after a
+wait (PHASE3_DESIGN s.24.23), never at once. /panic pauses first, then sells every position
+that was open at the button, within the emergency cap. A position without a price for 5 min is
+valued 0 for the stops and tried again per section 3a; no status `stuck` is written before
+Phase 8 (C137), where the owner gets manual steps.
 
 ## 10. Live ramp and auto-demote
 

@@ -757,6 +757,18 @@ const ALERTS: Readonly<Record<string, string>> = Object.freeze({
   'owner-update-refused': 'A message was refused. Nothing ran: no stop, no sale. To stop the bot, type fomo kill at the PC.',
   'pause-write-failed': 'A pause could not be stored: new buys are stopped only until a restart. Send /pause again, or type fomo kill at the PC.',
   'kill-write-failed': 'KILL could not be stored: new buys are stopped only until a restart. Type fomo kill at the PC.',
+  // the exit loop (PHASE3_DESIGN s.24.23)
+  'exits-blind-provider': 'The data server blocks the bot for about 15 minutes. It cannot sell until then. Restarting makes it worse.',
+  'exits-blind-cluster': 'The data server did not prove which chain it is on. The bot cannot sell. If this stays for 10 minutes, restart it.',
+  'exits-blind-slot': "The chain's clock is not visible. Paper sales stop until it is.",
+  'exits-blind-pool': 'This coin cannot be priced now, so it cannot be sold. The bot keeps trying.',
+  'exits-see-again': 'Every open position can be priced again.',
+  'exit-honeypot': 'A test sale of this coin fails. Automatic sales of it wait until one works. /sell still tries.',
+  'owner-order-gave-up':
+    'Ten sales in a row failed, so your order for this position stopped. Its automatic sales may be off until the next day (Athens). /sell tries again at once.',
+  'exit-rest-locked': 'Sold, but its account could not be closed yet: the rent stays locked. The bot keeps trying.',
+  'exit-no-pool': 'The bot does not know where it bought this coin, so it cannot sell it.',
+  'exit-loop-failed': 'The part that sells failed five times in a row. New buys are off until a restart. It keeps trying.',
 });
 
 /** To the new owner, after a matching /pair (s.7). */

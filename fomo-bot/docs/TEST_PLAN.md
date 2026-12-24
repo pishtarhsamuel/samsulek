@@ -2140,6 +2140,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in step 3k-5b (s.24.23), readings R608 to R634:
+   - exit-loop-waits, -flow, -gap, -owner, -pool, -alerts: every wait to the millisecond, one sale at a time, nobody holds up another, no flag stops a sale, the gap, the owner's orders over every point of a crash, the move to the new pool, the probe, each alert, the stop. On a file database with the real exit step, paper step, T1 to T3 and mark book.
+   - exit-loop property: 60 random histories with restarts: one exit in flight, 15 s between two orders, never over ten for an owner's order, sold within 75 s when it can be.
+   - format-exit: the ten texts. import-graph: who may import the loop, what it may import, and that it reaches nothing of Telegram.
+   - Planted bugs: 95 in a trial version, 69 of 72 (the other three change no answer today) on the real code.
+
    Done in step 3k-5a (s.24.23), readings R588 to R607:
    - repo-orders, approve-tx, owner-tries property: an owner's order stops for a position after ten settled orders without a landing, by the exit number, over restarts and clock steps.
    - exit-step, entry-step: a pool read is judged by the chain's slot after it, not before it; the feed gone meanwhile.
