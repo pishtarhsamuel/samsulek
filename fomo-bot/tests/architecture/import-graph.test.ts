@@ -239,7 +239,11 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // the decision log (step 8b, ENGINE_DESIGN s.1.1): app/ alone writes lines, after its own commits, and
   // turns the log's outcomes into alerts and the entry latch (ops/ cannot reach app/'s alert sink)
   // only through the builders (review AG, security 3): 8e adds the one wiring file by name
-  'ops/decision-log.ts': { allows: (rel) => rel === 'app/decisions.ts', who: 'app/decisions.ts (the decision lines, step 8b)' },
+  'ops/decision-log.ts': { allows: (rel) => rel === 'app/decisions.ts' || rel === 'app/log-wiring.ts', who: 'app/decisions.ts (the decision lines, step 8b) and app/log-wiring.ts (which opens the log, s.24.26, 4.5)' },
+  // step 3k-7b (s.24.26, 4.5): the start opens the one log, keeps what comes before it, and hands /status its facts
+  'app/log-wiring.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (one log per process, s.24.26)' },
+  'app/late.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (before the queue and the log exist, s.24.26)' },
+  'app/status-facts.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the facts of /status, s.24.26)' },
   // the network doors (review AH, security F2): only the process entry wires a transport into the chain client,
   // so no other file can send a request or open a socket of its own choosing, past the client's budget and checks
   'chain/http.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry wires the transport)' },
@@ -365,6 +369,13 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     why: 'it stops, observes, reconciles and cleans up; it cannot lift, sell or buy (s.24.26)',
   },
   'app/own-breakers.ts': { files: [], why: 'its clock, its sinks and Telegram are handed to it (s.24.26)' },
+  // step 3k-7b (s.24.26, 4.5)
+  'app/late.ts': { files: [], why: 'it keeps what it is given and hands it on (s.24.26)' },
+  'app/status-facts.ts': { files: [], why: 'it asks what it is handed, and reads nothing itself (s.24.26)' },
+  'app/log-wiring.ts': {
+    files: ['ops/decision-log.ts', 'app/decisions.ts', 'app/faults.ts', 'app/approve-tx.ts'],
+    why: 'it opens the log and writes lines: no storage, no clock of its own (s.24.26)',
+  },
   'app/shadow-step.ts': {
     files: ['execution/paper-exec.ts', 'execution/paper-model.ts', 'portfolio/shadow.ts', 'storage/repo-shadow.ts', 'app/faults.ts'],
     why: 'it never builds a plan, gets a token or writes the books (invariant 23)',
@@ -647,6 +658,8 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
     'storage/repo-flags.ts': ['pruneBans'],
     'storage/repo-requests.ts': ['pruneRequests'],
   },
+  // step 3k-7b (s.24.26, 4.5): the log is opened and its alert sent as T1 sends one
+  'app/log-wiring.ts': { 'app/approve-tx.ts': ['alertSafely'] },
 };
 
 /**
@@ -8185,8 +8198,9 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
           'storage/repo-flags.ts': ['pruneBans'],
           'storage/repo-requests.ts': ['pruneRequests'],
         },
+        'app/log-wiring.ts': { 'app/approve-tx.ts': ['alertSafely'] },
       },
-      'nine files, eighteen targets (the last six: step 3k-7a, their canaries at the end; the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
+      'ten files, nineteen targets (the last seven: steps 3k-7a and 3k-7b, their canaries at the end; the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
@@ -9412,5 +9426,24 @@ describe('step 3k-7a: the run loop and the own breakers, who makes them and what
       [RUN, "import type { OwnBreakers } from './own-breakers.ts';\nexport type B = OwnBreakers;"],
       ['app/own-breakers.ts', "import type { HealthLog } from './health.ts';\nexport type L = HealthLog;"],
     ]);
+  });
+
+  it('CANARY (3k-7b, 4.5): the log wiring, the late sinks and the facts of /status only from cli/start.ts; what each takes', () => {
+    const at = 'may be imported at runtime only by cli/start.ts';
+    for (const [file, name] of [['log-wiring', 'openLog'], ['late', 'lateAlerts'], ['status-facts', 'statusFacts']] as const) {
+      const use = take(name, `../app/${file}.ts`);
+      flaggedFor(['app/engine.ts', RUN, 'app/telegram-loop.ts', 'cli/Start.ts'].map((rel) => [rel, use, `app/${file}.ts ${at}`] as const));
+      allows([['cli/start.ts', use]]);
+    }
+    const WIRING = 'app/log-wiring.ts';
+    const log = take('createDecisionLog', '../ops/decision-log.ts');
+    flaggedFor([
+      ['app/late.ts', take('alertSafely', './approve-tx.ts'), 'app/late.ts: may import at runtime only'],
+      ['app/status-facts.ts', take('statusText', '../telegram/format.ts'), 'app/status-facts.ts: may import at runtime only'],
+      [WIRING, take('persistHaltTx', './approve-tx.ts'), 'takes only alertSafely from app/approve-tx.ts'],
+      [WIRING, take('setHalt', '../storage/repo-flags.ts'), `${WIRING}: may import at runtime only`],
+      ['app/late.ts', log, 'ops/decision-log.ts may be imported at runtime only by app/decisions.ts'],
+    ]);
+    allows([[WIRING, log], [WIRING, take('alertSafely', './approve-tx.ts')], ['app/status-facts.ts', "import type { StatusFacts } from '../telegram/format.ts';\nexport type F = StatusFacts;"]]);
   });
 });

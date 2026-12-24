@@ -56,10 +56,10 @@ const POSIX = process.platform !== 'win32';
 
 describe('the decision log: its file and its limits', () => {
   it('exports the log, its rules, its kinds and the node file system, and nothing else', () => {
-    assert.deepEqual(Object.keys(logFile).sort(), ['DECISION_KINDS', 'LOG_RULES', 'createDecisionLog', 'nodeLogFs']);
+    assert.deepEqual(Object.keys(logFile).sort(), ['DECISION_KINDS', 'LOG_RULES', 'createDecisionLog', 'futureDayFiles', 'nodeLogFs']);
     assert.deepEqual({ ...LOG_RULES }, { lineMaxBytes: 4_096, fileMaxBytes: 33_554_432, keepDays: 14, maxCodes: 16, maxNums: 32 });
     assert.ok(Object.isFrozen(LOG_RULES) && Object.isFrozen(DECISION_KINDS));
-    assert.deepEqual([...DECISION_KINDS], ['intent', 'decision', 'order', 'attempt', 'fill', 'settle', 'refusal', 'flag', 'reconcile', 'boot', 'owner', 'telegram']);
+    assert.deepEqual([...DECISION_KINDS], ['intent', 'decision', 'order', 'attempt', 'fill', 'settle', 'refusal', 'flag', 'reconcile', 'boot', 'owner', 'telegram', 'health']);
   });
 
   it('writes one line per decision into the file of its UTC day: keys sorted, bigints as digits, ASCII, LF; seq rises by one', () => {

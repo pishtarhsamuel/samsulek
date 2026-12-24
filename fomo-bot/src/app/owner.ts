@@ -29,7 +29,7 @@ import { activeOrders, requestCovers } from '../storage/repo-requests.ts';
 import { openConfirmation, queueReply, readOutboxCounts, useConfirmation, type ConfirmAction } from '../storage/repo-telegram.ts';
 import type { Reader } from '../storage/sqlite.ts';
 import { isOwnerUpdate, takeOwnerUpdate, type OwnerUpdate } from '../telegram/auth.ts';
-import { parseCommand, type Command } from '../telegram/commands.ts';
+import { looksLikeStop, parseCommand, type Command } from '../telegram/commands.ts';
 import {
   FormatError,
   configOutcomeText,
@@ -54,6 +54,7 @@ import {
   type ConfirmView,
   type LimitsView,
   type PnlView,
+  type StatusFacts,
   type StatusView,
   type StrategyView,
   type WhyPositionView,
@@ -77,6 +78,8 @@ export const OWNER_RULES = Object.freeze({
 /** What the engine knows that the database does not. */
 export interface OwnerMemory {
   telegramDown(): boolean;
+  /** What the running parts say of themselves; may throw (/status then says "unknown"). */
+  facts(): StatusFacts;
 }
 
 export type OwnerHandlerDeps = OwnerDeps & {
@@ -111,9 +114,18 @@ interface Ctx {
 const queued = (code: string, set?: Done['set']): Done => (set === undefined ? { code, reply: null } : { code, reply: null, set });
 const replied = (code: string, reply: () => string, set?: Done['set']): Done => (set === undefined ? { code, reply } : { code, reply, set });
 
+/** Read before the transaction: nothing a transaction calls may catch (C32). */
+function factsOf(memory: OwnerMemory): StatusFacts | null {
+  try {
+    return memory.facts();
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------- the read-only views (no try: they run inside transactions, C32)
 
-function statusView(r: Reader, deps: OwnerHandlerDeps, now: number): StatusView {
+function statusView(r: Reader, deps: OwnerHandlerDeps, now: number, facts: StatusFacts | null): StatusView {
   const flags = readFlags(r);
   const config = readConfigState(r);
   const active = readActivePositions(r).filter((p) => p.mode === 'paper');
@@ -136,6 +148,7 @@ function statusView(r: Reader, deps: OwnerHandlerDeps, now: number): StatusView 
     pending: config.pending.length,
     outbox: readOutboxCounts(r),
     stubs: deps.decisions.stubs(),
+    facts,
   };
 }
 
@@ -234,7 +247,8 @@ function onCommand(deps: OwnerHandlerDeps, ownerId: bigint, now: number, ctx: Ct
     case 'help':
       return replied('ok', helpText);
     case 'status': {
-      const v = deps.db.transaction((tx) => statusView(tx, deps, now));
+      const facts = factsOf(deps.memory);
+      const v = deps.db.transaction((tx) => statusView(tx, deps, now, facts));
       return replied('ok', () => statusText(v));
     }
     case 'positions': {
@@ -329,7 +343,7 @@ function onText(deps: OwnerHandlerDeps, ownerId: bigint, now: number, ctx: Ctx, 
   if (!parsed.ok) {
     const { reason, name } = parsed;
     ctx.command = name ?? 'command';
-    return replied(`refused:${reason}`, () => refusalText(reason, name));
+    return replied(`refused:${reason}`, () => refusalText(reason, name, looksLikeStop(text)));
   }
   return onCommand(deps, ownerId, now, ctx, parsed.command);
 }

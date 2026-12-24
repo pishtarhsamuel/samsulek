@@ -97,6 +97,14 @@ function withArgs(name: CommandName, args: readonly string[]): Parsed {
   }
 }
 
+/** Stop words: a stop command's name, or what a person types in a hurry. */
+const STOP_WORD = /^\s*\/?(?:stop|halt|pause|kill|panic|sell)\b/i;
+
+/** A refused text that was meant to stop something: its reply then says that nothing was (PHASE3_DESIGN s.24.26). */
+export function looksLikeStop(text: string): boolean {
+  return typeof text === 'string' && STOP_WORD.test(text);
+}
+
 /** The owner's text as one command of s.7, or a refusal with its code (never the text). */
 export function parseCommand(text: string): Parsed {
   if (typeof text !== 'string' || !text.startsWith('/')) {

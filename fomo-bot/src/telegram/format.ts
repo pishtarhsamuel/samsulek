@@ -167,9 +167,22 @@ export function helpText(): string {
       '/kill - stop new buys; only the PC can undo it (confirm)',
       '/panic - stop new buys and sell everything (confirm)',
       '/sell <position id> - sell one position (confirm)',
+      'No answer means it was NOT done: send it again, or type fomo kill at the PC.',
     ],
     'help',
   );
+}
+
+/** What the running parts say of themselves (app/status-facts.ts; PHASE3_DESIGN s.24.26); null: it could not be read. */
+export interface StatusFacts {
+  /** The open breakers: lower case, `_` as `-`, each once. */
+  readonly breakers: readonly string[] | null;
+  /** The slot feed knows a slot. */
+  readonly chainSeen: boolean | null;
+  /** Own position ids. */
+  readonly cannotSell: readonly string[] | null;
+  readonly records: { readonly paused: number; readonly slow: number; readonly impossible: number; readonly notLater: number } | null;
+  readonly restarts: number | null;
 }
 
 export interface StatusView {
@@ -191,6 +204,8 @@ export interface StatusView {
   readonly outbox: { readonly queued: number; readonly overflow: number; readonly rejected: number };
   /** The decision log's stub lines per kind since the start (S13). */
   readonly stubs: Readonly<Record<string, number>>;
+  /** null: none of them could be read. */
+  readonly facts: StatusFacts | null;
 }
 
 /** `/panic (2 left, 1 gave up)`, `/sell <id>`: a sell names its one position, and says so only when that one gave up. */
@@ -200,6 +215,22 @@ function orderItem(o: StatusView['orders'][number]): string {
     return `/panic ${counts}`;
   }
   return `/sell ${idSlot('position', o.positionId as string)}${o.gaveUp > 0 ? ` ${counts}` : ''}`; // no id: refused there
+}
+
+/** The running parts' lines, the most important first: they give way to the lines above them. */
+function factLines(f: StatusFacts | null): string[] {
+  const list = (label: string, items: readonly string[] | null | undefined, slot: (item: string) => string, room: number): string =>
+    items === null || items === undefined ? `${label} unknown` : listLine(label, items.map(slot), room);
+  const seen = f?.chainSeen ?? null;
+  const r = f?.records ?? null;
+  const restarts = f?.restarts ?? null;
+  return [
+    list('Buys stopped by:', f?.breakers, codeSlot, 100),
+    `Chain seen: ${seen === null ? 'unknown' : seen ? 'yes' : 'no'}`,
+    list('Cannot be sold now:', f?.cannotSell, (id) => idSlot('position', id), 160),
+    `Records: ${r === null ? 'unknown' : `paused ${num(r.paused)}, slow ${num(r.slow)}, impossible ${num(r.impossible)}, late ${num(r.notLater)}`}`,
+    `Restarts in 30 min: ${restarts === null ? 'unknown' : num(restarts)}`,
+  ];
 }
 
 export function statusText(v: StatusView): string {
@@ -220,9 +251,9 @@ export function statusText(v: StatusView): string {
         `Positions: ${num(v.positions)} active | Entries today: ${num(v.entriesToday)} of ${num(v.entriesPerDay)}`,
         `Config: version ${num(v.configVersion)}, ${num(v.pending)} waiting`,
         `Outbox: ${num(v.outbox.queued)} queued, ${num(v.outbox.overflow)} dropped, ${num(v.outbox.rejected)} rejected`,
-        listLine('Log stubs:', stubs, 200),
+        listLine('Log stubs:', stubs, 180),
       ],
-      [],
+      factLines(v.facts),
     ),
     'status',
   );
@@ -727,12 +758,14 @@ const USAGE: Readonly<Record<string, string>> = Object.freeze({
   sell: '/sell <position id>',
 });
 
-export function refusalText(reason: 'not-a-command' | 'unknown' | 'bad-args', name: string | null): string {
+/** `stop`: the refused text was meant to stop something (telegram/commands.ts looksLikeStop). */
+export function refusalText(reason: 'not-a-command' | 'unknown' | 'bad-args', name: string | null, stop = false): string {
+  const nothing = stop ? ['Nothing was stopped.'] : [];
   if (reason !== 'bad-args' || name === null) {
-    return finish(['Unknown command. /help lists them.'], 'refusal');
+    return finish(['Unknown command. /help lists them.', ...nothing], 'refusal');
   }
   const usage = Object.hasOwn(USAGE, name) ? USAGE[name] : `/${codeSlot(name)} takes no arguments`;
-  return finish([`Usage: ${usage ?? ''}`], 'refusal');
+  return finish([`Usage: ${usage ?? ''}`, ...nothing], 'refusal');
 }
 
 // ---------------------------------------------------------------- alerts
@@ -748,11 +781,14 @@ const ALERTS: Readonly<Record<string, string>> = Object.freeze({
   'telegram-poll-failing': 'The bot has not been able to read your messages for 10 minutes; at 30 new buys stop.',
   'alert-move-failed': 'An alert could not be stored for Telegram and was dropped (its code is in the decision log).',
   'telegram-conflict':
-    'Another program is reading this bot\'s messages (a second copy, or the token leaked): this one stopped reading them and new buys stop. Stop the other copy, or make a new token with BotFather (/token) and put it on the server.',
+    'Another program is reading this bot\'s messages (a second copy, or the token leaked): this one stopped reading them and new buys stop. Stop the other copy, or make a new token with BotFather (/token) and put it on the server. To stop the bot, type fomo kill at the PC.',
+  'telegram-unauthorized':
+    "Telegram refuses the bot's token: it can read and send nothing, and new buys stop. Selling goes on. To stop the bot, type fomo kill at the PC.",
   'telegram-malformed': 'Telegram answered twice with something unreadable: new buys stop until it has been readable for 5 minutes.',
   'telegram-rate-limited': 'Telegram asked the bot to wait more than 10 minutes: new buys stop until it is reachable again.',
   'telegram-text-withheld': 'A reply was replaced by "text withheld": it failed the message rule.',
   'alert-queue-overflow': 'More than 500 alerts waited at once: the oldest of the least urgent were dropped.',
+  'log-rotation-stopped': 'A log file has a date in the future, so old logs are not deleted. Delete the file with the wrong date in the log folder.',
   // the stop commands (PHASE3_DESIGN s.24.19)
   'owner-update-refused': 'A message was refused. Nothing ran: no stop, no sale. To stop the bot, type fomo kill at the PC.',
   'pause-write-failed': 'A pause could not be stored: new buys are stopped only until a restart. Send /pause again, or type fomo kill at the PC.',

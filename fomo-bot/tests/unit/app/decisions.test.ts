@@ -96,7 +96,8 @@ const approved: EntryOutcome = { kind: 'approved', intentId: INTENT, positionId:
 describe('the decision builders (step 8b)', () => {
   it('exports the builders and the writer, and nothing else', () => {
     // step 8e adds T3's lines and the paper step's refusal line
-    assert.deepEqual(Object.keys(decisionsFile).sort(), ['createDecisionWriter', 'entryLines', 'exitLines', 'orderLine', 'ownerLine', 'paperRefusalLine', 'reconcileLine', 'settleLines', 'telegramLine']);
+    // step 3k-7b (PHASE3_DESIGN s.24.26, 4.1) adds the boot line and the health line (log-wiring.test.ts)
+    assert.deepEqual(Object.keys(decisionsFile).sort(), ['bootLine', 'createDecisionWriter', 'entryLines', 'exitLines', 'healthLine', 'orderLine', 'ownerLine', 'paperRefusalLine', 'reconcileLine', 'settleLines', 'telegramLine']);
   });
 
   it('an order line: the plan\'s amounts, fees and limits, its hash prefix, its own mint and pool', () => {

@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { LATCH_REASONS } from '../../../src/app/faults.ts';
 import { MESSAGE_MAX_CHARS, messageTextProblem } from '../../../src/core/redact.ts';
 import { DECISION_KINDS } from '../../../src/ops/decision-log.ts';
+import { BREAKER_NAMES } from '../../../src/risk/blocks.ts';
 import {
   FormatError,
   failedText,
@@ -84,6 +85,8 @@ const STATUS: StatusView = Object.freeze({
   pending: 0,
   outbox: { queued: 0, overflow: 0, rejected: 0 },
   stubs: {},
+  // step 3k-7b (PHASE3_DESIGN s.24.26, 4.2)
+  facts: { breakers: [], chainSeen: true, cannotSell: [], records: { paused: 0, slow: 0, impossible: 0, notLater: 0 }, restarts: 0 },
 });
 
 function explanation(over: Partial<WhyOrderView> = {}): WhyOrderView {
@@ -212,7 +215,7 @@ describe('the read-only replies (s.7)', () => {
     it('none: no such line, and the text as it was before the step (P: the label with "none")', () => {
       assert.equal(
         sendable(statusText(STATUS)),
-        ['Status (paper)', 'KILL: off | Pause: off', 'Halts: none', 'Entries latched: none', 'Telegram down: no', 'Paper SOL: 0.55', 'Positions: 0 active | Entries today: 0 of 8', 'Config: version 1, 0 waiting', 'Outbox: 0 queued, 0 dropped, 0 rejected', 'Log stubs: none'].join('\n'),
+        ['Status (paper)', 'KILL: off | Pause: off', 'Halts: none', 'Entries latched: none', 'Telegram down: no', 'Paper SOL: 0.55', 'Positions: 0 active | Entries today: 0 of 8', 'Config: version 1, 0 waiting', 'Outbox: 0 queued, 0 dropped, 0 rejected', 'Log stubs: none', 'Buys stopped by: none', 'Chain seen: yes', 'Cannot be sold now: none', 'Records: paused 0, slow 0, impossible 0, late 0', 'Restarts in 30 min: 0'].join('\n'),
       );
     });
 
@@ -266,9 +269,19 @@ describe('the read-only replies (s.7)', () => {
         pending: 999_999,
         outbox: { queued: 999_999, overflow: 999_999, rejected: 999_999 },
         stubs: Object.fromEntries(DECISION_KINDS.map((k) => [k, 999_999])),
+        facts: {
+          breakers: BREAKER_NAMES.map((b) => b.toLowerCase().replaceAll('_', '-')),
+          chainSeen: false,
+          cannotSell: [1, 2, 3, 4].map(POSITION),
+          records: { paused: 999_999, slow: 999_999, impossible: 999_999, notLater: 999_999 },
+          restarts: 999_999,
+        },
       });
       assert.ok(sendable(longest).length <= MESSAGE_MAX_CHARS, `${longest.length}`);
       assert.ok(longest.includes('KILL: ON') && longest.includes('Selling by your order: /panic (8 left, 8 gave up)'));
+      // step 3k-7b, test 23: what stops the buys always fits, on its one line of at most 100 characters
+      const stops = longest.split('\n').find((l) => l.startsWith('Buys stopped by: '));
+      assert.ok(stops !== undefined && stops.length <= 100 && /^Buys stopped by: data-stale, fomo-signal, .* \+[0-9]+ more$/.test(stops), longest);
     });
 
     it('a /sell says so only when its position gave up, in these words', () => {

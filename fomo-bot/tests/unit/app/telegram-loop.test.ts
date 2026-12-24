@@ -117,6 +117,7 @@ function loopWorld(paired = true, over: Partial<TelegramLoopOptions> = {}): Loop
     timers: { timeoutSignal: () => new AbortController().signal, after: () => () => undefined },
     jitter: () => 0.5,
     shutdown: shutdown.signal,
+    facts: () => ({ breakers: [], chainSeen: true, cannotSell: [], records: { paused: 0, slow: 0, impossible: 0, notLater: 0 }, restarts: 0 }),
     ...over,
   };
   const loop = createTelegramLoop(options);
@@ -946,6 +947,24 @@ describe('TELEGRAM_DOWN (D4 7; review AJ, risk 1): 30 minutes without a good pol
     w.transport.polls.push(batch(message(OWNER, '/status')));
     await w.loop.pollOnce();
     assert.match(outbox(w.db).find((r) => r.code === 'status')!.text, /Telegram down: yes/);
+  });
+
+  it('the handler asks the option facts at every /status (PHASE3_DESIGN s.24.26); one that throws reads as unknown', async () => {
+    let restarts = 2;
+    const w = await pairedWorld({
+      facts: () => {
+        if (restarts > 3) {
+          throw new Error('unreadable');
+        }
+        return { breakers: ['resources'], chainSeen: false, cannotSell: [], records: null, restarts };
+      },
+    });
+    for (const want of [/Buys stopped by: resources\n[^]*Restarts in 30 min: 2$/, /Restarts in 30 min: 3$/, /Buys stopped by: unknown\n[^]*Restarts in 30 min: unknown$/]) {
+      w.transport.polls.push(batch(message(OWNER, '/status')));
+      await w.loop.pollOnce();
+      assert.match(outbox(w.db).filter((r) => r.code === 'status').at(-1)!.text, want);
+      restarts += 1;
+    }
   });
 });
 

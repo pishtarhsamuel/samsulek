@@ -168,7 +168,7 @@ export function stopWorld(): StopWorld {
       },
     },
     decisions: { write: (ls: readonly DecisionInput[]) => void lines.push(...ls), stubs: () => Object.freeze({}) },
-    memory: { telegramDown: () => o.down },
+    memory: { telegramDown: () => o.down, facts: () => ({ breakers: [], chainSeen: true, cannotSell: [], records: { paused: 0, slow: 0, impossible: 0, notLater: 0 }, restarts: 0 }) },
   });
   return Object.assign(o, { handler });
 }

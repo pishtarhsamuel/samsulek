@@ -10584,3 +10584,13 @@ Built as designed. The tests (56 new in four files, 4 in three of today's) are b
 - While KILL or the disk halt cannot be stored, the fatal message comes with every try, every 15 s. Equal messages that still wait are joined in the queue, and that queue needs the same database, so no limit was added; R8 looks at it.
 - Planted bugs on the real code: 48 of 49. The one left changes nothing: `persistKillTx` marks KILL itself before it writes.
 - UNREVIEWED until R8. Nothing starts this loop yet (3k-8).
+
+#### 8. As built: 3k-7b
+
+Built as designed, but for one number. The tests (42 new in four files, and today's files that part 4.4 names) are by the test author of 3k-7a, from this section alone; readings R683 to R693. All passed on the first run with the code.
+- 4.2 is wrong in one place: "874 characters, so the breakers always fit". The new kind `health` makes `Log stubs:` longer, and the longest view then left the breakers out. The room of `Log stubs:` is now 180, not 200.
+- `facts()` is asked before /status's transaction: nothing that a transaction calls may catch (C32).
+- A question over 60 s old that nobody closed is still sent; its buttons then answer "expired" (R692).
+- When the database is busy at the check of a question, nothing is sent and it is asked again (R693).
+- Planted bugs on the real code: 47 of 48 caught at first. The one left (the loop does not hand the facts on) was a hole in the tests: a test of telegram-loop.test.ts now holds it.
+- C146 is met. UNREVIEWED until R8. Nothing opens the log or starts the loops yet (3k-8).

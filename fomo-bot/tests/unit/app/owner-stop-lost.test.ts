@@ -44,7 +44,7 @@ function world(wrap: (d: OwnerHandlerDeps) => OwnerHandlerDeps = (d) => d): Worl
     anchors: w.anchors,
     ids: { nonceId: () => nonceOf((nonces += 1)) },
     decisions: { write: (ls: readonly DecisionInput[]) => void lines.push(...ls), stubs: () => Object.freeze({}) },
-    memory: { telegramDown: () => false },
+    memory: { telegramDown: () => false, facts: () => ({ breakers: [], chainSeen: true, cannotSell: [], records: { paused: 0, slow: 0, impossible: 0, notLater: 0 }, restarts: 0 }) },
   };
   return Object.assign(w, { lines, handler: wrap(handler) });
 }

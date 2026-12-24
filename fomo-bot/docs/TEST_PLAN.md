@@ -2140,6 +2140,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in step 3k-7b (s.24.26), readings R683 to R693:
+   - log-wiring: the health and boot lines (codes and counts, never an id), log files with a date in the future. late: the oldest 200 kept in order until the queue and the log exist.
+   - status-facts: each part of /status unknown alone; "Nothing was stopped." for a mistyped stop; the /help sentence.
+   - telegram-loop-question: a question closed while it waited is not sent, for /set, /panic and /sell. telegram-loop: the facts are asked at every /status.
+   - Planted bugs on the real code: 48, all caught (one only after a test was added).
+
    Done in step 3k-7a (s.24.26), readings R672 to R682:
    - own-breakers: when RESOURCES and TELEGRAM_DOWN open, how long they stay, what is told; a dead run loop is seen without a step.
    - run-loop-stops, run-loop-watch, run-loop-jobs: the KILL file first, C151 and C155, orders held long, one reconcile a minute, a busy file, the free disk space, the daily clean-up; one job that throws stops no other; nothing is ever lifted.

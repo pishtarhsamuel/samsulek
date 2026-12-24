@@ -19,7 +19,9 @@ import type { CheckedPlan } from '../risk/recheck.ts';
 import type { IntentInputs } from '../storage/repo-orders.ts';
 import type { EntryOutcome, EntryRequest, ExitOutcome, ExitRequest } from './approve-tx.ts';
 import type { AlertSink, EntryLatch } from './faults.ts';
+import type { HealthLog } from './health.ts';
 import type { SettleOutcome } from './settle-tx.ts';
+import type { BootReport } from './storage-boot.ts';
 
 const MAX_CODES = 16;
 /** Inputs kept a line: 32 numbers a line, less the four a builder may add (fractionBps, inputsLeftOut, inputsAsOf, exitSeq). */
@@ -219,6 +221,34 @@ export function ownerLine(command: string, outcome: string, at: number, set?: { 
 /** The Telegram loop's line (s.6: Telegram events as counts; step 8h part 3): codes and counts only, never an id or a text. */
 export function telegramLine(codes: readonly string[], counts: Readonly<Record<string, number>>, at: number): DecisionInput {
   return { at, kind: 'telegram', mode: 'paper', ref: {}, codes: codesOf(codes), nums: { ...counts } };
+}
+
+/** A breaker's change (PHASE3_DESIGN s.24.26; step 3k-7b): codes only. */
+export function healthLine(c: Parameters<HealthLog['change']>[0], at: number): DecisionInput {
+  const { breaker, venue, to, why } = c;
+  const codes = [`breaker:${breaker.toLowerCase().replaceAll('_', '-')}`, `to:${to}`, `why:${why}`, ...(venue === null ? [] : [`venue:${venue}`])];
+  return { at, kind: 'health', mode: 'paper', ref: {}, codes: codesOf(codes), nums: {} };
+}
+
+/** The process's first line (C44): what the boot found, as codes and counts, never an id; what could not be told is a code. */
+export function bootLine(r: BootReport, more: { readonly restarts: number | null; readonly futureDays: number | null }, at: number): DecisionInput {
+  const { restarts, futureDays } = more;
+  const codes = [
+    'boot:paper',
+    ...(restarts === null ? ['restarts-unknown'] : []),
+    ...(futureDays === null ? ['log-days-unknown'] : []),
+    ...r.warnings,
+    ...r.halts.map((h) => `halt:${h}`),
+  ];
+  const nums = {
+    schemaVersion: r.schemaVersion,
+    kill: r.killOn,
+    abandoned: r.abandoned.length,
+    openingsWithOrders: r.openingsWithOrders.length,
+    ...(restarts === null ? {} : { restarts }),
+    ...(futureDays === null ? {} : { futureDays }),
+  };
+  return { at, kind: 'boot', mode: 'paper', ref: {}, codes: codesOf(codes), nums };
 }
 
 export interface DecisionWriter {

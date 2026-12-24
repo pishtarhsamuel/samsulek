@@ -51,6 +51,7 @@ export const DECISION_KINDS = Object.freeze([
   'boot',
   'owner',
   'telegram',
+  'health',
 ] as const);
 export type DecisionKind = (typeof DECISION_KINDS)[number];
 
@@ -268,6 +269,27 @@ const stubText = (at: number, kind: DecisionKind, refs: Record<string, string>, 
 const utcDay = (at: number): string => new Date(at).toISOString().slice(0, 10);
 const dayAfter = (day: string): string => utcDay(Date.parse(`${day}T00:00:00Z`) + DAY_MS);
 
+/** The exactly named day files in `dir`, by date (non-days and other names left out). */
+const dayFilesIn = (fs: LogFs, dir: string): { readonly date: string; readonly name: string }[] =>
+  fs
+    .list(dir)
+    .map((name) => ({ name, date: FILE_NAME.exec(name)?.[1] }))
+    .filter((f): f is { readonly date: string; readonly name: string } => f.date !== undefined && isDay(f.date))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+
+/**
+ * How many day files are dated more than one day after `at` (they stop the rotation: C44, PHASE3_DESIGN s.24.26); no
+ * folder: 0; null when it cannot be told. Never throws.
+ */
+export function futureDayFiles(dir: string, at: number, fs: LogFs = nodeLogFs): number | null {
+  try {
+    const last = dayAfter(utcDay(at));
+    return fs.lstat(dir) === null ? 0 : dayFilesIn(fs, dir).filter((f) => f.date > last).length;
+  } catch {
+    return null;
+  }
+}
+
 function limitOf(name: string, v: unknown, max: number): number {
   if (v === undefined) {
     return max;
@@ -304,17 +326,9 @@ export function createDecisionLog(o: {
     }
   };
 
-  /** The exactly named day files there, by date (non-days and other names left out). */
-  const dayFiles = (): { readonly date: string; readonly name: string }[] =>
-    fs
-      .list(dir)
-      .map((name) => ({ name, date: FILE_NAME.exec(name)?.[1] }))
-      .filter((f): f is { readonly date: string; readonly name: string } => f.date !== undefined && isDay(f.date))
-      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-
   /** At most one deletion: the oldest regular day file 14 or more days before `day`, `day` never past the newest there + 1. */
   const rotate = (day: string): void => {
-    const files = dayFiles();
+    const files = dayFilesIn(fs, dir);
     // a day file dated more than a day after this one means a clock was wrong once: delete nothing while it is
     // there (the owner removes it by hand), so a far-future file never moves the bound below (review AG
     // re-check: risk, and security N1)

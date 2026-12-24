@@ -78,6 +78,7 @@ function loopWorld(): LoopWorld {
     timers: { timeoutSignal: () => new AbortController().signal, after: () => () => undefined },
     jitter: () => 0.5,
     shutdown: shutdown.signal,
+    facts: () => ({ breakers: [], chainSeen: true, cannotSell: [], records: { paused: 0, slow: 0, impossible: 0, notLater: 0 }, restarts: 0 }),
   });
   return { ...w, polls, answered, mono, shutdown, loop };
 }

@@ -75,7 +75,7 @@ function ownerWorld(): OwnerWorld {
     anchors: w.anchors,
     ids: { nonceId: () => nonceOf((o.nonces += 1)) },
     decisions: { write: (ls: readonly DecisionInput[]) => void lines.push(...ls), stubs: () => Object.freeze({ fill: 2 }) },
-    memory: { telegramDown: () => o.down },
+    memory: { telegramDown: () => o.down, facts: () => ({ breakers: [], chainSeen: true, cannotSell: [], records: { paused: 0, slow: 0, impossible: 0, notLater: 0 }, restarts: 0 }) },
   });
   return Object.assign(o, { handler });
 }

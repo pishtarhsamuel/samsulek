@@ -21,7 +21,8 @@
 //   and never throws; the mover formats each alert (an alert code that fails the code grammar or the text rule is
 //   stored under 'bad-alert-code', never as itself, so the rest of its text is the formatter's) and queues it in one transaction; the
 //   sender sends one message per 1.2 s to the paired owner (a confirmation with its two buttons, a coalesced alert with
-//   its count), marks it sent, and drops it on a 400 (never retried); the prune runs at most once an hour.
+//   its count), marks it sent, and drops it on a 400 (never retried); a question closed while it waited is dropped, not
+//   sent (PHASE3_DESIGN s.24.26); the prune runs at most once an hour.
 // - TELEGRAM_DOWN (D4 7; review AJ, risk 1): 30 minutes without a good poll, or 30 minutes a due message could not be
 //   sent; closed after 5 minutes of good polls (a failure restarts the five). Conflict and unauthorized are for good (until
 //   a restart). down() also reads the times itself, so it never waits for housekeeping, and reads true once run() has
@@ -34,9 +35,9 @@ import { isOwnId } from '../core/ids.ts';
 import { MESSAGE_MAX_CHARS, messageTextProblem } from '../core/redact.ts';
 import { isTimestamp } from '../core/time.ts';
 import { StorageError } from '../storage/sqlite.ts';
-import { claimPairing, markRejected, markSent, nextToSend, pruneTelegram, queueAlert, queueReply, readOffset, readOwnerId, readPairing, storeOffset } from '../storage/repo-telegram.ts';
+import { claimPairing, dropClosedQuestion, markRejected, markSent, nextToSend, pruneTelegram, queueAlert, queueReply, readOffset, readOwnerId, readPairing, storeOffset } from '../storage/repo-telegram.ts';
 import { checkOwner, isPairClaim, pairClaimOf } from '../telegram/auth.ts';
-import { alertText, droppedText, pairCodeNoticeText, pairedText, repairedText, slowDownText } from '../telegram/format.ts';
+import { alertText, droppedText, pairCodeNoticeText, pairedText, repairedText, slowDownText, type StatusFacts } from '../telegram/format.ts';
 import type { BotOutcome, BotTransport, Button } from '../telegram/transport.ts';
 import { decodeUpdates, type DecodedUpdate } from '../telegram/updates.ts';
 import { telegramLine } from './decisions.ts';
@@ -82,6 +83,8 @@ export interface TelegramLoopOptions {
   readonly transport: BotTransport;
   /** The owner's handler's needs (its memory is this loop's): the database, the guarded clock, the Rng's nonces, the decision writer. */
   readonly owner: Omit<OwnerHandlerDeps, 'memory'>;
+  /** What /status shows of the running parts (app/status-facts.ts, wired by cli/). */
+  readonly facts: () => StatusFacts;
   readonly mono: MonoClock;
   readonly timers: Timers;
   /** A number in [0, 1) for the backoff's jitter (cli/ hands in the Rng's). */
@@ -185,7 +188,7 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
     }
   };
 
-  const owner: OwnerHandlerDeps = Object.freeze({ ...o.owner, memory: Object.freeze({ telegramDown: isDown }) });
+  const owner: OwnerHandlerDeps = Object.freeze({ ...o.owner, memory: Object.freeze({ telegramDown: isDown, facts: () => o.facts() }) });
 
   // ---------------------------------------------------------------- alerts, lines and faults
 
@@ -510,6 +513,13 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
       const suffix = `\n(x${row.count})`;
       const text = row.kind === 'alert' && row.count > 1 && row.text.length + suffix.length <= MESSAGE_MAX_CHARS ? row.text + suffix : row.text;
       const nonce = row.confirmNonce;
+      if (nonce !== null) {
+        const at = clock.now();
+        if (db.transaction((tx) => dropClosedQuestion(tx, at, row.id, nonce))) {
+          line(['question-superseded']); // its buttons would do nothing
+          return 0;
+        }
+      }
       const buttons: readonly Button[] | null =
         nonce === null
           ? null

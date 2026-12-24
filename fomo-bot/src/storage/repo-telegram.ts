@@ -470,6 +470,23 @@ export function markRejected(tx: Tx, at: number, id: number): void {
   expectChanges(tx.run(DROP, atParam, 'rejected', messageId(id)), 1, 'dropping a rejected message');
 }
 
+/**
+ * A question whose confirmation is no longer open is dropped as overflow, and true; an open one stays, and false. Refused
+ * (row-count) when the message is not waiting.
+ */
+export function dropClosedQuestion(tx: Tx, at: number, id: number, nonce: string): boolean {
+  const atParam = msParam(at);
+  const message = messageId(id);
+  if (!isOwnId('nonce', nonce)) {
+    throw bad('an own confirmation nonce');
+  }
+  if (intCell(required(tx.get(CONFIRMATION_OPEN, nonce, nonce), 'the confirmation'), 'n', 0, 1) === 1) {
+    return false;
+  }
+  expectChanges(tx.run(DROP, atParam, 'overflow', message), 1, 'dropping a closed question');
+  return true;
+}
+
 const COUNTS =
   "SELECT count(*) FILTER (WHERE sent_at IS NULL AND dropped_at IS NULL) AS queued, count(*) FILTER (WHERE drop_reason = 'overflow') AS overflow, count(*) FILTER (WHERE drop_reason = 'rejected') AS rejected FROM outbox";
 

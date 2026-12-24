@@ -883,3 +883,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   refused every sale until a restart without saying so; now it tells you to restart it.
 - Dec 24, part 3k-7a: the main loop that looks after the bot once a second: your emergency stop first, then the money, the books, the disk and the clock.
   If the PC slept, the bot runs late, Telegram is silent or the disk is full, it stops new buys and tells you; selling goes on. Nothing starts it yet.
+- Dec 24, part 3k-7b: what you can see of the main loop. /status now says what stops new buys, whether the bot sees the chain, which coins cannot be sold now and how often it was restarted.
+  If you mistype a stop, it answers "Nothing was stopped."; a question that a newer one replaced is not sent any more; every start and every safety stop goes into the log.
