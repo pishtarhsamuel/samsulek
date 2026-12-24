@@ -10,12 +10,18 @@
 //   files can make them agree (s.16.11 D10);
 // - nodeFsProbe: lstat (with the link count, for the hard-link check), realpath, the file-system
 //   type (statfsSync on Linux; VERIFIED_FACTS V1) and chmod, for the boot's path checks.
-import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, statfsSync, writeFileSync } from 'node:fs';
+// Step 3k-8a (PHASE3_DESIGN s.24.27) adds, for the owner's programs: the start counter `<run>/starts.json`, the free disk
+// space, and the KILL file's making, look and delete. None of them throws, but clearKillFile for a mark that is no text.
+import { appendFileSync, chmodSync, lstatSync, readFileSync, realpathSync, renameSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { isTimestamp } from '../core/time.ts';
 import type { KillSentinel } from './faults.ts';
 
 export const KILL_FILE = 'KILL';
 export const ANCHOR_FILE = 'audit-anchor.json';
+export const STARTS_FILE = 'starts.json';
+/** RISK_POLICY s.8; 20 is far above the 3 that count. */
+export const START_RULES = Object.freeze({ windowMs: 1_800_000, keep: 20 });
 
 export interface AuditAnchor {
   readonly id: number;
@@ -74,6 +80,106 @@ export function createKillSentinel(runDir: string): KillSentinel {
       }
     },
   });
+}
+
+// ---------------------------------------------------------------- the KILL file, for the owner's programs
+
+const killThere = (file: string): boolean => {
+  try {
+    lstatSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Makes the KILL file, or marks the one that is there as new (P272: a reset-halt that waits then leaves it). */
+export function askKill(runDir: string): 'done' | 'no-folder' | 'failed' {
+  try {
+    const file = path.join(runDir, KILL_FILE);
+    try {
+      appendFileSync(file, 'KILL\n', { mode: 0o600 });
+      return 'done';
+    } catch (e) {
+      return killThere(file) ? 'done' : errnoOf(e) === 'ENOENT' ? 'no-folder' : 'failed'; // its presence is what counts
+    }
+  } catch {
+    return 'failed'; // no path at all
+  }
+}
+
+/** `mark` names this very file as it is now; null: something is there, or may be, and cannot be looked at. */
+export type KillFile = { readonly there: false } | { readonly there: true; readonly mark: string | null };
+
+export function lookKill(runDir: string): KillFile {
+  try {
+    const s = lstatSync(path.join(runDir, KILL_FILE), { bigint: true });
+    return Object.freeze({ there: true, mark: [s.dev, s.ino, s.size, s.mtimeNs, s.birthtimeNs].join(':') });
+  } catch (e) {
+    return errnoOf(e) === 'ENOENT' ? Object.freeze({ there: false }) : Object.freeze({ there: true, mark: null });
+  }
+}
+
+/** Deletes it only when it is still the one of `mark`. */
+export function clearKillFile(runDir: string, mark: string): 'gone' | 'newer' | 'failed' {
+  if (typeof mark !== 'string' || mark === '') {
+    throw new TypeError('the KILL file is deleted by the mark of the one that was shown');
+  }
+  const now = lookKill(runDir);
+  if (!now.there) {
+    return 'gone';
+  }
+  if (now.mark !== mark) {
+    return now.mark === null ? 'failed' : 'newer';
+  }
+  try {
+    unlinkSync(path.join(runDir, KILL_FILE));
+    return 'gone';
+  } catch (e) {
+    return errnoOf(e) === 'ENOENT' ? 'gone' : 'failed';
+  }
+}
+
+// ---------------------------------------------------------------- the start counter and the disk
+
+/** The stored starts; [] without a file, null when they cannot be read or are malformed. */
+function readStarts(file: string): readonly number[] | null {
+  try {
+    const list: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return Array.isArray(list) && list.length <= START_RULES.keep && list.every(isTimestamp) ? list : null;
+  } catch (e) {
+    return errnoOf(e) === 'ENOENT' ? [] : null;
+  }
+}
+
+/**
+ * Notes this start; how many others are within 30 minutes of it, in either direction (P267: a clock that stepped back
+ * forgets none). null: unreadable, malformed (then begun afresh), not written, or no usable time.
+ */
+export function countStart(runDir: string, now: number): number | null {
+  if (!isTimestamp(now)) {
+    return null;
+  }
+  try {
+    const file = path.join(runDir, STARTS_FILE);
+    const temp = `${file}.tmp`;
+    const before = readStarts(file);
+    writeFileSync(temp, JSON.stringify([...(before ?? []), now].slice(-START_RULES.keep)), { mode: 0o600 });
+    renameSync(temp, file);
+    return before === null ? null : before.filter((t) => Math.abs(now - t) <= START_RULES.windowMs).length;
+  } catch {
+    return null;
+  }
+}
+
+/** Free bytes for this user where the folder is; null on any error or a number that makes no sense. */
+export function freeBytes(dir: string): number | null {
+  try {
+    const { bavail, bsize } = statfsSync(dir);
+    return Number.isFinite(bavail) && Number.isFinite(bsize) && bsize > 0 && bavail >= 0 ? bavail * bsize : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createAnchorFile(runDir: string): AnchorStore {

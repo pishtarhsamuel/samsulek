@@ -779,6 +779,32 @@ function setUp(conn: DatabaseSync, file: string, o: Opening, memory: boolean): v
 }
 
 /**
+ * For the run lock only (storage/run-lock.ts; PHASE3_DESIGN s.24.27, P260): a file of its own, held by an open exclusive
+ * transaction in a rollback journal. null: another process holds it. Nothing is ever written to it.
+ */
+export function takeExclusive(file: string, busyTimeoutMs: number): { close(): void } | null {
+  checkOpen(file, { busyTimeoutMs, create: true }, false);
+  let conn: DatabaseSync | null = null;
+  try {
+    const c = new DatabaseSync(file, { timeout: busyTimeoutMs, allowExtension: false, defensive: true });
+    conn = c;
+    const mode = c.prepare('PRAGMA journal_mode = DELETE').get() as { readonly journal_mode?: unknown } | undefined;
+    if (mode?.journal_mode !== 'delete') {
+      throw new StorageError('pragma', 'the lock file refused its journal mode');
+    }
+    c.exec('BEGIN EXCLUSIVE');
+    return Object.freeze({ close: (): void => c.close() });
+  } catch (e) {
+    conn?.close();
+    const error = e instanceof StorageError ? e : storageErrorOf(e);
+    if (error.sqliteCode !== null && (error.sqliteCode & 0xff) === 5) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
  * Opens the bot's database file (or ':memory:'), refusing a file of another program, a missing file
  * when create is false, and any setting SQLite does not confirm.
  */

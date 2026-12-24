@@ -186,7 +186,7 @@ The model question of 2026-12-22 is settled (2026-12-23): the owner stays on the
 model; the owner agreed to pin them to the stronger one if the session ever moves to a cheaper model (.claude/agents/, not changed).
 **3k-7a is built** (2026-12-24, s.24.26: the run loop and the breakers RESOURCES and TELEGRAM_DOWN; planted bugs 48 of 49, the last changes nothing; UNREVIEWED until R8). **3k-7b is built** too (s.24.26 part 4: log lines, late sinks, /status, /help, superseded questions; planted bugs all caught; UNREVIEWED until R8).
 **3k-8 is under way** (the process; the owner said yes on 2026-12-24 and wants no questions). Its design is s.24.27 (P260 to P274, C170 to C172; free: P275 to P279, C173, C174), in three parts:
-**next 3k-8a** (run lock, run folder files, terminal), then 3k-8b (setup, pair, kill, reset-halt, fomo.cmd), 3k-8c (start and stop); tests first, readings from R694. Then R8, 3k-9.
+**3k-8a is built** (run lock, run folder files, terminal; planted bugs done; UNREVIEWED until R8), **next 3k-8b** (setup, pair, kill, reset-halt, fomo.cmd), then 3k-8c (start and stop); tests first, readings from R705. Then R8, 3k-9.
 Overall progress: about 92% on the figure used so far, which counts the building of Phase 3's software; by the
 brief's phases (BUILD_PROMPT s.15: 0 to 8) the bot is late in Phase 3 of 8, with strategies (4), exits and reports
 (5), the security audit (6), the server paper soak (7, weeks of waiting by design) and live readiness (8) still ahead.

@@ -2140,6 +2140,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in step 3k-8a (s.24.27), readings R694 to R704:
+   - run-lock: real child processes. Held through garbage collection, freed by a hard end of the process, one taker at a time; a deleted or replaced file is noticed.
+   - run-folder: the starts of the last 30 minutes (this one not counted, a broken file is unknown), the KILL file made, marked as new, and deleted only when it is the one that was seen; free space.
+   - terminal: each refusal of `begin` and their order, the token gone from the environment after every refusal behind it, a waiting upgrade refused, no question without a terminal.
+   - terminal-question: a fake keyboard. The prompt only after raw mode, nothing of a hidden answer on the screen, backspace, and no answer after Ctrl+C or a key that is no text.
+   - Planted bugs on the real code: 42; one needed a new test, two change nothing.
+
    Done in step 3k-7b (s.24.26), readings R683 to R693:
    - log-wiring: the health and boot lines (codes and counts, never an id), log files with a date in the future. late: the oldest 200 kept in order until the queue and the log exist.
    - status-facts: each part of /status unknown alone; "Nothing was stopped." for a mistyped stop; the /help sentence.

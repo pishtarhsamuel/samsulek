@@ -885,3 +885,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   If the PC slept, the bot runs late, Telegram is silent or the disk is full, it stops new buys and tells you; selling goes on. Nothing starts it yet.
 - Dec 24, part 3k-7b: what you can see of the main loop. /status now says what stops new buys, whether the bot sees the chain, which coins cannot be sold now and how often it was restarted.
   If you mistype a stop, it answers "Nothing was stopped."; a question that a newer one replaced is not sent any more; every start and every safety stop goes into the log.
+- Dec 24, part 3k-8a: the base of the programs you will type. Only one bot can run on one folder, even after a crash; your Telegram token stays hidden when you paste it;
+  and your emergency-stop file is only removed when it is the one you were shown. No program uses this yet.

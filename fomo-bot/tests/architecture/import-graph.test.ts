@@ -204,7 +204,10 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // one authority, one boot and one engine per process: no other app/ file can make a second authority
   // or start a second engine, and only the process entry starts one (6d, STORAGE_DESIGN s.16.3, D14)
   'app/authority.ts': { allows: (rel) => rel === 'app/engine.ts', who: 'app/engine.ts (one authority per process)' },
-  'app/storage-boot.ts': { allows: (rel) => rel === 'app/engine.ts', who: 'app/engine.ts (the boot runs once, before the authority)' },
+  // step 3k-8a (s.24.27): the programs that open the database without the engine check its folder with the boot's own function
+  'app/storage-boot.ts': { allows: (rel) => rel === 'app/engine.ts' || rel === 'cli/terminal.ts', who: 'app/engine.ts (the boot runs once, before the authority) and cli/terminal.ts (checkDataPath and BootError only, s.24.27)' },
+  // step 3k-8a (s.24.27, P260): one bot per data folder; pair and kill work beside a running bot and take no lock
+  'storage/run-lock.ts': { allows: (rel) => ['cli/start.ts', 'cli/setup.ts', 'cli/reset-halt.ts'].includes(rel), who: 'cli/start.ts, cli/setup.ts and cli/reset-halt.ts (the programs that hold the lock, s.24.27)' },
   'app/engine.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry)' },
   // one time guard per process, made by the engine (step 7g; CHAIN_DESIGN s.10, rule 6): the guarded
   // clock and the guard's verdict are the engine's to hand out, never a second guard's
@@ -627,6 +630,8 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     why: 'a stored verdict is a record: its writer reaches no order, no approval, no clock and no vet (s.22.8, A12)',
   },
 };
+/** The run lock (step 3k-8a): the one file that names sqlite.ts's takeExclusive and the lock's file. */
+const RUN_LOCK_FILE = 'storage/run-lock.ts';
 /**
  * Where A12 allows a file but only some of its values (step 3g-3, PHASE3_DESIGN s.20.1's import table: fomo/trades.ts
  * takes "isOnCurve only" from venues/pda.ts; step 3h-4, s.21.12: app/data-jobs.ts takes AUDIT_RULES only from
@@ -660,6 +665,8 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   },
   // step 3k-7b (s.24.26, 4.5): the log is opened and its alert sent as T1 sends one
   'app/log-wiring.ts': { 'app/approve-tx.ts': ['alertSafely'] },
+  // step 3k-8a (s.24.27): the check of the data folder, and what its refusal is called; never the boot itself
+  'cli/terminal.ts': { 'app/storage-boot.ts': ['checkDataPath', 'BootError'] },
 };
 
 /**
@@ -1582,6 +1589,14 @@ export function checkSource(rel: string, text: string): string[] {
     // the wrapper over a connection that is already open is for the fault-injection tests: no source file uses it
     if (rel !== SQLITE_FILE && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'wrapConnection') {
       problems.push(`${rel}: wrapConnection is for the storage tests only (the bot opens databases with openDb)`);
+    }
+    // step 3k-8a (PHASE3_DESIGN s.24.27, P260): a handle that is no checked database, for the run lock's file alone
+    if (rel !== SQLITE_FILE && rel !== RUN_LOCK_FILE && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'takeExclusive') {
+      problems.push(`${rel}: takeExclusive is named by ${RUN_LOCK_FILE} alone (s.24.27, P260)`);
+    }
+    // the lock's file is opened by nobody else: closing any other handle of it would drop the lock on POSIX (s.24.18)
+    if (rel !== RUN_LOCK_FILE && (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) && node.text.toLowerCase().includes('lock.sqlite')) {
+      problems.push(`${rel}: the name of the lock's file stands in ${RUN_LOCK_FILE} alone (s.24.27)`);
     }
     // no "any": a value cast to it hides its type from the typed rules (the SQL rule below), and from the type check
     if (node.kind === ts.SyntaxKind.AnyKeyword) {
@@ -8199,8 +8214,9 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
           'storage/repo-requests.ts': ['pruneRequests'],
         },
         'app/log-wiring.ts': { 'app/approve-tx.ts': ['alertSafely'] },
+        'cli/terminal.ts': { 'app/storage-boot.ts': ['checkDataPath', 'BootError'] },
       },
-      'ten files, nineteen targets (the last seven: steps 3k-7a and 3k-7b, their canaries at the end; the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
+      'eleven files, twenty targets (the last eight: steps 3k-7a, 3k-7b and 3k-8a, their canaries at the end; the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
@@ -9445,5 +9461,30 @@ describe('step 3k-7a: the run loop and the own breakers, who makes them and what
       ['app/late.ts', log, 'ops/decision-log.ts may be imported at runtime only by app/decisions.ts'],
     ]);
     allows([[WIRING, log], [WIRING, take('alertSafely', './approve-tx.ts')], ['app/status-facts.ts', "import type { StatusFacts } from '../telegram/format.ts';\nexport type F = StatusFacts;"]]);
+  });
+
+  it("CANARY (3k-8a, s.24.27): the run lock, who takes it and who names its parts; of the boot cli/terminal.ts takes the folder check only", () => {
+    const LOCK = 'storage/run-lock.ts';
+    const lock = take('takeRunLock', '../storage/run-lock.ts');
+    const held = `${LOCK} may be imported at runtime only by cli/start.ts, cli/setup.ts and cli/reset-halt.ts`;
+    const alone = `takeExclusive is named by ${LOCK} alone`;
+    const name = `the name of the lock's file stands in ${LOCK} alone`;
+    const two = 'takes only checkDataPath, BootError from app/storage-boot.ts';
+    flaggedFor([
+      ...['cli/pair.ts', 'cli/kill.ts', 'cli/terminal.ts', 'cli/Start.ts', 'app/engine.ts'].map((rel) => [rel, lock, held] as const),
+      ['cli/start.ts', take('takeExclusive', '../storage/sqlite.ts'), alone],
+      ['storage/repo-x.ts', "import * as db from './sqlite.ts';\nexport const f = (): unknown => db['takeExclusive'];", alone],
+      ['cli/start.ts', "export const f = 'run/lock.sqlite';", name],
+      ['app/run-files.ts', 'export const f = (d: string): string => `${d}/lock.sqlite-journal`;', name],
+      ['cli/terminal.ts', take('bootStorage', '../app/storage-boot.ts'), two],
+      ['cli/terminal.ts', "import * as boot from '../app/storage-boot.ts';\nexport const f = (): unknown => boot.checkDataPath();", two],
+      ['cli/start.ts', take('checkDataPath', '../app/storage-boot.ts'), 'app/storage-boot.ts may be imported at runtime only by app/engine.ts'],
+    ]);
+    allows([
+      ...['cli/start.ts', 'cli/setup.ts', 'cli/reset-halt.ts'].map((rel) => [rel, lock] as const),
+      [LOCK, "import { takeExclusive } from './sqlite.ts';\nexport const f = (): unknown => takeExclusive('lock.sqlite', 1);"],
+      ['cli/terminal.ts', "import { BootError, checkDataPath, type BootOptions } from '../app/storage-boot.ts';\nexport const f = (o: BootOptions, e: unknown): boolean => {\n  checkDataPath(o);\n  return e instanceof BootError;\n};"],
+      ['cli/kill.ts', "import type { RunLock } from '../storage/run-lock.ts';\nexport type L = RunLock; // never lock.sqlite"],
+    ]);
   });
 });

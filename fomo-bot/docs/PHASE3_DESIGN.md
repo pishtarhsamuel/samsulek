@@ -10921,3 +10921,15 @@ Met here: C42, C43, C44, C147, C148 (but for the runbook's part), C168, and C167
   (4) `hurry` after a fatal fault: a sale under way is booked at its worst case. (5) `endWaitMs`: s.24.10 sets no number for that wait. (6) `START_RULES.keep`, 20, has no source; it can only make the count stricter.
 - For the owner: nothing to decide. No limit moves.
 - Not verified: no code, test or typecheck was run. `import.meta.main` is in the pinned types, and works in Node 26.13.0 with our flags (tried 2026-12-24 by the main session, as did the exclusive lock of an empty file); not tried against import-graph.test.ts. fomo.cmd was not run. Everything in the right column of part 6.
+
+#### 9. As built: 3k-8a
+
+The tests (35 in three new files, and the import rules) are by the test-engineer, from part 3 alone; readings R694 to R704. Different from part 3, each because an architecture rule stands and was not loosened:
+- `same()` **throws** a StorageError when the file cannot be looked at, where part 3 said "true": every catch in storage/ ends with a throw. 3k-8c's look once a minute must catch it and treat it as unchanged.
+- `openReady(h, t, dataDir, now): Db | null` says its reason itself: a database handle may stand in no other union.
+- `same()` compares device and inode by `lstat`; `takeRunLock` does not resolve links (the path rules refuse them).
+- A question's prompt is written only after raw mode is on: a hidden answer pasted very quickly was shown before (seen on a real pseudo-terminal). Texts go out with `writeSync`, so that nothing is lost at `process.exit`.
+- `interactive` needs `isTTY === true` on both ends (a pipe gives undefined).
+- Planted bugs on the real code: 42. 38 caught; one showed a needless line (a link resolved, now gone); one was a hole in the tests (a Windows folder was never tried; a test now holds it); two change nothing (IMMEDIATE instead of EXCLUSIVE between two takers; asking without a terminal, where raw mode fails anyway).
+- The question itself (echo, backspace, hidden answers, Ctrl+C, no raw mode) had only been tried by hand: 7 tests with a fake keyboard hold it now (terminal-question.test.ts, by the main session after the code; 6 more planted bugs, all caught).
+- UNREVIEWED until R8. Nothing calls these yet. Raw mode on the owner's Windows PC is still C170, `same()` over an hour C171.
