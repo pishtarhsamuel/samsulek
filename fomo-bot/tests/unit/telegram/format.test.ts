@@ -502,6 +502,22 @@ describe('alerts (s.7, R6)', () => {
     assert.match(t, /[Ss]elling goes on/);
   });
 
+  it("the run loop's seven say what they mean, word for word, and can be sent (PHASE3_DESIGN s.24.26, 3.3)", () => {
+    const texts: readonly (readonly [code: string, severity: string, words: string])[] = [
+      ['loop-late', 'warn', 'The bot was more than 5 seconds late for 30 seconds, or its clock could not be read. No new buys until 10 minutes are normal. Selling goes on.'],
+      ['slept', 'warn', 'The bot stood still for more than a minute (did the PC sleep?). No new buys for 15 minutes. Check /positions.'],
+      ['restart-loop', 'warn', 'The bot was started more than 3 times in 30 minutes, or it cannot count its starts. No new buys for 15 minutes.'],
+      ['order-held-long', 'warn', 'An order has been running for more than 5 minutes. The bot waits for it.'],
+      ['disk-low', 'warn', 'Less than 300 MB is free on the disk. New buys are stopped until you make room and lift the halt at the PC. Selling goes on.'],
+      ['disk-unknown', 'warn', 'The bot cannot see how much disk space is free. No new buys until it can. Selling goes on.'],
+      ['breaker-clear:resources', 'info', 'The bot runs normally again. New buys may start, unless something else stops them (/status).'],
+    ];
+    for (const [code, severity, words] of texts) {
+      assert.equal(sendable(alertText({ code, severity, count: 1 })), `Alert (${severity}): ${code}\n${words}`);
+      assert.match(sendable(alertText({ code, severity, count: 12 })), / x12\n/);
+    }
+  });
+
   it('any other alert names its code and severity, and its count when coalesced', () => {
     assert.match(sendable(alertText({ code: 'config-clock-behind', severity: 'warn', count: 1 })), /config-clock-behind/);
     assert.match(sendable(alertText({ code: 'error:paper-look-ahead', severity: 'bug', count: 3 })), /x3/);

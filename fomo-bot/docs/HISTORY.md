@@ -881,3 +881,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   can test by a pretend sale whether a coin you hold can still be sold; that test stays off until one cost figure is settled.
 - Dec 24, review R7: both safety reviewers approved the parts that sell. Fixed after it: if a data server lied about the chain's time, the bot could have
   refused every sale until a restart without saying so; now it tells you to restart it.
+- Dec 24, part 3k-7a: the main loop that looks after the bot once a second: your emergency stop first, then the money, the books, the disk and the clock.
+  If the PC slept, the bot runs late, Telegram is silent or the disk is full, it stops new buys and tells you; selling goes on. Nothing starts it yet.

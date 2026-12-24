@@ -10573,3 +10573,14 @@ Needs, all built: `ExitLoop.look`, `needsReconcile`, `report`; `TelegramLoop.rea
 - Without a source in RISK_POLICY, ENGINE or ARCHITECTURE: the 15 s (s.24.23), the 200 kept entries (s.24.14), the 60 s after a failed reconcile or a refused clean-up (from s.24.23's "at most once a minute").
 - For the owner: nothing to decide. Good to know: no new buys for at least 5 minutes after every start, and for 15 after a sleep or too many restarts.
 - Not verified: no test, typecheck or lint was run. What both clocks do when Windows sleeps (U52); statfs on Windows (U54); the 874 characters are s.24.23's count.
+
+#### 7. As built: 3k-7a
+
+Built as designed. The tests (56 new in four files, 4 in three of today's) are by the test author of 3k-5b and R7, from this section alone; readings R672 to R682.
+- They found one real fault in the first version: a KILL that could not be stored did not hold the loop's other database jobs back (P252). Two more findings were the architecture rules' (a database method named without a call, the loop's `start` handed on).
+- A sleep is told once, as `slept`, and not as `loop-late` too.
+- After a clock that went back, every job is due at once, and an order's five minutes start again; an order that was told is not told twice.
+- A KILL file that was seen is stored even if somebody deletes the file before the write works.
+- While KILL or the disk halt cannot be stored, the fatal message comes with every try, every 15 s. Equal messages that still wait are joined in the queue, and that queue needs the same database, so no limit was added; R8 looks at it.
+- Planted bugs on the real code: 48 of 49. The one left changes nothing: `persistKillTx` marks KILL itself before it writes.
+- UNREVIEWED until R8. Nothing starts this loop yet (3k-8).

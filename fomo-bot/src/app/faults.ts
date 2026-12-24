@@ -74,7 +74,8 @@ export interface Fault {
  * is the equity observation, jump its confirmation, config-due the engine's config step and owner the
  * owner's commands (6e); settle is T3 and the submitted mark (8e), paper-run the paper executor's bug (8e),
  * paper-exit a paper sell or close that did not reach its settlement (8e); shadow the 2x shadow's run or record (8i),
- * never an exit site: a shadow never stops or delays a trade; record is Phase 3's records (3i), no exit site either.
+ * never an exit site: a shadow never stops or delays a trade; record is Phase 3's records (3i), no exit site either;
+ * run-loop is a job of the run loop that threw (3k-7), no exit site.
  */
 export type FaultSite =
   | 't1-buy'
@@ -96,7 +97,8 @@ export type FaultSite =
   | 'reconcile'
   | 'telegram'
   | 'shadow'
-  | 'record';
+  | 'record'
+  | 'run-loop';
 /** A fault here stopped a sale: it always alerts (review T, risk 4). */
 const EXIT_SITES: ReadonlySet<FaultSite> = new Set<FaultSite>(['t1-exit', 't2-exit', 'paper-exit']);
 

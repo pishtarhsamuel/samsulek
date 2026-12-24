@@ -2140,6 +2140,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in step 3k-7a (s.24.26), readings R672 to R682:
+   - own-breakers: when RESOURCES and TELEGRAM_DOWN open, how long they stay, what is told; a dead run loop is seen without a step.
+   - run-loop-stops, run-loop-watch, run-loop-jobs: the KILL file first, C151 and C155, orders held long, one reconcile a minute, a busy file, the free disk space, the daily clean-up; one job that throws stops no other; nothing is ever lifted.
+   - reconcile-tx: no recovery while an order runs (C43). import-graph: what the two files may import, and who may import them.
+   - Planted bugs on the real code: 48 of 49, the last without an effect.
+
    Done in review R7's fix round (s.24.25), readings from R665:
    - exit-loop, authority, engine, approval: the authority's slot far above the chain's is told every 30 minutes; a failed test sale is told again; fewer marks while a sale runs.
    - vet: a holder list that nobody could date is refused. import-graph: one seller in the code (P285).

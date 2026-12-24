@@ -175,6 +175,10 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   'app/paper-step.ts': { allows: (rel) => rel === 'app/exit-loop.ts', who: 'app/exit-loop.ts (one seller, s.24.25; Phase 4 adds its buy file, C138)' },
   // step 3k-5b (s.24.23): the exit loop is made once, by the start; neither the engine nor the run loop makes a second one
   'app/exit-loop.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (one exit loop per process, s.24.23)' },
+  // step 3k-7a (s.24.26, 3.6): the run loop and the process's own breakers are made once, by the start: the engine is handed the
+  // breakers, and nobody makes a second pair that nothing feeds
+  'app/run-loop.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (one run loop per process, s.24.26)' },
+  'app/own-breakers.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (made before the engine, s.24.26)' },
   'app/owner-stop.ts': { allows: (rel) => rel === 'app/owner.ts', who: 'app/owner.ts (after the owner check, s.24.19)' },
   'storage/repo-pairing.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (`fomo pair` at the server)' },
   'storage/repo-owner.ts': {
@@ -354,6 +358,13 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     ],
     why: 'it decides when an exit is tried, and sells only through the exit step and the paper step (s.24.23)',
   },
+  // step 3k-7a (s.24.26, 3.6): the run loop looks after the engine and trades nothing: it is handed the exit loop's look(), the
+  // breakers and the clocks, and takes by name (NAMED_IMPORTS_ONLY) what stops, observes, reconciles and cleans up
+  'app/run-loop.ts': {
+    files: ['app/loops.ts', 'app/approve-tx.ts', 'app/day-tx.ts', 'app/reconcile-tx.ts', 'app/faults.ts', 'storage/repo-flags.ts', 'storage/repo-requests.ts'],
+    why: 'it stops, observes, reconciles and cleans up; it cannot lift, sell or buy (s.24.26)',
+  },
+  'app/own-breakers.ts': { files: [], why: 'its clock, its sinks and Telegram are handed to it (s.24.26)' },
   'app/shadow-step.ts': {
     files: ['execution/paper-exec.ts', 'execution/paper-model.ts', 'portfolio/shadow.ts', 'storage/repo-shadow.ts', 'app/faults.ts'],
     why: 'it never builds a plan, gets a token or writes the books (invariant 23)',
@@ -627,6 +638,15 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   'storage/repo-owner-requests.ts': { 'storage/repo-telegram.ts': ['readOwnerId'] },
   // step 3k-5b: the exit loop sends its alerts as T1 does, and approves nothing itself
   'app/exit-loop.ts': { 'app/approve-tx.ts': ['alertSafely'] },
+  // step 3k-7a (s.24.26, 3.6): KILL and a halt are set, never lifted; the reconciler, not the boot's recovery; the two clean-ups
+  'app/run-loop.ts': {
+    'app/approve-tx.ts': ['alertSafely', 'persistKillTx', 'persistHaltTx'],
+    'app/day-tx.ts': ['observeDayTx', 'createDayWatch'],
+    'app/reconcile-tx.ts': ['reconcilePaperTx'],
+    'app/faults.ts': ['classify'],
+    'storage/repo-flags.ts': ['pruneBans'],
+    'storage/repo-requests.ts': ['pruneRequests'],
+  },
 };
 
 /**
@@ -8157,8 +8177,16 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
         'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate', 'takeOwnerUpdate'], 'storage/repo-requests.ts': ['activeOrders', 'requestCovers'] },
         'storage/repo-owner-requests.ts': { 'storage/repo-telegram.ts': ['readOwnerId'] },
         'app/exit-loop.ts': { 'app/approve-tx.ts': ['alertSafely'] },
+        'app/run-loop.ts': {
+          'app/approve-tx.ts': ['alertSafely', 'persistKillTx', 'persistHaltTx'],
+          'app/day-tx.ts': ['observeDayTx', 'createDayWatch'],
+          'app/reconcile-tx.ts': ['reconcilePaperTx'],
+          'app/faults.ts': ['classify'],
+          'storage/repo-flags.ts': ['pruneBans'],
+          'storage/repo-requests.ts': ['pruneRequests'],
+        },
       },
-      'eight files, twelve targets (the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
+      'nine files, eighteen targets (the last six: step 3k-7a, their canaries at the end; the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
@@ -9338,5 +9366,51 @@ describe('review R7: one seller in the code (PHASE3_DESIGN s.24.25, P285)', () =
       ]);
       allows([[rel, `import type * as t1 from '${file}';\nexport type E = t1.EntryOutcome;`]]);
     }
+  });
+});
+
+describe('step 3k-7a: the run loop and the own breakers, who makes them and what they take (PHASE3_DESIGN s.24.26, 3.6)', () => {
+  const RUN = 'app/run-loop.ts';
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+  /** A named import of `name`, and a use that only calls it. */
+  const take = (name: string, file: string): string => `import { ${name} } from '${file}';\nexport const f = (): unknown => ${name}();`;
+
+  it('CANARY: both are made by cli/start.ts alone; their types are free', () => {
+    for (const [file, name] of [['run-loop', 'createRunLoop'], ['own-breakers', 'createOwnBreakers']] as const) {
+      const use = take(name, `../app/${file}.ts`);
+      const only = `app/${file}.ts may be imported at runtime only by cli/start.ts`;
+      flaggedFor([
+        ...['app/engine.ts', 'app/exit-loop.ts', 'app/telegram-loop.ts', 'cli/setup.ts', 'cli/Start.ts', ...(file === 'run-loop' ? [] : [RUN])].map((rel) => [rel, use, only] as const),
+        ['cli/start.ts', `export * from '../app/${file}.ts';`, only],
+      ]);
+      allows([['cli/start.ts', use], ['app/engine.ts', `import type * as m from './${file}.ts';\nexport type M = typeof m;`]]);
+    }
+  });
+
+  it('CANARY: the run loop takes ten values by name, and nothing that lifts, sells or buys; the own breakers take none', () => {
+    const named = (names: string, file: string): string => `takes only ${names} from ${file}`;
+    const runs = `${RUN}: may import at runtime only`;
+    flaggedFor([
+      [RUN, take('finishRequest', '../storage/repo-requests.ts'), named('pruneRequests', 'storage/repo-requests.ts')],
+      [RUN, take('recoverAtBoot', './reconcile-tx.ts'), named('reconcilePaperTx', 'app/reconcile-tx.ts')],
+      [RUN, take('demote', '../storage/repo-flags.ts'), named('pruneBans', 'storage/repo-flags.ts')],
+      [RUN, take('createEntryLatch', './faults.ts'), named('classify', 'app/faults.ts')],
+      [RUN, "import * as day from './day-tx.ts';\nexport const f = (): unknown => day.observeDayTx();", named('observeDayTx, createDayWatch', 'app/day-tx.ts')],
+      [RUN, take('markRefusal', './approve-tx.ts'), named('alertSafely, persistKillTx, persistHaltTx', 'app/approve-tx.ts')],
+      [RUN, take('createExitLoop', './exit-loop.ts'), runs],
+      [RUN, take('applyDueTx', './config-tx.ts'), runs],
+      [RUN, take('confirmJumpTx', './jump-tx.ts'), runs],
+      ['app/own-breakers.ts', take('alertSafely', './approve-tx.ts'), 'app/own-breakers.ts: may import at runtime only'],
+    ]);
+    allows([
+      [RUN, "import { alertSafely, persistHaltTx, persistKillTx, type EngineDeps } from './approve-tx.ts';\nexport const f = (e: EngineDeps): unknown => [alertSafely(e), persistHaltTx(e), persistKillTx(e)];"],
+      [RUN, take('pruneBans', '../storage/repo-flags.ts')],
+      [RUN, "import type { OwnBreakers } from './own-breakers.ts';\nexport type B = OwnBreakers;"],
+      ['app/own-breakers.ts', "import type { HealthLog } from './health.ts';\nexport type L = HealthLog;"],
+    ]);
   });
 });

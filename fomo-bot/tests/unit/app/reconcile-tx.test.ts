@@ -108,6 +108,20 @@ describe('app/reconcile-tx.ts: the paper reconciler (step 8f)', () => {
     assert.equal(lines.length, 1);
   });
 
+  it('at the boot with an order a run holds: a TypeError, and no row changes (C43, PHASE3_DESIGN s.24.26; P: not asked)', () => {
+    const w = txWorld();
+    const held = buy(w, 1);
+    const other = buy(w, 2);
+    assert.equal(markSubmittedTx(w.store, other.orderId), 'ok');
+    const rows = (): unknown => [w.db.all('SELECT * FROM orders ORDER BY id'), w.db.all('SELECT * FROM positions ORDER BY id'), readBook(w.db, 'paper').account.sol, halts(w)];
+    const before = rows();
+    const { d, lines } = deps(w, new Set([held.orderId]));
+    assert.throws(() => recoverAtBoot(d), TypeError);
+    assert.deepEqual(rows(), before);
+    assert.deepEqual([lines.length, w.alerts.seen.length], [0, 0]);
+    assert.deepEqual(recoverAtBoot(deps(w).d), { kind: 'ok', restarted: 2 }, 'and with none held it does its work');
+  });
+
   it('periodically: a consistent book after a landed buy is ok, with counts only', () => {
     const w = txWorld();
     const p = buy(w, 1);

@@ -9,7 +9,8 @@
 //   and any mismatch, an order
 //   whose plan cannot be read included, sets the paper-ledger:paper halt (only the owner lifts it, at the server),
 //   with a bug alert and the entry latch. Exits go on.
-// Its lines hold counts and codes only (review AG, security). It never throws: a fault is reported at 'reconcile'.
+// Its lines hold counts and codes only (review AG, security). A fault is reported at 'reconcile';
+// nothing here throws but recoverAtBoot called while an order runs (C43).
 import type { Lamports, MicroLamportsPerCu } from '../core/units.ts';
 import { attemptFees, paperModel, type PaperAttempt, type PaperFill, type PaperModel } from '../execution/paper-model.ts';
 import { paperProblems } from '../portfolio/reconcile.ts';
@@ -119,6 +120,9 @@ function restartAll(deps: ReconcileDeps, orders: readonly ReconcileOrder[]): { r
 
 /** C67: every paper order a crash left approved or submitted is failed with every allowed attempt charged. */
 export function recoverAtBoot(deps: ReconcileDeps): ReconcileOutcome {
+  if (deps.running.size !== 0) {
+    throw new TypeError('recoverAtBoot runs before any order does: a running one must not be booked as cut off (C43)');
+  }
   try {
     const view = readView(deps);
     const left = view.orders.filter((o) => o.status === 'approved' || o.status === 'submitted');

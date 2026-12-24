@@ -771,6 +771,14 @@ const ALERTS: Readonly<Record<string, string>> = Object.freeze({
   'exit-rest-locked': 'Sold, but its account could not be closed yet: the rent stays locked. The bot keeps trying.',
   'exit-no-pool': 'The bot does not know where it bought this coin, so it cannot sell it.',
   'exit-loop-failed': 'The part that sells failed five times in a row. New buys are off until a restart. It keeps trying.',
+  // the run loop and its breakers (s.24.26)
+  'loop-late': 'The bot was more than 5 seconds late for 30 seconds, or its clock could not be read. No new buys until 10 minutes are normal. Selling goes on.',
+  slept: 'The bot stood still for more than a minute (did the PC sleep?). No new buys for 15 minutes. Check /positions.',
+  'restart-loop': 'The bot was started more than 3 times in 30 minutes, or it cannot count its starts. No new buys for 15 minutes.',
+  'order-held-long': 'An order has been running for more than 5 minutes. The bot waits for it.',
+  'disk-low': 'Less than 300 MB is free on the disk. New buys are stopped until you make room and lift the halt at the PC. Selling goes on.',
+  'disk-unknown': 'The bot cannot see how much disk space is free. No new buys until it can. Selling goes on.',
+  'breaker-clear:resources': 'The bot runs normally again. New buys may start, unless something else stops them (/status).',
 });
 
 /** To the new owner, after a matching /pair (s.7). */
