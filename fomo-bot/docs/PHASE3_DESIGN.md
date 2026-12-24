@@ -10594,3 +10594,330 @@ Built as designed, but for one number. The tests (42 new in four files, and toda
 - When the database is busy at the check of a question, nothing is sent and it is asked again (R693).
 - Planted bugs on the real code: 47 of 48 caught at first. The one left (the loop does not hand the facts on) was a hole in the tests: a test of telegram-loop.test.ts now holds it.
 - C146 is met. UNREVIEWED until R8. Nothing opens the log or starts the loops yet (3k-8).
+
+### 24.27 Step 3k-8 in detail: the process, in three parts (3k-8a, 3k-8b, 3k-8c)
+
+Written against 4a0d8d0, UNREVIEWED until R8. The step adds what the owner types: `fomo setup`, `start`, `pair`, `kill` and `reset-halt`, the lock that keeps a second bot out, and the orderly stop. It joins parts that are built already and adds no trading rule.
+It cannot buy (no caller of T1 for a buy, Phase 4) and cannot go live: no command, argument or setting for it exists, and a variable named `LIVE` refuses the start. No package, no setting, no migration.
+
+#### 1. Corrections to s.24.4 to s.24.18
+
+| The text says | Now |
+|---|---|
+| every command runs `runtimeRefusals` first (s.24.5) | not `fomo kill` (P262): a set `HTTP_PROXY` must not refuse the emergency stop. It has no network and no database |
+| the runtime check runs again after the token is taken (s.24.5, 3) | dropped: nothing loads environment after the start, and deleting one name cannot make a clean runtime unclean |
+| `takeRunLock(file)` | `takeRunLock(runDir)`, and the lock can say whether its file is still the same (C148) |
+| storage/run-lock.ts opens SQLite itself | only storage/sqlite.ts may name node:sqlite. It gets one small function; the module-level handle stays in run-lock.ts (P260) |
+| setup refuses when the database exists | kept, and made true for a setup that was cut off: the database gets its name only when it is complete (P264) |
+| `reset-halt` shows halts "in words" | it shows the stored reason codes; the runbook has the table of what each means |
+| `bot-stopped` says how many positions are open (s.24.10) | an alert has a fixed text and no numbers: a second code, `bot-stopped-open`, says that some are |
+| texts say `fomo kill` | PowerShell does not run a program of the current folder without `.\`. The texts become `.\fomo kill` (P263) |
+| the plane starts, then the loops are made (s.24.5, 10 and 11) | everything is made first, then started: a missing part refuses before the first request |
+| the runbook asks for `Read-Host`, `Clear-Host`, `Remove-Item` | only for the variable way. Typed into `fomo start` itself the token is never shown and never in the window's environment (P266) |
+
+#### 2. Decisions
+
+- **P260, the lock's one function in sqlite.ts**, `takeExclusive`. A second file with node:sqlite would weaken the rule that every statement is checked. Rejected: `openDb` with an option (it sets WAL, an application id and an authorizer).
+- **P261, testable programs.** Each file exports one function that gets its terminal, its host and (start) its clocks and network, and returns the exit code. Only the last block, `if (import.meta.main)`, makes the real ones and calls `process.exit(code)`. Loading a file does nothing.
+- **P262, `fomo kill` refuses for one reason only**: it cannot find or write the run folder. `LIVE`, Node flags, a missing terminal and extra words are ignored.
+- **P263, `.\fomo kill` in every text** that says what to type at the PC. A beginner who types `fomo kill` in PowerShell gets an error in the worst moment. Exact words change, no meaning.
+- **P264, setup builds under another name**, `setup.sqlite`, and renames it to `fomo.sqlite` at the very end. So `fomo.sqlite` exists exactly when setup finished. A leftover `setup.sqlite` never held a trade: the next setup deletes it.
+- **P265, exit codes.** 0: done, or stopped by Ctrl+C. 1: a fault while starting or running. 2: refused or cancelled, nothing changed. 78: wrong runtime, wrong arguments, or `LIVE`.
+- **P266, two ways for the token**: the variable, else a hidden prompt when there is a terminal. Enter alone, or no terminal: without Telegram (P176). A wrong shape: refused, exit 2, never repeated, no second try.
+- **P267, starts are counted by nearness**: a stored start counts when it is at most 30 minutes away from now in either direction. A clock that stepped back forgets none, and one far-future entry cannot close entries for ever.
+- **P268, the lock is looked at once a minute already now** (C148 allows Phase 7): it is five lines, and on Linux a deleted lock file lets a second bot in. Gone or another file: `run-lock-lost`, the orderly stop, exit 1. A look that fails otherwise changes nothing.
+- **P269, one stop for every end**: Ctrl+C, a fault and a start that breaks half way use the same function; it skips what was never made.
+- **P270, KILL that is only a file** (C147) is stored first and cleared in the same transaction (`setKill(tx, at, 'cli')`, then `clearKill`). So it has its audit rows and starts D6's 15-minute wait like any other.
+- **P271, halts and KILL in one transaction.** When a halt cannot be lifted (a held jump), KILL stays too. Stricter, and buying would be off anyway.
+- **P272, `fomo kill` appends to the file** instead of only creating it. An existing KILL file then gets a new size and time, so a `reset-halt` that waits for its code does not delete the KILL the owner just asked for.
+- **P273, `pair` and `reset-halt` never upgrade a database.** They open it read-only first and ask `migrate`, which throws `readonly` when an upgrade waits. Then: "start the bot once first".
+- **P274, Phase 4's entry step is not wired here.** `runLoop.observe` is made and nobody gets it (C138).
+
+#### 3. Step 3k-8a: the lock, the run folder, the terminal
+
+**storage/sqlite.ts** gains:
+
+```ts
+/** For the run lock only: a file of its own, held by an open exclusive transaction. null: another process holds it. */
+export function takeExclusive(file: string, busyTimeoutMs: number): { close(): void } | null;
+```
+
+Absolute path and timeout as `openDb` checks them (`bad-option`). Opens (creates) the file, `PRAGMA journal_mode = DELETE` and reads back `delete` (else `pragma`), then `BEGIN EXCLUSIVE`. Errcode with low byte 5 at any of the three: closed, null. Anything else: closed, a StorageError.
+
+**storage/run-lock.ts** (new)
+
+```ts
+export const RUN_LOCK_RULES = Object.freeze({ file: 'lock.sqlite', busyTimeoutMs: 2_000 }); // P194
+export interface RunLock {
+  readonly held: true;
+  /** False when the file is gone or another one. By lstat only, never opened (s.24.18). Any other error: true. */
+  same(): boolean;
+  /** A second call does nothing. */
+  release(): void;
+}
+/** null: held, by another process or by this one. Throws a StorageError when the file cannot be used. */
+export function takeRunLock(runDir: string): RunLock | null;
+```
+
+`let hold: { close(): void } | null = null` at module level. The file is `path.join(realpathSync(runDir), file)`, so two spellings of a folder are one lock. Identity: `lstatSync(file, { bigint: true })`, `dev` and `ino`, taken right after the lock.
+
+**app/run-files.ts** gains (none throws, but `clearKillFile` for a bad argument):
+
+```ts
+export const STARTS_FILE = 'starts.json';
+export const START_RULES = Object.freeze({ windowMs: 1_800_000, keep: 20 }); // RISK_POLICY s.8; 20 is far above the 3 that count
+/** Notes this start; how many others are within 30 minutes of it. null: unreadable, malformed, not written, or no usable time. */
+export function countStart(runDir: string, now: number): number | null;
+/** Free bytes for this user where the folder is; null on any error or a number that makes no sense. */
+export function freeBytes(dir: string): number | null;
+/** Makes the KILL file, or marks the one that is there as new (P272). */
+export function askKill(runDir: string): 'done' | 'no-folder' | 'failed';
+export type KillFile = { readonly there: false } | { readonly there: true; readonly mark: string | null }; // mark null: it cannot be looked at
+export function lookKill(runDir: string): KillFile;
+/** Deletes it only when it is still the one of `mark`. */
+export function clearKillFile(runDir: string, mark: string): 'gone' | 'newer' | 'failed';
+```
+
+- `countStart`: a JSON array of at most 20 whole times. No file: 0. Written to `starts.json.tmp` and renamed. A malformed file gives null and is replaced by `[now]`, so the next start can count again.
+- `freeBytes`: `statfsSync(dir)`, `bavail * bsize`; null unless both are finite, `bsize > 0` and `bavail >= 0`.
+- `askKill`: `appendFileSync(file, 'KILL\n', { mode: 0o600 })`. ENOENT: `no-folder`. Another error with something there by lstat: `done` (its presence is what counts).
+- `mark`: `dev:ino:size:mtimeNs:birthtimeNs` by a bigint lstat. Between the last look and the delete lie microseconds; a `fomo kill` exactly there is lost from the file (for the reviewers).
+
+**cli/terminal.ts** (new): what the five programs share.
+
+```ts
+export const PLACES = Object.freeze({ dbFile: 'fomo.sqlite', copyDir: 'db-copies', runDir: 'run', logDir: 'logs' });
+export const EXIT = Object.freeze({ ok: 0, fault: 1, refused: 2, config: 78 });
+export const TOKEN_NAME = 'FOMO_BOT_TOKEN';
+export interface Terminal {
+  /** Both stdin and stdout are a terminal. */
+  readonly interactive: boolean;
+  /** One line to stdout: printable ASCII, anything else as '?'. Never throws. */
+  say(text: string): void;
+  /** One line; null for Ctrl+C, the end of input, over 200 characters, a character that is not printable ASCII, or no terminal. */
+  ask(prompt: string, o: { readonly hidden: boolean }): Promise<string | null>;
+}
+export interface Host { readonly env: Record<string, string | undefined>; readonly execArgv: readonly string[]; readonly version: string; readonly platform: string; readonly uid: number | null }
+export function realTerminal(): Terminal;
+export function realHost(): Host; // env is process.env itself, so a delete is real
+/** Deletes the token's name, in any letter case, and gives its value; null when unset or empty. */
+export function takeToken(env: Host['env']): string | null;
+export type Begun = { readonly dataDir: string; readonly flags: ReadonlySet<string>; readonly token: string | null };
+/** Steps 1 to 4 of every program but kill; a number is the exit code, and its reason is said. */
+export function begin(h: Host, t: Terminal, args: readonly string[], allowed: readonly string[]): Begun | number;
+export function bootPaths(h: Host, dataDir: string): Pick<BootOptions, 'dataDir' | 'dbFile' | 'copyDir' | 'runDir' | 'platform' | 'uid' | 'windows'>;
+/** For pair and reset-halt: checkDataPath, the read-only look (P273), then the writable handle, busy timeout 5,000. A text: why not. */
+export function openReady(h: Host, dataDir: string, now: () => number): Db | { readonly why: string };
+/** Shows a code of 6 characters it just drew and wants exactly it, once. */
+export function typedCode(t: Terminal, code: string, what: string): Promise<boolean>;
+/** 'boot:...' for a BootError, else null. */
+export function bootCodeOf(e: unknown): string | null;
+```
+
+- `begin`, in this order: (1) `runtimeRefusals`: `refusalText`, 78. (2) `takeToken`. (3) Arguments: exactly `--data <absolute path>`, then each of `allowed` at most once; else the usage line, 78. (4) A name `LIVE` in any letter case, whatever its value: 78, "LIVE is set. This bot only trades on paper. Remove it: Remove-Item Env:LIVE".
+- `windows` for the boot: `USERPROFILE`; the set ones of `OneDrive`, `OneDriveConsumer`, `OneDriveCommercial`.
+- `ask` reads `process.stdin`. Hidden: raw mode for the length of the question, nothing echoed, backspace works, byte 3 (Ctrl+C) gives null. Raw mode is off again and stdin paused whatever happens, so that Ctrl+C is a signal again. A listener for stdout's `error` keeps a closed pipe from ending the bot.
+
+**Tests to write first, 3k-8a** (P: plant a bug here)
+1. Lock, with real child processes as in tests/unit/storage/processes.test.ts: a second taker gets null after about 2 s (P: a throw); kill -9 the holder: free (P). The holder forces a garbage collection 20 times and still holds (P: the handle in a local variable; needs `--expose-gc` in the test's child only). Junk file, no folder: a StorageError, never null (P).
+2. `same()`: untouched true; deleted, replaced: false (P). After any number of `same()` a second process is still kept out (P: opened with node:fs). A second take in one process: null. `release()` twice.
+3. `countStart`: none, 1, 3, 4 within 30 minutes; at 1,800,000 ms counts, one more does not (P); an entry 10 minutes ahead counts, a day ahead does not (P). Not JSON, a string in it, 21 entries, a folder in its place, a read-only folder, NaN: null. This start is not in the number (P).
+4. `freeBytes`: a real folder gives a whole number; a missing one null; a fake answer with `bsize` 0: null.
+5. KILL: made, made twice (the mark changes, P); deleted only with its mark; replaced or touched after the look: `newer` and still there (P); a folder named KILL counts as there.
+6. `begin`: each refusal alone and all at once, in the order above, with its code (P); the token's name is gone also after a refusal at 3 and 4 (P); `Live`, `LIVE=` empty, `--mode`, `--data` relative, twice, `--Data`, `--data=x`. `say` with control characters and non-ASCII.
+
+**Import rules, 3k-8a**: storage/run-lock.ts only from cli/start.ts, cli/setup.ts, cli/reset-halt.ts. `takeExclusive` is named by storage/run-lock.ts alone. app/storage-boot.ts also from cli/terminal.ts, `checkDataPath` and `BootError` by name only. The text `lock.sqlite` stands in run-lock.ts alone.
+
+#### 4. Step 3k-8b: setup, pair, kill, reset-halt, fomo.cmd
+
+```ts
+export interface OwnerParts { readonly term: Terminal; readonly host: Host; readonly now: () => number; readonly rng: Rng }
+export function runSetup(p: OwnerParts, args: readonly string[]): Promise<number>;      // cli/setup.ts
+export function runPair(p: OwnerParts, args: readonly string[]): Promise<number>;       // cli/pair.ts
+export function runResetHalt(p: OwnerParts, args: readonly string[]): Promise<number>;  // cli/reset-halt.ts
+export function runKill(p: Pick<OwnerParts, 'term' | 'host'>, args: readonly string[]): number; // cli/kill.ts
+```
+
+`now` is `systemWall.now()`. No program sends a request. Every refusal below is exit 2 with nothing changed; a StorageError outside the named cases prints its fixed code only (`busy`: "The database is busy. Try again in a minute.").
+
+**setup**, in this order:
+1. `begin`. 2. No terminal: "Run this in a PowerShell window."
+3. The path rules before anything exists: `checkDataPath` with a probe that treats what is missing as a real folder of this user on the nearest existing parent's file system, and changes no mode.
+4. `fomo.sqlite` is there: "The bot is set up already. The paper amount cannot be changed (D7). Nothing was changed."
+5. "Paper amount in SOL (recommended: 0.55):", read by `parseSolAmount`, from 1 lamport to `HARD_CAPS.equitySanityLamports` (2.0). Then "Type it again. It cannot be changed later:". Different or wrong: refused. Enter alone is no answer.
+6. The four folders, mode 0700. `checkDataPath` again with the real probe. The lock (null: "Another fomo program is running."). Step 4 again, now under the lock.
+7. An old `setup.sqlite` with its `-wal` and `-shm` is deleted. `openDb(create: true)`, `migrate(allowFresh: true)`, one transaction with `setUpConfig(firstVersion(DEFAULT_TUNABLES, at))` and `setUpLedger`. Close.
+8. `setup.sqlite-wal` still there: refused with `setup-not-closed`. Else rename to `fomo.sqlite`, then release the lock.
+9. "Set up. Paper account: 0.55 SOL. No real money is involved. Next: .\fomo start"
+
+**pair** (also while the bot runs): `begin`; terminal; `openReady`; `pairCodeFrom` over the first 8 bytes of a fresh `rng.approvalKey()` (wiped after); one transaction `newPairingCode(tx, at, pairCodeHash(code))`; only after it: "Send this to your bot in Telegram within 10 minutes: /pair <code>". When `repair`: "The Telegram account paired now stays until the new code is used."
+
+**kill**: `takeToken`; the folder is the word after `--data`, the rest is ignored; `askKill`. `done`: "KILL is set. No new buys. A running bot sees it within a second or two, a stopped one at its next start. It sells nothing: /panic sells. To lift it: .\fomo reset-halt --clear-kill".
+`no-folder`: "There is no bot here. Nothing was stopped." `failed`: the same last sentence, and "Close the bot's window to end it."
+
+**reset-halt [--clear-kill]**, in this order:
+1. `begin`; terminal; no run folder: "run .\fomo setup first". The lock; null: "Stop the bot first: Ctrl+C in its window."
+2. `openReady`, then `readHalts`, `readFlags(...).kill` and `lookKill`. KILL counts when either says so; a mark of null counts as there.
+3. Each halt's reason, one a line; KILL with its source, or "KILL (only the file)". Nothing at all: "Nothing is set." KILL alone without the flag: "KILL is set. To lift it: .\fomo reset-halt --clear-kill". With halts and no flag: "KILL stays set."
+4. `typedCode`. The code: 6 characters of a fresh `rng.nonceId()`'s body. Wrong or none: "Nothing was changed."
+5. One transaction, written in place (C32): `resetHalts(tx, at)` when there are halts; with the flag and KILL: `setKill(tx, at, 'cli')` when the database has none, then `clearKill(tx, at)`.
+   `resetHalts` refuses: "One halt cannot be lifted yet: <code>. Nothing was changed."
+6. After the COMMIT, with the flag and a mark: `clearKillFile`. `newer`: "A newer KILL was set meanwhile. It stays." `failed`, or a mark of null: "The KILL file could not be deleted, so KILL comes back at the next start. Run this again." Both exit 1. Dying between 5 and 6: KILL comes back at the next start.
+7. "Lifted. New buys may start 15 minutes later at the earliest." Without the flag the KILL file is never touched, whatever it is.
+
+**fomo.cmd** (CRLF by the repository's .gitattributes)
+
+```bat
+@echo off
+if "%LOCALAPPDATA%"=="" (
+  echo LOCALAPPDATA is not set. Nothing was started.
+  exit /b 2
+)
+for %%C in (setup start pair kill reset-halt) do if "%~1"=="%%C" goto run
+echo Use: .\fomo setup, start, pair, kill or reset-halt
+exit /b 2
+:run
+node --frozen-intrinsics --disallow-code-generation-from-strings --disable-sigusr1 "%~dp0src\cli\%~1.ts" --data "%LOCALAPPDATA%\fomo-bot\data" %2 %3
+exit /b %ERRORLEVEL%
+```
+
+`check` joins the list in 3k-9. A .cmd runs without a change of the PowerShell policy.
+
+**Tests to write first, 3k-8b**. In process with a fake terminal (scripted answers, a list of what was said) on temp folders; one real child process per program for "no terminal" and the runtime refusal.
+7. setup: each refusal leaves the folder tree byte for byte as it was (P: folders made before the questions). The result passes `bootStorage` with a held lock. Twice (P). A kill after each of steps 6, 7 and 8, then setup again: works, one deposit (P). 0, 2.000000001, `0,55`, `.5`, two different amounts. A Windows path through the probe: OneDrive, UNC, outside the profile.
+8. pair: the code's hash is stored and the code is not (P: scan database and output); it pairs through the real `pairClaimOf` and `claimPairing`; with another process holding the write lock: busy, no code shown (P); a version 4 database: refused, still version 4 (P).
+9. kill: with `LIVE`, `NODE_OPTIONS`, no terminal and extra words it still works (P each); no folder: exit 2; the token's name is gone.
+10. reset-halt: every row of the order; the lock held: nothing read or changed (P); a wrong code (P); the file alone: stored and cleared, D6's time set (P); no flag: the file stays, also with halts lifted (P); a throw after the COMMIT: the next boot sets KILL (P); `fomo kill` during the question: the new file stays (P); a held jump: KILL and halts as before (P).
+11. fomo.cmd as text: CRLF, ASCII, the three flags equal `ALLOWED_EXEC_ARGV` (P), the five names equal the files in src/cli/ without terminal.ts. All texts: ASCII; no text tells the owner to type `fomo` without `.\`.
+
+**Import rules, 3k-8b**: storage/repo-server.ts only from cli/setup.ts and cli/reset-halt.ts; storage/repo-pairing.ts only from cli/pair.ts; telegram/auth.ts also from cli/pair.ts, `pairCodeFrom` and `pairCodeHash` by name only. Canaries: cli/start.ts and cli/terminal.ts refused in all three.
+
+#### 5. Step 3k-8c: start and stop
+
+```ts
+export const START_RULES_8C = Object.freeze({ saleWaitMs: 20_000, shadowWaitMs: 5_000, sayWaitMs: 5_000, endWaitMs: 5_000, lookMs: 250, lockEveryMs: 60_000 });
+export interface StartParts {
+  readonly term: Terminal; readonly host: Host;
+  readonly wall: WallClock; readonly mono: MonoClock; readonly timers: Timers; readonly rng: Rng;
+  /** Tests only: chain/http.ts's and telegram/transport.ts's FetchLike, chain/ws-socket.ts's opener. */
+  readonly net?: { readonly chain: ChainFetch; readonly open: WebSocketOpener; readonly bot: BotFetch };
+  /** `signal` at each SIGINT, SIGBREAK or SIGTERM; `fault` at each uncaught error or unhandled rejection. */
+  readonly listen: (h: { signal(): void; fault(): void }) => void;
+}
+export function runStart(p: StartParts, args: readonly string[]): Promise<number>;
+```
+
+The 20 s, 5 s and 5 s are s.24.10's, the minute is C148's; `endWaitMs` takes s.24.10's 5 s again for the end of the Telegram loop. The real `listen` uses `process.on`, never `once`, and no SIGHUP.
+
+**The start.** Steps 6 to 12 have no await, so no signal comes between them.
+
+| # | Step | Refused |
+|---|---|---|
+| 1 | `begin(host, term, args, [])` | 78 |
+| 2 | no token and a terminal: `ask('Telegram bot token (not shown; Enter alone: no Telegram, no buying): ', hidden)`. Ctrl+C: 2. `botTokenShapeOk`, else "That is not a bot token. Nothing was started." | 2 |
+| 3 | `listen` | |
+| 4 | the run folder is there, else "run .\fomo setup first"; `takeRunLock`: null: "The bot is running already."; a throw: `run-lock` | 2 |
+| 5 | `restarts = countStart(runDir, wall.now())` | |
+| 6 | one `AbortController`; the transports (the token goes straight into `createBotTransport`, no other variable keeps it); `lateAlerts(console)`, `lateHealthLog()`, `createMarkBook()`, `createOwnBreakers({ mono, alerts, log, restarts })` | 1 |
+| 7 | `startPaperEngine`: `marks` the book, `log` and `breakers` of 6, `slotOptions: SLOT_FEED_DEFAULTS`, `boot`: `bootPaths`, `busyTimeoutMs: 5_000`, `fs: nodeFsProbe`, `runLock`; `identity`: `wallet: 'PaperWallet'`, `tokenAccountOf: (mint) => 'AtaOf' + mint` (placeholders in the grammar of `isIdText`), `wsolMint: WSOL`; `onFatal` | a BootError 2, else 1 |
+| 8 | `openLog({ dir: <data>/logs, clock, latch, alerts, faults })` from `engine.deps`; `lateLog.bind(log.health)`; `log.boot(engine.report, restarts)` | 1 |
+| 9 | `const running = new Set<string>()`, then `recoverAtBoot({ engine: engine.deps, decisions, ids: engine.ids, running })`. 'error': alert `recover-failed` warn, the start goes on. 'halted' told the owner itself | 1 on a throw |
+| 10 | `fees = { p75: () => null }` (P190); `exec = { pools: engine.data.pools, fees, timers, mono, slots: engine.slotFeed }`; the shadow runner; the exit step's and the paper step's deps with that `running`; `createExitLoop`; `createRunLoop` with that `running` and `freeBytes: () => freeBytes(dataDir)` | 1 |
+| 11 | with a token: `createTelegramLoop` (`facts: () => statusFacts(...)` over `engine.deps.breakers`), `alerts.bind(loop.sink)`, `breakers.telegram(loop)`. Without: alert `telegram-off` warn; nothing is bound | 1 |
+| 12 | `engine.data.start()` (the first request), `exits.start()`, `runLoop.start()`, `loop.run()`, the lock's look every minute; alert `bot-started` info | 1 |
+
+- `loop.run()` that ends or rejects before the stop: alert `telegram-ended` fatal. `down()` is true by itself; the process goes on, for exits do not need Telegram.
+- The console prints each alert as `alertText` gives it, then `[<code> <codes>]`. A code that `addressLike` or `secretKinds` flags, but for the boot's own 64-hex audit hash, is `[hidden]`. `alertText` throws: the code alone. So the 401 text reaches the owner here (s.24.26, 4.2).
+- `fault()` prints `uncaught` and nothing of the error, latches `bug` when the engine exists, and asks for the stop.
+- `onFatal` may be called inside step 7: it only notes the stop. After step 12 a noted stop runs at once.
+
+**The stop.** `ask(code, exit, hurry)`: the first call decides code and exit; every later signal or fault only sets `hurry`. Each line in its own try, parts that were never made are skipped:
+1. `runLoop.stop()` (RESOURCES opens: no buy), `exits.stop()` (no new sale, no new read). The lock's timer ends.
+2. Every 250 ms until `exits.running() === 0` and `running.size === 0`, at most 20 s. The network is still open: a sale needs its reads. `hurry`: not waited for.
+3. `shadow.idle()`, at most 5 s; `hurry`: not.
+4. Alert `bot-stopped`, or `bot-stopped-open` when positions are active or cannot be counted. If Telegram is made, `ready()` and not `down()`: 5 s for the running loop to send it. No send of its own: two senders could send one message twice.
+5. `shutdown.abort()`; the end of `loop.run()`, at most 5 s.
+6. `engine.close()`, `log.close()`, `lock.release()`. 7. The code; the last block calls `process.exit`, so a request that hangs cannot keep the process alive.
+
+Exit 0 for a signal; 1 for `onFatal` (with `hurry`: the database is gone), a fault, a lost lock or a throw in 6 to 12. At most 35 s; a step of SQLite that waits adds its 5 s. A /panic or /sell confirmed in steps 1 to 5 is stored and carried out after the next start; one that got no answer was not done.
+
+**telegram/format.ts**, new texts:
+- `bot-started`: "The bot has started (paper, no real money). New buys wait at least 5 minutes. /status shows more."
+- `bot-stopped`: "The bot is stopping. No position is open."
+- `bot-stopped-open`: "The bot is stopping. Positions may be open, and nobody watches them until it runs again. To sell them: start it and send /panic."
+- `telegram-off`: "No Telegram: the bot runs, but it can never buy and nobody can command it. To stop it: Ctrl+C."
+- `telegram-ended`: "The part that talks to Telegram ended. New buys stop until a restart. Selling goes on. To stop buying for good, type .\fomo kill at the PC."
+- `recover-failed`: "Orders from before the restart could not be settled yet. The bot tries again within minutes. Nothing is sold twice."
+- `run-lock-lost`: "The bot's lock file is gone or was replaced. The bot stops, so that two never run at once. Start it again."
+- `uncaught`: "The bot met an error it does not know. It stops. Start it again."
+
+| What fails | How it is seen | What the bot does |
+|---|---|---|
+| a second start | the lock | exit 2 after 2 s; no request, no file, no count |
+| the books do not hold | the boot | exit 2; **nothing sells either**; the runbook's page for that code |
+| `starts.json` is broken | `countStart` null | RESOURCES: no buys for 15 minutes, `restart-loop` |
+| free space cannot be read (C167, U54) | `freeBytes` null | RESOURCES stays open, `disk-unknown`: no buys, selling goes on |
+| the log cannot be written | the writer | entries latch, exits go on (built) |
+| the window is closed, power cut, shutdown | nothing | a crash; the next start books the worst case; KILL and a pause hold |
+| a sale hangs at the stop | 20 s | it stays `submitted`; the next start settles it |
+
+**Tests to write first, 3k-8c**. In process: `runStart` with a fake terminal, clocks, timers, fetch and socket over a folder made by `runSetup`; the tests' fake chain of the engine's tests. As a child: tests/unit/cli/start-child.ts, the same with a fake network and real signals.
+12. The order by a recorder: lock, starts, boot, log line, `recoverAtBoot`, first request, Telegram (P: a request before the boot; P: the plane before `recoverAtBoot`). Each refusal with its code, and before step 7 no request and no file but the lock's (P).
+13. **C168**: a spy on Set and a fill that hangs: the id in the paper step's set is seen by the run loop, and a second reconcile leaves the order alone (P: a new Set in any of the three).
+14. The token, by variable and typed: in no output, line, database, log, file, later `process.env` or child of the process (P each); not in the text of an uncaught error whose message holds it (P). A wrong one: exit 2, not repeated. Two spellings of the name.
+15. No token: `telegram-off`, TELEGRAM_DOWN for ever, the console has every alert. 401: its text is on the console.
+16. The stop, by child and signal: SIGINT and SIGTERM: exit 0, the lock free, `bot-stopped` sent once (P: a second sender). A hanging sale: 20 s; a second signal: at once (P: `once`). `onFatal` in step 7: no request is made, exit 1. A throw in each of steps 6 to 12: what exists is closed, exit 1, the lock free (P). `log.close` throws: the lock is still released (P).
+17. A start while another runs; kill -9 and a start (P). The lock file deleted: within a minute `run-lock-lost`, exit 1 (P).
+18. An open position through a stop and a start: /panic confirmed during step 4 is carried out after the next start, once (P).
+19. Loading every file of src/ in a child opens no file, timer, socket or listener (P). No file of src/cli/ names a live mode; `process.exit` only inside `import.meta.main`.
+20. All texts of this step: exact, and through the message rule.
+
+**Import rules, 3k-8c**: `cli/start.ts` by name, no longer all of cli/, for chain/http.ts, chain/ws-socket.ts, telegram/transport.ts (C42), app/telegram-loop.ts, app/engine.ts and app/shadow-step.ts.
+storage/repo-owner.ts, app/owner-tx.ts and app/jump-tx.ts: cli/ without cli/start.ts. Canaries for each: cli/setup.ts, `cli/Start.ts`, cli/terminal.ts. Today's canaries that allow `cli/x.ts` move to the named file.
+
+#### 6. What only the owner's PC can prove, and the notes for the runbook (3k-9)
+
+| Tested here, on Linux | Only on the PC |
+|---|---|
+| the lock, kill -9, a deleted file | the same on NTFS; whether a held file can be deleted; `dev` and `ino` of `same()` (pc-check `lock`) |
+| SIGINT, SIGTERM, a second one | Ctrl+C and Ctrl+Break through fomo.cmd and its "Terminate batch job (Y/N)?", the exit code (pc-check `keys`) |
+| the order and the texts of the hidden prompt, with a fake | raw mode, pasting, and Ctrl+C as a signal again afterwards |
+| the Windows path rules through a fake probe | `realpath`'s drive letter, OneDrive's variables, `statfs` (C167, U54) |
+| the token's name deleted, children | the same on Windows (pc-check `env`) |
+| a gap by a fake clock | a real sleep (pc-check `sleep`, U52) |
+| fake chain, fake Telegram | the real ones, for hours |
+
+The runbook says, each with the command and what appears:
+- Windows Terminal; do not click into a classic console window. Every command in the folder `fomo-bot`, with `.\`.
+- `.\fomo setup` fixes the paper amount for good; 0.55 is proposed (D7). A folder in OneDrive or on a network drive is refused.
+- The token is typed at the prompt of `.\fomo start`. If the variable is used: `Clear-Host` after typing, `Remove-Item Env:FOMO_BOT_TOKEN` after the last stop, close the window. No transcript and no picture of it. A token that was ever shown: /revoke in BotFather. Other programs of the same Windows user can read the data folder, and the token while the bot runs.
+- /kill does not end the process: Ctrl+C does, and takes up to 35 seconds; answer cmd's question with Y. A second Ctrl+C is faster and leaves an open order to the next start. Closing the window is a crash.
+- No answer to a stop means it was NOT done. A newer question can replace the /kill or /panic question that said "stopped (paused)"; /status shows the pause (C169).
+- A table of halt codes and `boot:` codes with what to do, and the page "going back to older code" (C130).
+
+**What C149 needs from here**: the hook must know `src/cli/{start,setup,pair,reset-halt}.ts` run by node, `fomo`, `fomo.cmd`, `.\fomo`, a full path and `cmd /c`; the folder argument is always `--data <path>` and is written out; the variable is `FOMO_BOT_TOKEN`; `kill` stays allowed. Nothing in .claude/ is changed by this step.
+
+#### 7. The split, needs, conditions
+
+| Part | Files | Tests |
+|---|---|---|
+| 3k-8a | storage/sqlite.ts, storage/run-lock.ts, app/run-files.ts, cli/terminal.ts | 1 to 6 |
+| 3k-8b | cli/setup.ts, pair.ts, kill.ts, reset-halt.ts, fomo.cmd, telegram/format.ts (`.\fomo kill`) | 7 to 11 |
+| 3k-8c | cli/start.ts, telegram/format.ts (new texts) | 12 to 20 |
+
+Each part is committed alone, marked UNREVIEWED; R8 sees all three. Until 3k-9's hook change is in, the programs run on temp folders only (C136).
+Needs, all built: the BORDER names of s.24.26 part 5, `engine.slotLead`, `engine.data.held` and `why`. Offers: `RunLoop.observe` to Phase 4 (C138); `PLACES`, `begin` and `Terminal` to `fomo.cmd check` (3k-9).
+Met here: C42, C43, C44, C147, C148 (but for the runbook's part), C168, and C167's code (its proof on the PC is 3k-9's).
+
+| # | Condition | Due |
+|---|---|---|
+| C170 | on the owner's PC: Ctrl+C is a signal again after the hidden prompt; if not, the token comes from the variable only | 3k-9 (`fomo.cmd check`) |
+| C171 | on the owner's PC `same()` stays true over an hour (ReFS or a virus scanner could change what `ino` says); if not, the look is Linux only | 3k-9 |
+| C172 | a halt that cannot be lifted keeps KILL too (P271): judged again when the jump check at the server exists (C134) | Phase 4 |
+
+#### 8. For the reviewers, and not verified
+
+- Riskiest: (1) P262, the only program without the runtime check. (2) The microseconds between the last look at the KILL file and its delete. (3) P268: a wrong "not the same" stops a bot that may hold positions.
+  (4) `hurry` after a fatal fault: a sale under way is booked at its worst case. (5) `endWaitMs`: s.24.10 sets no number for that wait. (6) `START_RULES.keep`, 20, has no source; it can only make the count stricter.
+- For the owner: nothing to decide. No limit moves.
+- Not verified: no code, test or typecheck was run. `import.meta.main` is in the pinned types, and works in Node 26.13.0 with our flags (tried 2026-12-24 by the main session, as did the exclusive lock of an empty file); not tried against import-graph.test.ts. fomo.cmd was not run. Everything in the right column of part 6.
