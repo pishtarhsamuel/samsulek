@@ -120,6 +120,8 @@ const RELATIVE_SPEC = /^\.{1,2}\/[./A-Za-z0-9_-]*\.ts$/;
  */
 const SQLITE_FILE = 'storage/sqlite.ts';
 const SCRIPT_FILES = new Set([SQLITE_FILE, 'storage/migrations.ts']);
+/** The bot's own process (step 3k-8c, s.24.27): it holds no owner's writer; a name in another case is held to the same. */
+const isStart = (rel: string): boolean => rel.toLowerCase() === 'cli/start.ts';
 /**
  * Files only some files may import at runtime (types are always fine), with a static import, and that
  * no file may re-export (reviews P, the audit writers): the chain's row writer, used by the three files
@@ -172,7 +174,11 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // review R7 (PHASE3_DESIGN s.24.25, P285): one seller in the code. What sells is the exit loop, so the two steps it sells
   // through are run by nothing else; Phase 4 adds its one named buy file for the paper step (C138)
   'app/exit-step.ts': { allows: (rel) => rel === 'app/exit-loop.ts', who: 'app/exit-loop.ts (one seller, s.24.25)' },
-  'app/paper-step.ts': { allows: (rel) => rel === 'app/exit-loop.ts', who: 'app/exit-loop.ts (one seller, s.24.25; Phase 4 adds its buy file, C138)' },
+  // step 3k-8c (s.24.27): the start makes the exit step's overlay source, and gets no more of it than that (NAMED_IMPORTS_ONLY)
+  'app/paper-step.ts': {
+    allows: (rel) => rel === 'app/exit-loop.ts' || rel === 'cli/start.ts',
+    who: 'app/exit-loop.ts (one seller, s.24.25; Phase 4 adds its buy file, C138) and cli/start.ts (createOverlaySource only, s.24.27)',
+  },
   // step 3k-5b (s.24.23): the exit loop is made once, by the start; neither the engine nor the run loop makes a second one
   'app/exit-loop.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (one exit loop per process, s.24.23)' },
   // step 3k-7a (s.24.26, 3.6): the run loop and the process's own breakers are made once, by the start: the engine is handed the
@@ -182,12 +188,12 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   'app/owner-stop.ts': { allows: (rel) => rel === 'app/owner.ts', who: 'app/owner.ts (after the owner check, s.24.19)' },
   'storage/repo-pairing.ts': { allows: (rel) => rel === 'cli/pair.ts', who: 'cli/pair.ts (`fomo pair` at the server, s.24.27)' },
   'storage/repo-owner.ts': {
-    allows: (rel) => ['app/owner.ts', 'app/owner-tx.ts', 'app/owner-stop.ts', 'storage/repo-owner-requests.ts'].includes(rel) || rel.startsWith('cli/'),
-    who: 'app/owner.ts (Telegram, after the owner check), app/owner-tx.ts (the owner\'s transactions), app/owner-stop.ts and storage/repo-owner-requests.ts (the stop commands, s.24.19) and cli/',
+    allows: (rel) => ['app/owner.ts', 'app/owner-tx.ts', 'app/owner-stop.ts', 'storage/repo-owner-requests.ts'].includes(rel) || (rel.startsWith('cli/') && !isStart(rel)),
+    who: 'app/owner.ts (Telegram, after the owner check), app/owner-tx.ts (the owner\'s transactions), app/owner-stop.ts and storage/repo-owner-requests.ts (the stop commands, s.24.19) and cli/ without cli/start.ts (s.24.27)',
   },
   // the owner's transactions write the owner's rows, so they are restricted like the writer itself
   // (6e-4, STORAGE_DESIGN s.17.3): if any app/ file could call them, the engine could forge an owner command
-  'app/owner-tx.ts': { allows: (rel) => rel === 'app/owner.ts' || rel.startsWith('cli/'), who: 'app/owner.ts (Telegram, after the owner check) and cli/' },
+  'app/owner-tx.ts': { allows: (rel) => rel === 'app/owner.ts' || (rel.startsWith('cli/') && !isStart(rel)), who: 'app/owner.ts (Telegram, after the owner check) and cli/ without cli/start.ts (s.24.27)' },
   'storage/repo-server.ts': { allows: (rel) => rel === 'cli/setup.ts' || rel === 'cli/reset-halt.ts', who: 'cli/setup.ts and cli/reset-halt.ts (the owner at the server, s.24.27)' },
   // step 8h: the handler of the owner's checked updates, only from the Telegram loop (review Q, security 1b; C37)
   'app/owner.ts': { allows: (rel) => rel === 'app/telegram-loop.ts', who: 'app/telegram-loop.ts (its one Telegram wiring file, step 8h)' },
@@ -208,13 +214,13 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   'app/storage-boot.ts': { allows: (rel) => rel === 'app/engine.ts' || rel === 'cli/terminal.ts', who: 'app/engine.ts (the boot runs once, before the authority) and cli/terminal.ts (checkDataPath and BootError only, s.24.27)' },
   // step 3k-8a (s.24.27, P260): one bot per data folder; pair and kill work beside a running bot and take no lock
   'storage/run-lock.ts': { allows: (rel) => ['cli/start.ts', 'cli/setup.ts', 'cli/reset-halt.ts'].includes(rel), who: 'cli/start.ts, cli/setup.ts and cli/reset-halt.ts (the programs that hold the lock, s.24.27)' },
-  'app/engine.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry)' },
+  'app/engine.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the process entry; by name since step 3k-8c, s.24.27, C42)' },
   // one time guard per process, made by the engine (step 7g; CHAIN_DESIGN s.10, rule 6): the guarded
   // clock and the guard's verdict are the engine's to hand out, never a second guard's
   'app/time-guard.ts': { allows: (rel) => rel === 'app/engine.ts', who: 'app/engine.ts (one time guard per process)' },
   // clearing a held equity jump: no strategy, Telegram or AI path may (contract 3; 6e-2, STORAGE_DESIGN
   // s.17.3); the server's confirm command is cli/, and Phase 3 adds its verification file by name
-  'app/jump-tx.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the server confirms; Phase 3 names the verification file)' },
+  'app/jump-tx.ts': { allows: (rel) => rel.startsWith('cli/') && !isStart(rel), who: 'cli/ without cli/start.ts (the server confirms; Phase 3 names the verification file; s.24.27)' },
   // and its writer underneath, so contract 3 holds even for code that skips app/jump-tx.ts (review W1,
   // security 1); the observation's writes (the day state, the snapshots T1's freshness rule trusts) only
   // from the observation itself (review W1, risk 1 and security 1)
@@ -233,7 +239,7 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // the 2x shadow (step 8i, ENGINE_DESIGN s.36): its record only from the shadow step, and the shadow step only from the
   // process entry, which makes the runner and hands it to the paper step (types are fine everywhere)
   'storage/repo-shadow.ts': { allows: (rel) => rel === 'app/shadow-step.ts', who: 'app/shadow-step.ts (the 2x shadow, step 8i)' },
-  'app/shadow-step.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry makes the shadow runner)' },
+  'app/shadow-step.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the process entry makes the shadow runner; by name since step 3k-8c, s.24.27, C42)' },
   // and T3 itself only from the paper step and the reconciler (ENGINE_DESIGN s.1.2): nothing else can book a fill
   'app/settle-tx.ts': {
     allows: (rel) => rel === 'app/paper-step.ts' || rel === 'app/reconcile-tx.ts',
@@ -249,12 +255,12 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   'app/status-facts.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the facts of /status, s.24.26)' },
   // the network doors (review AH, security F2): only the process entry wires a transport into the chain client,
   // so no other file can send a request or open a socket of its own choosing, past the client's budget and checks
-  'chain/http.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry wires the transport)' },
-  'chain/ws-socket.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry wires the socket)' },
+  'chain/http.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the process entry wires the transport; by name since step 3k-8c, s.24.27, C42)' },
+  'chain/ws-socket.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the process entry wires the socket; by name since step 3k-8c, s.24.27, C42)' },
   // the Telegram door (step 8g, ENGINE_DESIGN s.1.2): the transport gets the bot token, so only the process entry
   // makes it and hands it to the loop; the decoder and the owner check (the only maker of an OwnerUpdate) only from
   // the loop; the loop itself only from the process entry
-  'telegram/transport.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry holds the token)' },
+  'telegram/transport.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the process entry holds the token; by name since step 3k-8c, s.24.27, C42)' },
   'telegram/updates.ts': { allows: (rel) => rel === 'app/telegram-loop.ts', who: 'app/telegram-loop.ts (the poller, step 8h)' },
   // step 3j (PHASE3_DESIGN s.23.3), widened by step 3k-2 (s.24.19): the owner's handler asks isOwnerUpdate and takeOwnerUpdate
   // itself, and takes nothing else of it
@@ -263,7 +269,7 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => rel === 'app/telegram-loop.ts' || rel === 'app/owner.ts' || rel === 'cli/pair.ts',
     who: 'app/telegram-loop.ts (the poller, step 8h), app/owner.ts (isOwnerUpdate and takeOwnerUpdate only, s.23.3 and s.24.19) and cli/pair.ts (pairCodeFrom and pairCodeHash only, s.24.27)',
   },
-  'app/telegram-loop.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry starts Telegram)' },
+  'app/telegram-loop.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the process entry starts Telegram; by name since step 3k-8c, s.24.27, C42)' },
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
   'core/clock.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry hands the clocks in)' },
@@ -669,6 +675,8 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   'cli/terminal.ts': { 'app/storage-boot.ts': ['checkDataPath', 'BootError'] },
   // step 3k-8b (s.24.27): the server makes a code and its hash; the check and the claim stay the loop's
   'cli/pair.ts': { 'telegram/auth.ts': ['pairCodeFrom', 'pairCodeHash'] },
+  // step 3k-8c (s.24.27): what our own paper trades did to a pool, read from their fills; never the step that trades
+  'cli/start.ts': { 'app/paper-step.ts': ['createOverlaySource'] },
 };
 
 /**
@@ -4287,7 +4295,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     // step 8h: the owner's handler, after the Telegram owner check; cli/ (Phase 7) will be the other
     assert.deepEqual(importersOf('app/owner-tx.ts'), ['app/owner.ts']);
     assert.deepEqual(importersOf('app/owner.ts'), ['app/telegram-loop.ts'], 'its one wiring file (step 8h part 3)');
-    assert.deepEqual(importersOf('app/telegram-loop.ts'), [], 'the process entry (cli/) will start it');
+    assert.deepEqual(importersOf('app/telegram-loop.ts'), ['cli/start.ts'], 'the process entry starts it (step 3k-8c)');
     assert.deepEqual(importersOf('telegram/updates.ts'), ['app/telegram-loop.ts']);
     // step 3j (PHASE3_DESIGN s.23.3): the handler asks isOwnerUpdate itself, and may take no other value (NAMED_IMPORTS_ONLY)
     assert.deepEqual(importersOf('telegram/auth.ts'), ['app/owner.ts', 'app/telegram-loop.ts', 'cli/pair.ts']);
@@ -4949,7 +4957,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/engine.ts', "import { createHttpTransport } from '../chain/http.ts'; export function f(): void { createHttpTransport(); }", `${only} cli/`],
       ['chain/client.ts', "import { createHttpTransport } from './http.ts'; export function f(): void { createHttpTransport(); }", `${only} cli/`],
       ['chain/ws.ts', "import { createWebSocketFactory } from './ws-socket.ts'; export function f(): void { createWebSocketFactory(); }", `${only} cli/`],
-      ['cli/x.ts', "export { createHttpTransport } from '../chain/http.ts';", only], // an allowed importer, but a re-export
+      ['cli/start.ts', "export { createHttpTransport } from '../chain/http.ts';", only], // an allowed importer, but a re-export
       // the decision log only from app/ (step 8b)
       ['cli/x.ts', "import { createDecisionLog } from '../ops/decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/decisions.ts`],
       ['ops/x.ts', "import { createDecisionLog } from './decision-log.ts'; export function f(): void { createDecisionLog(); }", `${only} app/decisions.ts`],
@@ -6399,8 +6407,8 @@ describe('architecture: the Telegram files of step 8g, part 1 (ENGINE_DESIGN s.1
       ['app/engine.ts', "import { createBotTransport } from '../telegram/transport.ts'; export function f(): void { createBotTransport(); }", `${only} cli/`],
       ['app/telegram-loop.ts', "import { createBotTransport } from '../telegram/transport.ts'; export function f(): void { createBotTransport(); }", `${only} cli/`],
       ['telegram/updates.ts', "import { createBotTransport } from './transport.ts'; export function f(): void { createBotTransport(); }", `${only} cli/`],
-      ['cli/x.ts', "export { createBotTransport } from '../telegram/transport.ts';", only],
-      ['cli/x.ts', "export const t = async (): Promise<unknown> => (await import('../telegram/transport.ts')).createBotTransport;", only],
+      ['cli/start.ts', "export { createBotTransport } from '../telegram/transport.ts';", only],
+      ['cli/setup.ts', "export const t = async (): Promise<unknown> => (await import('../telegram/transport.ts')).createBotTransport;", only],
       // since step 3j app/owner.ts may import the file, for one name: the check stays refused there, by that rule
       ['app/owner.ts', "import { checkOwner } from '../telegram/auth.ts'; export function f(): void { checkOwner(); }", 'takes only isOwnerUpdate, takeOwnerUpdate from telegram/auth.ts'],
       ['cli/x.ts', "import { pairClaimOf } from '../telegram/auth.ts'; export function f(): void { pairClaimOf(); }", `${only} app/telegram-loop.ts`],
@@ -8218,8 +8226,9 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
         'app/log-wiring.ts': { 'app/approve-tx.ts': ['alertSafely'] },
         'cli/terminal.ts': { 'app/storage-boot.ts': ['checkDataPath', 'BootError'] },
         'cli/pair.ts': { 'telegram/auth.ts': ['pairCodeFrom', 'pairCodeHash'] },
+        'cli/start.ts': { 'app/paper-step.ts': ['createOverlaySource'] },
       },
-      'twelve files, twenty-one targets (the last nine: steps 3k-7a, 3k-7b, 3k-8a and 3k-8b, their canaries at the end; the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
+      'thirteen files, twenty-two targets (the last ten: steps 3k-7a, 3k-7b, 3k-8a, 3k-8b and 3k-8c, their canaries at the end; the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
@@ -9338,7 +9347,7 @@ describe('review R7: one seller in the code (PHASE3_DESIGN s.24.25, P285)', () =
       const use = `import { ${name} } from '../app/${file}.ts';\nexport const f = (): unknown => ${name};`;
       const others = ['app/engine.ts', 'app/run-loop.ts', 'app/entry-step.ts', 'app/owner.ts', 'app/telegram-loop.ts', 'app/reconcile-tx.ts', 'app/Exit-loop.ts', 'app/exit-loop2.ts', 'cli/start.ts', 'cli/exit-loop.ts'];
       flaggedFor([
-        ...others.map((rel) => [rel, use, only] as const),
+        ...others.map((rel) => [rel, use, rel === 'cli/start.ts' && file === 'paper-step' ? 'takes only createOverlaySource' : only] as const),
         ['app/engine.ts', `import * as s from './${file}.ts';\nexport const f = (): unknown => s.${name};`, only],
         ['app/engine.ts', `import './${file}.ts';`, only],
         ['app/engine.ts', use.replace(`${file}.ts`, `${file.toUpperCase()}.ts`), only], // the same file on Windows and macOS
@@ -9351,6 +9360,18 @@ describe('review R7: one seller in the code (PHASE3_DESIGN s.24.25, P285)', () =
         ['app/run-loop.ts', `import type { ${name} } from './${file}.ts';\nexport type S = typeof ${name};`],
       ]);
     }
+    // step 3k-8c (s.24.27): the start gets the overlay source of the paper step's file, and that by name only
+    const from = "from '../app/paper-step.ts'";
+    const mine = 'takes only createOverlaySource';
+    flaggedFor([
+      ['cli/start.ts', `import { createOverlaySource, paperStep } ${from};\nexport const f = (): unknown => [createOverlaySource, paperStep];`, mine],
+      ['cli/start.ts', `import { paperStep as createOverlaySource } ${from};\nexport const f = (): unknown => createOverlaySource;`, mine],
+      ['cli/start.ts', `import * as s ${from};\nexport const f = (): unknown => s.createOverlaySource;`, mine],
+      ...['cli/Start.ts', 'cli/setup.ts', 'cli/terminal.ts', 'app/run-loop.ts'].map(
+        (rel) => [rel, `import { createOverlaySource } ${from};\nexport const f = (): unknown => createOverlaySource;`, 'may be imported at runtime only by app/exit-loop.ts'] as const,
+      ),
+    ]);
+    allows([['cli/start.ts', `import { createOverlaySource } ${from};\nexport const f = (): unknown => createOverlaySource;`]]);
   });
 
   it("CANARY: approveExitTx is the exit step's and approveBuyTx the entry step's, in every form of import and re-export; the rest of T1's file and the types are free", () => {
@@ -9514,6 +9535,24 @@ describe('step 3k-7a: the run loop and the own breakers, who makes them and what
       ['cli/reset-halt.ts', server],
       ['cli/pair.ts', code],
       ['cli/pair.ts', "import { pairCodeFrom, pairCodeHash } from '../telegram/auth.ts';\nexport const f = (b: Uint8Array): unknown => pairCodeHash(pairCodeFrom(b));"],
+    ]);
+  });
+
+  it('CANARY (3k-8c, s.24.27): the network, the token, the engine and the loops only from cli/start.ts; the owner\'s writers never from it', () => {
+    const at = 'may be imported at runtime only by';
+    const parts = [
+      ['chain/http.ts', 'createHttpTransport'], ['chain/ws-socket.ts', 'createWebSocketFactory'], ['telegram/transport.ts', 'createBotTransport'],
+      ['app/telegram-loop.ts', 'createTelegramLoop'], ['app/engine.ts', 'startPaperEngine'], ['app/shadow-step.ts', 'createShadowRunner'],
+    ] as const;
+    const writers = [['storage/repo-owner.ts', 'unpause'], ['app/owner-tx.ts', 'setTx'], ['app/jump-tx.ts', 'confirmJumpTx']] as const;
+    flaggedFor([
+      ...parts.flatMap(([file, name]) => ['cli/setup.ts', 'cli/Start.ts', 'cli/terminal.ts'].map((rel) => [rel, take(name, `../${file}`), `${file} ${at} cli/start.ts`] as const)),
+      ...writers.flatMap(([file, name]) => ['cli/start.ts', 'cli/Start.ts'].map((rel) => [rel, take(name, `../${file}`), `${file} ${at}`] as const)),
+    ]);
+    allows([
+      ...parts.map(([file, name]) => ['cli/start.ts', take(name, `../${file}`)] as const),
+      ...writers.map(([file, name]) => ['cli/reset-halt.ts', take(name, `../${file}`)] as const),
+      ['cli/start.ts', "import type { OwnerActor } from '../storage/repo-owner.ts';\nexport type A = OwnerActor;"],
     ]);
   });
 });

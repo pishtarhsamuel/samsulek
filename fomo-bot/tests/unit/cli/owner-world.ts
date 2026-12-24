@@ -36,25 +36,32 @@ export interface FakeTerminal extends Terminal {
   /** Everything shown, in order: what was said and what was asked. */
   readonly shown: string[];
   readonly asked: string[];
+  /** The questions whose answer is not shown while it is typed. */
+  readonly hidden: string[];
   /** All of it in one line: whether two sentences come in one `say` or two is free. */
   words(): string;
 }
 export function terminal(answers: readonly Answer[] = [], more: { readonly interactive?: boolean; readonly onSay?: (text: string) => void } = {}): FakeTerminal {
   const shown: string[] = [];
   const asked: string[] = [];
+  const hidden: string[] = [];
   return {
     shown,
     asked,
+    hidden,
     words: () => shown.join(' '),
     interactive: more.interactive ?? true,
     say: (text) => {
       shown.push(text);
       more.onSay?.(text);
     },
-    ask: (prompt) => {
+    ask: (prompt, o) => {
       const a = answers[asked.length] ?? null;
       asked.push(prompt);
       shown.push(prompt);
+      if (o.hidden) {
+        hidden.push(prompt);
+      }
       return Promise.resolve(typeof a === 'function' ? a(prompt) : a);
     },
   };

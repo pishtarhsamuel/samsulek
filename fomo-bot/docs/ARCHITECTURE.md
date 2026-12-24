@@ -435,8 +435,10 @@ a 60 s single-use nonce in `callback_data` (under 64 bytes). No copy-trading com
 | Command | Does | Confirm |
 |---|---|---|
 | /status /pnl /positions /trades /why id /strategies /health /limits /report /help | read-only | no |
-| /pause, /resume | stop or allow entries (after a peak halt resume rebases the peak to the current, fully valued equity; after two daily stops in a row it clears the streak; never both at once); live: /resume waits 24 h | resume |
-| /panic, /kill | sell all within the emergency cap then pause / set the persistent KILL flag (cleared only at the server) | yes |
+| /pause | stops entries now | no |
+| /resume pause, peak, streak | allows entries again (after a peak halt resume rebases the peak to the current, fully valued equity; after two daily stops in a row it clears the streak; one at a time); live: /resume waits 24 h | yes |
+| /panic, /kill | entries are paused at the first message; the button then sells every open position within the emergency cap / sets the persistent KILL flag (cleared only at the server) | yes |
+| /sell id | sells one position within the emergency cap | yes |
 | /off s, /paper s, /golive s | strategy mode in the flags table; off and paper apply at once; golive shows the gate summary and needs the bot and signer armed | golive |
 | /set p v, /proposals, /approve id, /reject id, /rollback, /cancel id | bounded tunable change, never a mode; live loosening waits 24 h; /cancel drops a pending change | set, approve, rollback |
 | /withdraw amount or all | live only: SOL to the address in the server file | yes |
@@ -513,7 +515,7 @@ providers, hard caps, the paper model or code.
 | Logs | JSONL decisions `data/logs/decisions-YYYY-MM-DD.jsonl` (14 days); Docker json-file 10 MB x 5 (signer: none); ASCII; redactor on every line |
 | Update / rollback | npm and node never run on the host. `ops/update.sh` deploys only an owner-created tag on main: shows tag, commit hash and subject; the owner checks on GitHub that CI passed for that hash and types its first 8 characters; then `docker build` (tests inside), DB backup, swap, health within 2 min else automatic rollback; `ops/rollback.sh`: previous image (DB restore only if a migration ran) |
 | Host | SSH keys only: `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, no root login (cloud-init drop-ins in `/etc/ssh/sshd_config.d/` checked too); ufw with `IPV6=yes`; fail2ban; unattended security upgrades. Phase 8 checklist item: `authorized_keys` holds only the owner's key (or a fresh VPS for Phase 8) |
-| Single instance; owner PC | OS lock `data/run/run.lock`, Telegram 409 Conflict: alert and exit. PC: Docker Desktop with the same compose file and secrets in a folder outside the checkout (decision 11); LF, ASCII console |
+| Single instance; owner PC | OS lock `data/run/lock.sqlite` (a lock the OS frees when the process dies, PHASE3_DESIGN s.24.27); Telegram 409 Conflict: a fatal alert, no more commands, entries off, the process goes on because sales do not need Telegram (P186). PC: the first paper runs directly in Windows by `fomo.cmd`, without Docker (D25); LF, ASCII console |
 
 ## 12. Failure modes
 
@@ -540,7 +542,7 @@ providers, hard caps, the paper model or code.
 | Curve completes while held | `complete` flag | mark stale; exit on the canonical PumpSwap pool when readable; no entries above 90% curve progress |
 | Duplicate or out-of-order events | signature:leg seen (LRU 200k); DB unique keys; slot below the watermark (newest minus 10) | ignored; deterministic intent ids, one position per mint, single-use tokens; late events excluded from acceleration |
 | Two intents race for the last cap room | T1 `BEGIN IMMEDIATE`; partial unique index on positions(mint) | the second sees the first's opening row at maxSpend and is rejected |
-| Exit order fails or expires | attempt result, block height | `exitSeq` + 1, re-issued at the next tick; one in-flight exit per position |
+| Exit order fails or expires | attempt result, block height | `exitSeq` + 1, asked for again after a wait that grows (PHASE3_DESIGN s.24.23); one in-flight exit per position |
 | KILL, HALT, PAUSE or daily stop while a buy is in flight | flags re-read before every paper attempt and every live resend | paper: no further attempt, order failed with the fees so far; live: no resend, blockhash expires, reconcile; never re-signed |
 | Restart mid-trade; double buy on retry; blockhash expiry | orders still submitted at boot; order state machine; block height past lastValidBlockHeight | paper: failed on restart, fees charged; live: diagram (e), identical bytes only, after expiry reconcile, a new buy needs a new intent and approval |
 | Spam tokens, address-poisoning dust | token account for a mint without a position; SOL or held-mint inflow without a fill | unknown mints: out of equity, never sold, closed or touched; SOL inflows: equity uses min(ledger, chain); over 0.0005 SOL cumulative or any held-mint change: HALT |

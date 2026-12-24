@@ -814,6 +814,15 @@ const ALERTS: Readonly<Record<string, string>> = Object.freeze({
   'order-held-long': 'An order has been running for more than 5 minutes. The bot waits for it.',
   'disk-low': 'Less than 300 MB is free on the disk. New buys are stopped until you make room and lift the halt at the PC. Selling goes on.',
   'disk-unknown': 'The bot cannot see how much disk space is free. No new buys until it can. Selling goes on.',
+  // the start and the stop (s.24.27)
+  'bot-started': 'The bot has started (paper, no real money). New buys wait at least 5 minutes. /status shows more.',
+  'bot-stopped': 'The bot is stopping. No position is open.',
+  'bot-stopped-open': 'The bot is stopping. Positions may be open, and nobody watches them until it runs again. To sell them: start it and send /panic.',
+  'telegram-off': 'No Telegram: the bot runs, but it can never buy and nobody can command it. To stop it: Ctrl+C.',
+  'telegram-ended': 'The part that talks to Telegram ended. New buys stop until a restart. Selling goes on. To stop buying for good, type .\\fomo kill at the PC.',
+  'recover-failed': 'Orders from before the restart could not be settled yet. The bot tries again within minutes. Nothing is sold twice.',
+  'run-lock-lost': "The bot's lock file is gone or was replaced. The bot stops, so that two never run at once. Start it again.",
+  uncaught: 'The bot met an error it does not know. It stops. Start it again.',
   'breaker-clear:resources': 'The bot runs normally again. New buys may start, unless something else stops them (/status).',
 });
 

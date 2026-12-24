@@ -10944,3 +10944,17 @@ The tests (41 in four new files, the import rules, and today's files that pinned
 - `setup-not-closed` has no test: no way was found to leave a `-wal` behind a closed database.
 - Planted bugs: 34 on setup, pair, kill, fomo.cmd and the texts, all caught. **None on reset-halt.ts**: the guard hook refuses every command that names it, its test file too, and that was not worked around. Its 15 tests run with the whole suite only; their first run there showed five wrong expectations, corrected (the folder's time moves when a database in it is opened; a handle that only reads leaves an empty `-wal`; one capital letter). For 3k-9: ask the owner whether the hook may let the test file run by name.
 - UNREVIEWED until R8. The programs exist but were run on temp folders only (C136). fomo.cmd was read as text, never run: 3k-9, on the owner's PC.
+
+#### 11. As built: 3k-8c
+
+The tests (37 in five new files, and the import rules) are by the test-engineer, from part 5 alone; readings R718 to R729. What part 5 leaves open, or what differs:
+- **The Telegram loop's own alerts reach the console** by a second sink, `also` of `TelegramLoopOptions`, given the console itself. Part 5 said the 401 text "reaches the owner here", but the loop puts its own alerts straight into its own queue, and after a 401 or a 409 nothing can be sent. The sink's failure is caught there.
+- **`PaperEngine.openPositions()`** counts the open positions for the stop's last message, so storage/repo-book.ts stays closed to cli/. It throws when the database cannot be read: then the message is `bot-stopped-open`.
+- **app/paper-step.ts may be imported by cli/start.ts too, for `createOverlaySource` alone** (`NAMED_IMPORTS_ONLY`): the exit step's deps need it (step 10). The one step that trades stays the exit loop's (P285). This widens a rule of R7: for the reviewers.
+- Step 4 refuses a missing database file as well as a missing run folder, before the lock is taken.
+- A stop noted before step 12 skips step 12: no request is made at all. A second signal in steps 1 to 5 ends the waits of the stop's steps 2 and 3 only; the message still gets its 5 s.
+- The loops are stopped one tick after the signal (the test waits for one `setImmediate`), before any timer of the bot can run.
+- One `running` set for `recoverAtBoot`, both steps and the run loop (C168, test 13).
+- Seen by hand (a throw-away folder, a real terminal, no token, 25 s): setup 0, start 0 after Ctrl+C. A first start also warns `no-audit-anchor`, as it must: the runbook says so. Node prints two experimental warnings at each start.
+- Planted bugs: 65 on start.ts, 4 on the two changes below it: all caught but two that change nothing (a `token` variable nobody reads; Node hands an unhandled rejection to `uncaughtException` anyway). Seven were missed at first: the connections between the parts, now held by start-wiring.test.ts (5 tests, by the main session).
+- UNREVIEWED until R8. Not proven here: Windows, Ctrl+Break, C170 and an hour on the real network (3k-9).

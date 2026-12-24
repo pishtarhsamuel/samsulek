@@ -77,6 +77,8 @@ export interface PaperEngine {
   /** The ids the steps draw; seedId is one paper seed per order (step 8e, ENGINE_DESIGN s.17). */
   readonly ids: { positionId(): string; orderId(): string; seedId(): string };
   readonly report: BootReport;
+  /** How many positions are open now, from the database; throws when it cannot be read (the stop's last message, s.24.27). */
+  readonly openPositions: () => number;
   /** Made, not started: no request and no timer before its start(). */
   readonly data: DataPlane;
   /** What Phase 3's records wrote, and what kept them from it (/status, C119). */
@@ -214,7 +216,7 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
         db.close();
       }
     };
-    return Object.freeze({ deps, redeemer: authority.redeemer, slotLead: () => authority.slotLead(), slotFeed, time, ids, report: booted.report, data: plane, records: Object.freeze({ counts: () => records.counts() }), close });
+    return Object.freeze({ deps, redeemer: authority.redeemer, slotLead: () => authority.slotLead(), slotFeed, time, ids, report: booted.report, openPositions: (): number => readActivePositions(db).length, data: plane, records: Object.freeze({ counts: () => records.counts() }), close });
   } catch (e) {
     db.close();
     try {

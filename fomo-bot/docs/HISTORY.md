@@ -889,3 +889,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   and your emergency-stop file is only removed when it is the one you were shown. No program uses this yet.
 - Dec 24, part 3k-8b: four of the five commands you will type at the PC: .\fomo setup (once), pair, kill and reset-halt. kill asks nothing and works even when other things are
   broken; reset-halt makes you type a fresh code and never removes an emergency stop that was set while you were typing. The fifth, start, comes next.
+- Dec 24, part 3k-8c: the fifth command, .\fomo start. The bot now runs as one program: it checks everything first, watches the chain, and stops cleanly with Ctrl+C (it waits
+  up to 20 seconds for a sale that is on its way). It still buys nothing: that is Phase 4. Next is the safety review of all of this.

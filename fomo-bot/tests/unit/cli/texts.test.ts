@@ -1,7 +1,6 @@
 // fomo.cmd as text, and every text that tells the owner what to type (docs/PHASE3_DESIGN.md s.24.27, P263 and part 4; step 3k-8b,
 // test 11; written before fomo.cmd). Nothing is run: a .cmd runs on Windows only. Readings:
-// - R716: the names in fomo.cmd equal the files in src/cli/ without terminal.ts and with the ones still to come (NOT_YET): that
-//   list must be emptied in 3k-8c, and the test says so as soon as start.ts exists.
+// - R716: the names in fomo.cmd equal the files in src/cli/ without terminal.ts, start.ts of step 3k-8c included.
 // - R717: a text "tells the owner to type fomo" when `fomo` stands before a program's name; comments and names of files do not.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,8 +10,6 @@ import ts from 'typescript';
 import { ALLOWED_EXEC_ARGV } from '../../../src/core/runtime-check.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '../../..');
-/** 3k-8c adds src/cli/start.ts: empty this list then. */
-const NOT_YET: readonly string[] = ['start'];
 
 describe('fomo.cmd', () => {
   const text = readFileSync(path.join(ROOT, 'fomo.cmd'), 'latin1');
@@ -33,8 +30,7 @@ describe('fomo.cmd', () => {
 
   it('11: the names are the programs in src/cli/ (P)', () => {
     const files = readdirSync(path.join(ROOT, 'src/cli')).map((f) => path.basename(f, '.ts')).filter((n) => n !== 'terminal');
-    assert.deepEqual(files.filter((n) => NOT_YET.includes(n)), [], 'it is there now: empty NOT_YET');
-    assert.deepEqual([...names].sort(), [...files, ...NOT_YET].sort());
+    assert.deepEqual([...names].sort(), [...files].sort());
     assert.equal(names.length, 5);
   });
 
@@ -65,20 +61,20 @@ describe('what the owner is told to type (P263)', () => {
   };
   const BARE = /(?<!\.\\)\bfomo (?:setup|start|pair|kill|reset-halt|and one of)\b/i;
 
-  it('11: no text says `fomo` without .\\ in front (P); the eight of the Telegram texts say .\\fomo kill', () => {
+  it('11: no text says `fomo` without .\\ in front (P); the nine of the Telegram texts say .\\fomo kill', () => {
     assert.ok(BARE.test('type fomo kill') && !BARE.test('type .\\fomo kill'));
     for (const rel of files) {
       assert.deepEqual(textsOf(rel).filter((t) => BARE.test(t)), [], rel);
     }
     const format = textsOf('src/telegram/format.ts').join('\n');
-    assert.equal(format.split('ype .\\fomo kill at the PC.').length - 1, 8);
+    assert.equal(format.split('ype .\\fomo kill at the PC.').length - 1, 9);
   });
 
   it('11: every text of the programs is printable ASCII, on one line', () => {
     for (const rel of files.filter((f) => f.startsWith('src/cli/'))) {
       const odd = textsOf(rel).filter((t) => !/^[\x20-\x7e]*$/.test(t));
-      // what the terminal itself writes or reads: line ends and the backspace
-      assert.deepEqual(odd.filter((t) => rel !== 'src/cli/terminal.ts' || !/^[\r\n\b\x7f ]+$/.test(t)), [], rel);
+      // what the terminal itself writes or reads: line ends and the backspace; start.ts cuts an alert into its lines
+      assert.deepEqual(odd.filter((t) => !(rel === 'src/cli/terminal.ts' ? /^[\r\n\b\x7f ]+$/ : rel === 'src/cli/start.ts' ? /^\n$/ : /^$/).test(t)), [], rel);
     }
   });
 });

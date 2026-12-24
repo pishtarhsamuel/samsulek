@@ -83,6 +83,8 @@ export interface TelegramLoopOptions {
   readonly transport: BotTransport;
   /** The owner's handler's needs (its memory is this loop's): the database, the guarded clock, the Rng's nonces, the decision writer. */
   readonly owner: Omit<OwnerHandlerDeps, 'memory'>;
+  /** Hears the loop's own alerts too, at once: after a 401 or a 409 nothing can be sent, so the console is the only place left (s.24.27). */
+  readonly also?: AlertSink;
   /** What /status shows of the running parts (app/status-facts.ts, wired by cli/). */
   readonly facts: () => StatusFacts;
   readonly mono: MonoClock;
@@ -240,6 +242,11 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
 
   const raise = (code: string, severity: AlertSeverity): void => {
     push({ code, severity });
+    try {
+      o.also?.alert(Object.freeze({ code, severity }));
+    } catch {
+      // the other sink's failure is its own
+    }
     line([code]);
   };
 

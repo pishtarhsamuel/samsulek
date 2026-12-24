@@ -346,11 +346,10 @@ Scope now (8g, 8h):
 | /set path value | `setTx` (6e-4); path from the TunablePath list exactly, value digits only (`^[0-9]{1,20}$`, no sign, dot or exponent) | yes |
 | /rollback | `rollbackTx` | yes |
 | /cancel path | `cancelPendingTx` | no (it only drops a waiting change) |
-| /resume peak or streak | `resumeTx`; only these two (D4 4 and 5, D15) | yes |
+| /resume peak, streak or pause | `resumeTx`; only these (D4 4 and 5, D15); pause since step 3k-2 | yes |
+| /pause, /kill, /panic, /sell id | step 3k-2 (PHASE3_DESIGN s.24.6 and s.24.19) | all but /pause |
 
-Later, each with its own design and D14 review: /pause and /kill (Phase 3, first: the storage writers exist; the
-unpause tripwire is in migration 2), /off and /paper (Phase 3 or 4), /panic and /sell (with the exit loop, Phase 3;
-not budget-limited, review U re-check), /health (with the health loop), /proposals, /approve, /reject, /report
+Later, each with its own design and D14 review: /off and /paper (Phase 4), /health (with the health loop), /proposals, /approve, /reject, /report
 (Phase 5), the weekly database copy (Phase 7), /golive and /withdraw (Phase 8).
 
 The owner check (`telegram/auth.ts`, the only maker of `OwnerUpdate`):
@@ -380,7 +379,8 @@ queued (s.16.15 security 3); a refused one becomes "alert <code> (text withheld)
 characters, `parse_mode` unset, link previews off, a short mint (4 + 4 characters), no third-party text, no link in
 paper (no signature exists). Over 500 queued: the oldest info rows are dropped and counted. Sent rows are kept 7 days.
 30 minutes without a successful send or poll opens TELEGRAM_DOWN (entries off, D4 7), closed after 5 minutes reachable.
-A 409 means a second poller or a webhook (token leak, A4): fatal alert to the log, `onFatal('telegram-conflict')`.
+A 409 means a second poller or a webhook (token leak, A4): fatal alert `telegram-conflict`, polling stops for good and TELEGRAM_DOWN stays open;
+the process goes on, for sales do not need Telegram (P186).
 A 401: the token is wrong or revoked: TELEGRAM_DOWN and stop polling.
 
 Must never be possible from Telegram (each pinned by a test or an architecture rule):

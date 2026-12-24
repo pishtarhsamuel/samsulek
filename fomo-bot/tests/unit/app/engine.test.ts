@@ -67,7 +67,7 @@ describe('the paper engine: a start', { skip: !POSIX }, () => {
   it('boots, then builds one paper authority and the deps the transactions need; frozen; the key drawn once and wiped', async () => {
     await withEngine(engineWorld(), async (w) => {
       await started(w, (e) => {
-        assert.deepEqual(Object.keys(e).sort(), ['close', 'data', 'deps', 'ids', 'records', 'redeemer', 'report', 'slotFeed', 'slotLead', 'time']);
+        assert.deepEqual(Object.keys(e).sort(), ['close', 'data', 'deps', 'ids', 'openPositions', 'records', 'redeemer', 'report', 'slotFeed', 'slotLead', 'time']);
         assert.ok(Object.isFrozen(e) && Object.isFrozen(e.data) && Object.isFrozen(e.deps) && Object.isFrozen(e.ids));
         assert.deepEqual(Object.keys(e.deps).sort(), ['alerts', 'anchors', 'breakers', 'clock', 'db', 'exitWatch', 'faults', 'identity', 'issuer', 'latch', 'marks', 'mode', 'rent', 'sentinel', 'slots']);
         assert.equal(e.deps.mode, 'paper');
