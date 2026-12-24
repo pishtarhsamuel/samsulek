@@ -93,6 +93,7 @@ describe('classify: each throw to its code, scope and alerts', () => {
       'owner-order-missing': fault('error:owner-order-missing', 'intent', { bug: true }),
       'wrong-pool': fault('error:wrong-pool', 'intent', { bug: true }),
       'owner-order-over': fault('error:owner-order-over', 'intent'),
+      'owner-order-spent': fault('error:owner-order-spent', 'intent'), // step 3k-5a (s.24.23): its ten orders are used up, no bug
       'entry-count-mismatch': fault('error:entry-count-mismatch', 'latch', { bug: true }),
     } as const;
     for (const [code, want] of Object.entries(expect)) {

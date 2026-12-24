@@ -873,3 +873,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   that it sells in the pool where the coin is held. Your own order also sells when the day's budget for failed sales is used up.
 - Dec 23, part 3k-4: the rules that decide when the bot sells: your own order, a pool that suddenly loses its SOL, a loss of 35%, no price for a
   minute, or 30 minutes without a 10% gain. If a number is missing or broken, the bot sells too early, never too late. Nothing uses them yet.
+- Dec 24, part 3k-5a: your own sell order now stops for a coin after ten failed sales, so it cannot burn fees for ever, and /status shows which of
+  your orders still run. Also fixed: with a slow data server the bot could have thrown away a fresh price as "too old" and not sold.

@@ -175,6 +175,8 @@ export function helpText(): string {
 export interface StatusView {
   readonly kill: boolean;
   readonly paused: boolean;
+  /** The owner's /panic and /sell that still run: `left` and `gaveUp` count the open positions they cover (C144). */
+  readonly orders: readonly { readonly kind: 'panic' | 'sell'; readonly positionId: string | null; readonly left: number; readonly gaveUp: number }[];
   /** Halt reason codes. */
   readonly halts: readonly string[];
   /** The entry latch's reasons (the engine's memory). */
@@ -191,6 +193,15 @@ export interface StatusView {
   readonly stubs: Readonly<Record<string, number>>;
 }
 
+/** `/panic (2 left, 1 gave up)`, `/sell <id>`: a sell names its one position, and says so only when that one gave up. */
+function orderItem(o: StatusView['orders'][number]): string {
+  const counts = `(${num(o.left)} left${num(o.gaveUp) === '0' ? '' : `, ${num(o.gaveUp)} gave up`})`;
+  if (o.kind === 'panic') {
+    return `/panic ${counts}`;
+  }
+  return `/sell ${idSlot('position', o.positionId as string)}${o.gaveUp > 0 ? ` ${counts}` : ''}`; // no id: refused there
+}
+
 export function statusText(v: StatusView): string {
   const stubs = Object.entries(v.stubs)
     .filter(([, n]) => n > 0)
@@ -201,6 +212,7 @@ export function statusText(v: StatusView): string {
       [
         'Status (paper)',
         `KILL: ${v.kill ? 'ON' : 'off'} | Pause: ${onOff(v.paused)}`,
+        ...(v.orders.length > 0 ? [listLine('Selling by your order:', v.orders.map(orderItem), 200)] : []),
         listLine('Halts:', v.halts.map(codeSlot), 200),
         listLine('Entries latched:', v.latched.map(codeSlot), 200),
         `Telegram down: ${v.telegramDown ? 'yes' : 'no'}`,

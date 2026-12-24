@@ -5,9 +5,17 @@
 // decision-log-failed alert says new buys stop until a restart (R6). Every text passes the outbox's own rule
 // (core/redact.ts messageTextProblem), or the formatter refuses it (the caller sends the withheld text). Written
 // before src/telegram/format.ts.
+// Step 3k-5a (PHASE3_DESIGN s.24.23, C144): /status names the owner's orders that still run. Written before it. Readings:
+// - R601: the bracket is a /panic's. A /sell is `/sell <id>` alone while its position is left; when that gave up a bracket
+//   says so (`gave up` in it; the plan gives no exact words, so the test takes any bracket with those).
+// - R602: "a line under KILL" is the very next line. An order that covers nothing any more is still named: `/panic (0 left)`.
+// - R603: "everything else at its longest": every latch reason and every stub kind the source knows, the seven halts the paper
+//   engine can set, and counts of six digits. Four lists of 200 characters each would not fit in 1,000 with the rest.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { LATCH_REASONS } from '../../../src/app/faults.ts';
 import { MESSAGE_MAX_CHARS, messageTextProblem } from '../../../src/core/redact.ts';
+import { DECISION_KINDS } from '../../../src/ops/decision-log.ts';
 import {
   FormatError,
   failedText,
@@ -64,6 +72,7 @@ function formatError(fn: () => unknown, code: 'bad-slot' | 'withheld'): void {
 const STATUS: StatusView = Object.freeze({
   kill: false,
   paused: false,
+  orders: [],
   halts: [],
   latched: [],
   telegramDown: false,
@@ -192,6 +201,90 @@ describe('the read-only replies (s.7)', () => {
       assert.ok(busy.includes(part), part);
     }
     assert.ok(!busy.includes('settle 0'), 'a kind without stubs is not listed');
+  });
+
+  describe("/status: the owner's orders that still run (C144, step 3k-5a)", () => {
+    type Order = StatusView['orders'][number];
+    const panic = (left: number, gaveUp = 0): Order => ({ kind: 'panic', positionId: null, left, gaveUp });
+    const sell = (n: number, gaveUp = 0): Order => ({ kind: 'sell', positionId: POSITION(n), left: 1 - gaveUp, gaveUp });
+    const linesOf = (orders: readonly Order[], more: Partial<StatusView> = {}): readonly string[] => sendable(statusText({ ...STATUS, ...more, orders })).split('\n');
+
+    it('none: no such line, and the text as it was before the step (P: the label with "none")', () => {
+      assert.equal(
+        sendable(statusText(STATUS)),
+        ['Status (paper)', 'KILL: off | Pause: off', 'Halts: none', 'Entries latched: none', 'Telegram down: no', 'Paper SOL: 0.55', 'Positions: 0 active | Entries today: 0 of 8', 'Config: version 1, 0 waiting', 'Outbox: 0 queued, 0 dropped, 0 rejected', 'Log stubs: none'].join('\n'),
+      );
+    });
+
+    it('one more line right under KILL, word for word, and no other line changed (R602; P: "0 gave up")', () => {
+      const before = linesOf([]);
+      const cases: readonly (readonly [readonly Order[], string])[] = [
+        [[panic(2, 1)], 'Selling by your order: /panic (2 left, 1 gave up)'],
+        [[panic(3)], 'Selling by your order: /panic (3 left)'],
+        [[panic(0, 4)], 'Selling by your order: /panic (0 left, 4 gave up)'],
+        [[panic(0)], 'Selling by your order: /panic (0 left)'],
+        [[sell(1)], `Selling by your order: /sell ${POSITION(1)}`],
+        [[panic(2, 1), sell(7)], `Selling by your order: /panic (2 left, 1 gave up), /sell ${POSITION(7)}`],
+        [[sell(1), panic(1), sell(2)], `Selling by your order: /sell ${POSITION(1)}, /panic (1 left), /sell ${POSITION(2)}`],
+      ];
+      for (const [orders, want] of cases) {
+        const got = linesOf(orders);
+        assert.equal(got[2], want);
+        assert.deepEqual(got.filter((_l, i) => i !== 2), before);
+      }
+    });
+
+    it('a /panic and three /sell, one of which gave up: all four on the line, and the one says so (R601; P: a /sell that gave up shown as selling)', () => {
+      const line = linesOf([panic(2, 1), sell(1), sell(2, 1), sell(3)])[2] ?? '';
+      const rest = line.replace(/ \([^()]*gave up\)(?=, \/sell ps_0*3$)/, '');
+      assert.notEqual(rest, line, line);
+      assert.equal(rest, `Selling by your order: /panic (2 left, 1 gave up), /sell ${POSITION(1)}, /sell ${POSITION(2)}, /sell ${POSITION(3)}`);
+    });
+
+    it('at most 200 characters: what does not fit is counted (P: no bound)', () => {
+      const line = linesOf([panic(1), ...Array.from({ length: 9 }, (_v, i) => sell(i + 1))])[2] ?? '';
+      assert.ok(line.length <= 200, `${line.length}`);
+      const shown = line.match(/\/sell /g)?.length ?? 0;
+      assert.ok(shown >= 3, line);
+      assert.ok(line.endsWith(` +${9 - shown} more`), line);
+    });
+
+    it('fits one message with everything else at its longest (R603)', () => {
+      const longest = statusText({
+        ...STATUS,
+        kill: true,
+        paused: true,
+        orders: [panic(8, 8), ...Array.from({ length: 4 }, (_v, i) => sell(i + 1, 1))],
+        halts: ['clock-chain:paper', 'clock-wall-mono:paper', 'daily-stop-twice:paper', 'day-state-error:paper', 'disk-db', 'paper-ledger:paper', 'peak-halt:paper'],
+        latched: LATCH_REASONS,
+        telegramDown: true,
+        paperSol: U64,
+        positions: 999_999,
+        entriesToday: 999_999,
+        entriesPerDay: 999_999,
+        configVersion: 999_999,
+        pending: 999_999,
+        outbox: { queued: 999_999, overflow: 999_999, rejected: 999_999 },
+        stubs: Object.fromEntries(DECISION_KINDS.map((k) => [k, 999_999])),
+      });
+      assert.ok(sendable(longest).length <= MESSAGE_MAX_CHARS, `${longest.length}`);
+      assert.ok(longest.includes('KILL: ON') && longest.includes('Selling by your order: /panic (8 left, 8 gave up)'));
+    });
+
+    it('a /sell says so only when its position gave up, in these words', () => {
+      const line = (gaveUp: number): string => statusText({ ...STATUS, orders: [{ ...sell(1), left: 1 - gaveUp, gaveUp }] }).split('\n')[2] ?? '';
+      assert.equal(line(0), `Selling by your order: /sell ${POSITION(1)}`);
+      assert.equal(line(1), `Selling by your order: /sell ${POSITION(1)} (0 left, 1 gave up)`);
+    });
+
+    it("an id that is no position's, or none for a /sell, and a count that is no whole number are refused, never shown", () => {
+      for (const positionId of [null, '', ORDER(1), SEED, NONCE, `ps_${'1'.repeat(32)}`, `${POSITION(1)}x`]) {
+        formatError(() => statusText({ ...STATUS, orders: [{ ...sell(1), positionId }] }), 'bad-slot');
+      }
+      for (const wrong of [1.5, Number.NaN, '2', null, undefined]) {
+        formatError(() => statusText({ ...STATUS, orders: [{ ...panic(1), left: wrong as number }] }), 'bad-slot');
+      }
+    });
   });
 
   it('/positions: each with its id (for /why), a short mint, strategy, status, tokens, basis and age; at most what fits, then how many more', () => {

@@ -8,13 +8,14 @@ import type { MonoClock, Timers } from '../core/clock.ts';
 
 export type LoopName = 'tick' | 'health' | 'p0' | 'p3';
 
-export interface LoopOptions {
-  readonly name: LoopName;
+/** A name type of one's own for a loop outside the plane (app/exit-loop.ts, app/run-loop.ts). */
+export interface LoopOptions<N extends string = LoopName> {
+  readonly name: N;
   readonly everyMs: number;
   readonly timers: Pick<Timers, 'after'>;
   readonly mono: MonoClock;
   step(): void | Promise<void>;
-  threw(name: LoopName): void;
+  threw(name: N): void;
 }
 
 export interface Loop {
@@ -31,7 +32,7 @@ export interface Loop {
 const hasFn = (v: unknown, name: string): boolean => typeof v === 'object' && v !== null && typeof (v as Readonly<Record<string, unknown>>)[name] === 'function';
 
 /** A TypeError for a missing part, or for a period no timer takes (whole ms from 1). */
-export function createLoop(o: LoopOptions): Loop {
+export function createLoop<N extends string = LoopName>(o: LoopOptions<N>): Loop {
   const { name, everyMs } = o;
   if (typeof name !== 'string' || !Number.isSafeInteger(everyMs) || everyMs < 1 || !hasFn(o.timers, 'after') || !hasFn(o.mono, 'nowMs') || !hasFn(o, 'step') || !hasFn(o, 'threw')) {
     throw new TypeError('a loop needs a name, a period of whole milliseconds, a timer, a monotonic clock, a step and somebody to tell of a throw');

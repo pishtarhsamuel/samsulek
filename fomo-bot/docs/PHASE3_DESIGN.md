@@ -8848,7 +8848,7 @@ If the database refuses the write of a stop command: buys are latched in memory 
   the position opened at or before `confirmed_at`. False: not-run `owner-order-missing`, a bug alert, no exit number used. So a mistake in the loop cannot lift the budget.
 - The early budget stop (`budget.left === 0n || budget.stopped`) applies only to `automatic`. risk/recheck.ts already leaves the budget, the 2-day stop and the sell simulation out for an owner. It is not changed.
 - **The pool is checked in T1 too**: `exitPoolAllowed(exitPoolRecord(tx, id), market.pool)`, else not-run `wrong-pool` with a bug alert.
-- An owner's order ends for a position after **10 settled orders without a landing** since `confirmed_at`, counted from the stored fills, so a restart does not start the count again (P182). Then this position gave up (P208: decided per position; T1 counts too, P209), the owner is told, and the position
+- An owner's order ends for a position after **10 settled orders without a landing** that T1 stamped with the request, counted by exit number from the stored orders, so neither a restart nor a clock starts the count again (P182, P222). Then this position gave up (P208: decided per position; T1 counts too, P209), the owner is told, and the position
   is back with the automatic rules; these may be off until the next Athens day, because the failed orders' fees count in their budget (R6: the message says so, and that /sell works at once). RISK_POLICY sets no limit here, so this is stricter: 10 orders cost at most 10 x 3 x 125,000 = 3,750,000 lamports.
 
 ### 24.8 The exit loop
@@ -8907,7 +8907,7 @@ simulation at P0.
 
 | What happened | Next try | Counts toward `exit-blocked` |
 |---|---|---|
-| `slot-unknown`, `stale-read`, `pool-read-failed`, `read-error` | after 2 s | yes |
+| `slot-unknown`, `stale-read`, `pool-read-failed` (`read-error`: after 15 s, P221) | after 2 s, from the fourth in a row 5 s (P227) | yes |
 | the reader said `curve-complete` | at once, once, on the canonical pool; then 2 s | yes |
 | `overlay-error`, `no-quote`, `step-error`, `wrong-read`, `bad-read` | after 15 s | yes |
 | a failed or expired order | after 15 s, then 30 s, then 60 s each; back to 15 s after a landing | yes |
@@ -8940,7 +8940,7 @@ One loop, every 1 s, all synchronous; each job in its own try, so one that throw
 | `observeDayTx` through `createDayWatch` | 5 s | also `observe()`, right before every buy (C53) |
 | orders held over 5 minutes | 1 s | one alert per order; nothing is done to it: the run ends by itself, and the reconciler leaves it alone |
 | loop lateness | 1 s | over 5 s late for 30 s: RESOURCES until 10 minutes are normal |
-| owner requests | 1 s | a /panic with no COVERED position left, or a /sell whose position is closed: `done`; with one that gave up: `gave-up` (P208) |
+| owner requests (dropped: the exit loop ends them, P224) | 1 s | a /panic with no COVERED position left, or a /sell whose position is closed: `done`; with one that gave up: `gave-up` (P208) |
 | `applyDueTx` | 60 s | paper has nothing due today; `config-clock-behind` at most hourly |
 | openings without an order | 60 s | only when over 120 s old: `abandonOpeningTx` |
 | `reconcilePaperTx` | 5 min | with the shared `running`; also 130 s after a failed `recoverAtBoot` |
@@ -9085,7 +9085,7 @@ For the owner to know, no decision needed:
 - P179: one new table holds the question and the order, not a rebuilt `confirmations`.
 - P180 (R): the button and its effect in one transaction, unlike /set (two). The audit order inside it: owner row, request, engine row for KILL.
 - P181: stop commands have no limit of their own. The update batch (20) and Telegram's own pace bound them.
-- P182: an owner's order gives up after 10 settled orders without a landing.
+- P182: an owner's order gives up for one position after 10 settled orders without a landing, counted by T1 from the orders it stamped (P208, P209, P222). The other positions of a /panic go on.
 - P183 (R): T1 proves an owner's order from the stored row; the loop's word is not enough.
 - P184: marks and exits in one loop with a step that never waits. A loop per position was rejected: more timers, the same effect.
 - P185 (R): the rule for stale marks after a restart counts from the time the loop first saw the position, on the monotonic clock. So after a start every position has 60 s to get a mark before it is sold as protective.
@@ -9686,3 +9686,336 @@ on `lastNone` = `curve-complete` ask for the canonical pool (also when the curve
 
 Tests, all by the test author from this section alone: universal (33) and marks (57), their properties (4 and 2, one against the exit step itself), 4 canaries. Changed at the join: the finished curve's cases, the import list. Planted bugs: 65 on the author's trial version, 64 of 64 on the real code.
 C1, C2, C54 and C81: the marks' part is done, asking for them in time is 3k-5's.
+
+### 24.23 Step 3k-5 in detail: the exit loop (C40, C41, C46, C54, C73, C122, C144, C151 in part, C152)
+
+Written 2026-12-24 against 1fc4e63, UNREVIEWED until R7. This step adds `app/exit-loop.ts`, the only thing that sells. Once a second it looks at every open position, asks the rules of `exits/universal.ts`, and starts a sale when one says so; every 5 seconds it asks for a new price.
+It carries out /panic and /sell, also after a restart, and ends them. T1 gets one more check: an owner's order stops after ten failed orders. /status shows an order that still runs. It does not start the loop (3k-8), build the held probe (3k-6) or observe the equity (3k-7). No limit is loosened.
+
+#### Decided, and changed against s.24.4, s.24.8 and s.24.21
+
+- **P220, one step, no waiting, no transaction for reading.** The step is synchronous. Reads, orders and probes are started and never awaited. It reads through `engine.db` directly, without `transaction`: every transaction of ours is BEGIN IMMEDIATE and can block for 5 s when another program holds the file; plain reads in WAL mode do not wait.
+  The reads of one step still agree: nothing of ours runs between them, and by the run lock only this process writes positions, orders and requests.
+- **P221, a database that is locked holds up everything, for at most 5 s a write.** SQLite is synchronous here, so no design of the loop changes that. What it can do is ask seldom: `read-error` waits 15 s, not s.24.8's 2 s, because the exit step's own read is such a transaction.
+- **P222 (R), T1 stamps the order, and counts by the stamp.** P209 wants "since the request was confirmed" by the order of the rows, but a request and an order share no row order; only their times could be compared. So T1 itself adds `ownerRequest: <id>` to the inputs of an owner's exit intent, after the proof, also in the retry without inputs. The count is: the position's
+  settled orders with this stamp, newest exit number first, until one that landed. No time, no rowid (a VACUUM may renumber those). An automatic order that was running when the button was pressed does not count: at most one, and it was paid from the budget.
+- **P223 (R), the number ten.** It is a hard limit of kind H, so it belongs in config/caps.ts. **Needs the owner's OK.** The exact line, after `exitAttemptsPerWindow: 3,`:
+  `  ownerExitOrders: 10, // a /panic or /sell: settled orders of one position without a landing, then it gives up`
+  Without the OK: app/caps.ts has `export const OWNER_EXIT_ORDERS = 10;`. With it the same line reads `= HARD_CAPS.ownerExitOrders;`. Everything else takes it from app/caps.ts, so the code behaves the same either way and does not wait for the answer.
+- **P224, one place ends a request: this loop.** s.24.9 gives the run loop a job "owner requests"; it is dropped. Two parts that end the same row would need the same count twice.
+- **P225, the gap is looked for by `look()`**, called first in every step and by the run loop directly before each equity observation. Whoever wakes first clears the book before anyone values with it (C151).
+- **P226 (R), the move to the new pool can go back.** `curve-complete` makes the loop ask the canonical pool. `missing` from that pool makes it ask the curve again. So one wrong `curve-complete` cannot leave a position with a pool that never comes. Nothing of it is stored.
+- **P227, an exit try takes the turn of a mark read.** Four positions failing every 2 s with marks beside them would ask 28 times in 10 s, of 20 allowed: P0 would deny its own exits. So after a try starts, the next mark read of that position comes 5 s later at the earliest, and from the fourth quick failure in a row the wait is 5 s. Most: 16 in 10 s.
+- **P228, a sale for nothing.** `worthless-exit` waits 60 s the first time and 5 minutes from the second in a row (RISK_POLICY s.3a's 5 minutes). Every refusal uses up an exit number and sends an alert. A mark above 0 ends the long wait. An owner's order is not bound by that rule and goes.
+- **P229, `inputsAsOf`.** The mark's time only for rules that used the mark: `liquidity-drop`, `hard-stop`, `time-stop` (`markAt ?? now`). For `owner-panic`, `owner-sell`, `close-rest` and `marks-stale`: now. The paper model takes the age of the inputs off the order's window: with a 55 s old mark a /panic would lose its second and third attempt.
+- **P230, the paper step is called for every answer of T1**, not only for an approval (s.24.8's diagram): it writes T1's lines. Its own first check ends there for a refusal.
+- **P231, the memory of the held probe is the loop's**; the probe itself is a function handed in (3k-6). One at a time; an answer after 60 s is dropped, so a probe that hangs cannot stop the next one.
+- **P232, an order left behind is settled in minutes, not at the next round.** The reconciler takes an order after 120 s but runs every 5 minutes, so a position could stand unsellable for 7. `needsReconcile()` tells the run loop.
+- **P233, the first ten seconds.** After `start()` and after a graced gap no automatic order goes for 10 s (C152). An owner's order goes at once, but in the 10 s after a start not while the slot is unknown: five quick failures would raise `exit-blocked` at every start.
+- **C159 (R), a read is judged by the slot after it, not before it.** Found while this was designed. exit-step.ts and entry-step.ts read the feed's slot, then wait for the pool, then call a read with a higher slot `stale-read`. A confirmed read is one or two slots behind, so a quick one passes; one that takes over about half a second does not, although it is the freshest there is.
+  With a slow server the bot would not sell just when it must. Both steps now read the feed's slot again after the wait and judge the read's age by that one, both edges as before: above it, or more than the window below it, is `stale-read`; no slot then is `slot-unknown`. The slot asked for as the lowest stays the one from before.
+- **P234, the cut.** Two parts, tests first in each. **3k-5a**: the count in T1, app/caps.ts, repo-orders, /status, loops.ts, C159. (The alert texts moved to 3k-5b, whose loop raises them.) **3k-5b**: app/exit-loop.ts with its rules. 5a stands alone and is safe without 5b: no owner's sale can start before it.
+
+#### The step, in order
+
+1. `mono` is read: not finite or a throw, the step throws (nothing can be timed). `now` is read: a throw gives null.
+2. `look()`.
+3. The world, plain reads: `readActivePositions` (paper only; a live one is left alone, C145), `readActiveConfig(...).tunables.exits`, `activeOrders`, and for each order and position `requestCovers` and `ownerTriesOf`. A throw here ends the step.
+4. New positions get their memory (`firstSeen` = `since` = mono). Those gone lose it; `marks.keep`.
+5. Orders that gave up are told, requests that are over are ended (below).
+6. The sales. `open` and `exiting` positions, in this order: covered by a /panic, by a /sell, then by urgency, then by id. Each in its own try.
+7. The mark reads that are due (`open` only), each in its own try. 8. The probe, if one is due. 9. The blind alerts and the counts.
+
+A throw in one position's try: `faults.report('t1-exit', classify(e))`, that position waits 15 s, the others go on, and the step counts as failed. Five failed steps in a row: `exit-loop-failed` and `latch.set('bug')`. The loop itself never ends by a throw.
+
+| What hangs or fails | Holds up | For how long |
+|---|---|---|
+| a pool read (mark or sale) | that position's reads, or its sale | 6 s: the reader's own bound |
+| an order's run | that position's next order; its marks go on | three attempts and T3's retries, about a minute; the run loop names it after 5 minutes |
+| a write on a locked file (T1, T2, T3, ending a request) | the whole process | 5 s each; then `busy`: that position waits 15 s, T3 has its own retries |
+| the held probe, the 2x shadow, Telegram | nothing | - |
+
+#### Files
+
+**storage/repo-orders.ts** gains
+```ts
+/** Settled exit orders of this position that T1 stamped with this request, newest first by exit number, until one that landed. */
+export function ownerTriesOf(r: Reader, positionId: string, requestId: number): number;
+```
+Orders joined to their intents, kinds `sell` and `close-account`, `ORDER BY i.exit_seq DESC`; `approved` and `submitted` are passed over; `failed` and `expired` count when `inputs_json` has `ownerRequest` equal to the number.
+A restart's worst case is stored as `failed`, so it counts. Inputs that are no object: `bad-cell`. No stamp: not counted. The number is checked as in repo-requests.ts (`bad-param`).
+
+**app/caps.ts**: `OWNER_EXIT_ORDERS` (P223).
+
+**app/faults.ts**: the AppError code `owner-order-spent` (intent, no bug, no warning).
+
+**app/approve-tx.ts**, in T1 after `requestCovers` and before the pool: for an owner's order `ownerTriesOf(tx, p.id, requestId) >= OWNER_EXIT_ORDERS` throws `owner-order-spent`. It is treated exactly as `owner-order-over`: not-run `error:owner-order-spent`, nothing written, no exit number, no fault, no exit watch.
+The intent's inputs: `origin.kind === 'owner' ? { ...x.inputs, ownerRequest: origin.requestId } : x.inputs`; a caller's own `ownerRequest` is overwritten, and one in an automatic exit makes it `bad-request` (P: else a bug in the loop could use up the owner's tries). A refusal recorded after a throw has no inputs and no order, so it never counts.
+
+**app/exit-step.ts** (C159): directly after the pool read came back, in the same turn, `const seen = e.slots.currentSlot()`; null: not-run `slot-unknown`, counted for the exit watch as today; then `fresh(read, seen, caps)`. The first reading still gives the lowest slot asked for, and null there still ends the step before any read.
+**app/entry-step.ts** (C159): the same, read where `fresh` is called, after every wait of the step. The preview's snapshot keeps the slot it has today. T1 reads the slot itself in both cases, as before.
+
+**app/loops.ts**: `LoopOptions<N extends string = LoopName>` (`name: N`, `threw(name: N)`), `createLoop<N extends string>(o: LoopOptions<N>): Loop`. `LoopName` stays the plane's four; nothing else changes.
+
+**app/owner.ts, telegram/format.ts (C144)**: `StatusView` gains `orders: readonly { readonly kind: 'panic' | 'sell'; readonly positionId: string | null; readonly left: number; readonly gaveUp: number }[]`, read in the status transaction from `activeOrders`, `requestCovers`, `ownerTriesOf`. `left`: active paper positions it covers that did not give up.
+A line under "KILL", only when there is one: `Selling by your order: /panic (2 left, 1 gave up), /sell <id>`; the bracket's second part only above 0. `listLine` with 200 characters. This also does C146's "/status names covered positions that gave up" as a number; the ids are in the alert.
+
+**app/exit-loop.ts** (new)
+
+```ts
+export const EXIT_LOOP_RULES = Object.freeze({
+  everyMs: 1_000, markEveryMs: 5_000,                       // s.24.8
+  quickMs: 2_000, quickSlowMs: 5_000, quickSlowAfter: 3,    // s.24.8, P227
+  mediumMs: 15_000, failedMs: [15_000, 30_000, 60_000],     // s.24.8
+  refusedMs: 60_000, worthlessMs: 300_000, restMs: 300_000, // s.24.8, RISK_POLICY s.3a (P228)
+  afterOrderMs: 15_000,                                     // s.24.8: never below it
+  gapMs: 5_000, graceGapMs: 30_000, graceEveryMs: 600_000, quietMs: 10_000, // P196, C152
+  probeFirstMs: 60_000, probeEveryMs: 300_000, probeLostMs: 60_000,         // s.24.8, P231
+  leftBehindMs: 130_000, leftBehindTellMs: 300_000,         // the reconciler's 120 s and 10; s.24.8
+  blindEveryMs: 1_800_000, restTellMs: 86_400_000, badSteps: 5,             // s.24.8, s.24.11
+});
+/** BORDER with 3k-6: it makes the function; the types live here until then. */
+export interface HeldRequest { readonly mint: string; readonly venue: 'pump-curve' | 'pumpswap'; readonly pool: string; readonly tokens: bigint }
+export interface HeldOutcome { readonly kind: 'sells' | 'honeypot' | 'unclear'; readonly code: string }
+export interface ExitLoopDeps {
+  readonly steps: ExitStepDeps; readonly paper: PaperStepDeps; readonly marks: MarkBook;
+  readonly held: (p: HeldRequest) => Promise<HeldOutcome>;
+  /** BORDER with 3k-6 (from the plane). A throw or another answer counts as null. */
+  readonly why: () => 'provider-blocked' | 'cluster' | 'slot' | null;
+  readonly mono: MonoClock; readonly timers: Pick<Timers, 'after'>;
+}
+export interface ExitLoop {
+  start(): void;
+  /** Final. No new read, order or probe; a sale already begun goes on to its end. */
+  stop(): void;
+  /** BORDER with 3k-7: directly before every equity observation. Never throws. */
+  look(): void;
+  /** Sales begun and not ended (s.24.10 waits for 0, at most 20 s). */
+  running(): number;
+  /** BORDER with 3k-7: an order of a position that no run here holds has been in flight for over 130 s. */
+  needsReconcile(): boolean;
+  report(): ExitLoopReport;
+}
+export interface ExitLoopReport {
+  readonly positions: number;
+  /** By rule: orders T1 approved, those that landed, those that did not. */
+  readonly sales: Readonly<Record<ExitReason, { readonly approved: number; readonly landed: number; readonly lost: number }>>;
+  /** Tries that made no order, by code. */
+  readonly notSold: Readonly<Record<string, number>>;
+  /** C141: how long open positions had no value that counts, by the last reason ('none-yet' before any). */
+  readonly unvaluedMs: Readonly<Record<string, number>>;
+  readonly waiting: Readonly<Record<string, number>>;
+  /** Position ids: no mark for over 60 s, a honeypot answer, or the day's budget spent. */
+  readonly cannotSell: readonly string[];
+}
+export function createExitLoop(d: ExitLoopDeps): ExitLoop;
+```
+
+`createExitLoop` throws a TypeError for a missing part, when `steps.engine !== paper.engine`, or when `engine.marks !== marks`: two books would value one thing and sell by another. `deps.engine` and `deps.pools` of s.24.4 are gone: both are inside `steps`. After `stop()` a mark that comes back is dropped without touching the database. No member but `createExitLoop` throws.
+
+#### The gap (P196, P219, C151, C152)
+
+`look()` compares both clocks with its own last call. The gap is the larger of the two differences; a clock that went back or cannot be read gives none (the last readable wall time is kept). The first call only remembers. `start()` calls it.
+
+| Gap | `marks.gap` | `since` of all | No automatic order |
+|---|---|---|---|
+| 5,000 ms or less | - | - | - |
+| over 5,000 | `gap(false)` | stays | - |
+| over 30,000, and none was graced in the last 600,000 ms on the monotonic clock | `gap(true)` | now | for 10,000 ms |
+| over 30,000, graced less than that ago | `gap(false)` | stays | - |
+
+`firstSeen` never moves. A start is no gap: it does not use up the grace. The ten minutes go by the monotonic clock alone, the stricter one: it stands still in a Linux sleep.
+A locked database makes a gap of 5 to 10 s: the highs are lost, nothing is graced. A wall clock set forward by 40 s counts as a gap with grace: rule 5 comes up to 60 s later, once in 10 minutes.
+
+#### From the rule to the order
+
+For one position: no sale of it running; `facts` (tokens, now, mono, since) and `exitCall` with `watchedMs = mono - firstSeen` and the owner's order. **The owner's order of a position** is the active /panic that covers it and did not give up, else the active /sell that covers it and did not; else none, and the automatic rules decide. So after a /panic gave up, /sell works at once.
+No call: nothing. Else, in this order, the first that holds stops it: 1. an exit order in flight (`exitsInFlight(...).count > 0`), or a token that still counts (`outstandingExitApprovals` at the feed's slot, when it is known); 2. the quiet time (P233); 3. automatic, status `open`, the probe said honeypot; 4. its wait.
+
+Then `exitStep(steps, signal, pool)`, and for `sent` `paperStep(paper, { kind: 'exit', request, outcome })`. Signal: `fractionBps` 10,000; urgency from the call; `reasons: [call.reason]`; `inputs`: `value`, `costBasis`, `unmarkedMs`, `heldMs`, `reserveNow`, `reserveHigh` (whole numbers, null when unknown or not finite);
+`inputsAsOf` by P229; `origin`: `{ kind: 'owner', requestId }` or `{ kind: 'automatic', sellSimPassed: true }` (false never gets here but for `exiting`, where risk does not ask it). Neither step throws; if one did, the wait is 15 s.
+
+**The waits.** Per position one wait `{ kind, until }` on the monotonic clock, `lastOrder` (the end of the last try that reached T1), the rank it was set for, and two counters: quick failures and lost orders in a row. In memory: a restart has none.
+
+| Outcome | Wait | Next |
+|---|---|---|
+| step not-run `slot-unknown`, `stale-read`, `pool-read-failed`; T1 not-run `error:slot-unknown` | `quick` | 2 s; from the 4th in a row 5 s |
+| `pool-read-failed` with `curve-complete` | none, once per position and process | at the next step, on the canonical pool; later ones `quick` |
+| any of the first row for an `exiting` position | `rest` | 5 min |
+| `read-error`, `wrong-read`, `bad-read`, `overlay-error`, `no-quote`, `step-error`; T1 `error`; any other T1 not-run; a throw | `medium` | 15 s |
+| `bad-request`, `wrong-pool`, `nothing-to-sell`; T1 `error:wrong-pool`, `error:owner-order-missing`, `error:bad-request` | `refused` | 60 s |
+| T1 refused, whatever the problems but the next two rows | `refused` | 60 s |
+| T1 refused with `worthless-exit` | `worthless` | 60 s, then 5 min each; over at once when `value > 0n` (but 15 s after `lastOrder`) |
+| T1 not-run `auto-exits-stopped`, or refused with `exit-fee-budget` or `auto-exits-stopped` | `day` | when `athensDay(now)` is another than when it was set; an unknown now: goes on waiting |
+| `error:owner-order-over`, `error:owner-order-spent`, `position-not-sellable`, `error:position-not-sellable` | none | the next step reads again |
+| settled, landed | all cleared | - |
+| settled, failed or expired | `lost` | 15 s, 30 s, then 60 s each |
+| `redeem-refused`, `not-run` of the paper step | `medium` | 15 s, and not before the unused token is out (check 1) |
+| `no-fill`, `not-submitted`, `unsettled`, `halted` | `medium` | 15 s, and not before the order is settled by the reconciler (check 1) |
+
+- **Shorter, never below 15 s.** Ranks: owner-panic 5, owner-sell 4, emergency 3, protective 2, normal 1. A call of a higher rank than the wait's, or an owner's order with another request number, may go at `min(until, lastOrder + 15,000)`. This also ends a `day` wait: the owner's order is not bound by the budget. A call of the same or a lower rank changes nothing.
+- **Any landing** clears everything, a `day` wait too. A mark clears no wait but `worthless`.
+- Every not-run in s.24.8's list reaches the exit watch from the steps themselves. The loop adds one case: an order in flight that no run here holds, for over 5 minutes: `exitWatch.failed(id)`, once a minute.
+
+#### The owner's orders: when they end (P208, P209)
+
+In step 5, from the reads of step 3. For each active request, over the active paper positions (`opening`, `open`, `exiting`) it covers: `spent` = `ownerTriesOf >= OWNER_EXIT_ORDERS` and no order of it in flight.
+1. For each spent one, first the alert `owner-order-gave-up` with its id, once per request and position in this process.
+2. A covered position that is not spent is left: the request stays open. An `opening` one counts as left: it is sold when it is open, or the run loop abandons it.
+3. None is left: `finishRequest(tx, now, id, outcome)` in one transaction per request, written in place: `gave-up` when a spent one is still held, else `done`. A /sell whose position is closed: `done`. No `now`: later. A throw: `faults.report('owner', ...)`, again after 15 s (three busy ones in ten minutes would set the disk halt).
+
+A position that gave up and was then sold by a rule is `done`: its last order landed. A new /panic or /sell is a new request and starts its own ten; it takes the owner's two presses.
+Ten orders cost at most 10 x 3 x 125,000 = 3,750,000 lamports a request. They count against the day's budget of 3,375,000 too, so after a give-up the automatic sales can be off until the next Athens day.
+
+**An order whose pool cannot be read uses up none of the ten**: nothing was sent. It stays open, over restarts, until the pool is back. /status shows it. Nothing but a newer order replaces it (C157).
+
+**The process dies**
+
+| When | What is stored | After the start |
+|---|---|---|
+| before T1's COMMIT | nothing | the loop asks again: an owner's order at once, an automatic one after 10 s |
+| after T1, before T2 | an exit number, an unused token | the token runs out in 25 slots; then again. Not counted |
+| after T2, submitted or not | an order in flight | `recoverAtBoot` books three failed attempts; it counts as one of the ten |
+| the same, and `recoverAtBoot` erred | the order still in flight | no second sale; `needsReconcile` after 130 s |
+| after T3's COMMIT | the fill | sold; not asked again |
+| all sold, the request not ended | an open request | ended in the first step |
+| after a give-up's alert, before the request ends | the orders | the alert comes a second time |
+
+#### Which pool, and the move
+
+`exitPoolRecord(db, id)`; null: alert `exit-no-pool`, 60 s, and `exitWatch.failed`. For a PumpSwap record always its pool. For a curve record: its curve, or while `moved` is true `{ id: canonicalPoolPda(mint, WSOL), venue: 'pumpswap', quoteMint: WSOL }`, worked out each time.
+
+| A mark or a sale said | Asked where | Then |
+|---|---|---|
+| `curve-complete` | the curve | `moved = true`; the first time in this process the next read and the next sale go at once |
+| `missing` | the canonical pool | `moved = false`: the curve is asked next, at the usual pace |
+| anything else | either | no change |
+
+- Between the curve's end and the new pool nothing can be sold: the two are asked in turn, rule 5 asks for a sale after 60 s, the owner gets `exits-blind-pool`. Once a sale landed in the new pool, that pool is the record.
+- The book starts a new high for the new pool by itself (P216). The overlay is of that pool alone: none of our trades. T1 allows exactly this pool (s.24.20).
+- A coin that finished while the bot was off: the first read says `curve-complete`, the second goes to the new pool.
+- `exiting`: the same pool rule; no marks, so only its own tries learn of the move, every 5 minutes.
+
+#### Marks and the probe
+
+A mark read of an `open` position is due 5 s after the last read or try began, one at a time: `steps.pools.readWhy(target, slot(0n), 'P0')`, then in the same turn `markOf` and `marks.took`. The lowest slot is 0: a mark is as old as its slot, and the client refuses a node over 150 slots behind.
+The probe: 60 s after `firstSeen`, then every 5 minutes per position, the longest due first, one at a time in the whole loop; not for `raydium-cpmm`, not for `exiting`. `honeypot`: `sells = false`; `sells`: true again; `unclear`, a rejection, another answer or none after 60 s: no change.
+
+#### What the owner hears, and what is only counted
+
+All through `alertSafely`; the key and the time of the last message are the loop's, on the monotonic clock. `codes[0]` is the position's id where one is named.
+
+| Alert, severity | Key | How often | Text |
+|---|---|---|---|
+| `exits-blind-provider` warn | the code | 30 min while it lasts | "The data server blocks the bot for about 15 minutes. It cannot sell until then. Restarting makes it worse." |
+| `exits-blind-cluster` warn | the code | the same | "The data server did not prove which chain it is on. The bot cannot sell. If this stays for 10 minutes, restart it." |
+| `exits-blind-slot` warn | the code | the same | "The chain's clock is not visible. Paper sales stop until it is." |
+| `exits-blind-pool` warn | code and position | the same | "This coin cannot be priced now, so it cannot be sold. The bot keeps trying." Second code: `why:<NoMark>` |
+| `exits-see-again` info | - | once, when every open position is priced again after any of the four | "Every open position can be priced again." |
+| `exit-honeypot` warn | position | once per change to false | "A test sale of this coin fails. Automatic sales of it wait until one works. /sell still tries." |
+| `owner-order-gave-up` warn | request and position | once per process | "Ten sales in a row failed, so your order for this position stopped. Its automatic sales may be off until the next day (Athens). /sell tries again at once." |
+| `exit-rest-locked` warn | position | 24 h | "Sold, but its account could not be closed yet: the rent stays locked. The bot keeps trying." |
+| `exit-no-pool` bug | position | 30 min | "The bot does not know where it bought this coin, so it cannot sell it." |
+| `exit-loop-failed` bug | the code | 30 min | "The part that sells failed five times in a row. New buys are off until a restart. It keeps trying." |
+
+- Blind: an `open` position with `unmarkedMs > 60,000`. The cause: `why()`; else `lastNone` is `slot-unknown`, `ahead` or `unjudged`: slot; `cannot-sell`: no message (honeypot said it); else pool. A position that is gone ends its message without `exits-see-again`.
+- Already there, unchanged: `paper-sell`, `paper-close`, `exit-refused`, `exit-fee-budget`, `exit-blocked`, `paper-order-stale`.
+- Only counted (C141, `report()`): each wait, each not-run by code, sales by rule, the time without a value by reason (at most 5 s added per step, so a gap adds no hours).
+
+#### Rules to add or change
+
+- RESTRICTED_FILES: `app/exit-loop.ts`: cli/start.ts. `app/loops.ts`: also app/exit-loop.ts and app/run-loop.ts, by name. `storage/repo-requests.ts`: also app/owner.ts, and NAMED_IMPORTS_ONLY lets it take `activeOrders` and `requestCovers` alone (never `finishRequest`).
+- RUNTIME_IMPORTS_ONLY `app/exit-loop.ts`: app/loops.ts, app/marks.ts, app/exit-step.ts, app/exit-pool.ts, app/paper-step.ts, app/approve-tx.ts (NAMED: `alertSafely`), app/caps.ts, app/faults.ts, app/snapshot.ts, exits/universal.ts, storage/repo-book.ts, storage/repo-orders.ts, storage/repo-requests.ts, config/caps.ts, core/day.ts, core/solana.ts, core/time.ts, venues/pda.ts, venues/programs.ts.
+- **Reach**: a walk over the run-time imports from app/exit-loop.ts meets no file of telegram/, not app/telegram-loop.ts, app/owner.ts, app/owner-stop.ts or app/shadow-step.ts. The words `idle` and `pending` do not stand as a member name in app/exit-loop.ts, app/exit-step.ts or app/paper-step.ts.
+- The transaction rules of C32 hold for app/exit-loop.ts. No SQL there.
+- Canaries: each importer passes; app/engine.ts, app/run-loop.ts and `app/Exit-loop.ts` importing it are refused; a re-export; app/owner.ts taking `finishRequest`; the loop importing `approveExitTx`, app/settle-tx.ts, app/telegram-loop.ts or core/clock.ts; a made-up chain of two files that ends at telegram-loop.
+
+#### Tests to write first (P: a planted bug goes there)
+
+**Fakes.** One settable wall and monotonic clock behind `createTimeGuard`; `timers.after` that runs by that clock; a pool reader `readWhy` with an answer, a delay or no answer per pool, that records each call; a slot feed that can be set or null; `held` and `why` as functions; alert, latch and exit watch that record.
+A file database with positions bought through T1 to T3 (s.24.13's drill), the real exit step, paper step and mark book.
+"By the clock" below means: advance in steps of 1 s, and the calls of the fake reader and the stored orders are what is checked.
+
+*3k-5a*
+- `ownerTriesOf`: 9 and 10 stamped; other stamps, none, automatic ones between them; a landing between; one in flight; the clock set back an hour between orders (P: by time); two requests; a buy; a restart's fill counts (P); inputs that are no object.
+- T1: at 9 approved, at 10 not-run `error:owner-order-spent`, no row, the same exit number, no alert, no exit watch (P each); another position of the same /panic still approved (P); a new /sell after it approved; the stamp is stored, also after the retry without inputs (P), and a caller's own number does not win (P); an automatic exit with the name is refused.
+- /status: none, one /panic, a /panic and three /sell, with one that gave up, an `opening` one, the text exactly; still under 1,000 characters with everything else at its longest.
+- loops.ts: today's tests unchanged; a name of one's own type-checks.
+- C159, both steps: the feed moves on while the pool read runs: a read 5 slots above the first reading and at or below the second one is used (P: judged by the first); one above the second is `stale-read` (P); at 23 slots below the second it passes, at 24 not (P: the first); the feed gone after the read: `slot-unknown` (P); the lowest slot asked for comes from the first (P).
+
+*3k-5b*
+- **The waits**: every row of the table, alone, to the millisecond: not one step before, and at the first step after (P: at once after a failure; a wait lost at a mark; 15, 30, 60, 60; the fourth quick one). `day`: 23:59 and 00:00 Athens in summer and in winter (P: UTC). `worthless`: 60 s, 5 min, over by a mark of 1 lamport, not by one of 0 (P).
+- **Shorter**: each pair of ranks; at 14,999 and 15,000 ms after the last order (P); a second /sell by its new number; an owner's order in a `day` wait goes at once (P).
+- **One at a time**: a position with a running order never gets a second one, by the clock over 5 minutes, also when a more urgent rule comes (P); an unused token and an order in flight stop it without using a number (P).
+- **None holds up another**: four positions, one whose reads never answer: the three others are priced and sold on time (P); a throw in one position's reads (P); a locked database: at most one 5 s wait per write, then all four are sold.
+- **Order**: owner's first, then urgency, in one step (P). The reads: never over 20 in any 10 s with four positions failing (P227, P).
+- **It sells whatever else stands**: KILL, each halt, pause, every breaker open, a latched entry, Telegram down (P).
+- **The gap**: 5,000 and 5,001, 30,000 and 30,001, on each clock alone (P); two in 10 minutes, and at 600,000 ms; the wall clock back; an unreadable one; no automatic order for 10 s after a graced gap, the owner's goes (P); C151: both clocks 6 minutes ahead, a position open, `look()` then `observeDayTx`: no stop trips; the same without `look()` does trip (it shows that the test can fail).
+- **The start**: a /panic open and the slot unknown for 8 s: no try, no `exit-blocked`; the slot at 3 s: sold then; an automatic one at 10 s, not at 9 (P).
+- **Ends**: /panic over three, one never sold: the two sold, ten orders for the third, then `gave-up` and its alert before the row ends (P: the third stops the others; the request ends at the first give-up); a rule sells it later: nothing changes; `opening` is waited for (P); a /sell closed by a rule: `done`; the end's write busy: again after 15 s, not every second (P).
+- **Dying**: every row of the table, by closing the database at that point and building all again: all sold, none twice, the ten not begun again (P).
+- **The pool**: a finished curve: the next read at once, once (P: a tight loop); `missing`, then the curve again (P: never back); a wrong `curve-complete` once: sold on the curve later; finished while off; T1 refuses any other pool; an `exiting` one: every 5 minutes, one alert a day.
+- **The probe**: 60 s, 5 minutes, one at a time; one that never answers (P); `honeypot`: no automatic try, no number used, the owner's goes (P); `sells` ends it; `unclear` changes nothing (P); `exiting` is closed all the same.
+- **The origin's time**: P229 for each of the seven reasons (P: the mark's time for a /panic).
+- **Alerts**: each row: key, time, text; the cause's order; `exits-see-again` once, not when the position is simply gone.
+- **The end of the loop**: `stop()` in a mark read, in the sale's read, in a run: no new order, `running()` goes to 0, a late mark touches no closed database (P). Five failed steps: the alert and the latch once; four and a good one: none (P).
+- **Property**: random positions, answers, owner's presses, clock steps and restarts against a small model: at most one exit in flight per position; two orders of one position are 15 s apart at least within a process; never over ten stamped orders without a landing; a position with a rule that holds and a readable pool is sold within 75 s of its last order.
+
+#### Needs from, offers to
+
+- **3k-6**: `held` (one simulation of exactly `tokens`; it rejects or answers, `honeypot` only with a green self-test) and `why` from the plane (`isBlocked`; cluster not good; slot null: in that order), BORDER.
+- **3k-7**: calls `look()` directly before every `observeDayTx` and in `observe()`; calls `reconcilePaperTx` when `needsReconcile()` is true, at most once a minute; no job of its own for requests but `pruneRequests`. The shared `running` set stays the paper step's: the loop does not touch it.
+- **3k-8**: `createMarkBook()` before the engine, the same object in both; `recoverAtBoot` before `start()`; at the stop `stop()`, then up to 20 s until `running()` is 0; `report()` for /status.
+
+**New conditions**
+
+| # | Condition | Due |
+|---|---|---|
+| C155 | the run loop looks before it observes, and reconciles on `needsReconcile()`; both with a test where the exit loop never ran a step after the gap | 3k-7 |
+| C156 | the owner answers P223 (asked after 3k-5a); until then the number stays in app/caps.ts with a test that pins it to 10 | before R7 closes |
+| C157 | an owner's order for a coin whose pool never comes back stays open for good: a way to end it, or a time after which the owner is asked | Phase 8, before live |
+| C159 | a read is judged by the slot after it (above) | 3k-5a |
+| C158 | `unvaluedMs` and `sales` go into Phase 4's report by rule and by reason (C141) | Phase 4 |
+
+#### Sentences to correct, word for word
+
+**RISK_POLICY s.9.** "(an authenticated /panic or /sell: not budget-limited, its fees still recorded)" becomes:
+> (an authenticated /panic or /sell: not budget-limited, its fees still recorded, and at most 10 settled orders per position and request without a landing, limit 32)
+
+"a passing sell simulation, and never a sell that expects nothing" becomes (what P175 means, said exactly; the rule stays):
+> a sell simulation that passed, the newest that gave an answer: the one before the buy or a later one of the held position; an unclear one is no answer; and never a sell that expects nothing
+
+A restart forgets a failed one until the next probe, 60 s later at the earliest: the reviewers judge this again in R7. s.3a's "only after a passing sell simulation" stays as it is and agrees with it.
+
+"so a failed exit is always re-issued. /panic sells every position within the emergency cap, then pauses." becomes:
+> so a failed exit is asked for again after a wait (PHASE3_DESIGN s.24.23), never at once. /panic pauses first, then sells every position that was open at the button, within the emergency cap.
+
+"A position unsellable for 5 min is stuck, valued 0, and retries per section 3a; live, the owner gets manual steps." becomes:
+> A position without a price for 5 min is valued 0 for the stops and tried again per section 3a; no status `stuck` is written before Phase 8 (C137), where the owner gets manual steps.
+
+**RISK_POLICY s.3**, a new row: `| 32 | Owner's exit orders | 10 settled orders of one position without a landing per /panic or /sell, then that position goes back to the automatic rules | H | PHASE3_DESIGN P209; new, only stricter |`
+
+**P182** becomes: "P182: an owner's order gives up for one position after 10 settled orders without a landing, counted by T1 from the orders it stamped (P208, P209, P222). The other positions of a /panic go on."
+**s.24.7**, last item, first sentence: "An owner's order ends for a position after **10 settled orders without a landing** that T1 stamped with the request, counted by exit number from the stored orders, so neither a restart nor a clock starts the count again (P182, P222)."
+**s.24.9**: the row "owner requests" goes (P224). **s.24.4**: `ExitLoopDeps` and `ExitLoop` as above. **s.24.8**: the row with `read-error` (P221); "when approved" in the diagram (P230).
+
+**For the reviewers, riskiest first**: P222 (T1 writes into the inputs of an intent); P226; the shortening of waits by rank; the first quick waits against the P0 limit (P227); P233: a restart forgets the waits, so a process that dies again and again sends one owner's order per start, bounded by the ten; C157.
+
+**Not verified**: nothing here was run. How long a curve stands finished before its pool exists, and whether that pool is always the canonical one, is taken from s.24.8 and C73, not checked again. The 20 reads in 10 s are chain/limits.ts's cap for getMultipleAccounts; that one pool read is one such call was not checked again.
+That a plain read in WAL mode never waits holds for SQLite in general; one case (another program's checkpoint or recovery with an exclusive lock) can still give `busy`: the step then fails and the next one asks again. Sleep on Windows: U52.
+
+**3k-5a as built (2026-12-24).** The parts named in P234, with these additions and corrections:
+
+- `ownerTriesOf` asks for the settled exit orders above the last exit number that landed; anybody's landing ends the count, also an automatic one. Only exactly the request's number is a stamp.
+- The order of T1's questions: is it an order of the owner's (`owner-order-over`, `owner-order-missing`), is it used up (`owner-order-spent`), then the pool (`wrong-pool`).
+- The stamp goes on inputs that are a record only: an owner's exit with no inputs at all is refused by storage as before. Storage takes 32 inputs and the stamp is one of them: the loop sends six.
+- An automatic exit that names `ownerRequest`, with any value, is `bad-request`.
+- A refused owner's exit is stamped as well, but has no order and never counts.
+- C159: the fee config's slot is judged by the second reading too. A read that failed says so (`pool-read-failed`), also when the feed is gone by then.
+- /status: the line stands directly under KILL. A /panic always has its bracket; a /sell gets `(0 left, 1 gave up)` only when its position gave up. "Gave up" goes by the ten alone, not by an order still in flight.
+  At its longest real content /status has 874 of 1,000 characters; a new kind of halt or of log stub needs a fresh look at it.
+- The number ten stands in app/caps.ts, pinned by a test, until the owner answers (C156). RISK_POLICY's row 32 and the sentences of its s.9 come with 3k-5b.
+- Readings R588 to R607 (heads of the test files).
+
+Tests, by the test author from this section alone: 66 new ones in ten files and a property over random histories; two joined by the main session (inputs that are no record; the words of a /sell that gave up). Changed old ones: an export list, a fixture's new field, the import tables; no assertion was weakened.
+Planted bugs: 87 on the author's trial version, 27 of 28 (the one left changes no answer: a buy has no exit number) on the real code. C144 and C159 are met; P208's end of a request and everything else is 3k-5b's.

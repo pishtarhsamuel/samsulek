@@ -12,7 +12,7 @@ import { applyBuy, applyClose, applySell, type Ledger, type Position } from '../
 import type { ApprovalToken, RedeemSnapshot } from '../../../src/risk/approval.ts';
 import { canonicalPlan, planHash, type OrderPlan, type Venue } from '../../../src/risk/plan.ts';
 import { insertOpening, readBook, readPosition } from '../../../src/storage/repo-book.ts';
-import { insertApproval, insertDecision, insertEntryIntent, insertExitIntent } from '../../../src/storage/repo-orders.ts';
+import { insertApproval, insertDecision, insertEntryIntent, insertExitIntent, type IntentInputs } from '../../../src/storage/repo-orders.ts';
 import { redeemApproval } from '../../../src/storage/repo-redeem.ts';
 import { markSubmitted, settleOrder } from '../../../src/storage/repo-settle.ts';
 import type { Db, Tx } from '../../../src/storage/sqlite.ts';
@@ -51,6 +51,8 @@ export interface ExitOrder {
   readonly orderId?: string;
   /** What its one attempt paid (one base fee unless given): what a failed exit takes from the day's fee budget. */
   readonly fee?: bigint;
+  /** What T1 stored with the exit (nothing unless given): an owner's carries `ownerRequest` (s.24.23, P222). */
+  readonly inputs?: IntentInputs;
 }
 
 /** An id of the test world's own, in the grammar of core/rng.ts: a prefix and `n` hex characters. */
@@ -144,7 +146,7 @@ export function exitOrder(db: Db, o: ExitOrder): void {
     const out = sells ? SOLD_FOR : 0n;
     const intentId = own('ex', `exit ${exitSeq} of ${positionId}`, 40);
     const plan = planOf({ kind, orderId: o.orderId ?? own('or', `exit order ${exitSeq} of ${positionId}`), intentId, positionId, mint, venue, pool, inAmount: sells ? units : 0n, expectedOut: out, minOut: out });
-    insertExitIntent(tx, { id: intentId, positionId, exitSeq, fractionBps: 10_000, urgency: 'normal', createdAt: at, inputsAsOf: null, reasons: ['take-profit'], inputs: {} });
+    insertExitIntent(tx, { id: intentId, positionId, exitSeq, fractionBps: 10_000, urgency: 'normal', createdAt: at, inputsAsOf: null, reasons: ['take-profit'], inputs: o.inputs ?? {} });
     insertDecision(tx, { outcome: 'exit-approved', intentId, at, configVersion: activeVersion(tx), slot: 1_001n });
     redeem(tx, plan, fee, at);
     if (status === 'approved') {

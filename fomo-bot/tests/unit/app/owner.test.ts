@@ -16,6 +16,10 @@
 // Step 3k-2 (s.24.19): the stop commands exist now (tests/unit/app/owner-stop.test.ts); a refused update also raises the
 // alert `owner-update-refused` (fatal); an update checked for another owner is refused before it is read. Reading:
 // - R514: the two alerts of a refusal ("as today, and the alert") may come in either order.
+// Step 3k-5a (s.24.23, C144): /status names the owner's orders that still run. Written before that code. Readings:
+// - R604: /status counts a position as given up from its ten tries alone; the exit loop (3k-5b) also waits for an order in
+//   flight. T1 lets no eleventh one start, so the two can differ only between a sale's T2 and its T3.
+// - R605: the orders stand oldest first, as activeOrders gives them.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -32,6 +36,9 @@ import { setStrategyMode } from '../../../src/storage/repo-owner.ts';
 import { messageTextProblem } from '../../../src/core/redact.ts';
 import { StorageError, type Db } from '../../../src/storage/sqlite.ts';
 import { dump } from '../storage/helpers.ts';
+import { exitOrder, landBuy } from '../storage/landed-buy.ts';
+import { confirmed, insert, move, overDb, position, positionOf, question, type SqlWorld } from '../storage/requests-world.ts';
+import { finishRequest } from '../../../src/storage/repo-requests.ts';
 import { OR as EOR, PS as EPS, buy, mintOf, sell, write as ewrite } from '../storage/explain-world.ts';
 import { dayWorld, type DayWorld } from './day-world.ts';
 import { openPosition } from './tx-world.ts';
@@ -188,6 +195,95 @@ describe('the read-only commands: read, reply, nothing else written', () => {
     for (const part of ['peak-halt:paper', 'decision-log', 'Telegram down: yes', 'fill 2', 'Paper SOL: 0.55', 'of 8']) {
       assert.ok(t.includes(part), part);
     }
+  });
+
+  describe("/status: the owner's orders that still run (C144, step 3k-5a, PHASE3_DESIGN s.24.23)", () => {
+    const orderWorld = (): { readonly w: OwnerWorld; readonly rows: SqlWorld } => {
+      const w = ownerWorld();
+      return { w, rows: overDb(w.db) };
+    };
+    const bought = (w: OwnerWorld, n: number, openedAt = T - 60_000): string => {
+      const id = positionOf(n);
+      landBuy(w.db, { id, mint: mintOf(n), pool: 'PoolA', openedAt });
+      return id;
+    };
+    const lost = (w: OwnerWorld, id: string, n: number, request: number, status: 'failed' | 'landed' = 'failed'): void => {
+      for (let i = 0; i < n; i += 1) {
+        exitOrder(w.db, { positionId: id, pool: 'PoolA', venue: 'pumpswap', status, units: 1_000n, at: T - 30_000, inputs: { ownerRequest: request } });
+      }
+    };
+    /** The line under KILL, or null when there is none. */
+    const line = (w: OwnerWorld): string | null => {
+      assert.equal(run(w, textOf('/status')).code, 'ok');
+      const lines = lastReply(w.db).text.split('\n');
+      const at = lines.findIndex((l) => l.startsWith('Selling by your order'));
+      assert.ok(at === -1 || (at === 2 && lines[1]?.startsWith('KILL: ')), lines.join(' / '));
+      return at === -1 ? null : (lines[at] ?? null);
+    };
+
+    it('no line without one: no request at all, a question, a kill, an order that ended (P: every request)', () => {
+      const { w, rows } = orderWorld();
+      bought(w, 1);
+      assert.equal(line(w), null);
+      confirmed(rows, 1, 'kill');
+      confirmed(rows, 2, 'panic');
+      w.db.transaction((tx) => finishRequest(tx, T + 2_000, 2, 'done'));
+      insert(rows, question(3, 'panic'));
+      assert.equal(line(w), null);
+    });
+
+    it('a /panic: how many it covers are left, one still being bought among them; not one bought after it, closed, or live (P: every position; P: open ones only)', () => {
+      const { w, rows } = orderWorld();
+      bought(w, 1);
+      position(rows, 3, 'opening');
+      position(rows, 4, 'open', T + 1_001); // one millisecond after the button
+      position(rows, 5, 'closed');
+      position(rows, 6, 'opening', T - 5_000, 'live');
+      confirmed(rows, 1, 'panic');
+      assert.equal(line(w), 'Selling by your order: /panic (2 left)');
+      move(rows, 1, 'closed');
+      assert.equal(line(w), 'Selling by your order: /panic (1 left)');
+    });
+
+    it('one that had its ten orders gave up, at ten and not at nine; a landing since gives it back (P: at nine; P: another request\'s orders counted)', () => {
+      const { w, rows } = orderWorld();
+      const [a, b] = [bought(w, 1), bought(w, 2)];
+      bought(w, 3);
+      confirmed(rows, 1, 'panic');
+      lost(w, a, 9, 1);
+      lost(w, b, 10, 2);
+      assert.equal(line(w), 'Selling by your order: /panic (3 left)');
+      lost(w, a, 1, 1);
+      assert.equal(line(w), 'Selling by your order: /panic (2 left, 1 gave up)');
+      lost(w, a, 1, 1, 'landed');
+      assert.equal(line(w), 'Selling by your order: /panic (3 left)');
+    });
+
+    it('a /panic and three /sell, one of which gave up: each by its own request, oldest first (R605; P: the count of the position)', () => {
+      const { w, rows } = orderWorld();
+      const ids = [1, 2, 3].map((n) => bought(w, n));
+      confirmed(rows, 1, 'panic');
+      ids.forEach((id, i) => confirmed(rows, i + 2, 'sell', { position_id: id }));
+      lost(w, ids[1] ?? '', 10, 3); // the /sell of position 2; the /panic of the same position goes on
+      const got = line(w) ?? '';
+      const rest = got.replace(/ \([^()]*gave up\)(?=, \/sell ps_0*3$)/, '');
+      assert.notEqual(rest, got, got);
+      assert.equal(rest, `Selling by your order: /panic (3 left), /sell ${ids[0]}, /sell ${ids[1]}, /sell ${ids[2]}`);
+    });
+
+    it('all of it is read in the one transaction of /status (P: a second read beside it)', () => {
+      const { w, rows } = orderWorld();
+      bought(w, 1);
+      confirmed(rows, 1, 'panic');
+      let transactions = 0;
+      const beside = (): never => {
+        throw new Error('read outside the transaction');
+      };
+      const db = { ...w.db, get: beside, all: beside, transaction: (fn: Parameters<Db['transaction']>[0]) => ((transactions += 1), w.db.transaction(fn)) } as unknown as Db;
+      assert.deepEqual(handleOwnerUpdate({ ...w.handler, db }, OWNER, textOf('/status')), { code: 'ok', answerQuery: null });
+      assert.match(lastReply(w.db).text, /\/panic \(1 left\)/);
+      assert.equal(transactions, 2, 'the view, then the reply');
+    });
   });
 
   it('/why: an unknown order or position says so; a position shows its summary', () => {

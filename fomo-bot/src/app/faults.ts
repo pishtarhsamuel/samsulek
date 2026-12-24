@@ -37,6 +37,7 @@ export const APP_ERROR_CODES = Object.freeze([
   // T1's own checks of an exit (step 3k-3): whose order it is, and where it sells
   'owner-order-missing',
   'owner-order-over',
+  'owner-order-spent',
   'wrong-pool',
 ] as const);
 export type AppErrorCode = (typeof APP_ERROR_CODES)[number];

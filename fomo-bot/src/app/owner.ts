@@ -23,7 +23,9 @@ import { readActivePositions, readBook, readPosition, readAccount } from '../sto
 import { readDayState } from '../storage/repo-day.ts';
 import { readOrderExplanation, readPositionOrders, readTrades } from '../storage/repo-explain.ts';
 import { activeBans, entriesOn, readFlags, readHalts, readModes } from '../storage/repo-flags.ts';
+import { ownerTriesOf } from '../storage/repo-orders.ts';
 import { requestByNonce, supersedeUnpause } from '../storage/repo-owner-requests.ts';
+import { activeOrders, requestCovers } from '../storage/repo-requests.ts';
 import { openConfirmation, queueReply, readOutboxCounts, useConfirmation, type ConfirmAction } from '../storage/repo-telegram.ts';
 import type { Reader } from '../storage/sqlite.ts';
 import { isOwnerUpdate, takeOwnerUpdate, type OwnerUpdate } from '../telegram/auth.ts';
@@ -57,6 +59,7 @@ import {
   type WhyPositionView,
 } from '../telegram/format.ts';
 import { alertSafely } from './approve-tx.ts';
+import { OWNER_EXIT_ORDERS } from './caps.ts';
 import { readConfigState } from './config-tx.ts';
 import { ownerLine, type CountingDecisionWriter } from './decisions.ts';
 import { classify } from './faults.ts';
@@ -113,14 +116,20 @@ const replied = (code: string, reply: () => string, set?: Done['set']): Done => 
 function statusView(r: Reader, deps: OwnerHandlerDeps, now: number): StatusView {
   const flags = readFlags(r);
   const config = readConfigState(r);
+  const active = readActivePositions(r).filter((p) => p.mode === 'paper');
   return {
     kill: flags.kill !== null,
     paused: flags.pausedAt !== null,
+    orders: activeOrders(r).map(({ id, kind, positionId }) => {
+      const covered = active.filter((p) => requestCovers(r, id, p.id));
+      const gaveUp = covered.filter((p) => ownerTriesOf(r, p.id, id) >= OWNER_EXIT_ORDERS).length;
+      return { kind, positionId, left: covered.length - gaveUp, gaveUp };
+    }),
     halts: readHalts(r).map((h) => h.reason),
     latched: deps.latch.blocked(),
     telegramDown: deps.memory.telegramDown(),
     paperSol: readAccount(r, 'paper').sol,
-    positions: readActivePositions(r).filter((p) => p.mode === 'paper').length,
+    positions: active.length,
     entriesToday: entriesOn(r, athensDay(now)),
     entriesPerDay: config.active.values.risk.entriesPerDay,
     configVersion: config.active.id,

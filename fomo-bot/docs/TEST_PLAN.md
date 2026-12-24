@@ -2140,6 +2140,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in step 3k-5a (s.24.23), readings R588 to R607:
+   - repo-orders, approve-tx, owner-tries property: an owner's order stops for a position after ten settled orders without a landing, by the exit number, over restarts and clock steps.
+   - exit-step, entry-step: a pool read is judged by the chain's slot after it, not before it; the feed gone meanwhile.
+   - owner, format: /status shows the owner's orders that still run. loops: a loop's name of its own.
+   - Planted bugs: 87 in a trial version, 27 of 28 (the one left changes no answer: a buy has no exit number) on the real code.
+
    Done in step 3k-4 (s.24.22), readings R571 to R587:
    - universal (unit and property): each exit rule at its edge and one unit beside it, the order of the rules, unknown and malformed facts; a worse fact never gives a calmer answer.
    - marks (unit and property): each reason for no mark and their order, a mark's age by its slot, the kept high, gaps, two positions; the same quote as the exit step on the same read.

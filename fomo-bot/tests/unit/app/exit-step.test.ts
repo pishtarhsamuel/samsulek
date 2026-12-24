@@ -9,13 +9,17 @@
 //   object has, such as toString, is not one); an answer whose `read` is something else than a read stays bad-read.
 // - R570: a position that is not open or exiting is position-not-sellable before its pool is asked: an opening one has no
 //   landed order, and that is no bug.
+// Step 3k-5a (PHASE3_DESIGN s.24.23, C159): a read is judged by the feed's slot after it. Readings:
+// - R592: the fee config's slot is judged by the same second slot as the read's own, both edges.
+// - R593: a feed that is gone after a read that FAILED: `pool-read-failed` or `slot-unknown`, the plan does not say which;
+//   asked here is only that nothing is sent. The same for a read that is wrong or malformed.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { exitIntentId, persistKillTx } from '../../../src/app/approve-tx.ts';
 import { POOL_READ_CODES, type PoolReadWhy } from '../../../src/app/pool-reader.ts';
 import * as stepFile from '../../../src/app/exit-step.ts';
 import { exitStep, type ExitSignal, type ExitStepDeps } from '../../../src/app/exit-step.ts';
-import { slot } from '../../../src/core/solana.ts';
+import { slot, type Slot } from '../../../src/core/solana.ts';
 import { bps, lamports, microLamportsPerCu, tokenUnits } from '../../../src/core/units.ts';
 import { NO_OVERLAY, type Overlay, type PoolRead } from '../../../src/execution/paper-model.ts';
 import { insertOpening, readPosition } from '../../../src/storage/repo-book.ts';
@@ -24,7 +28,7 @@ import type { FeeParts } from '../../../src/venues/math.ts';
 import { refSwapSell } from '../../reference/venue-chain.ts';
 import { WSOL } from '../risk/fixtures.ts';
 import { dump } from '../storage/helpers.ts';
-import { landBuy } from '../storage/landed-buy.ts';
+import { exitOrder, landBuy } from '../storage/landed-buy.ts';
 import { confirmed, overDb, pair } from '../storage/requests-world.ts';
 import { PROGRAM } from '../venues/layouts.ts';
 import { keyBytesOf, refFindPda, utf8 } from '../venues/pda-ref.ts';
@@ -71,6 +75,8 @@ const SIGNAL: ExitSignal = Object.freeze({
 
 interface Probe {
   readonly reads: { venue: string; pool: string; mint: string; priority: string }[];
+  /** The lowest slot each read asked for. */
+  readonly minSlots: Slot[];
   read: PoolRead | null | 'throw';
   /** The reader's whole answer, when set: what `read` would say is not asked. */
   answer: (() => Promise<PoolReadWhy>) | null;
@@ -86,7 +92,7 @@ interface Probe {
 function stepWorld(): { w: TxWorld; deps: ExitStepDeps; probe: Probe } {
   const w = txWorld();
   boughtPosition(w.db, OPEN);
-  const probe: Probe = { reads: [], read: READ, answer: null, overlay: NO_OVERLAY, overlayAsks: [], p75: 150_000n, ids: 'ok', watch: [] };
+  const probe: Probe = { reads: [], minSlots: [], read: READ, answer: null, overlay: NO_OVERLAY, overlayAsks: [], p75: 150_000n, ids: 'ok', watch: [] };
   let n = 0;
   const watch = w.deps.exitWatch;
   const deps: ExitStepDeps = {
@@ -99,7 +105,8 @@ function stepWorld(): { w: TxWorld; deps: ExitStepDeps; probe: Probe } {
       },
     },
     pools: {
-      readWhy: (want, _minSlot, priority) => {
+      readWhy: (want, minSlot, priority) => {
+        probe.minSlots.push(minSlot);
         probe.reads.push({ venue: want.venue, pool: want.pool, mint: want.mint, priority });
         if (probe.answer !== null) {
           return probe.answer();
@@ -496,6 +503,20 @@ describe("exitStep: an owner's order (step 3k-3)", () => {
     assert.deepEqual(w.alerts.seen, []);
   });
 
+  it('that has had its ten orders: T1 answers owner-order-spent, and the exit watch hears nothing, however often (step 3k-5a; P: a failed exit)', async () => {
+    const { w, deps, probe } = ownerWorld();
+    for (let i = 0; i < 10; i += 1) {
+      exitOrder(w.db, { positionId: OPEN, pool: 'PoolA', venue: 'pumpswap', status: 'failed', at: T - 5_000, inputs: { ownerRequest: 1 } });
+    }
+    const before = dump(w.db);
+    for (let i = 0; i < 6; i += 1) {
+      const out = await exitStep(deps, owner, POOL);
+      assert.ok(out.kind === 'sent', show(out));
+      assert.deepEqual({ ...out.outcome }, { kind: 'not-run', code: 'error:owner-order-spent' });
+    }
+    assert.deepEqual([probe.watch, w.alerts.seen, readPosition(w.db, OPEN).exitSeq, dump(w.db) === before], [[], [], 10, true]);
+  });
+
   it('that was superseded while the step waited for its pool read: T1 answers owner-order-over, no alert, no exit number, nothing written (P: the order asked before the wait only)', async () => {
     const { w, deps, probe } = ownerWorld();
     let after = '';
@@ -509,5 +530,107 @@ describe("exitStep: an owner's order (step 3k-3)", () => {
     assert.ok(out.kind === 'sent', show(out));
     assert.deepEqual({ ...out.outcome }, { kind: 'not-run', code: 'error:owner-order-over' });
     assert.deepEqual([w.alerts.seen, readPosition(w.db, OPEN).exitSeq, dump(w.db) === after], [[], 0, true]);
+  });
+});
+
+describe('exitStep: a read is judged by the slot after it (C159, step 3k-5a, PHASE3_DESIGN s.24.23)', () => {
+  /** The feed says SLOT (1,005) when the step begins and `after` when its read is back. */
+  const movedTo = (after: bigint | null, contextSlot: bigint, feeConfigSlot = contextSlot): ReturnType<typeof stepWorld> => {
+    const s = stepWorld();
+    s.probe.answer = async () => {
+      await Promise.resolve();
+      s.w.slot.value = after;
+      return { read: { ...READ, contextSlot: slot(contextSlot), feeConfigSlot: slot(feeConfigSlot) }, judged: true };
+    };
+    return s;
+  };
+  const cases: readonly (readonly [string, bigint, bigint, bigint, boolean])[] = [
+    // what, the second slot, the read's, its fee config's, sent
+    ['5 above the first, at the second', 1_010n, 1_010n, 1_010n, true],
+    ['5 above the first, below the second', 1_012n, 1_010n, 1_010n, true],
+    ['one above the second', 1_010n, 1_011n, 1_010n, false],
+    ['the fee config one above the second (R592)', 1_010n, 1_010n, 1_011n, false],
+    ['23 below the second, 4 below the first', 1_024n, 1_001n, 1_001n, true],
+    ['24 below the second, 5 below the first', 1_024n, 1_000n, 1_001n, false],
+    ['the fee config 24 below the second (R592)', 1_024n, 1_001n, 1_000n, false],
+    ['a slow read, the freshest there is: 72 above the first, 23 below the second', 1_100n, 1_077n, 1_077n, true],
+    ['the feed stepped back: at the first, one above the second', 1_004n, 1_005n, 1_004n, false],
+    ['the feed stood still: at both', 1_005n, 1_005n, 1_005n, true],
+  ];
+  for (const [what, after, at, fee, sent] of cases) {
+    it(`${what}: ${sent ? 'sold on' : 'stale-read'} (P: judged by the first slot; P: an edge moved by one)`, async () => {
+      const { w, deps, probe } = movedTo(after, at, fee);
+      const out = await exitStep(deps, SIGNAL, POOL);
+      if (sent) {
+        assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+        assert.deepEqual([out.request.market.quote.slot, probe.watch], [at, [`approved:${OPEN}`]]);
+      } else {
+        assert.deepEqual({ ...out }, { kind: 'not-run', code: 'stale-read' });
+        assert.deepEqual([probe.watch, readPosition(w.db, OPEN).exitSeq], [[`failed:${OPEN}`], 0]);
+      }
+    });
+  }
+
+  it('no slot after the read: slot-unknown, told to the watch each time, nothing written; five in a row raise exit-blocked (P: judged by the first; P: left to T1)', async () => {
+    const { w, deps, probe } = movedTo(null, 1_005n);
+    const before = dump(w.db);
+    for (let i = 1; i <= 5; i += 1) {
+      w.slot.value = SLOT;
+      assert.deepEqual({ ...(await exitStep(deps, SIGNAL, POOL)) }, { kind: 'not-run', code: 'slot-unknown' });
+    }
+    assert.deepEqual([probe.reads.length, probe.watch], [5, Array.from({ length: 5 }, () => `failed:${OPEN}`)]);
+    assert.deepEqual([w.alerts.seen.map((a) => a.code), dump(w.db) === before], [['exit-blocked'], true]);
+  });
+
+  it('no slot after a read that failed, is of another pool, or is no read: nothing is sent, the watch is told (R593)', async () => {
+    for (const answer of [{ code: 'timeout' }, { read: { ...READ, pool: 'PoolB' }, judged: true }, { read: 'read', judged: true }] as unknown as PoolReadWhy[]) {
+      const { w, deps, probe } = stepWorld();
+      probe.answer = async () => {
+        await Promise.resolve();
+        w.slot.value = null;
+        return answer;
+      };
+      const out = await exitStep(deps, SIGNAL, POOL);
+      assert.equal(out.kind, 'not-run', show(out));
+      assert.deepEqual(probe.watch, [`failed:${OPEN}`]);
+    }
+  });
+
+  it('the lowest slot asked for is 23 below the first reading, however far the feed goes on (P: from the second)', async () => {
+    const { w, deps, probe } = movedTo(1_024n, 1_010n);
+    await exitStep(deps, SIGNAL, POOL);
+    assert.deepEqual(probe.minSlots, [SLOT - 23n]);
+    w.slot.value = 2_000n;
+    await exitStep(deps, SIGNAL, POOL);
+    assert.deepEqual(probe.minSlots, [SLOT - 23n, 1_977n]);
+  });
+
+  it('no slot before the read: slot-unknown without a read, as before, although the feed is back at once', async () => {
+    const { w, deps, probe } = movedTo(SLOT, 1_005n);
+    w.slot.value = null;
+    assert.deepEqual({ ...(await exitStep(deps, SIGNAL, POOL)) }, { kind: 'not-run', code: 'slot-unknown' });
+    assert.deepEqual([probe.reads, probe.watch], [[], [`failed:${OPEN}`]]);
+  });
+
+  it('from the second slot to the answer of T1 no promise job runs: the slot that judged the read is the one T1 sees (P: a wait in between)', async () => {
+    const { w, deps } = movedTo(1_010n, 1_010n);
+    const seen: string[] = [];
+    let asked = 0;
+    const engine = {
+      ...deps.engine,
+      slots: {
+        currentSlot: (): bigint | null => {
+          if ((asked += 1) === 2) {
+            queueMicrotask(() => void seen.push('job'));
+          }
+          return w.slot.value;
+        },
+      },
+      exitWatch: { ...deps.engine.exitWatch, approved: () => void seen.push('T1') },
+    };
+    const out = await exitStep({ ...deps, engine }, SIGNAL, POOL);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+    await Promise.resolve();
+    assert.deepEqual(seen, ['T1', 'job']);
   });
 });

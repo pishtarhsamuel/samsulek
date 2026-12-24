@@ -17,6 +17,8 @@
 // - R202: a TypeError at construction also for an `everyMs` that is no whole number of ms from 1 (core/clock.ts's timers
 //   would refuse it later, and the loop would be dead from its second step).
 // - R203: an `after` that throws ends the loop for good: a second start() does not revive it.
+// Step 3k-5a (s.24.23): a loop may have a name of its own (the exit loop's); LoopName stays the plane's four. Reading:
+// - R600: "type-checks" is held by the type check itself: the two @ts-expect-error lines fail it when the types are too wide.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createLoop, type Loop, type LoopName, type LoopOptions } from '../../../src/app/loops.ts';
@@ -444,5 +446,33 @@ describe('createLoop: a timer or a clock that fails', () => {
       assert.doesNotThrow(() => first.loop.start());
       assert.equal(first.loop.beatMs(), null, 'a start nobody can time is no beat');
     }
+  });
+});
+
+describe('createLoop: a name of one\'s own (step 3k-5a, PHASE3_DESIGN s.24.23)', () => {
+  it('a name that is none of the plane\'s four type-checks, reaches `threw` as itself, and LoopName stays those four', async () => {
+    const said: 'exits'[] = [];
+    const waiting: (() => void)[] = [];
+    const own: LoopOptions<'exits'> = {
+      name: 'exits',
+      everyMs: 1_000,
+      timers: { after: (_ms, fn) => (waiting.push(fn), () => undefined) },
+      mono: { nowMs: () => T0 },
+      step: () => {
+        throw new Error('step');
+      },
+      threw: (name) => void said.push(name), // its type is the loop's own name, not any text
+    };
+    const loop = createLoop(own);
+    loop.start();
+    waiting.shift()?.();
+    await settle();
+    assert.deepEqual([said, loop.stats().throws, waiting.length], [['exits'], 1, 1]);
+    loop.stop();
+    // @ts-expect-error: the plane's loops keep their four names
+    const wide: LoopName = 'exits';
+    // @ts-expect-error: without a name of its own a loop is one of the plane's
+    const plain: LoopOptions = own;
+    assert.deepEqual([wide, plain.name], ['exits', 'exits']);
   });
 });

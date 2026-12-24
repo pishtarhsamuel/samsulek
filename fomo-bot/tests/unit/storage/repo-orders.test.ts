@@ -5,8 +5,15 @@
 // uses up the position's next number. An approval is stored only for an approved decision, from
 // risk's own token and risk's own canonical plan text: storage hashes the text itself and requires
 // the token's hash, and the MAC is never stored. Written before src/storage/repo-orders.ts.
+// Step 3k-5a (PHASE3_DESIGN s.24.23, P222) adds ownerTriesOf; its tests were written before it. Readings:
+// - R588: only the very number counts as a stamp: a text, a flag or null under the name is no stamp, and no error either.
+// - R589: a landed order of anybody's ends the count (the bot's own or another request's), not only one of this request.
+// - R590: a position nobody holds, or one without an order, has 0 tries; the position's id is checked by its grammar only.
+// - R591: "inputs that are no object: bad-cell" is asked of a settled order without a landing after it. Whether the inputs of
+//   an order that landed or is still in flight are read at all is not fixed here.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { firstVersion, nextVersion } from '../../../src/config/changes.ts';
 import { DEFAULT_TUNABLES, valueAt, withValue, boundsOf } from '../../../src/config/tunables.ts';
 import { lamports } from '../../../src/core/units.ts';
@@ -24,6 +31,7 @@ import {
   intentExists,
   newestLandedOf,
   outstandingExitApprovals,
+  ownerTriesOf,
   type NewDecision,
   type NewEntryIntent,
   type NewExitIntent,
@@ -31,7 +39,7 @@ import {
 import { writeOwnerConfig } from '../../../src/storage/repo-owner.ts';
 import { setUpConfig, setUpLedger } from '../../../src/storage/repo-server.ts';
 import type { Db, Tx } from '../../../src/storage/sqlite.ts';
-import { TEST_NOW, count, dump, migratedDb, storageError } from './helpers.ts';
+import { TEST_NOW, count, dump, fileDb, migratedDb, removeDir, storageError, tamper, tempDir } from './helpers.ts';
 import { exitOrder, landBuy, type ExitOrder } from './landed-buy.ts';
 import { BUY, CLOSE, SELL, authority, issue, type Harness } from './money-fixtures.ts';
 
@@ -129,6 +137,7 @@ describe('the orders file: only what it may do', () => {
       'intentExists',
       'newestLandedOf',
       'outstandingExitApprovals',
+      'ownerTriesOf', // step 3k-5a (PHASE3_DESIGN s.24.23)
     ]);
     assert.deepEqual([...ORDER_STATUSES], ['approved', 'submitted', 'landed', 'failed', 'expired']);
     assert.ok(Object.isFrozen(ORDER_STATUSES));
@@ -760,6 +769,205 @@ describe('newestLandedOf: the pool of the last written landed order (step 3k-3, 
       // a stored plan is never changed (a trigger), so the reader answers for a damaged file
       const damaged = { get: () => row, all: () => [row] } as unknown as Db;
       storageError(() => newestLandedOf(damaged, 'p1'), 'bad-cell');
+    }
+  });
+});
+
+/** What drops the triggers on one table of a closed database file. */
+function dropTriggers(file: string, table: 'intents' | 'orders'): string {
+  const db = fileDb(file, false);
+  try {
+    return db.all("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ?", table).map((r) => `DROP TRIGGER ${String(r['name'])};`).join(' ');
+  } finally {
+    db.close();
+  }
+}
+
+describe('ownerTriesOf: how many settled orders an order of the owner has used up for a position (step 3k-5a, PHASE3_DESIGN s.24.23, P222)', () => {
+  const O = T - 86_400_000;
+  const stamp = (n: number): NonNullable<ExitOrder['inputs']> => ({ ownerRequest: n, value: 5n });
+  const hold = (db: Db, id = 'p1', units = 400_000n): void => landBuy(db, { id, mint: `Mint${id}`, pool: 'PoolA', openedAt: O, units });
+  let minute = 0;
+  /** The next exit order of the position: failed and stamped with request 1 unless told otherwise, a minute after the last. */
+  const exit = (db: Db, o: Partial<ExitOrder> = {}): void => exitOrder(db, { positionId: 'p1', pool: 'PoolA', venue: 'pumpswap', status: 'failed', at: O + 60_000 * (minute += 1), inputs: stamp(1), ...o });
+  const times = (n: number, fn: (i: number) => void): void => {
+    for (let i = 0; i < n; i += 1) {
+      fn(i);
+    }
+  };
+  const tries = (db: Db, request = 1, id = 'p1'): number => db.transaction((tx) => ownerTriesOf(tx, id, request));
+
+  it('counts each settled one, 0 to 11, failed or expired, in a transaction or without one (P: expired left out)', () => {
+    withDb((db) => {
+      assert.equal(tries(db), 0, 'no such position (R590)');
+      hold(db);
+      assert.equal(tries(db), 0, 'the landed buy is none');
+      for (let n = 1; n <= 11; n += 1) {
+        exit(db, { status: n % 3 === 0 ? 'expired' : 'failed' });
+        assert.deepEqual([tries(db), ownerTriesOf(db, 'p1', 1)], [n, n]);
+      }
+    });
+  });
+
+  it('orders of another request, of none, and with a stamp that is no such number are passed over and end nothing (R588; P: every order counted; P: the first other one ends it)', () => {
+    withDb((db) => {
+      hold(db);
+      const others: readonly (readonly [string, NonNullable<ExitOrder['inputs']>])[] = [
+        ['another request', stamp(2)],
+        ['an automatic one', {}],
+        ['an automatic one with inputs', { value: 1n }],
+        ['a text', { ownerRequest: '1' }],
+        ['an amount', { ownerRequest: 1n }],
+        ['a flag', { ownerRequest: true }],
+        ['null', { ownerRequest: null }],
+        ['another name', { ownerRequests: 1 }],
+        ['a number that begins with it', stamp(10)],
+        ['and another', stamp(11)],
+      ];
+      for (const [i, [what, inputs]] of others.entries()) {
+        exit(db);
+        exit(db, { inputs });
+        assert.equal(tries(db), i + 1, what);
+      }
+      assert.deepEqual([tries(db, 2), tries(db, 10), tries(db, 11), tries(db, 3)], [1, 1, 1, 0]);
+    });
+  });
+
+  it('one that landed ends the count, whoever sold: only what came after it counts (R589; P: all of them; P: only a landing of the same request)', () => {
+    for (const inputs of [stamp(1), stamp(2), {}]) {
+      withDb((db) => {
+        hold(db);
+        times(3, () => exit(db));
+        exit(db, { status: 'landed', inputs });
+        assert.equal(tries(db), 0);
+        times(2, () => exit(db));
+        assert.equal(tries(db), 2);
+      });
+    }
+  });
+
+  it('one in flight, approved or submitted, is neither counted nor the end of the count (P: every order that did not land)', () => {
+    for (const status of ['approved', 'submitted'] as const) {
+      withDb((db) => {
+        hold(db);
+        times(4, () => exit(db));
+        exit(db, { status });
+        assert.equal(tries(db), 4, status);
+      });
+    }
+  });
+
+  it('newest is the highest exit number, whatever the clock said: set back by an hour before or after a landing (P: by a time; P: by the id)', () => {
+    for (const down of [false, true]) {
+      const idOf = (n: number): string => `or_${(down ? 15 - n : n).toString(16).repeat(32)}`;
+      withDb((db) => {
+        hold(db);
+        times(2, (i) => exit(db, { at: O + 7_200_000, orderId: idOf(i + 1) }));
+        exit(db, { status: 'landed', at: O + 3_600_000, orderId: idOf(3) });
+        exit(db, { at: O + 3_601_000, orderId: idOf(4) });
+        assert.equal(tries(db), 1, 'the two before the landing carry later times');
+      });
+      withDb((db) => {
+        hold(db);
+        exit(db, { status: 'landed', at: O + 7_200_000, orderId: idOf(3) });
+        times(3, (i) => exit(db, { at: O + 3_600_000, orderId: idOf(i + 4) }));
+        assert.equal(tries(db), 3, 'the three after the landing carry earlier times');
+      });
+    }
+  });
+
+  it('nor by the order of the rows, which a VACUUM may number anew (P222; P: by rowid)', () => {
+    const dir = tempDir();
+    const file = path.join(dir, 'rows.sqlite');
+    try {
+      const db = migratedDb(file);
+      try {
+        db.transaction((tx) => {
+          setUpConfig(tx, T, firstVersion(DEFAULT_TUNABLES, T));
+          setUpLedger(tx, T, lamports(550_000_000n));
+        });
+        hold(db);
+        times(3, () => exit(db));
+        exit(db, { status: 'landed' });
+        exit(db);
+      } finally {
+        db.close();
+      }
+      tamper(file, `${dropTriggers(file, 'orders')} UPDATE orders SET rowid = 1000 - rowid;`); // the last row first
+      const turned = fileDb(file, false);
+      try {
+        assert.equal(turned.get('SELECT status FROM orders ORDER BY rowid DESC LIMIT 1')?.['status'], 'landed', 'the buy');
+        assert.equal(ownerTriesOf(turned, 'p1', 1), 1);
+      } finally {
+        turned.close();
+      }
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it("another position's orders of the same /panic are its own (P: the position not asked)", () => {
+    withDb((db) => {
+      hold(db);
+      hold(db, 'p2');
+      times(5, () => exit(db));
+      times(2, () => exit(db, { positionId: 'p2' }));
+      assert.deepEqual([tries(db), tries(db, 1, 'p2')], [5, 2]);
+      exit(db, { positionId: 'p2', status: 'landed' });
+      assert.deepEqual([tries(db), tries(db, 1, 'p2')], [5, 0], 'nor does its landing end this one');
+    });
+  });
+
+  it('the closing of the emptied account counts as a sale does (P: sells only)', () => {
+    withDb((db) => {
+      hold(db, 'p1', 100_000n);
+      times(2, () => exit(db));
+      exit(db, { status: 'landed' }); // the last tokens
+      assert.equal(readPosition(db, 'p1').status, 'exiting');
+      times(3, () => exit(db, { kind: 'close-account' }));
+      assert.equal(tries(db), 3);
+    });
+  });
+
+  it('a position id or a request number outside its form is bad-param, never 0 tries (P: the number not checked)', () => {
+    withDb((db) => {
+      hold(db);
+      exit(db);
+      for (const n of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, '1', 1n, null, undefined, true]) {
+        storageError(() => ownerTriesOf(db, 'p1', n as number), 'bad-param');
+      }
+      storageError(() => ownerTriesOf(db, 'bad id', 1), 'bad-param');
+      assert.equal(ownerTriesOf(db, 'p1', Number.MAX_SAFE_INTEGER), 0);
+    });
+  });
+
+  it('stored inputs that are no object are bad-cell, never "not stamped" (P: skipped)', () => {
+    const dir = tempDir();
+    try {
+      for (const [i, text] of ['[1]', '[]', 'null', '7', '"ownerRequest"', 'true', '{"ownerRequest":1 }', '{'].entries()) {
+        const file = path.join(dir, `d${i}.sqlite`);
+        const db = migratedDb(file);
+        try {
+          db.transaction((tx) => {
+            setUpConfig(tx, T, firstVersion(DEFAULT_TUNABLES, T));
+            setUpLedger(tx, T, lamports(550_000_000n));
+          });
+          hold(db);
+          exit(db);
+        } finally {
+          db.close();
+        }
+        // no writer here can make it: the triggers of the intents go first
+        tamper(file, `PRAGMA ignore_check_constraints = ON; ${dropTriggers(file, 'intents')} UPDATE intents SET inputs_json = '${text}' WHERE kind = 'exit';`);
+        const damaged = fileDb(file, false);
+        try {
+          storageError(() => ownerTriesOf(damaged, 'p1', 1), 'bad-cell');
+        } finally {
+          damaged.close();
+        }
+      }
+    } finally {
+      removeDir(dir);
     }
   });
 });

@@ -207,7 +207,11 @@ async function exitOnce(deps: ExitStepDeps, signal: ExitSignal, poolIn: Approved
   if (typeof read === 'string') {
     return notRun(read);
   }
-  if (!fresh(read, current, caps)) {
+  const after = e.slots.currentSlot(); // the read is judged by the slot now: one that took a second is newer than `current` (C159)
+  if (after === null) {
+    return notRun('slot-unknown');
+  }
+  if (!fresh(read, after, caps)) {
     return notRun('stale-read');
   }
   let overlay: Overlay;

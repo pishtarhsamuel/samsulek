@@ -24,6 +24,7 @@ import {
   idParam,
   intCell,
   intParam,
+  jsonCell,
   jsonParam,
   lamportsCell,
   msCell,
@@ -36,7 +37,7 @@ import {
 import { ORDER_KINDS, planRecordOf, type OrderKind } from './plan-text.ts';
 import { advanceExitSeq, readPosition } from './repo-book.ts';
 import type { LedgerMode } from './repo-day.ts';
-import { cellOneOf, expectChanges, oneOf, required } from './repo-util.ts';
+import { MAX_AUDIT_ID, cellOneOf, expectChanges, oneOf, required } from './repo-util.ts';
 import { SCHEMA_V1_COPIES } from './schema-v1.ts';
 import { SCHEMA_V4_COPIES } from './schema-v4.ts';
 import { StorageError, type Reader, type Row, type Tx } from './sqlite.ts';
@@ -468,6 +469,28 @@ export function exitsInFlight(r: Reader, positionId: string): ExitsInFlight {
     }
   }
   return Object.freeze({ count, sellTokens: tokenUnits(sold) });
+}
+
+const SETTLED_SINCE_LANDING =
+  "SELECT i.inputs_json FROM orders AS o JOIN intents AS i ON i.id = o.intent_id WHERE o.position_id = ? AND o.kind IN ('sell', 'close-account') AND o.status IN ('failed', 'expired') AND i.exit_seq > (SELECT coalesce(max(j.exit_seq), -1) FROM orders AS l JOIN intents AS j ON j.id = l.intent_id WHERE l.position_id = ? AND l.kind IN ('sell', 'close-account') AND l.status = 'landed')";
+
+/**
+ * How many exit orders of this position T1 stamped with this request (`ownerRequest` among the intent's inputs) and that
+ * failed or expired since its last exit that landed (PHASE3_DESIGN s.24.23, P222). By the exit number, never by time: a
+ * clock that stepped back and a restart start no count again. An order still in flight is not counted.
+ */
+export function ownerTriesOf(r: Reader, positionId: string, requestId: number): number {
+  const request = Number(wholeParam(requestId, 1, MAX_AUDIT_ID, 'a request id'));
+  const id = idParam(positionId);
+  let tries = 0;
+  for (const row of r.all(SETTLED_SINCE_LANDING, id, id)) {
+    const inputs = jsonCell(row, 'inputs_json');
+    if (typeof inputs !== 'object' || inputs === null || Array.isArray(inputs)) {
+      throw new StorageError('bad-cell', "expected the exit's inputs to be an object");
+    }
+    tries += (inputs as Readonly<Record<string, unknown>>)['ownerRequest'] === request ? 1 : 0;
+  }
+  return tries;
 }
 
 const NEWEST_LANDED = "SELECT plan_json FROM orders WHERE position_id = ? AND status = 'landed' ORDER BY rowid DESC LIMIT 1";

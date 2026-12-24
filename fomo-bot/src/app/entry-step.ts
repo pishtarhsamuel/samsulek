@@ -221,7 +221,11 @@ async function entryOnce(deps: EntryStepDeps, signal: EntrySignal, verdict: Safe
     e.faults.report('t1-buy', classify(err));
     return notRun('preview-error');
   }
-  if (!fresh(read, current, caps)) {
+  const after = e.slots.currentSlot(); // the read is judged by the slot now: one that took a second is newer than `current` (C159)
+  if (after === null) {
+    return notRun('slot-unknown');
+  }
+  if (!fresh(read, after, caps)) {
     return notRun('stale-read');
   }
 

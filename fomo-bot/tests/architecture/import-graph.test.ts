@@ -149,8 +149,9 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     who: "app/owner.ts and app/owner-stop.ts (the owner's own questions and buttons, s.24.19)",
   },
   'storage/repo-requests.ts': {
-    allows: (rel) => rel === 'app/approve-tx.ts' || rel === 'app/exit-loop.ts' || rel === 'app/run-loop.ts',
-    who: 'app/approve-tx.ts, app/exit-loop.ts and app/run-loop.ts (the orders the engine carries out, s.24.19)',
+    // step 3k-5a (s.24.23, C144): the owner's handler reads the running orders for /status, by NAMED_IMPORTS_ONLY; it ends none
+    allows: (rel) => ['app/approve-tx.ts', 'app/exit-loop.ts', 'app/run-loop.ts', 'app/owner.ts'].includes(rel),
+    who: 'app/approve-tx.ts, app/exit-loop.ts and app/run-loop.ts (the orders the engine carries out, s.24.19), and app/owner.ts (activeOrders and requestCovers only, for /status; s.24.23)',
   },
   // step 3k-3 (PHASE3_DESIGN s.24.20): the pool a position may be sold in, asked by T1 and by the exit step, each on its own;
   // the exit loop reads the record to choose the pool it asks for
@@ -279,7 +280,11 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // step 3h-2 (PHASE3_DESIGN s.21.12, A4): the loops and the breakers are made once, by the data plane; the engine gets
   // the breakers through it, so no second health can answer "nothing is wrong". What the reads said is counted once, by
   // the health that judges it (the data plane may name its rules)
-  'app/loops.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (one set of loops per process; s.21.12, A4)' },
+  // step 3k-5a (s.24.23): the exit loop and the run loop each have one of their own, with a name of their own
+  'app/loops.ts': {
+    allows: (rel) => ['app/data-plane.ts', 'app/exit-loop.ts', 'app/run-loop.ts'].includes(rel),
+    who: 'app/data-plane.ts (one set of its loops per process; s.21.12, A4), app/exit-loop.ts and app/run-loop.ts (one loop each; s.24.23)',
+  },
   'app/health.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (one health per process; s.21.12, A4)' },
   'app/chain-health.ts': {
     allows: (rel) => rel === 'app/data-plane.ts' || rel === 'app/health.ts',
@@ -578,7 +583,8 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
  * takes "isOnCurve only" from venues/pda.ts; step 3h-4, s.21.12: app/data-jobs.ts takes AUDIT_RULES only from
  * fomo/audit.ts, and since s.21.20 rentFormula only from chain/decode.ts; step 3h-2: app/chain-health.ts classifyFailure only from chain/client.ts, app/health.ts isMillis only
  * from core/time.ts and BREAKER_NAMES only from risk/blocks.ts; steps 3j and 3k-2, s.23.3 and s.24.19: app/owner.ts isOwnerUpdate
- * and takeOwnerUpdate only from telegram/auth.ts, storage/repo-owner-requests.ts readOwnerId only from storage/repo-telegram.ts). By a static named import: no default, namespace, bare or
+ * and takeOwnerUpdate only from telegram/auth.ts, storage/repo-owner-requests.ts readOwnerId only from storage/repo-telegram.ts;
+ * step 3k-5a, s.24.23: app/owner.ts activeOrders and requestCovers only from storage/repo-requests.ts). By a static named import: no default, namespace, bare or
  * dynamic import, no other value and no re-export (an alias of a listed name and types are fine). Keys and targets are
  * lower case (a look-alike name in another case is held to the same list).
  */
@@ -588,7 +594,8 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   'app/data-jobs.ts': { 'chain/decode.ts': ['rentFormula'], 'fomo/audit.ts': ['AUDIT_RULES'] },
   'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
   'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
-  'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate', 'takeOwnerUpdate'] },
+  // step 3k-5a: /status reads the owner's running orders; what ends one (finishRequest, pruneRequests) stays the engine's
+  'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate', 'takeOwnerUpdate'], 'storage/repo-requests.ts': ['activeOrders', 'requestCovers'] },
   // step 3k-2: the owner's requests ask who the paired owner is, and reach nothing else of Telegram's records
   'storage/repo-owner-requests.ts': { 'storage/repo-telegram.ts': ['readOwnerId'] },
 };
@@ -4786,7 +4793,8 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['app/engine.ts', "import { openRequest } from '../storage/Repo-Owner-Requests.ts'; export function f(): void { openRequest(); }", `${only} app/owner.ts and app/owner-stop.ts`], // case
       ['app/owner-stop.ts', "export { useRequest } from '../storage/repo-owner-requests.ts';", only], // an allowed importer, but a re-export
       ['app/owner.ts', "export const load = async (): Promise<unknown> => import('../storage/repo-owner-requests.ts');", only],
-      ...['app/engine.ts', 'app/owner.ts', 'app/owner-stop.ts', 'app/telegram-loop.ts', 'storage/repo-owner-requests.ts', 'cli/x.ts'].map(
+      ['app/owner.ts', "import { finishRequest } from '../storage/repo-requests.ts'; export function f(): void { finishRequest(); }", 'takes only activeOrders, requestCovers from storage/repo-requests.ts'], // an importer since step 3k-5a, for two names
+      ...['app/engine.ts', 'app/owner-stop.ts', 'app/telegram-loop.ts', 'storage/repo-owner-requests.ts', 'cli/x.ts'].map(
         (rel): [string, string, string] => [rel, `import { finishRequest } from '${rel.startsWith('storage/') ? './' : '../storage/'}repo-requests.ts'; export function f(): void { finishRequest(); }`, `${only} app/approve-tx.ts, app/exit-loop.ts and app/run-loop.ts`],
       ),
       ['app/run-loop.ts', "export * from '../storage/repo-requests.ts';", only],
@@ -7992,10 +8000,10 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
         'app/data-jobs.ts': { 'chain/decode.ts': ['rentFormula'], 'fomo/audit.ts': ['AUDIT_RULES'] },
         'app/chain-health.ts': { 'chain/client.ts': ['classifyFailure'] },
         'app/health.ts': { 'core/time.ts': ['isMillis'], 'risk/blocks.ts': ['BREAKER_NAMES'], 'app/health-alerts.ts': ['ALERT_RULES', 'CHAIN_ALERTS'] },
-        'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate', 'takeOwnerUpdate'] },
+        'app/owner.ts': { 'telegram/auth.ts': ['isOwnerUpdate', 'takeOwnerUpdate'], 'storage/repo-requests.ts': ['activeOrders', 'requestCovers'] },
         'storage/repo-owner-requests.ts': { 'storage/repo-telegram.ts': ['readOwnerId'] },
       },
-      'seven files, ten targets (the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the last two: steps 3j and 3k-2, their canaries with the Telegram files)',
+      'seven files, eleven targets (the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the last two: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts: step 3k-5a, its canary at the end)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
@@ -8314,10 +8322,10 @@ describe('architecture: step 3h-2 (PHASE3_DESIGN s.21.2 and s.21.12: the loops, 
     ];
   };
 
-  it('CANARY: A4, app/loops.ts only from app/data-plane.ts at run time, by a static import, handed on by none', () => {
+  it('CANARY: A4, app/loops.ts only from app/data-plane.ts and, since step 3k-5a, the exit loop and the run loop at run time, by a static import, handed on by none', () => {
     const only = 'app/loops.ts may be imported at runtime only by app/data-plane.ts (';
     flaggedFor([
-      ...refused('loops', 'createLoop', 'Loop', only, ['app/data-plane.ts']),
+      ...refused('loops', 'createLoop', 'Loop', only, ['app/data-plane.ts', 'app/exit-loop.ts', 'app/run-loop.ts']),
       ['app/health.ts', "import { createLoop } from './loops.ts';\nexport const f = createLoop;", only],
       ['app/data-jobs.ts', "import { createLoop } from './loops.ts';\nexport const f = createLoop;", only],
     ]);
@@ -8854,6 +8862,55 @@ describe('step 3k-4: the exit rules and the marks (PHASE3_DESIGN s.24.22)', () =
         'exits/universal.ts',
         "import { HARD_CAPS } from '../config/caps.ts';\nimport type { PlanUrgency } from '../risk/plan.ts';\nimport type { Tunables } from '../config/tunables.ts';\nexport type T = [PlanUrgency, Tunables];\nexport const f = HARD_CAPS;",
       ],
+    ]);
+  });
+});
+
+describe('step 3k-5a: what /status reads of the orders, and who may have a loop (PHASE3_DESIGN s.24.23)', () => {
+  // Reading R607: "by name" of app/loops.ts means that its importers are listed by their exact names, not that they may take
+  // one value alone: the file has only createLoop.
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+
+  it('CANARY: app/owner.ts takes activeOrders and requestCovers alone from storage/repo-requests.ts, by a static named import, and hands them on to no one: it can end no order', () => {
+    const file = '../storage/repo-requests.ts';
+    const two = 'takes only activeOrders, requestCovers from storage/repo-requests.ts';
+    const only = 'storage/repo-requests.ts may be imported at runtime only by app/approve-tx.ts, app/exit-loop.ts and app/run-loop.ts';
+    const read = `import { activeOrders, requestCovers } from '${file}';\nexport const f = (): unknown => [activeOrders, requestCovers];`;
+    flaggedFor([
+      ...['finishRequest', 'pruneRequests', 'requestOver', 'REQUEST_RULES'].map((name) => ['app/owner.ts', `import { ${name} } from '${file}';\nexport const f = (): unknown => ${name};`, two] as const),
+      ['app/owner.ts', `import { activeOrders, finishRequest } from '${file}';\nexport const f = (): unknown => [activeOrders, finishRequest];`, two], // beside one of the two
+      ['app/owner.ts', `import { finishRequest as activeOrders } from '${file}';\nexport const f = (): unknown => activeOrders;`, two], // under its name
+      ['app/owner.ts', `import * as r from '${file}';\nexport const f = (): unknown => r.activeOrders;`, two],
+      ['app/owner.ts', `import r from '${file}';\nexport const f = (): unknown => r;`, two],
+      ['app/owner.ts', `import '${file}';`, two],
+      ['app/owner.ts', `import { type OwnerOrder } from '${file}';\nexport type O = OwnerOrder;`, two], // survives type stripping
+      ['app/owner.ts', `export const load = async (): Promise<unknown> => import('${file}');`, only],
+      ['app/owner.ts', `export { activeOrders } from '${file}';`, only],
+      ['app/owner.ts', `export * from '${file}';`, only],
+      // no other file of the owner's side, no look-alike, for these two names neither
+      ...['app/Owner.ts', 'app/owner2.ts', 'app/owner-stop.ts', 'app/owner-tx.ts', 'app/telegram-loop.ts', 'app/engine.ts', 'app/exit-step.ts'].map((rel) => [rel, read, only] as const),
+    ]);
+    allows([
+      ['app/owner.ts', read],
+      ['app/owner.ts', `import { activeOrders as running } from '${file}';\nexport const f = (): unknown => running;`],
+      ['app/owner.ts', `import type { OwnerOrder } from '${file}';\nexport type O = OwnerOrder;`],
+      ['app/exit-loop.ts', `import { activeOrders, finishRequest, requestCovers } from '${file}';\nexport const f = (): unknown => [activeOrders, finishRequest, requestCovers];`], // the loop keeps all of it
+    ]);
+  });
+
+  it('CANARY: app/loops.ts from the exit loop and the run loop too, by their exact names; what feeds or runs a trade has no loop of its own', () => {
+    const only = 'app/loops.ts may be imported at runtime only by app/data-plane.ts (';
+    const make = "import { createLoop } from './loops.ts';\nexport const f = (): unknown => createLoop;";
+    flaggedFor(['app/Exit-loop.ts', 'app/exit-loop2.ts', 'app/Run-loop.ts', 'app/exit-step.ts', 'app/paper-step.ts', 'app/telegram-loop.ts', 'app/marks.ts', 'app/owner.ts'].map((rel) => [rel, make, only] as const));
+    allows([
+      ['app/data-plane.ts', make],
+      ['app/exit-loop.ts', make],
+      ['app/run-loop.ts', make],
+      ['app/exit-loop.ts', "import { createLoop, type LoopOptions } from './loops.ts';\nexport const f = (o: LoopOptions<'exits'>): unknown => createLoop(o);"],
     ]);
   });
 });

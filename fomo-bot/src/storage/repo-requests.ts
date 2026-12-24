@@ -1,7 +1,8 @@
 // The owner's sell orders as the engine uses them (docs/PHASE3_DESIGN.md s.24.6 and s.24.19; step 3k-2): which confirmed
 // /panic and /sell are still open, what each covers, their end, and the prune. Opening and confirming a request is
 // repo-owner-requests.ts's, which only the owner's handler may load: nothing here can make an order (P199). Only
-// app/approve-tx.ts, app/exit-loop.ts and app/run-loop.ts may import this file (architecture rule).
+// app/approve-tx.ts, app/exit-loop.ts, app/run-loop.ts and app/owner.ts (/status: the two questions, never an end) may
+// import this file (architecture rule).
 import { isOwnId } from '../core/ids.ts';
 import { idCell, intCell, intParam, msCell, msParam } from './codec.ts';
 import { MAX_AUDIT_ID, cellOneOf, expectChanges, oneOf, wholeParam } from './repo-util.ts';

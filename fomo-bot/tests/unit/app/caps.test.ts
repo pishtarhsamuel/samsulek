@@ -18,6 +18,7 @@ import {
   exitPlanCapsOf,
   lowEquityStopOf,
 } from '../../../src/app/caps.ts';
+import { OWNER_EXIT_ORDERS } from '../../../src/app/caps.ts';
 import { AppError } from '../../../src/app/faults.ts';
 import { HARD_CAPS } from '../../../src/config/caps.ts';
 import { DEFAULT_TUNABLES, TUNABLE_PATHS, boundsOf, withValue, type Tunables } from '../../../src/config/tunables.ts';
@@ -329,5 +330,11 @@ describe('app/caps.ts: exitBudgetOf, the exit fee budget per Athens day and the 
     const first = [failed('2026-10-24T19:30:00Z', 1n)]; // Athens 2026-10-24 22:30 (UTC+3)
     assert.equal(exitBudgetOf(first, at('2026-10-25T21:30:00Z')).stopped, false, 'Athens 2026-10-25 23:30 (UTC+2): 1 day later');
     assert.equal(exitBudgetOf(first, at('2026-10-25T22:00:00Z')).stopped, true, 'Athens 2026-10-26 00:00: 2 days later, 26.5 hours on');
+  });
+});
+
+describe("app/caps.ts: OWNER_EXIT_ORDERS, how many settled orders without a landing one order of the owner's gets per position (P209, P223, C156; step 3k-5a)", () => {
+  it('is 10: a hard limit, so another number needs the owner\'s OK', () => {
+    assert.equal(OWNER_EXIT_ORDERS, 10);
   });
 });

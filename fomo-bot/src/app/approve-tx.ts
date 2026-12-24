@@ -38,12 +38,13 @@ import {
   insertExitIntent,
   intentExists,
   outstandingExitApprovals,
+  ownerTriesOf,
   type IntentInputs,
 } from '../storage/repo-orders.ts';
 import { exitFillsOf } from '../storage/repo-reconcile.ts';
 import { requestCovers, requestOver } from '../storage/repo-requests.ts';
 import type { Db } from '../storage/sqlite.ts';
-import { exitBudgetOf, exitPlanCapsOf } from './caps.ts';
+import { OWNER_EXIT_ORDERS, exitBudgetOf, exitPlanCapsOf } from './caps.ts';
 import { exitPoolAllowed, exitPoolRecord } from './exit-pool.ts';
 import type { ExitWatch } from './exit-watch.ts';
 import type { AnchorStore } from './run-files.ts';
@@ -222,6 +223,15 @@ function readEntry(req: EntryRequest): EntryParts {
   return Object.freeze({ strategy, mode, mint, creator, sizeHint, windowStartMs, positionId, confidenceBps, inputsAsOf, reasons, inputs, plan, market: Object.freeze({ ...market }), intentId });
 }
 
+/** The input T1 writes itself: the request an owner's exit was approved for, which ownerTriesOf counts by (s.24.23, P222). */
+const STAMP = 'ownerRequest';
+const holdsStamp = (inputs: unknown): boolean => typeof inputs === 'object' && inputs !== null && Object.hasOwn(inputs, STAMP);
+
+/** The exit's inputs as stored: an owner's with the number of the request; a caller's own number never counts. */
+function stamped(inputs: IntentInputs, origin: ExitOrigin): IntentInputs {
+  return origin.kind === 'owner' && !notObject(inputs) ? { ...inputs, [STAMP]: origin.requestId } : inputs; // storage refuses what is no record
+}
+
 function readOrigin(origin: ExitOrigin): ExitOrigin {
   const { kind, sellSimPassed, requestId } = origin as { readonly kind: unknown; readonly sellSimPassed?: unknown; readonly requestId?: unknown };
   if (kind === 'automatic') {
@@ -247,6 +257,10 @@ function readExit(req: ExitRequest): ExitRequest {
     throw new AppError('bad-request', 'an exit names its pool');
   }
   const { id, venue, quoteMint } = pool; // copied, so the pool that is checked is the pool risk judges
+  const from = readOrigin(origin);
+  if (from.kind === 'automatic' && holdsStamp(inputs)) {
+    throw new AppError('bad-request', "only T1 writes the number of the owner's request"); // else a bug could use up the owner's tries
+  }
   return Object.freeze({
     positionId,
     fractionBps,
@@ -254,7 +268,7 @@ function readExit(req: ExitRequest): ExitRequest {
     reasons,
     inputs,
     inputsAsOf,
-    origin: readOrigin(origin),
+    origin: from,
     plan,
     market: Object.freeze({ quote, quotedOut, pool: Object.freeze({ id, venue, quoteMint }), attemptsAllowed, simulatedCu }),
   });
@@ -493,6 +507,9 @@ function exitOnce(deps: EngineDeps, req: ExitRequest, retried: boolean): ExitOut
           ? new AppError('owner-order-over', "the owner's order ended meanwhile")
           : new AppError('owner-order-missing', "no confirmed, open order of the owner's covers this position");
       }
+      if (origin.kind === 'owner' && ownerTriesOf(tx, p.id, origin.requestId) >= OWNER_EXIT_ORDERS) {
+        throw new AppError('owner-order-spent', "the owner's order used up its tries for this position");
+      }
       if (!exitPoolAllowed(exitPoolRecord(tx, p.id), x.market.pool)) {
         throw new AppError('wrong-pool', "a position is sold only in the pool of its own landed orders, or its coin's canonical pool");
       }
@@ -543,7 +560,7 @@ function exitOnce(deps: EngineDeps, req: ExitRequest, retried: boolean): ExitOut
       const decision = approveExit({ plan: x.plan, context }, deps.issuer);
       const planText = decision.approved ? canonicalPlan(decision.plan) : '';
       // phase W: the intent uses up the exit number, approved or refused
-      insertExitIntent(tx, { id: intentId, positionId: p.id, exitSeq: seq, fractionBps: x.fractionBps, urgency: x.urgency, createdAt: now, inputsAsOf: x.inputsAsOf, reasons: x.reasons, inputs: x.inputs });
+      insertExitIntent(tx, { id: intentId, positionId: p.id, exitSeq: seq, fractionBps: x.fractionBps, urgency: x.urgency, createdAt: now, inputsAsOf: x.inputsAsOf, reasons: x.reasons, inputs: stamped(x.inputs, origin) });
       if (!decision.approved) {
         insertDecision(tx, { outcome: 'refused', intentId, at: now, configVersion: versionId, stage: 'plan', reasons: decision.problems.map((q) => `plan:${q}`), slot });
         return { kind: 'refused', positionId: p.id, intentId, exitSeq: seq, problems: decision.problems };
@@ -569,8 +586,8 @@ function exitOnce(deps: EngineDeps, req: ExitRequest, retried: boolean): ExitOut
     return Object.freeze({ kind: 'approved', intentId: result.intentId, exitSeq: result.exitSeq, token: result.token, plan: result.plan });
   } catch (err) {
     const f = classify(err);
-    if (err instanceof AppError && err.code === 'owner-order-over') {
-      return Object.freeze({ kind: 'not-run', code: f.code }); // P203: no fault and no failed exit; the loop asks again with the newer order
+    if (err instanceof AppError && (err.code === 'owner-order-over' || err.code === 'owner-order-spent')) {
+      return Object.freeze({ kind: 'not-run', code: f.code }); // P203, P222: no fault and no failed exit; the loop asks again by what is left
     }
     deps.faults.report('t1-exit', f);
     const p = read.position;

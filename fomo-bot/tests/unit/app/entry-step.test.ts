@@ -4,6 +4,10 @@
 // the plan to T1, which decides on its own snapshot. Every intent reaches T1 once (a refused preview too, so the
 // window is recorded and spent); a failed read, an unknown rent or a stale read runs nothing. Written before
 // src/app/entry-step.ts, on the approval world of tx-world.ts. Every address below is fake.
+// Step 3k-5a (PHASE3_DESIGN s.24.23, C159): a read is judged by the feed's slot after every wait of the step. Readings:
+// - R594: the fee config's slot is judged by the same second slot, as in the exit step (R592).
+// - R595: with the feed gone and a preview that fails, either code will do; not asked here. That the preview keeps the first
+//   slot cannot be seen from outside (nothing it decides depends on it), so no test holds it.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { entryIntentId, persistKillTx } from '../../../src/app/approve-tx.ts';
@@ -62,6 +66,8 @@ const VERDICT: SafetyVerdict = Object.freeze({
 interface Probe {
   readonly reads: { venue: string; pool: string; mint: string; minSlot: Slot; priority: string }[];
   read: PoolRead | null | 'throw';
+  /** Runs while the step waits for its read. */
+  during: (() => void) | null;
   rent: Lamports | null;
   /** A number is malformed (the planner refuses it); 'throw' is a fee source that throws. */
   p75: bigint | null | number | 'throw';
@@ -72,7 +78,7 @@ interface Probe {
 }
 
 function stepWorld(w: TxWorld = txWorld()): { w: TxWorld; deps: EntryStepDeps; probe: Probe } {
-  const probe: Probe = { reads: [], read: READ, rent: lamports(2_074_080n), p75: 100_000n, ids: 'ok', observe: () => undefined, observed: 0 }; // not the wSOL helper's 2,039,280
+  const probe: Probe = { reads: [], read: READ, during: null, rent: lamports(2_074_080n), p75: 100_000n, ids: 'ok', observe: () => undefined, observed: 0 }; // not the wSOL helper's 2,039,280
   let n = 0;
   const deps: EntryStepDeps = {
     engine: w.deps,
@@ -82,7 +88,8 @@ function stepWorld(w: TxWorld = txWorld()): { w: TxWorld; deps: EntryStepDeps; p
         if (probe.read === 'throw') {
           return Promise.reject(new Error('node down'));
         }
-        return Promise.resolve(probe.read);
+        const { read, during } = probe;
+        return during === null ? Promise.resolve(read) : Promise.resolve().then(() => (during(), read));
       },
     },
     fees: {
@@ -423,5 +430,75 @@ describe('entryStep: the last look before T1 (step 3k-3, PHASE3_DESIGN s.24.20)'
     killed.w.latch.markKill();
     const out = await entryStep(killed.deps, SIGNAL, VERDICT);
     assert.deepEqual([out.kind, killed.probe.observed], ['sent', 1]);
+  });
+});
+
+describe('entryStep: a read is judged by the slot after it (C159, step 3k-5a, PHASE3_DESIGN s.24.23)', () => {
+  const intents = (w: TxWorld): unknown => w.db.get('SELECT COUNT(*) AS n FROM intents')?.['n'];
+  /** The feed says SLOT (1,005) when the step begins and `after` when its read is back. */
+  const movedTo = (after: bigint | null, contextSlot: bigint, feeConfigSlot = contextSlot): ReturnType<typeof stepWorld> => {
+    const s = stepWorld();
+    s.probe.read = { ...READ, contextSlot: slot(contextSlot), feeConfigSlot: slot(feeConfigSlot) };
+    s.probe.during = () => void (s.w.slot.value = after);
+    return s;
+  };
+  const cases: readonly (readonly [string, bigint, bigint, bigint, boolean])[] = [
+    // what, the second slot, the read's, its fee config's, sent
+    ['5 above the first, at the second', 1_010n, 1_010n, 1_010n, true],
+    ['5 above the first, below the second', 1_012n, 1_010n, 1_010n, true],
+    ['one above the second', 1_010n, 1_011n, 1_010n, false],
+    ['the fee config one above the second (R594)', 1_010n, 1_010n, 1_011n, false],
+    ['23 below the second, 4 below the first', 1_024n, 1_001n, 1_001n, true],
+    ['24 below the second, 5 below the first', 1_024n, 1_000n, 1_001n, false],
+    ['the fee config 24 below the second (R594)', 1_024n, 1_001n, 1_000n, false],
+    ['a slow read, the freshest there is: 72 above the first, 23 below the second', 1_100n, 1_077n, 1_077n, true],
+    ['the feed stepped back: at the first, one above the second', 1_004n, 1_005n, 1_004n, false],
+    ['the feed stood still: at both', 1_005n, 1_005n, 1_005n, true],
+  ];
+  for (const [what, after, at, fee, sent] of cases) {
+    it(`${what}: ${sent ? 'bought on' : 'stale-read'} (P: judged by the first slot; P: an edge moved by one)`, async () => {
+      const { w, deps, probe } = movedTo(after, at, fee);
+      const out = await entryStep(deps, SIGNAL, VERDICT);
+      if (sent) {
+        assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+        assert.deepEqual([out.request.market.quote.slot, probe.observed], [at, 1]);
+      } else {
+        assert.deepEqual({ ...out }, { kind: 'not-run', code: 'stale-read' });
+        assert.deepEqual([intents(w), probe.observed], [0n, 0]);
+      }
+    });
+  }
+
+  it('no slot after the read: slot-unknown, no last look, nothing recorded, no alert, the window not spent (P: judged by the first; P: left to T1)', async () => {
+    const { w, deps, probe } = movedTo(null, 1_005n);
+    assert.deepEqual({ ...(await entryStep(deps, SIGNAL, VERDICT)) }, { kind: 'not-run', code: 'slot-unknown' });
+    assert.deepEqual([intents(w), probe.observed, probe.reads.length, w.alerts.seen], [0n, 0, 1, []]);
+    probe.during = null;
+    w.slot.value = SLOT;
+    const again = await entryStep(deps, SIGNAL, VERDICT);
+    assert.ok(again.kind === 'sent' && again.outcome.kind === 'approved', show(again));
+  });
+
+  it('the lowest slot asked for is 23 below the first reading, however far the feed goes on (P: from the second)', async () => {
+    const { deps, probe } = movedTo(1_024n, 1_010n);
+    await entryStep(deps, SIGNAL, VERDICT);
+    assert.deepEqual(probe.reads.map((r) => r.minSlot), [SLOT - 23n]);
+  });
+
+  it('from the second slot to the last look before T1 no promise job runs (P: a wait after the read was judged)', async () => {
+    const { w, deps, probe } = movedTo(1_010n, 1_010n);
+    const seen: string[] = [];
+    let asked = 0;
+    const currentSlot = (): bigint | null => {
+      if ((asked += 1) === 2) {
+        queueMicrotask(() => void seen.push('job'));
+      }
+      return w.slot.value;
+    };
+    probe.observe = () => void seen.push('look');
+    const out = await entryStep({ ...deps, engine: { ...deps.engine, slots: { currentSlot } } }, SIGNAL, VERDICT);
+    assert.ok(out.kind === 'sent' && out.outcome.kind === 'approved', show(out));
+    await Promise.resolve();
+    assert.deepEqual(seen, ['look', 'job']);
   });
 });

@@ -24,6 +24,7 @@ import {
   type ExitRequest,
 } from '../../../src/app/approve-tx.ts';
 import { classify } from '../../../src/app/faults.ts';
+import { recoverAtBoot } from '../../../src/app/reconcile-tx.ts';
 import { markSubmittedTx, settleTx } from '../../../src/app/settle-tx.ts';
 import { readBuySnapshot } from '../../../src/app/snapshot.ts';
 import { base58Of, hexOf } from '../../../src/core/encode.ts';
@@ -36,6 +37,7 @@ import type { OrderPlan } from '../../../src/risk/plan.ts';
 import { readFlags, readHalts, setHalt, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
 import { verifyAuditChain } from '../../../src/storage/repo-audit.ts';
 import { insertOpening, readPosition } from '../../../src/storage/repo-book.ts';
+import { ownerTriesOf } from '../../../src/storage/repo-orders.ts';
 import { exitFillsOf } from '../../../src/storage/repo-reconcile.ts';
 import { finishRequest } from '../../../src/storage/repo-requests.ts';
 import { StorageError, type Db, type Tx } from '../../../src/storage/sqlite.ts';
@@ -1331,5 +1333,269 @@ describe('T1 exit: only in the pool of the last landed order, or the canonical o
         }
       });
     }
+  });
+});
+
+// ---------------------------------------------------------------- the owner's order after ten sales (PHASE3_DESIGN s.24.23; step 3k-5a)
+// Written before the code. Readings:
+// - R596: the count is asked after the proof and before the pool: a finished order that also had its ten is `over`, one that
+//   covers nothing is `missing`, and a spent one that names a foreign pool is `spent`, not a bug.
+// - R597: an automatic exit whose inputs have the name `ownerRequest` at all is refused, whatever stands under it (0, null, a
+//   text): the name is T1's. Whether the exit watch hears of it is not fixed here.
+// - R598: a refused exit of the owner's carries the stamp as well (it is one insert for both), and uses up none of the ten.
+// - R599: an entry may use the name (T1 checks exits only); its order is a buy, so it is never counted.
+
+describe("T1 exit: an order of the owner's stops for a position after ten settled orders (step 3k-5a, P208, P209, P222)", () => {
+  const stamped = (request: number): Record<string, number> => ({ ownerRequest: request });
+  /** `n` settled exit orders of the position that did not land, as T1 to T3 leave them. */
+  const lost = (w: TxWorld, id: string, n: number, inputs: Record<string, number> = stamped(1), status: 'failed' | 'landed' = 'failed'): void => {
+    for (let i = 0; i < n; i += 1) {
+      exitOrder(w.db, { positionId: id, pool: 'PoolA', venue: 'pumpswap', status, units: 1_000n, at: T - 5_000, inputs });
+    }
+  };
+  const inputsOf = (w: TxWorld, intentId: string): unknown => JSON.parse(String(one(w.db, 'SELECT inputs_json FROM intents WHERE id = ?', intentId)?.['inputs_json']));
+  /** What the next process does first with the one order the last one left in flight. */
+  const restart = (w: TxWorld): void => {
+    const deps = { engine: w.store, decisions: { write: () => undefined }, ids: { seedId: () => `sd_${'f1'.repeat(16)}` }, running: new Set<string>() };
+    assert.deepEqual(recoverAtBoot(deps), { kind: 'ok', restarted: 1 });
+  };
+  /** The same world, with what its exit watch hears written down. */
+  const listening = (w: TxWorld): { readonly w: TxWorld; readonly heard: string[] } => {
+    const heard: string[] = [];
+    const watch = w.deps.exitWatch;
+    const exitWatch: EngineDeps['exitWatch'] = {
+      approved: (id) => void (heard.push('approved'), watch.approved(id)),
+      refused: (id, problems) => void (heard.push('refused'), watch.refused(id, problems)),
+      failed: (id) => void (heard.push('failed'), watch.failed(id)),
+    };
+    return { w: { ...w, deps: { ...w.deps, exitWatch } }, heard };
+  };
+
+  it('after nine it is approved, after ten owner-order-spent: no row, the same exit number, no alert, no latch, nothing to the exit watch, however often (P: at 11; P: recorded; P: a number used; P: a fault; P: a failed exit)', () => {
+    for (const kind of ['sell', 'panic'] as const) {
+      withOwner((world, rows) => {
+        const { w, heard } = listening(world);
+        const id = held(w, 1);
+        confirmed(rows, 1, kind);
+        lost(w, id, 9);
+        assert.equal(exitApproved(sellOf(w, id, ownerOrder(1))).exitSeq, 9, kind);
+      });
+      withOwner((world, rows) => {
+        const { w, heard } = listening(world);
+        const id = held(w, 1);
+        confirmed(rows, 1, kind);
+        lost(w, id, 10);
+        for (let n = 0; n < 12; n += 1) {
+          assert.deepEqual(runsNothing(w, id, 'error:owner-order-spent', () => sellOf(w, id, ownerOrder(1)), `${kind} ${n}`), []);
+        }
+        assert.deepEqual([heard, w.latch.blocked(), readPosition(w.db, id).exitSeq], [[], [], 10]);
+        lost(w, id, 1);
+        runsNothing(w, id, 'error:owner-order-spent', () => sellOf(w, id, ownerOrder(1)), 'and after eleven (P: at ten alone)');
+      });
+    }
+  });
+
+  it("the other positions of the same /panic go on (P: the count of the request, not of the position)", () => {
+    withOwner((w, rows) => {
+      const [spent, other] = [held(w, 1), held(w, 2)];
+      confirmed(rows, 1, 'panic');
+      lost(w, spent, 10);
+      lost(w, other, 9);
+      runsNothing(w, spent, 'error:owner-order-spent', () => sellOf(w, spent, ownerOrder(1)));
+      exitApproved(sellOf(w, other, ownerOrder(1)));
+    });
+  });
+
+  it('a new order begins its own ten: a /sell while the /panic still stands, and a new /panic after its end (P: the count of the position)', () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'panic');
+      lost(w, id, 10);
+      runsNothing(w, id, 'error:owner-order-spent', () => sellOf(w, id, ownerOrder(1)));
+      confirmed(rows, 2, 'sell');
+      lost(w, id, 9, stamped(2));
+      const o = exitApproved(sellOf(w, id, ownerOrder(2)));
+      assert.deepEqual(inputsOf(w, o.intentId), stamped(2));
+      runsNothing(w, id, 'error:owner-order-spent', () => sellOf(w, id, ownerOrder(1)), 'the old one stays spent');
+    });
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'panic');
+      lost(w, id, 10);
+      w.db.transaction((tx) => finishRequest(tx, T + 2_000, 1, 'gave-up'));
+      confirmed(rows, 2, 'panic', { created_at: T + 3_000 });
+      exitApproved(sellOf(w, id, ownerOrder(2)));
+    });
+  });
+
+  it("the bot's own exits are not bound by it, before and after, and use up none of the ten; a landing gives the order its ten again", () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'sell');
+      lost(w, id, 5);
+      lost(w, id, 12, {});
+      lost(w, id, 4);
+      assert.equal(ownerTriesOf(w.db, id, 1), 9);
+      lost(w, id, 1);
+      runsNothing(w, id, 'error:owner-order-spent', () => sellOf(w, id, ownerOrder(1)));
+      exitApproved(sellOf(w, id, AUTOMATIC, {}, { inAmount: 400_000n }));
+    });
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'sell');
+      lost(w, id, 10);
+      lost(w, id, 1, {}, 'landed');
+      lost(w, id, 9);
+      exitApproved(sellOf(w, id, ownerOrder(1), {}, { inAmount: 399_000n }));
+    });
+  });
+
+  it('asked after the proof and before the pool: over, missing, then spent, then wrong-pool (R596; P: the pool first, which is a bug alert)', () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      const foreign = { market: { ...EXIT_MARKET, pool: { ...EXIT_MARKET.pool, id: 'PoolX' } } };
+      const inForeign = (n: number) => (): ExitOutcome => sellOf(w, id, ownerOrder(n), foreign, { pool: 'PoolX' });
+      confirmed(rows, 1, 'sell');
+      confirmed(rows, 2, 'panic');
+      lost(w, id, 10);
+      lost(w, id, 10, stamped(3));
+      assert.deepEqual(runsNothing(w, id, 'error:owner-order-spent', inForeign(1)), []);
+      runsNothing(w, id, 'error:wrong-pool', inForeign(2));
+      runsNothing(w, id, 'error:owner-order-missing', inForeign(3));
+      w.db.transaction((tx) => finishRequest(tx, T + 2_000, 1, 'gave-up'));
+      assert.deepEqual(runsNothing(w, id, 'error:owner-order-over', inForeign(1)), []);
+    });
+  });
+
+  it("the stamp: T1 adds the request's number to the stored inputs, and the caller's own number does not win (P: not stored; P: the caller's kept)", () => {
+    const mine = Object.freeze({ value: 5n, unmarkedMs: 10, markAt: null });
+    for (const own of [{}, { ownerRequest: 99 }, { ownerRequest: '1' }, { ownerRequest: null }]) {
+      withOwner((w, rows) => {
+        const id = held(w, 1);
+        confirmed(rows, 1, 'sell');
+        confirmed(rows, 2, 'panic');
+        const inputs = Object.freeze({ ...own, ...mine });
+        const o = exitApproved(sellOf(w, id, ownerOrder(2), { inputs }));
+        assert.deepEqual(inputsOf(w, o.intentId), { value: '5', unmarkedMs: 10, markAt: null, ownerRequest: 2 }, show(own));
+        assert.deepEqual(inputs, { ...own, ...mine }, "the caller's record is left as it is");
+      });
+    }
+  });
+
+  it("the stamp makes no record of what is none: an owner's exit with null or a list as its inputs is refused as an automatic one is (P: null becomes a record)", () => {
+    for (const inputs of [null, [1]] as unknown[]) {
+      const said = (owner: boolean): unknown => {
+        let answer: unknown;
+        withOwner((w, rows) => {
+          const id = held(w, 1);
+          confirmed(rows, 1, 'panic');
+          answer = { ...sellOf(w, id, owner ? ownerOrder(1) : AUTOMATIC, { inputs: inputs as ExitRequest['inputs'] }) };
+        });
+        return answer;
+      };
+      assert.equal((said(true) as ExitOutcome).kind, 'error', show(inputs));
+      assert.deepEqual(said(true), said(false), show(inputs));
+    }
+  });
+
+  it('the stamp stands in the retry without inputs too, and that order counts (P: the retry unstamped: it would sell for ever)', () => {
+    withOwner((w, rows) => {
+      const o = realOrders(w);
+      const [p] = o.buy(1) as [Held];
+      confirmed(rows, 1, 'sell', { position_id: p.id });
+      const secret = { reasons: ['take-profit'], inputs: { note: 'a'.repeat(64), ownerRequest: 7 }, origin: ownerOrder(1) };
+      const seq = readPosition(w.db, p.id).exitSeq;
+      o.fail(p, {}, 3, 'failed', BUDGET_MARKET, secret);
+      assert.deepEqual(inputsOf(w, exitIntentId(p.id, seq)), stamped(1));
+      assert.deepEqual([ownerTriesOf(w.db, p.id, 1), ownerTriesOf(w.db, p.id, 7)], [1, 0]);
+    });
+  });
+
+  it('refused by risk, approved and never used, or recorded after a throw: none is an order, none of the ten is used up (R598; P: the intents counted; P: the approvals counted)', () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'sell');
+      for (let n = 0; n < 11; n += 1) {
+        const wide = sellOf(w, id, ownerOrder(1), {}, { slippageBps: 600 as never });
+        assert.ok(wide.kind === 'refused', show(wide));
+        assert.deepEqual(inputsOf(w, wide.intentId), stamped(1));
+      }
+      for (let n = 0; n < 11; n += 1) {
+        const at = SLOT + BigInt(30 * (n + 1)); // the token of the round before has run out
+        w.slot.value = at;
+        const quote = { ...EXIT_MARKET.quote, slot: at, feeConfigSlot: at } as typeof EXIT_MARKET.quote;
+        exitApproved(sellOf(w, id, ownerOrder(1), { market: { ...EXIT_MARKET, quote } }, { quoteSlot: at, feeConfigSlot: at }));
+      }
+      const thrown = sellOf(w, id, ownerOrder(1), { plan: null as never, inputs: { value: 5n } });
+      assert.ok(thrown.kind === 'error' && thrown.recorded, show(thrown));
+      assert.deepEqual(inputsOf(w, exitIntentId(id, 22)), {});
+      assert.deepEqual([readPosition(w.db, id).exitSeq, ownerTriesOf(w.db, id, 1)], [23, 0]);
+    });
+  });
+
+  it("an automatic exit whose inputs name an order of the owner's is a bad request: a bug alert, nothing written, none of the ten used up (R597; P: stored as it comes)", () => {
+    withOwner((w, rows) => {
+      const id = held(w, 1);
+      confirmed(rows, 1, 'sell');
+      for (const value of [1, 0, 99, null, '1', true, 1n]) {
+        const inputs = { value: 5n, ownerRequest: value } as ExitRequest['inputs'];
+        assert.deepEqual(runsNothing(w, id, 'error:bad-request', () => sellOf(w, id, AUTOMATIC, { inputs }), show(value)), bugAt('error:bad-request'));
+        w.clock.advance(601_000); // five of them in ten minutes latch entries
+      }
+      const o = exitApproved(sellOf(w, id, AUTOMATIC, { inputs: { value: 5n } }));
+      assert.deepEqual([inputsOf(w, o.intentId), ownerTriesOf(w.db, id, 1)], [{ value: '5' }, 0], 'without the name: as it was asked');
+    });
+  });
+
+  it('through T1, T2 and T3: ten real sales that fail, the eleventh spent, the budget not in the way, and the automatic one approved after it; a landing in the ninth place begins again', () => {
+    withOwner((w, rows) => {
+      const o = realOrders(w);
+      const [p, q] = o.buy(2) as [Held, Held];
+      confirmed(rows, 1, 'panic');
+      const mine = { origin: ownerOrder(1), inputs: { value: 5n } };
+      for (let n = 0; n < 10; n += 1) {
+        o.fail(p, {}, 3, n % 2 === 0 ? 'failed' : 'expired', BUDGET_MARKET, mine);
+      }
+      runsNothing(w, p.id, 'error:owner-order-spent', () => o.ask(p, {}, BUDGET_MARKET, mine));
+      exitApproved(o.ask(p));
+      for (let n = 0; n < 8; n += 1) {
+        o.fail(q, {}, 3, 'failed', BUDGET_MARKET, mine);
+      }
+      o.land(q, {}, mine);
+      for (let n = 0; n < 10; n += 1) {
+        o.fail(q, {}, 3, 'failed', BUDGET_MARKET, mine);
+      }
+      runsNothing(w, q.id, 'error:owner-order-spent', () => o.ask(q, {}, BUDGET_MARKET, mine));
+    });
+  });
+
+  it("a restart does not begin the count again, and what it books for an order it cuts off is one of the ten (P: a restart's fill left out); a buy it cuts off is none (R599)", () => {
+    for (const submitted of [false, true]) {
+      withOwner((w, rows) => {
+        const o = realOrders(w);
+        const [p] = o.buy(1) as [Held];
+        confirmed(rows, 1, 'sell', { position_id: p.id });
+        for (let n = 0; n < 9; n += 1) {
+          o.fail(p, {}, 3, 'failed', BUDGET_MARKET, { origin: ownerOrder(1) });
+        }
+        const cut = exitApproved(o.ask(p, {}, BUDGET_MARKET, { origin: ownerOrder(1) }));
+        assert.ok(w.authority.redeemer.redeem(cut.token, cut.plan).ok);
+        if (submitted) {
+          assert.equal(markSubmittedTx(w.store, cut.plan.orderId), 'ok');
+        }
+        assert.equal(ownerTriesOf(w.db, p.id, 1), 9);
+        restart(w);
+        assert.equal(ownerTriesOf(w.db, p.id, 1), 10);
+        const again = txWorld(w.db, { setUp: false }); // the next process, on the same database
+        assert.deepEqual({ ...sellOf({ ...w, deps: again.deps }, p.id, ownerOrder(1), { market: BUDGET_MARKET }, { pool: BUDGET_POOL }) }, { kind: 'not-run', code: 'error:owner-order-spent' });
+      });
+    }
+    withOwner((w) => {
+      const buy = approved(approveBuyTx(w.deps, entryRequest({ positionId: positionOf(9), inputs: { ownerRequest: 1 } }, { orderId: `or_${'e9'.repeat(16)}` })));
+      assert.ok(w.authority.redeemer.redeem(buy.token, buy.plan).ok);
+      restart(w);
+      assert.equal(one(w.db, "SELECT status FROM orders WHERE kind = 'buy'")?.['status'], 'failed');
+      assert.equal(ownerTriesOf(w.db, positionOf(9), 1), 0);
+    });
   });
 });
