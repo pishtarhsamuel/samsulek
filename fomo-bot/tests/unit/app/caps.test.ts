@@ -336,5 +336,6 @@ describe('app/caps.ts: exitBudgetOf, the exit fee budget per Athens day and the 
 describe("app/caps.ts: OWNER_EXIT_ORDERS, how many settled orders without a landing one order of the owner's gets per position (P209, P223, C156; step 3k-5a)", () => {
   it('is 10: a hard limit, so another number needs the owner\'s OK', () => {
     assert.equal(OWNER_EXIT_ORDERS, 10);
+    assert.equal(OWNER_EXIT_ORDERS, HARD_CAPS.ownerExitOrders, 'and it is the hard cap itself (D26)');
   });
 });

@@ -9699,7 +9699,7 @@ It carries out /panic and /sell, also after a restart, and ends them. T1 gets on
 - **P221, a database that is locked holds up everything, for at most 5 s a write.** SQLite is synchronous here, so no design of the loop changes that. What it can do is ask seldom: `read-error` waits 15 s, not s.24.8's 2 s, because the exit step's own read is such a transaction.
 - **P222 (R), T1 stamps the order, and counts by the stamp.** P209 wants "since the request was confirmed" by the order of the rows, but a request and an order share no row order; only their times could be compared. So T1 itself adds `ownerRequest: <id>` to the inputs of an owner's exit intent, after the proof, also in the retry without inputs. The count is: the position's
   settled orders with this stamp, newest exit number first, until one that landed. No time, no rowid (a VACUUM may renumber those). An automatic order that was running when the button was pressed does not count: at most one, and it was paid from the budget.
-- **P223 (R), the number ten.** It is a hard limit of kind H, so it belongs in config/caps.ts. **Needs the owner's OK.** The exact line, after `exitAttemptsPerWindow: 3,`:
+- **P223 (R), the number ten.** It is a hard limit of kind H, so it belongs in config/caps.ts. **The owner said yes (D26, 2026-12-24); it stands there.** The exact line, after `exitAttemptsPerWindow: 3,`:
   `  ownerExitOrders: 10, // a /panic or /sell: settled orders of one position without a landing, then it gives up`
   Without the OK: app/caps.ts has `export const OWNER_EXIT_ORDERS = 10;`. With it the same line reads `= HARD_CAPS.ownerExitOrders;`. Everything else takes it from app/caps.ts, so the code behaves the same either way and does not wait for the answer.
 - **P224, one place ends a request: this loop.** s.24.9 gives the run loop a job "owner requests"; it is dropped. Two parts that end the same row would need the same count twice.
@@ -9972,7 +9972,7 @@ A file database with positions bought through T1 to T3 (s.24.13's drill), the re
 | # | Condition | Due |
 |---|---|---|
 | C155 | the run loop looks before it observes, and reconciles on `needsReconcile()`; both with a test where the exit loop never ran a step after the gap | 3k-7 |
-| C156 | the owner answers P223 (asked after 3k-5a); until then the number stays in app/caps.ts with a test that pins it to 10 | before R7 closes |
+| C156 | met: the owner answered P223 (D26); a test pins it to 10 | - |
 | C157 | an owner's order for a coin whose pool never comes back stays open for good: a way to end it, or a time after which the owner is asked | Phase 8, before live |
 | C159 | a read is judged by the slot after it (above) | 3k-5a |
 | C158 | `unvaluedMs` and `sales` go into Phase 4's report by rule and by reason (C141) | Phase 4 |
@@ -10014,7 +10014,7 @@ That a plain read in WAL mode never waits holds for SQLite in general; one case 
 - C159: the fee config's slot is judged by the second reading too. A read that failed says so (`pool-read-failed`), also when the feed is gone by then.
 - /status: the line stands directly under KILL. A /panic always has its bracket; a /sell gets `(0 left, 1 gave up)` only when its position gave up. "Gave up" goes by the ten alone, not by an order still in flight.
   At its longest real content /status has 874 of 1,000 characters; a new kind of halt or of log stub needs a fresh look at it.
-- The number ten stands in app/caps.ts, pinned by a test, until the owner answers (C156). RISK_POLICY's row 32 and the sentences of its s.9 come with 3k-5b.
+- The number ten stands in config/caps.ts since D26, RISK_POLICY row 32 with it. The sentences of RISK_POLICY s.9 come with 3k-5b.
 - Readings R588 to R607 (heads of the test files).
 
 Tests, by the test author from this section alone: 66 new ones in ten files and a property over random histories; two joined by the main session (inputs that are no record; the words of a /sell that gave up). Changed old ones: an export list, a fixture's new field, the import tables; no assertion was weakened.

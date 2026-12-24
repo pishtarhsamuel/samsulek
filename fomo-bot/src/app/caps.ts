@@ -35,9 +35,9 @@ export const EXIT_ATTEMPT: Lamports = attemptCost(
 
 /**
  * An owner's order (/panic or /sell) gives up for a position after this many settled exit orders without a landing
- * (PHASE3_DESIGN s.24.21 P209, s.24.23 P223). It bounds the fees of an order that no budget stops.
+ * (limit 32, D26; PHASE3_DESIGN s.24.23, P223). It bounds the fees of an order that no budget stops.
  */
-export const OWNER_EXIT_ORDERS = 10;
+export const OWNER_EXIT_ORDERS = HARD_CAPS.ownerExitOrders;
 
 /** RISK_POLICY s.3a: what failed automatic exits of one position may burn in one Athens day. */
 export const FAILED_FEE_BUDGET: Lamports = lamports(BigInt(HARD_CAPS.exitBudgetWindows * HARD_CAPS.exitAttemptsPerWindow) * EXIT_ATTEMPT);

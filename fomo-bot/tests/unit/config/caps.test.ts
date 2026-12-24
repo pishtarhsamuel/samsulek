@@ -193,8 +193,8 @@ describe('TUNABLE_BOUNDS.safety (3d-1, PHASE3_DESIGN s.17.5)', () => {
     });
   });
 
-  it('no HARD_CAPS change: the same 47 limits with the same values, none for safety (the bounds are the hard limit)', () => {
-    assert.equal(Object.keys(HARD_CAPS).length, 47);
+  it('no HARD_CAPS change: the same 47 limits with the same values and a 48th by the owner (D26: ownerExitOrders), none for safety (the bounds are the hard limit)', () => {
+    assert.equal(Object.keys(HARD_CAPS).length, 48);
     assert.deepEqual({ ...HARD_CAPS }, {
       tradePctBps: 1_000,
       positionLamports: 60_000_000n,
@@ -212,6 +212,7 @@ describe('TUNABLE_BOUNDS.safety (3d-1, PHASE3_DESIGN s.17.5)', () => {
       feeReserveP95Multiple: 2,
       exitBudgetWindows: 9,
       exitAttemptsPerWindow: 3,
+      ownerExitOrders: 10,
       entriesPerDay: 12,
       costRuleBps: 500,
       minTradeFloorLamports: 10_000_000n,

@@ -37,6 +37,8 @@ export const HARD_CAPS = deepFreeze({
   feeReserveP95Multiple: 2,
   exitBudgetWindows: 9,
   exitAttemptsPerWindow: 3,
+  // limit 32 (D26)
+  ownerExitOrders: 10, // a /panic or /sell: settled orders of one position without a landing, then it gives up
   // limits 13-15
   entriesPerDay: 12,
   costRuleBps: 500,
