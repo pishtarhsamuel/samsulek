@@ -2140,6 +2140,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in step 3k-6 (s.24.24), readings R635 to R664:
+   - data-jobs (unit and property), data-plane-slot: the slot poll's place, its spacing from the start of the last getSlot, at most 6 in any 10 s, a clock and a rent never starved; the stream cut, lagging or stuck, the server stuck, both gone; what the exit loop hears as the cause.
+   - chain-health: good polls do not hide other reads that fail.
+   - held, probe-held (unit and property), held-wiring: exactly the tokens held, each answer, the self-test, too many holders, the time, no address in any answer; off in production, and the exit loop behaves as without it.
+   - import-graph: who may import safety/held.ts and what it may import; one asker for getSlot.
+   - Planted bugs on the real code: all 41 for the slot job, 37 of 39 (the two left change no answer) for the held probe.
+
    Done in step 3k-5b (s.24.23), readings R608 to R634:
    - exit-loop-waits, -flow, -gap, -owner, -pool, -alerts: every wait to the millisecond, one sale at a time, nobody holds up another, no flag stops a sale, the gap, the owner's orders over every point of a crash, the move to the new pool, the probe, each alert, the stop. On a file database with the real exit step, paper step, T1 to T3 and mark book.
    - exit-loop property: 60 random histories with restarts: one exit in flight, 15 s between two orders, never over ten for an owner's order, sold within 75 s when it can be.

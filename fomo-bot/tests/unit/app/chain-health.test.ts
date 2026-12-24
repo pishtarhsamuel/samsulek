@@ -212,6 +212,67 @@ describe('the RPC share: over one in five of the last 2 minutes (RISK_POLICY s.8
   });
 });
 
+describe('the slot polls do not water the share down (P243)', () => {
+  const poll = outcome(null, 'P0', 'getSlot', 'slot');
+  const lostPoll = outcome(TIMEOUT, 'P0', 'getSlot', 'slot');
+  /** Is the evidence bad after these results? [good polls, lost polls, good others, failed others] */
+  const badAfter = (polls: number, lostPolls: number, others: number, lostOthers: number): boolean => {
+    const { h, tell } = make();
+    tell(polls, poll);
+    tell(lostPolls, lostPoll);
+    tell(others, answered);
+    tell(lostOthers, failed);
+    return h.take().rpcBad;
+  };
+
+  it('beside 65 good polls 2 failures of 5 other reads are over the share, 1 of 4 too, 1 of 5 is not (P: judged over all alone)', () => {
+    assert.deepEqual([badAfter(65, 0, 3, 2), badAfter(65, 0, 3, 1), badAfter(65, 0, 4, 1)], [true, true, false]);
+  });
+
+  it('and all together are judged as before: lost polls count beside other reads that are good (P: judged without the polls alone)', () => {
+    assert.deepEqual([badAfter(2, 2, 5, 0), badAfter(3, 2, 5, 0)], [true, false], '2 of 9, 2 of 10');
+    // the polls alone, no other read at all: none is no share over the limit
+    assert.deepEqual([badAfter(9, 1, 0, 0), badAfter(8, 2, 0, 0), badAfter(7, 3, 0, 0), badAfter(65, 0, 0, 0)], [false, false, true, false]);
+    assert.equal(badAfter(0, 1, 0, 0), true, 'one lost poll as the only result, as any read');
+    // 1 of 5 others and 1 of 5 polls: neither share is over; one more of either is
+    assert.deepEqual([badAfter(4, 1, 4, 1), badAfter(4, 2, 4, 1), badAfter(4, 1, 4, 2)], [false, true, true]);
+  });
+
+  it("only getSlot for the feature 'slot' is a poll: the clock's getSlot and another method are other reads (P: by the method alone, by the feature alone)", () => {
+    for (const other of [outcome(null, 'P0', 'getSlot', 'clock'), outcome(null, 'P1', 'getMultipleAccounts', 'slot')]) {
+      const { h, tell } = make();
+      tell(65, other);
+      tell(3, answered);
+      tell(2, failed);
+      assert.equal(h.take().rpcBad, false, `2 of 70: ${other.method} ${other.feature}`);
+    }
+  });
+
+  it('a denied poll is bad at once however many answers there are, and counted; a stale one is a result and says `behind`', () => {
+    const { h, tell } = make();
+    tell(500, poll);
+    tell(500, answered);
+    tell(1, outcome(DENIED, 'P0', 'getSlot', 'slot'));
+    assert.deepEqual(h.take(), { ...GOOD, rpcBad: true, rpcFailed: true });
+    tell(1, outcome(STALE, 'P0', 'getSlot', 'slot'));
+    assert.deepEqual(h.take(), { ...GOOD, behind: true });
+    assert.deepEqual([h.counts().read, h.counts().denied.P0], [{ answered: 1_000, failed: 1 }, 1]);
+  });
+
+  it('both shares run over the same 120,000 ms', () => {
+    const { t, h, tell } = make();
+    tell(4, answered);
+    t.now = M0 + 60_000;
+    tell(65, poll);
+    tell(1, failed);
+    assert.equal(h.take().rpcBad, false, '1 of 5');
+    t.now = M0 + 120_000;
+    assert.equal(h.take().rpcBad, true, 'the four answers left: 1 of 1');
+    t.now = M0 + 180_000;
+    assert.equal(h.take().rpcBad, false);
+  });
+});
+
 describe('P3 and P4 (C49)', () => {
   it("no P3 or P4 outcome changes the evidence, but `bug` for 'our-bug' (P): every method, feature and failure", () => {
     const { t, h, tell } = make();

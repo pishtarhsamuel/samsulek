@@ -106,9 +106,20 @@ export interface ProbeDeps {
   readonly notes: ProbeNotes;
 }
 
+/** What safety/held.ts hands in: a vet's context, and the tokens of the position in place of the planned buy's. */
+export interface HeldContext extends Omit<ProbeContext, 'request'> {
+  readonly request: { readonly venue: ProbeVenue; readonly mint: Address; readonly pool: Address };
+  /** Sold in the simulation, exactly. */
+  readonly tokens: bigint;
+  /** Asked before each request; anything but true, or a throw: no further one, and 'read-failed'. */
+  mayAsk(): boolean;
+}
+
 export interface ProbeService extends ProbeStep {
-  /** For part 2's held probe (C104); unused in 3f. */
+  /** The held probe's `honeypot` counts only while this is green (C104). */
   selfTest(venue: ProbeVenue): 'green' | 'not-green';
+  /** One sale of the tokens held (s.24.24). Never throws; a context it cannot read, or a fault of ours: 'inconclusive'. */
+  held(c: HeldContext): Promise<ProbeOutcome>;
 }
 
 // ---------------------------------------------------------------- results
@@ -309,7 +320,10 @@ interface VenueState {
 interface RunState {
   readonly c: Ctx;
   readonly d: ProbeDeps;
+  /** What the simulation sells: the planned buy's tokens for a vet, the position's for a held probe. */
   readonly planned: bigint;
+  /** Whether another request may go out: always, for a vet. */
+  readonly mayAsk: () => boolean;
   preReads: number;
   sims: number;
   simSlot: Slot | null;
@@ -379,30 +393,40 @@ export function createProbe(d: ProbeDeps): ProbeService {
     }
   };
 
+  /** One probe and its booking, a vet's and a held one's alike: `tokens` null sells what the planned buy would give. */
+  const booked = async (c: Ctx, tokens: bigint | null, mayAsk: () => boolean): Promise<{ readonly f: Final; readonly st: RunState } | Internal> => {
+    const out = await probe(c, tokens, mayAsk);
+    if (out instanceof Internal) {
+      return out;
+    }
+    const { f, st } = out;
+    for (let i = 0; i < st.counted; i += 1) {
+      count(c.venue);
+    }
+    if (f.outcome === 'pass') {
+      passed(c.venue);
+    }
+    if (st.sellDisabled) {
+      try {
+        d.notes.sellDisabled('pumpswap');
+      } catch {
+        // a throwing note changes nothing
+      }
+    }
+    return out;
+  };
+
   const run = async (ctx: ProbeContext): Promise<{ readonly check: CheckResult; readonly summary: ProbeSummary }> => {
     try {
       const c = contextOf(ctx);
       if (c === null) {
         return internal('context');
       }
-      const out = await probe(c);
+      const out = await booked(c, null, () => true);
       if (out instanceof Internal) {
         return internal(out.why);
       }
       const { f, st } = out;
-      for (let i = 0; i < st.counted; i += 1) {
-        count(c.venue);
-      }
-      if (f.outcome === 'pass') {
-        passed(c.venue);
-      }
-      if (st.sellDisabled) {
-        try {
-          d.notes.sellDisabled('pumpswap');
-        } catch {
-          // a throwing note changes nothing
-        }
-      }
       const check = checkResult('sell-probe', f.result, f.code, f.numbers);
       const summary: ProbeSummary = Object.freeze({
         method: 'holder-sim',
@@ -424,14 +448,36 @@ export function createProbe(d: ProbeDeps): ProbeService {
     }
   };
 
+  const held = async (ctx: HeldContext): Promise<ProbeOutcome> => {
+    try {
+      const c = contextOf(ctx);
+      const { tokens } = ctx;
+      if (c === null || !isU64(tokens) || tokens === 0n || typeof (ctx.mayAsk as unknown) !== 'function') {
+        return 'inconclusive';
+      }
+      const mayAsk = (): boolean => {
+        try {
+          return (ctx.mayAsk() as unknown) === true;
+        } catch {
+          return false;
+        }
+      };
+      const out = await booked(c, tokens, mayAsk);
+      return out instanceof Internal ? 'inconclusive' : out.f.outcome;
+    } catch {
+      return 'inconclusive';
+    }
+  };
+
   /** Steps 2 to 5. */
-  const probe = async (c: Ctx): Promise<{ readonly f: Final; readonly st: RunState } | Internal> => {
+  const probe = async (c: Ctx, tokens: bigint | null, mayAsk: () => boolean): Promise<{ readonly f: Final; readonly st: RunState } | Internal> => {
     const { pricer, random } = d;
-    const planned = quoteOut(pricer, 'buy', HARD_CAPS.positionLamports, c.read);
+    const planned = tokens ?? quoteOut(pricer, 'buy', HARD_CAPS.positionLamports, c.read);
     const st: RunState = {
       c,
       d,
       planned: planned ?? 0n,
+      mayAsk,
       preReads: 0,
       sims: 0,
       simSlot: null,
@@ -499,7 +545,7 @@ export function createProbe(d: ProbeDeps): ProbeService {
     return { f: final('reject', 'probe-inconclusive', { ...last.numbers, attempts: st.sims, tried: st.preReads }, 'inconclusive'), st };
   };
 
-  return Object.freeze({ run, selfTest });
+  return Object.freeze({ run, selfTest, held });
 }
 
 /** The 'internal' error: NOT_BUILT's summary shape (the vet makes it {why: 'probe'}). */
@@ -525,6 +571,9 @@ async function tryHolder(st: RunState, cand: Candidate): Promise<Attempt> {
     c.venue === 'pump-curve'
       ? [c.pool, pumpGlobalPda(), cand.owner, keys.tokenAccount, keys.accumulator]
       : [c.pool, swapGlobalConfigPda(), cand.owner, keys.tokenAccount, keys.sellerWsol, keys.accumulator, keys.accumulatorWsol];
+  if (!st.mayAsk()) {
+    return final('error', 'read-failed', { read: 'pre', why: 'late' }, 'read-failed');
+  }
   st.preReads += 1;
   let answer: unknown;
   try {
@@ -700,6 +749,9 @@ async function tryHolder(st: RunState, cand: Candidate): Promise<Attempt> {
   st.built = tx.kind;
 
   // the simulation (s.19.5)
+  if (!st.mayAsk()) {
+    return final('error', 'read-failed', { read: 'sim', why: 'late' }, 'read-failed');
+  }
   st.sims += 1;
   let sim: unknown;
   try {

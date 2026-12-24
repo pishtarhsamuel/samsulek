@@ -37,7 +37,7 @@ import { poolAnswer, poolOf } from '../ingest/notes-fixtures.ts';
 import { acct } from '../ingest/pool-fixtures.ts';
 import { bytesOf, world as vetWorld } from '../safety/vet-fixtures.ts';
 import { isDeepFrozen } from '../venues/layouts.ts';
-import { HOUR_UTC, M0, MINTS, MINUTE, TIMEOUT, USERS, heard, isPage, nodeError, planeWorld, spiedPlane, tagLike, traffic, type Knobs, type PlaneWorld } from './data-plane-world.ts';
+import { HOUR_UTC, M0, MINTS, MINUTE, TIMEOUT, USERS, heard, isClock, isPage, isPoll, nodeError, planeWorld, slotAt, spiedPlane, tagLike, traffic, type Knobs, type PlaneWorld } from './data-plane-world.ts';
 
 const HOUR = 3_600_000;
 const mintAt = (i: number) => addr(MINTS[i] as Uint8Array);
@@ -57,7 +57,7 @@ const sum = (r: Readonly<Record<string, number>>): number => Object.values(r).re
 
 describe('two hours (s.21.12)', () => {
   it('only the reads of s.21.6 on the wire, each at its rate; one logsSubscribe per connection, for the marker alone; no P0 denial; after 10 minutes only FOMO_SIGNAL is open; two UTC hours make a baseline (C20, P74, C35)', async () => {
-    const w = planeWorld(planeFile, { pageMax: 90 });
+    const w = planeWorld(planeFile, { pageMax: 90, latency: 50 });
     const v = vetWorld({ index: 0 });
     for (const [k, a] of v.chain) {
       w.chain.set(k, a);
@@ -91,8 +91,22 @@ describe('two hours (s.21.12)', () => {
     assert.deepEqual(methods, ['getBlockTime', 'getGenesisHash', 'getMinimumBalanceForRentExemption', 'getMultipleAccounts', 'getSignaturesForAddress', 'getSlot']);
     const n = (m: string): number => w.asked(m).length;
     near(n('getGenesisHash'), 2, 3, 'an hour apart');
-    near(n('getSlot'), 23, 25, 'every 5 minutes');
-    assert.equal(n('getBlockTime'), n('getSlot'));
+    near(n('getBlockTime'), 23, 25, 'every 5 minutes');
+    assert.equal(n('getBlockTime'), w.sent.filter(isClock).length);
+    // P241, P242: each getSlot 1,700 to 1,800 ms after the one before it; a rent or a cluster check between them takes its own 150 ms
+    const slots = w.asked('getSlot');
+    near(slots.length, 4_000, 4_236, 'a poll or a clock try every 1.7 to 1.8 s');
+    slots.slice(1).forEach((s, i) => {
+      const before = slots[i]?.at ?? 0;
+      const between = w.sent.some((x) => x.at > before && x.at < s.at && (x.method === 'getGenesisHash' || x.method === 'getMinimumBalanceForRentExemption'));
+      near(s.at - before, 1_700, between ? 1_950 : 1_800, `getSlot at ${String(s.at - M0)}`);
+    });
+    // never above the slot the chain had; none is asked for only while the feed knows none
+    for (const s of w.sent.filter(isPoll)) {
+      const { minContextSlot, ...rest } = s.params[0] as { readonly minContextSlot: bigint };
+      assert.deepEqual([s.params.length, rest], [1, { commitment: 'confirmed' }]);
+      assert.ok(minContextSlot <= slotAt(s.at) && (minContextSlot > slotAt(s.at) - 15n || s.at < M0 + 10_000), String(minContextSlot));
+    }
     assert.equal(n('getMinimumBalanceForRentExemption'), 3);
     near(n('getSignaturesForAddress'), 174, 180, 'three every 2 minutes');
     near(n('getMultipleAccounts'), 3, 4, 'the pool once (then it is known), and the vet: the programs and its batch');

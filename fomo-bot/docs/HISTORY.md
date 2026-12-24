@@ -877,3 +877,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   your orders still run. Also fixed: with a slow data server the bot could have thrown away a fresh price as "too old" and not sold.
 - Dec 24, part 3k-5b: the part that sells. It watches every open coin once a second, starts a sale when a rule or your order says so, waits and
   tries again when one fails, and tells you when it cannot sell. The bot still does not start it: that comes with 3k-8.
+- Dec 24, part 3k-6: the bot now asks for the chain's position every two seconds or so, so it can still sell when the live feed is gone. And it
+  can test by a pretend sale whether a coin you hold can still be sold; that test stays off until one cost figure is settled.

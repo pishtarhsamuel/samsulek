@@ -93,6 +93,14 @@
 //   is the wired probe's is shown over a copy of data-plane.ts whose safety/probe.ts answers 'green' for one venue
 //   (R31's method). The returned object has exactly four members, vet, voidVenue, voidAll and selfTest, and is frozen
 //   (s.21.2: "Every returned object is frozen"): the probe's `run` would be a way to the probe client past the vet.
+//
+// Step 3k-6b (PHASE3_DESIGN s.24.24, P238, P239): what createSafety returns gains `held`, the trial sale of a coin we hold,
+// made of the narrow client, the one probe, the settings' bound, C93's value and the wiring's clock. Written before the
+// change (D14). R171's four members are five now, and R150's makers have createHeldProbe among them; no other assertion
+// changed. Planted bugs: enabled without C93's value, or by a value of its own; the other venue's value; the probe client
+// handed to it; a second probe; the bound read once for good.
+// - R662 no value stands in COST_RULES today, so that `held` works at all is shown over a copy of data-plane.ts whose
+//   safety/cost.ts has 0 for one venue (R31's method): that venue asks, the other does not (C161).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -112,9 +120,11 @@ import type { Address } from '../../../src/core/solana.ts';
 import { lamports, microLamportsPerCu, type Lamports } from '../../../src/core/units.ts';
 import { positionExitBudget, reserveCapsInEffect, type ReserveCaps } from '../../../src/risk/reserve.ts';
 import { FirstSeenBook } from '../../../src/fomo/first-seen.ts';
+import { COST_RULES } from '../../../src/safety/cost.ts';
 import { DEPLOY_SLOTS } from '../../../src/safety/deploy.ts';
 import type { VetVerdict } from '../../../src/safety/vet.ts';
 import { checkResult } from '../../../src/safety/policy.ts';
+import { c95World, requestOf } from '../safety/held-fixtures.ts';
 import { NONE_SUMMARY, failure } from '../safety/probe-fixtures.ts';
 import {
   PROGRAM_DATA_KEYS,
@@ -503,7 +513,7 @@ describe('app/data-plane.ts: the file (R21, R22)', () => {
     assert.equal(ask.arguments.length, 1);
     assert.equal(fieldOf(s, ask.arguments[0]), 'firstSeen');
     const makers = calls.filter((c) => ts.isIdentifier(c.expression) && c.expression.text.startsWith('create'));
-    assert.deepEqual([...new Set(makers.map((c) => c.expression.getText(sf)))].sort(), ['createDeployWatch', 'createProbe', 'createSafetyService', 'createVerdictCache']);
+    assert.deepEqual([...new Set(makers.map((c) => c.expression.getText(sf)))].sort(), ['createDeployWatch', 'createHeldProbe', 'createProbe', 'createSafetyService', 'createVerdictCache']);
     for (const c of makers) {
       assert.ok(ask.pos < c.pos, `isBook is asked before ${c.expression.getText(sf)}`);
     }
@@ -1309,9 +1319,10 @@ describe('createSafety with the stream\'s first-seen book (3g-7: s.20.11, P44, P
 describe('createSafety\'s selfTest (3h-1: s.21.2, s.21.8, C91, C104; R171)', () => {
   const VENUES = ['pump-curve', 'pumpswap'] as const;
 
-  it('it returns vet, voidVenue, voidAll and selfTest, frozen, and nothing else of the probe (P: selfTest missing; the probe\'s run handed out)', () => {
+  // (3k-6b: and held, held.ts's function: never the probe's own entrance, which takes any context)
+  it('it returns vet, voidVenue, voidAll, selfTest and held, frozen, and nothing else of the probe (P: selfTest missing; the probe\'s run handed out)', () => {
     const { service } = plane([world()]);
-    assert.deepEqual(Reflect.ownKeys(service).map(String).sort(), ['selfTest', 'vet', 'voidAll', 'voidVenue']);
+    assert.deepEqual(Reflect.ownKeys(service).map(String).sort(), ['held', 'selfTest', 'vet', 'voidAll', 'voidVenue']);
     assert.ok(Object.isFrozen(service));
     assert.ok(Object.values(service).every((f) => typeof f === 'function'));
   });
@@ -1368,5 +1379,56 @@ describe('createSafety\'s selfTest (3h-1: s.21.2, s.21.8, C91, C104; R171)', () 
     assert.deepEqual(VENUES.map((v) => service.selfTest(v)), ['not-green', 'not-green'], 'asked again each time');
     const sf = parsedSource();
     assert.equal(callsOf(sf, 'createProbe').length, 1, 'the one probe is the service\'s own');
+  });
+});
+
+describe('createSafety\'s held (3k-6b: s.24.24, P239, P74, C93, C106; R662)', () => {
+  it('COST_RULES has no kept rent for either venue, so over every fixture it answers not-enabled, and neither client gets a call, whatever the coin and however long it runs (P: enabled for good)', async () => {
+    assert.deepEqual(COST_RULES.keptRentLamports, { 'pump-curve': null, pumpswap: null });
+    const worlds = fixtures();
+    const p = plane(worlds);
+    for (const wait of [0, 1_800_000]) {
+      p.clocks.mono += wait;
+      for (const w of worlds) {
+        p.book.see(w.mint);
+        assert.deepEqual(await p.service.held(requestOf(w)), { kind: 'unclear', code: 'not-enabled' }, `${w.venue} ${w.program}`);
+      }
+    }
+    assert.deepEqual([p.rec.calls, p.probe.calls, p.draws.n, p.notes], [[], [], 0, []]);
+    assert.equal((await p.service.held(requestOf(worlds[0] as World, { tokens: 0n }))).code, 'bad-request');
+  });
+
+  it('with C93\'s value for one venue that venue asks and the other does not: the vet\'s client for the lists, the probe\'s client for the sale, the bound as the settings have it now (P: the other venue\'s value; a second probe; the clients swapped)', async () => {
+    const coins = [c95World('pump-curve', 'token-2022', 0).w, c95World('pumpswap', 'token-2022', 1).w] as const;
+    for (const venue of ['pump-curve', 'pumpswap'] as const) {
+      const none = "Object.freeze({ 'pump-curve': null, pumpswap: null })";
+      const { copy, loaded } = await copyWith(`held-${venue}`, 'safety/cost.ts', none, none.replace(venue === 'pumpswap' ? 'pumpswap: null' : "'pump-curve': null", venue === 'pumpswap' ? 'pumpswap: 0n' : "'pump-curve': 0n"));
+      assert.ok(loaded, 'data-plane.ts loads safety/cost.ts');
+      const [on, off] = venue === 'pump-curve' ? [coins[0], coins[1]] : [coins[1], coins[0]];
+      const parts = wiringOf([on]);
+      const service = copy.createSafety(parts.wiring);
+      assert.equal((await service.held(requestOf(off))).code, 'not-enabled');
+      assert.deepEqual([parts.rec.calls, parts.probe.calls], [[], []]);
+      const kinds = [...(venue === 'pumpswap' ? ['pool'] : []), 'batch', 'holders-1', 'holders-2'];
+      assert.deepEqual(await service.held(requestOf(on)), { kind: 'unclear', code: 'read-failed' }, 'the probe client of this test fails every read');
+      assert.deepEqual([parts.rec.calls.map((c) => c.kind), parts.probe.calls, parts.draws.n], [kinds, ['accounts'], 1]);
+      parts.tunables.value = tunablesWith({ safety: { maxProbeLossBps: 501 } }); // over the hard bound: the probe takes no such context
+      assert.equal((await service.held(requestOf(on))).code, 'inconclusive');
+      assert.deepEqual(parts.probe.calls, ['accounts']);
+      parts.clocks.mono = Number.NaN;
+      assert.equal((await service.held(requestOf(on))).code, 'clock', 'the wiring\'s clock');
+    }
+  });
+
+  it('createHeldProbe is called once, inside createSafety, with exactly {client: the narrow one, probe: the one createProbe made, maxLossBps, enabled, mono}, and enabled asks COST_KEPT_RENT (P: probeClient or a stub handed in; a setting beside C93\'s value)', () => {
+    const sf = parsedSource();
+    assert.ok(valueImports(sf, '../safety/held.ts').has('createHeldProbe'));
+    const s = createSafetyOf(sf);
+    assert.equal(callsOf(sf, 'createHeldProbe').length, 1);
+    const d = depsOfCall(s, 'createHeldProbe');
+    assert.deepEqual([...d.keys()].sort(), ['client', 'enabled', 'maxLossBps', 'mono', 'probe']);
+    assert.deepEqual([fieldOf(s, d.get('client')), fieldOf(s, d.get('mono'))], ['client', 'mono']);
+    assert.equal(valueOf(s, d.get('probe')), callsOf(sf, 'createProbe')[0]);
+    assert.match(d.get('enabled')?.getText(sf).replace(/\s+/g, '') ?? '', /^\((\w+)(?::ProbeVenue)?\)(?::boolean)?=>COST_KEPT_RENT\.keptRentFor\(\1\)!==null$/);
   });
 });

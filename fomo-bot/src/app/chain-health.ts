@@ -6,6 +6,8 @@
 //   (our own budget said no) is tallied and is neither (P123); a P0 denial is bad on its own. 'TOKEN' and the classes with
 //   a breaker of their own are neither.
 // - No minimum sample: one failure alone is over the share.
+// - The slot polls (feature 'slot', about 65 in two minutes) would water the share down, so it is judged with them and
+//   without them, and either is enough (P243): never less strict than without polls.
 // - Nothing here throws into a read. An outcome no read client makes is our own bug; a counted failure that no clock can
 //   place in the window is bad on its own, and an answer like it is not counted (it would water the share down).
 import { classifyFailure, type FailureClass, type OutcomeSink, type ReadOutcome } from '../chain/client.ts';
@@ -54,6 +56,7 @@ export interface ChainHealth extends OutcomeSink {
 interface Sample {
   readonly at: number;
   readonly failed: boolean;
+  readonly poll: boolean;
 }
 interface TokenSample {
   readonly at: number;
@@ -62,6 +65,9 @@ interface TokenSample {
 }
 
 const R = CHAIN_HEALTH_RULES;
+
+const isPoll = (x: ReadOutcome): boolean => x.method === 'getSlot' && x.feature === 'slot';
+const isOver = (list: readonly Sample[]): boolean => list.filter((s) => s.failed).length * R.shareOneIn > list.length;
 
 /** null: answered; 'odd': no read client makes such an outcome. */
 const classOf = (x: ReadOutcome): FailureClass | 'odd' | null => {
@@ -113,16 +119,16 @@ export function createChainHealth(o: { readonly mono: MonoClock }): ChainHealth 
     tokens = tokens.filter((s) => now - s.at < R.tokenWindowMs);
     return now;
   };
-  const add = (method: ReadMethod, kind: 'result' | 'failure' | 'token'): void => {
+  const add = (x: ReadOutcome, kind: 'result' | 'failure' | 'token'): void => {
     const now = pruned();
     if (now === null) {
       badAlone ||= kind === 'failure';
       return;
     }
     if (kind !== 'token') {
-      samples.push({ at: now, failed: kind === 'failure' });
+      samples.push({ at: now, failed: kind === 'failure', poll: isPoll(x) });
     }
-    tokens.push({ at: now, method, token: kind === 'token' });
+    tokens.push({ at: now, method: x.method, token: kind === 'token' });
   };
 
   const outOfBand = (x: ReadOutcome): void => {
@@ -140,7 +146,7 @@ export function createChainHealth(o: { readonly mono: MonoClock }): ChainHealth 
     const f = x.failure;
     if (f === null) {
       read.answered += 1;
-      add(x.method, 'result');
+      add(x, 'result');
       return;
     }
     if (f.kind === 'denied') {
@@ -148,7 +154,7 @@ export function createChainHealth(o: { readonly mono: MonoClock }): ChainHealth 
       if (priority === 'P0') {
         badAlone = true;
         rpcFailed = true;
-        add(x.method, 'failure');
+        add(x, 'failure');
       }
       return;
     }
@@ -156,15 +162,15 @@ export function createChainHealth(o: { readonly mono: MonoClock }): ChainHealth 
     switch (c) {
       case 'RPC_ERRORS':
         rpcFailed = true;
-        add(x.method, 'failure');
+        add(x, 'failure');
         return;
       case 'DATA_STALE':
         behind = true;
-        add(x.method, 'result');
+        add(x, 'result');
         return;
       case 'TOKEN':
         token[x.method] = (token[x.method] ?? 0) + 1;
-        add(x.method, 'token');
+        add(x, 'token');
         return;
       default: // BUG is taken before; the others have a breaker of their own
     }
@@ -187,7 +193,6 @@ export function createChainHealth(o: { readonly mono: MonoClock }): ChainHealth 
     },
     take: (): ChainEvidence => {
       pruned();
-      const failures = samples.filter((s) => s.failed).length;
       const byMethod = new Map<ReadMethod, { all: number; token: number }>();
       for (const s of tokens) {
         const m = byMethod.get(s.method) ?? { all: 0, token: 0 };
@@ -196,7 +201,7 @@ export function createChainHealth(o: { readonly mono: MonoClock }): ChainHealth 
         byMethod.set(s.method, m);
       }
       const e: ChainEvidence = Object.freeze({
-        rpcBad: badAlone || failures * R.shareOneIn > samples.length,
+        rpcBad: badAlone || isOver(samples) || isOver(samples.filter((s) => !s.poll)),
         rpcFailed,
         behind,
         bug,

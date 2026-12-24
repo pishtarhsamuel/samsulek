@@ -4072,7 +4072,7 @@ interface ProbeDeps {
   pricer: Pricer;                                          // createSafety fixes paper-model's exactQuote (P50)
   random: UnitInterval; mono: MonoClock; notes: ProbeNotes }
 interface ProbeService extends ProbeStep {
-  selfTest(venue: 'pump-curve' | 'pumpswap'): 'green' | 'not-green' }  // for part 2's held probe (C104); unused in 3f
+  selfTest(venue: 'pump-curve' | 'pumpswap'): 'green' | 'not-green' }  // the held probe asks it too (C104, s.24.24)
 function createProbe(d: ProbeDeps): ProbeService;
 
 // ---- safety/vet.ts (3f-3, reviewed 3e-3 code): ProbeContext gains two fields, filled in stage G
@@ -4754,7 +4754,7 @@ New conditions:
 | C101 | s.19.7, U38 | (met 2026-12-16: VERIFIED_FACTS s.18 "U38 addendum") U38 recorded in VERIFIED_FACTS before 3f-1 is final; venues/events.ts's tests cite it; no offset from memory | 3f-1 | the researcher, then tests first |
 | C102 | U29, C34 | the live gate with our own code before 3f is final: the researcher runs the built buildSellTx and probe.ts's judgement (a scratch harness importing the src files read-only, a paced read-only client) on a non-cashback curve (`sell_v3`), a cashback curve (`sell_v2`), a normal canonical pool (24) and, if a qualifying holder is found, a cashback pool (26): each a pass with \|lossBps\| within the bound and every s.19.7 binding holding; counts only; any difference is a design review before R3 closes 3f | before 3f is final | docs/research, VERIFIED_FACTS |
 | C103 | s.19.9 to s.19.11 | 3h counts probe outcomes by why (unfit whys, `pool-short`, `build`, the probe-wrong codes by program, `moveBps`), maps `builderSuspect` to VENUE_CHANGED (d) with its alert and D4 (8)'s clearing, maps `sellDisabled` to its alert, and counts `holders-too-many` per vet | 3h | app/health.ts, app/data-plane.ts |
-| C104 | s.5.7, s.19.13 | part 2's held probe: P0, the position's own tokens, never awaited by an exit, `honeypot` changes a position only while `selfTest` is 'green', C37 with the writer | part 2 | its design |
+| C104 | s.5.7, s.19.13 | part 2's held probe: P1 since s.24.24 (P237; was P0), the position's own tokens, never awaited by an exit, `honeypot` changes a position only while `selfTest` is 'green', C37 with the writer | part 2 | its design |
 | C105 | s.19.15 | Phase 4's strategy notes state what the 2 MiB holder cap costs (from 3h's counts); raising it is a reviewed budget change, told to the owner | Phase 4 | the strategy design notes |
 | C106 | C60, s.19.12 | 3h's engine hands the ReadClient only to SafetyWiring's `probeClient`; every other consumer gets a view without simulate; the C60 rule passes on all of src/ | 3h | app/engine.ts, A3 |
 | C107 | P65, P67 | any loosening of P65's candidate filters, P67's pool-short stop or S4 only after a live simulation of that path (U39 to U41) and a reviewed change, with tests at the new edge | after U39 to U41 | safety/probe.ts |
@@ -8574,7 +8574,7 @@ part 2 proves on the owner's machine is the start, the loops, Telegram and the s
 | 13 | STORAGE s.17.7: the jump check at the server comes in Phase 3 | only `confirmJumpTx` exists | Phase 4, C134: without a position equity cannot jump |
 | 14 | ARCHITECTURE s.2: equity every minute, one batched mark read | `observeDayTx` is made for 5 s; the pool reader reads one pool | 5 s, one read per position |
 | 15 | root CLAUDE.md rule 3: kill "stops the bot" | RISK_POLICY s.8 and s.9 (owner-approved): KILL stops buys, exits go on | KILL does not end the process. To end it: Ctrl+C |
-| 16 | the held probe runs at P0 (s.5.7) | limits.ts: `getProgramAccounts` is never P0 | the holder list at P1, the simulation at P0 |
+| 16 | the held probe runs at P0 (s.5.7) | limits.ts: `getProgramAccounts` is never P0 | all its reads and the simulation at P1 (P237, s.24.24) |
 | 17 | the start command | package.json has none, and its test script lacks `--disable-sigusr1`, which core/runtime-check.ts requires of the bot | fomo.cmd gives all three flags; the test script stays (nothing there runs the check on itself) |
 
 ### 24.3 Every condition, its step and how it is met
@@ -8689,7 +8689,7 @@ export type ExitOrigin = { readonly kind: 'automatic'; readonly sellSimPassed: b
 // app/exit-loop.ts
 // ExitLoopDeps and ExitLoop: as in s.24.23 (step 3k-5b)
 
-// safety/probe.ts, handed on by createSafety and DataPlane
+// safety/held.ts (s.24.24), handed on by createSafety and DataPlane
 export interface HeldRequest { readonly mint: string; readonly venue: ProbeVenue; readonly pool: string; readonly tokens: bigint }
 export interface HeldOutcome { readonly kind: 'sells' | 'honeypot' | 'unclear'; readonly code: string }
 
@@ -8885,8 +8885,8 @@ Each sells everything. Take profit, the trailing stop, a creator's sale and a ch
 **Origin.** Rule 1: `owner`. All others: `automatic`, with `sellSimPassed` from the held probe's memory: true at the start, false after `honeypot`, true again after `sells`; `unclear` changes nothing. While it is false the loop does not ask T1 for
 an automatic exit (it would be refused and use up an exit number), the position gets no new mark (so it is worth 0 for the stops after 5 minutes), and the owner is told once: `exit-honeypot`. The owner's own order still goes.
 
-**The held probe.** 60 s after the loop first saw the position, then every 5 minutes, one at a time. It simulates a sale of exactly the tokens held. `honeypot` counts only while `selfTest(venue)` is green. Never awaited by a sale. The holder list at P1, the
-simulation at P0.
+**The held probe.** 60 s after the loop first saw the position, then every 5 minutes, one at a time. It simulates a sale of exactly the tokens held. `honeypot` counts only while `selfTest(venue)` is green. Never awaited by a sale. All its reads and the
+simulation at P1 (P237).
 
 **When it asks again** (per position, by the monotonic clock, in memory; a restart begins at zero, and its first order comes at the earliest 10 s after the start):
 
@@ -9031,7 +9031,7 @@ M: a step on the money path (both reviewers before the next M step is used). Tes
 | **R6** | | both reviewers over 3k-1 to 3k-3 | |
 | 3k-4 | M | exits/universal.ts, app/marks.ts | every rule at its edge and one unit beside it (P); the order of the rules (P); unknown value with each rule (P: read as 0 or as profit); a mark with other tokens, in the future, unjudged, ahead (P); the age by slots, not by receipt (P); property: with more loss or more age the answer never gets less urgent |
 | 3k-5 | M | app/exit-loop.ts, loops.ts | the drill of s.24.13; each row of the "asks again" table, time by a fake clock (P: at once after a failure, a wait lost, two orders at once, a day counted in UTC); one position's hanging read, the three others sold (P); a sale while `down()` is true, under KILL, halt, pause, every breaker and a latched entry (P); /panic, a kill of the process at each point, a restart: all sold, none twice (P); 10 failed owner orders, over a restart (P); a curve that finished while the bot was off (P); a coin gone from every pool; the import rule: no path from the exit loop to telegram-loop or shadow `idle` |
-| 3k-6 | | the held probe (probe.ts, createSafety, the plane); C117's slot job (data-jobs) | exactly the tokens held (P); `honeypot` with a self-test that is not green changes nothing (P); too many holders; no sale waits for it (P); the P0 property with the slot job: getSlot at most 6 in any 10 s, a clock try never starved (P); stream gone for 20 s: the slot is known |
+| 3k-6 | | the held probe (probe.ts, createSafety, the plane); C117's slot job (data-jobs) | exactly the tokens held (P); `honeypot` with a self-test that is not green changes nothing (P); too many holders; no sale waits for it (P); the P0 property with the slot job: getSlot at most 6 in any 10 s, a clock try never starved (P); stream gone for 20 s: the slot is known, but for up to 2 s at a clock try (s.24.24) |
 | **R7** | | both over 3k-4 to 3k-6: the largest round | |
 | 3k-7 | M | app/run-loop.ts, late.ts, log-wiring.ts, decisions and decision-log kinds, engine.ts (hands on `held`, `readWhy`) | each job throws, the others run (P); the KILL file seen in 1 s and stored after a busy database (P); an order of `running` is never failed by the reconciler (P); RESOURCES at 5 s, 30 s, 3 and 4 restarts (P); TELEGRAM_DOWN before the first poll and on a throw (P); 201 early alerts; two hundred lines before the log |
 | 3k-8 | | storage/run-lock.ts, cli/ (five programs and terminal.ts), fomo.cmd, run-files (the KILL file, starts.json, free space), the runbook, the import rules by name | as child processes on temp folders: every refusal and its exit code before any file or request (P: order); two starts, a kill -9 and a start (P); the token in no output, line, file or later `process.env` (P); `LIVE` set (P); reset-halt while the bot runs, without a TTY, with a wrong code, dying between COMMIT and the file (P); setup twice; the stop: with an order that never ends, a second Ctrl+C; canaries for every narrowed import |
@@ -9041,7 +9041,7 @@ M: a step on the money path (both reviewers before the next M step is used). Tes
 3k-1 stands alone and could be built first of all. 3k-2 and 3k-3 touch different files but for approve-tx's use of repo-requests: 3k-2 goes first.
 
 **Reads.** getMultipleAccounts: a mark every 5 s for at most 4 positions = 8 in 10 s, of 20 (P0 may use all 20). The rest is for the exit orders' own reads, the vets and the pools. A PumpSwap pool's first read costs 2.
-getSlot: 5 in 10 s, of 6; a clock try takes the place of a poll. Held probes: per position 1 getProgramAccounts and up to 4 simulations in 5 minutes.
+getSlot: at most 6 in any 10 s, a poll or a clock try 1,700 ms after the last one began (P241). Held probes, after C93: per position 1 or 2 getProgramAccounts, up to 5 getMultipleAccounts and 2 simulations in 5 minutes.
 
 ### 24.15 The owner's question, and what the owner should know
 
@@ -9106,7 +9106,7 @@ For the owner to know, no decision needed:
 | U53 | fetch and WebSocket on Windows against the public node and Telegram's address (no token: the request's shape only) | the owner's PC | `fomo.cmd check` | VERIFIED_FACTS says UNVERIFIED |
 | U54 | the boot's Windows paths (s.16.12 V4): `realpath`'s drive letter, `%LOCALAPPDATA%`, OneDrive's variables, free space by `statfs` | the owner's PC | the same | a wrong guess refuses the start |
 | U55 | deleting a name from `process.env` on Windows and Linux takes it out of what the process and its children see; what stays readable from outside | researcher: Node's docs, a try here | | the runbook says: close the window |
-| U56 | the creator the held probe needs can be taken from the pool or curve account (no position stores one, and ingest/pools.ts compares creators and drops them, D13, so the probe has to read the account itself; the address stays in memory for that one probe) | execution-engineer, in 3k-6, from the decoders | a fixture for each venue | else the held probe is `unclear` for that venue |
+| U56 (settled, P236) | the creator the held probe needs can be taken from the pool or curve account (no position stores one, and ingest/pools.ts compares creators and drops them, D13, so the probe has to read the account itself; the address stays in memory for that one probe) | execution-engineer, in 3k-6, from the decoders | a fixture for each venue | else the held probe is `unclear` for that venue |
 
 **For the risk-guardian**: P175, P182, P185, P187, the waits of s.24.8, rule 5 after a restart, 3k-1's rounding; that nothing in s.24.9 can lift a flag; that no limit moved (none did: 35%, 10%, 30 minutes, 3,375,000 are read, not set).
 **For the security-auditor**: P180, P183, P189, migration 5's triggers, the token's way through start.ts, what the console may print, `isStopUpdate` as a way past the limit, the narrowed import rules, s.24.12.
@@ -10027,3 +10027,253 @@ Not shown by a test of the loop: `bad-request`, `nothing-to-sell`, `error:bad-re
 Tests, by the test author from this section alone: 111 new ones (six files for the loop, a property over 60 random histories, the ten texts, five architecture rules). On the real code two of them failed at first: a reader that throws at once was asked again after 5 s, not 15 (a bug, fixed), and the code in `exit-loop-failed` (the test now asks for it).
 The main session joined six more, for planted bugs that nothing had noticed: a give-up while another exit order is in flight, a /panic beside a /sell, a live position, the mark of a sold one, the log line of a refusal, a position's throw as the fifth failed step.
 One older list changed: NAMED_IMPORTS_ONLY has app/exit-loop.ts with `alertSafely` alone. Planted bugs: 95 on the author's trial version, 93 caught (the two left change no answer); 69 of 72 (the other three change no answer today) on the real code.
+
+### 24.24 Step 3k-6 in detail: the held probe and the slot job (C54, C104, C105, C117, U56)
+
+Written 2026-12-24 against 6e6ef28, UNREVIEWED until R7. This step gives the exit loop the two functions it asks for. `held` tries, by a simulated sale, whether a coin we hold can still be sold; it is built and tested here, but **in production it answers `unclear` without asking anything until C93 is met** (P74). `why` says why nothing can be priced.
+And it adds a question for the chain's slot every 1.7 s, always on, so that the bot still knows the slot when the stream is gone. It does not start anything (3k-8), sends no simulated sale in production, and loosens no limit. app/exit-loop.ts changes in its types only.
+
+#### Decided, and changed against s.24.4, s.24.8 and s.24.14
+
+- **P235, the cut.** Two parts that share no code, tests first in each. **3k-6a**: the slot job and `why` (app/data-jobs.ts, app/data-plane.ts, app/chain-health.ts). **3k-6b**: the held probe (safety/held.ts, safety/probe.ts, `createSafety` and `held` on the plane, the types out of app/exit-loop.ts). 6a goes first: it works from the first run on, 6b waits for C93.
+- **P236, a file of its own; U56 is settled.** s.24.4 put the held probe into safety/probe.ts. It has to read the pool, the mint and the holders itself, and probe.ts may not import ingest/pools.ts. So safety/held.ts reads, and probe.ts gets a second entrance for the sale.
+  The creator is in the account that is read anyway: `decodeCurve(...).creator` on a curve, `decodeSwapPool(...).coinCreator` on PumpSwap. Both decoders exist and give null for the zero key; then the answer is `unclear` (`no-creator`). It does not use the plane's shared pool reader: that one remembers the last slot per pool, so a probe's read could turn an exit's read into `slot-back`.
+- **P237 (R), all its reads and the simulation at P1, not P0.** s.24.8 and C104 say P0 for the simulation. By chain/limits.ts: 6 requests in flight, 2 of them kept for P0. A P0 simulation may take one of these two for up to 5 s while exits want them, and one that is denied raises `chain-p0-denied` and opens RPC_ERRORS.
+  At P1 it can take neither, and a denial is only `unclear`. No sale waits for this answer, so nothing is won by P0. What P1 costs: 2 simulations in 10 s are shared with the vet, and whoever comes second gets no answer (a vet then refuses the coin). If the reviewers want P0, it is one constant in `held`; the rest stands.
+- **P238, what counts.** `sells` only for the probe's `pass`. `honeypot` only for its `honeypot`, and only while `selfTest(venue)` is green at that moment (C104). Everything else is `unclear`, too many holders included (C105).
+  A pass of a held probe turns the self-test green like a vet's, and results that say our builder is wrong are counted like a vet's: both only ever bear on entries (VENUE_CHANGED) and on whether `honeypot` counts.
+  So a coin that passed once and later fails is believed for 30 minutes after its own pass. A coin that fails from the first probe on, with no other pass in 30 minutes, stays `unclear`: its sales are tried and fail inside the day's budget, as P175 accepts.
+- **P239, off until C93, by C93's own value.** `held` asks nothing while `COST_RULES.keptRentLamports[venue]` is null, the value that also stops every vet before its probe. There is no setting, option or default beside it. The answer is `unclear` / `not-enabled`. In the exit loop `m.sells` starts true (P175) and only `honeypot` makes it false, so until C93 it is true for good:
+  no stop-loss waits, no mark is `cannot-sell`, `exit-honeypot` is never sent. The loop behaves exactly as if there were no probe; it costs one resolved promise per position every 5 minutes. When C93 gives a venue its value, vets and held probes of that venue go on together (C161).
+- **P240, its time.** The loop drops an answer after `probeLostMs` 60,000. With every read timing out the calls could take 65 s. So no call begins 45,000 ms or more after the first: 60,000 less the longest timeout, getProgramAccounts' 15,000. Derived, no new limit. A clock that cannot be read or went back: no further call.
+- **P241 (R), one spacing for every getSlot.** s.24.14 says "5 in 10 s, of 6; a clock try takes the place of a poll". Measured from the end and side by side that does not hold: polls every 2 s, a clock try and its retry 3 s later can make 7. And polls 2,000 ms apart plus the way there are older than the feed's 2,000 ms: without the stream the slot would vanish before every poll.
+  Now: a getSlot, by a poll or by a clock try, begins at least **1,700 ms after the last one began**. Proof: seven of them span at least 6 x 1,700 = 10,200 ms, the window is 10,000, so at most 6 are ever inside it, and the cap is 6. 10,000 / 6 = 1,667 is the least that holds; 33 ms each are for the timers. No other part asks getSlot (a test pins it).
+- **P242, the order: cluster, clock, rent, slot, and a loop of 100 ms.** The clock goes before the poll, so it waits at most one spacing after it is due: never starved. Rent goes before the poll too: it is asked at most once in 15 s, while a poll that takes longer than 1,700 ms would be due again at once and rent would never come.
+  The p0 loop's 1,000 ms becomes 100 ms: polls then begin at most 1,800 ms apart, which leaves 200 ms for a slow answer or timer within the feed's 2,000. The feed's `maxAgeMs` stays 2,000. A step with nothing due only compares numbers.
+- **P243 (R), polls do not water down RPC_ERRORS.** The policy is "errors over 20% in 2 min". About 65 good polls in 2 minutes would hide up to 16 failed reads of vets and exits, where today one in four trips it. So the share is judged twice, over all results and over all but the polls, and either opens the breaker. Never less strict than today.
+- **P244, `why` from the plane, in the order of s.24.23:** the provider blocks (`isBlocked`), else no good cluster check (`!clusterGood`), else the feed knows no slot, else null.
+  Found on the way: at an hourly check that finds another chain, `clusterGood` stays true today although the client refuses every read from then on. The event `chain-wrong-cluster` now sets it false. That also ends the P3 plan's reads, which would be refused anyway.
+
+- **P280 (R), a stream that falls far behind is renewed by the polls.** Found by the test author. A stream that was good and then lags by more than 150 slots contradicts every poll: the feed believes neither, the slot is unknown, and the client's own rule (three answers `ahead`) needs a known slot. Watched: 215 s without a slot, so without a sale; without polls it was 17 s.
+  Now: after three polls in a row that were answered and stood more than 150 slots above a stream reading at most 2,000 ms old, the plane renews the stream (`stream.recycle()`), at most once in 60 s. The numbers are those that exist: AHEAD_RULES' count and everyMs, the feed's agreeSlots and maxAgeMs. A poll that failed, a stream that is silent, or one close enough starts the count again.
+  A lying HTTP node can cause a renewal once a minute, as it can today: that costs a reconnect, never a slot.
+
+#### 3k-6a: files
+
+**app/data-jobs.ts**
+```ts
+export type P0Job = { readonly kind: 'cluster' } | { readonly kind: 'clock' } | { readonly kind: 'rent'; readonly bytes: RentBytes } | { readonly kind: 'slot' };
+export interface P0Plan {
+  next(now: number, clusterDue: boolean): P0Job | null;   // changes nothing, as today
+  /** `began`: the `now` that `next` was asked with. Read for 'slot' and 'clock' only; not finite: `now` counts. */
+  done(job: P0Job, r: P0Result, now: number, retryAtMs: number | null, began: number): void;
+  blocked(on: boolean): void;
+}
+// P0_RULES gains
+slotEveryMs: 1_700, // P241: ceil(10,000 / 6) = 1,667, and room for the timers; from the START of the last getSlot of either kind
+```
+`next`, in this order:
+1. blocked: the cluster job by its minute, else null (as today). 2. The cluster job when due (as today). 3. Never a good check: null (as today).
+4. The clock is due by its own waits: `CLOCK` when `now >= slotAt + slotEveryMs`, else **null** (it waits for the spacing; nothing else is put in between).
+5. A rent size is due: `RENT` (as today). 6. `now >= max(slotAt + slotEveryMs, retry.slot)`: `SLOT`. 7. null.
+
+`slotAt` starts at minus infinity; `done` of `slot` or `clock` sets it to `began`, whatever the result, also when the clock try asked nothing (`unjudged`). A poll's failure has no wait of its own: the spacing and a denial's retry time (at most 60 s ahead, as for every kind). `ends.slot` is written and not read. The clock's waits still run from the end of its last try.
+
+**app/data-plane.ts**
+- `PLANE_RULES.p0Ms: 100`; the p0 loop uses it, health and p3 keep `secondMs`.
+- `p0Reads` gains `slot: (opts) => client.slot(opts)`. `runP0`, job `slot`: `const r = await p0Reads.slot({ priority: 'P0', feature: 'slot' })`; ok: `{ r: 'ok', retryAt: null }`, else `{ r: 'failed', retryAt: retryOf(r.failure) }`.
+  The value is not used: the client reports it to the feed as `http` itself. `p0Step` reads the clock once for `next` and hands the same number to `done` as `began`, in its `finally`.
+- P280: data-jobs.ts gains the pure rule
+```ts
+export const LAG_RULES = { slots: 150n, freshMs: 2_000, count: 3, everyMs: 60_000 }; // frozen; a test pins them to AHEAD_RULES and SLOT_FEED_DEFAULTS
+export interface LagWatch {
+  /** After every slot poll: its slot, or null for a failed one, and the stream's last reading. True: renew the stream now. */
+  poll(http: bigint | null, now: number, stream: { readonly slot: bigint; readonly at: number } | null): boolean;
+}
+export function createLagWatch(): LagWatch;
+```
+  Fresh is `0 <= now - at <= 2,000`. After a true the count starts again; a third in a row within 60 s of the last true gives false and keeps counting, so the first poll at 60,000 ms or later gives true. `now` not finite: false, and the count starts again.
+  The plane notes the stream's last bigint slot in its reporter and asks after each slot job, not after stop().
+- `events.event`: `chain-wrong-cluster` sets `clusterGood = false` (P244).
+- `DataPlane` gains
+```ts
+/** BORDER with 3k-5 and 3k-8. Never throws. null after stop(). */
+why(): 'provider-blocked' | 'cluster' | 'slot' | null;
+```
+
+**app/chain-health.ts** (P243): `Sample` gains `poll: boolean`, true for `feature === 'slot'` on `getSlot`. `rpcBad: badAlone || over(samples) || over(samples.filter((s) => !s.poll))` with `over(l) = failures(l) * shareOneIn > l.length`. No results at all is not over. Everything else, the counts included, as today.
+
+**What the feed says** (app/slots.ts, unchanged; two channels as today)
+
+| What happens | How it shows | What the bot does |
+|---|---|---|
+| both work, the stream a few slots ahead | a poll ('confirmed') is at or below the slot | nothing: a lower reading changes neither the slot nor its age; the stream carries both |
+| the stream breaks off | no stream reading | the first poll that is above the last stream slot carries the slot on: the next one as a rule. If the stream was many slots ahead, unknown until the polls pass it. DATA_STALE keeps entries off as today: it looks at the stream alone, polls never open entries |
+| gone for over 15 s, or for hours | the same | the slot stays known, no cold start. Exits, marks and expiry of tokens go on |
+| gone, and a clock try is due (every 5 minutes; every 60 s after one without a reading) | its getSlot is 'finalized' and not reported to the feed | one poll is left out: the slot can be unknown for about 2 s, a sale asks again after 2 s. Accepted: closing this hole would need a seventh question |
+| a start without the stream | cold start | known at the answer of the second poll, about 3.5 s after the first cluster check that was good: the clock try goes first and sets the spacing (R635) |
+| the stream lags by up to 150 slots | polls are higher | the polls carry the slot; today only the odd read does |
+| the stream lags by more from the start | a poll is `ahead`: refused, reported, counted | three in 30 s renew the stream (at most once a minute), as today |
+| the stream was good, then lags by more or hangs on an old slot while it goes on talking | polls and stream contradict each other: the feed believes neither | the slot is unknown until the third such poll renews the stream (P280), about 10 s in all; a new stream that lags too: unknown again until the next renewal, a minute after the last |
+| the HTTP server hangs on one slot | its polls fall behind; from 150 slots on (about a minute) the feed believes neither side | unknown until it moves again: `exits-blind-slot`. New: its reading used to be too old to contradict. Nothing is lost: pool reads from that server are over 24 slots old after 10 s and refused, so no sale was possible either |
+| HTTP blocked (403), the stream lives | no polls | the slot from the stream; `why()` is 'provider-blocked' |
+| both gone | null after 2 s; `slot-unknown-positions` after 30 s while positions are held | no new orders; back by a cold start |
+| a poll, a clock, rent or cluster call hangs | the p0 loop waits, 5 s at most (10 s for the clock's two) | with the stream nothing; without it the slot is unknown for so long |
+
+**`slot-one-channel`**: no change in app/health.ts. While positions are held the polls make `http` a channel that reports, so the message now comes only when one of the two has really been silent for 30 s. It repeats at the limiter's pace while that lasts.
+
+#### 3k-6b: files
+
+**safety/held.ts** (new)
+```ts
+/** BORDER with 3k-5: moved here from app/exit-loop.ts, unchanged. */
+export interface HeldRequest { readonly mint: string; readonly venue: 'pump-curve' | 'pumpswap'; readonly pool: string; readonly tokens: bigint }
+export interface HeldOutcome { readonly kind: 'sells' | 'honeypot' | 'unclear'; readonly code: string }
+
+export const HELD_RULES = Object.freeze({ lastAskMs: 45_000 }); // P240: the loop's probeLostMs 60,000 less getProgramAccounts' timeout 15,000
+export interface HeldDeps {
+  readonly client: Pick<ReadClient, 'accounts' | 'programAccounts'>;   // never simulate (C60)
+  readonly probe: Pick<ProbeService, 'held' | 'selfTest'>;
+  /** tunables.safety.maxProbeLossBps, read once per call. */
+  maxLossBps(): number;
+  /** P239. createSafety hands in C93's value and nothing else can. No default. */
+  enabled(venue: ProbeVenue): boolean;
+  readonly mono: MonoClock;
+}
+export function createHeldProbe(d: HeldDeps): (r: HeldRequest) => Promise<HeldOutcome>;
+```
+`createHeldProbe` throws a TypeError for a missing part. The function it gives never throws and never rejects; its answers are frozen, `code` is one of the words below. Each field of the request is read once. In order; the first that fails ends it with `unclear` and its code:
+
+| # | Step | Codes |
+|---|---|---|
+| 1 | the request: venue one of the two, mint and pool canonical addresses, tokens a bigint from 1 to 2^64 - 1 | `bad-request` |
+| 2 | `enabled(venue)` is exactly true; a throw is no | `not-enabled` |
+| 3 | the clock is read: `began`. Before **every** call from here on: `mayAsk()` = the clock is readable, not before `began`, and less than 45,000 ms after it | `clock` (first reading), `late` |
+| 4 | PumpSwap: `poolKeys(want, null)`, one `accounts` of the pool, `learnPoolKeys` | `read-failed`, `stale-read`, `pool` |
+| 5 | `poolKeys(want, learned)`, plus the mint on a curve (PumpSwap's list has it); index 3 is the mint in both. One `accounts`; `poolReadOf(want, slot, slice, learned)` | the same; `curve-complete` also when the read is good but `curve.complete` |
+| 6 | the creator from index 0 by the venue's decoder (P236) | `no-creator` |
+| 7 | `parseMint(account, mint)`: program and supply | `mint` |
+| 8 | `holderQueries`, one `programAccounts` after the other, stopping at the first failure; `holdersOf({ mint, program, supply, excludeOwner: pool, creator, answers })` | `too-many-holders` for `holders-too-many`; `holders` for any other refusal |
+| 9 | `probe.held({ request, read, holders, creator, tokenProgram, maxLossBps, tokens, mayAsk })` | `pass`: **`sells`** / `sells`. `honeypot`: **`honeypot`** / `honeypot` when `selfTest(venue)` is 'green', else `unclear` / `honeypot-unproven`. Another word of ProbeOutcome: `unclear` with that word. Anything else: `internal` |
+
+- All reads at P1, feature `safety`. An answer counts like in the vet: `ok`, `judged === true`, a bigint slot, a list as long as asked; `stale` or not judged is `stale-read`, else `read-failed`. A throw anywhere: `internal`.
+- No holder's address, no creator, no account, signature or tag is stored, logged, shown or kept after the call (D13, C61). They live in locals; only a kind and a fixed word leave. The file has no log and no alert, and does not name `simulate`.
+- It has no memory: two calls at once (the loop gave one up after 60 s) do not disturb each other.
+
+**safety/probe.ts**
+```ts
+export interface HeldContext extends Omit<ProbeContext, 'request'> {
+  readonly request: { readonly venue: ProbeVenue; readonly mint: Address; readonly pool: Address };
+  /** Sold in the simulation, exactly. */
+  readonly tokens: bigint;
+  /** Asked before each request; false or a throw: no further one, 'read-failed'. */
+  mayAsk(): boolean;
+}
+export interface ProbeService extends ProbeStep {
+  selfTest(venue: ProbeVenue): 'green' | 'not-green';
+  /** Never throws. A context it cannot read, or a fault of ours: 'inconclusive'. */
+  held(c: HeldContext): Promise<ProbeOutcome>;
+}
+```
+`held` and `run` share `probe()`, `tryHolder` and the booking after them (`count`, `passed`, `sellDisabled`), so there is one path and one judgement.
+`probe(c, tokens, mayAsk)`: `tokens` null is the vet's, the planned buy's quote as today; else `st.planned = tokens` and no quote is asked. All that uses `st.planned` then means the tokens held: the filter for holders with enough, the account's balance, the built sale, the exact decrease, the event and the quote.
+`mayAsk` is asked in `tryHolder` before the pre-read and before the simulation (`run` hands in one that is always true). The holder is chosen as for a vet: at random, enough tokens, not in the top 10, not the creator, an ordinary wallet with its own token account. At most 3 pre-reads and 2 simulations. `PROBE_RULES` does not change, so no verdict is voided.
+
+**app/data-plane.ts**: `createSafety` returns `SafetyService & Pick<ProbeService, 'selfTest'> & { held(r: HeldRequest): Promise<HeldOutcome> }`, made with the narrow `client`, the probe it builds already, `tunables().safety.maxProbeLossBps`, `enabled: (v) => COST_KEPT_RENT.keptRentFor(v) !== null` and `mono`. `probeClient` still goes to `createProbe` alone (C106).
+`DataPlane` gains `held(r: HeldRequest): Promise<HeldOutcome>` (BORDER): `vetting.held(r)`, after stop() `unclear` / `stopped` without asking. It is not counted in the vets' tally and not recorded.
+
+**app/exit-loop.ts**: the two interfaces and their comment go; in their place `import type { HeldOutcome, HeldRequest } from '../safety/held.ts';` and `export type { HeldOutcome, HeldRequest };`, so its tests keep their imports. No other line changes: `runProbe` already takes a rejection for `unclear`, drops an answer after 60 s and ignores `code`; `causeOf` already maps the three words of `why`.
+
+| What fails (held probe) | How it is noticed | What the bot does |
+|---|---|---|
+| over about 6,500 holders (2 MiB) | `too-large` | `unclear`: `sells` stays as it was, for this coin always (C164) |
+| the server is slow, blocked or our budget is used up | a failed or denied read | `unclear`; the next try in 5 minutes |
+| the program changed, our sale is built wrongly | counted; five in 30 minutes: VENUE_CHANGED | entries of the venue off; `honeypot` stops counting when the last pass is 30 minutes old |
+| it says `honeypot` wrongly | - | automatic sales of that coin wait until a `sells`; /sell and /panic go; `exit-honeypot` was sent |
+| it says `sells` wrongly | orders fail | the day's fee budget bounds them, `exit-blocked` |
+| it never answers | 60 s | the loop drops it; no sale waited for it |
+
+#### Rules to add or change
+
+- A13 (SAFETY_INGEST): a third edge, `safety/held.ts` to `ingest/pools.ts` (names null, as for the vet); its sentence names three.
+- RESTRICTED_FILES: `safety/held.ts`: app/data-plane.ts. (app/exit-loop.ts takes types only, which are free.)
+- RUNTIME_IMPORTS_ONLY `safety/held.ts`: ingest/pools.ts, safety/mint.ts, safety/holders.ts, venues/pump-curve.ts, venues/pumpswap.ts, core/encode.ts. Not safety/probe.ts, safety/cost.ts, safety/vet.ts or chain/ (types only). app/data-plane.ts's list gains safety/held.ts. safety/probe.ts's list stays.
+- A3 and C60 stay as they are: `simulate` is called in safety/probe.ts alone.
+- New, by text: outside src/chain/, `feature: 'slot'` and a call `.slot(` stand in app/data-plane.ts only; there `.chainTime(` too (P241's proof needs one asker). Today src/ has no call of `.slot(` at all.
+- Canaries: app/engine.ts and app/exit-loop.ts importing `createHeldProbe`; held.ts importing chain/client.ts at run time, or ingest/logs.ts; a second safety file importing ingest/pools.ts; held.ts with a client that has `simulate`; app/run-loop.ts calling `client.slot(...)`.
+
+#### Tests to write first (P: a planted bug goes there; readings from R635)
+
+*3k-6a.* **Fakes**: the plan alone with numbers for time; the plan with the real `createBudgetGovernor` (as tests/property/app/data-jobs.property.test.ts does, whose reference model gets the new order, the spacing and `began`);
+the plane's world of tests/unit/app/data-plane-world.ts, its server answering getSlot with 'confirmed' and with 'finalized' apart, its stream one that can be cut, lag and jump.
+- **The plan**: each place in the order against each other one (P: slot before rent; slot before clock). Before a good check and while blocked no poll (P).
+  At 1,699 and 1,700 ms after the START of a poll that took 0, 900 and 1,699 ms (P: from the end). A poll of 5,000 ms: due at once after it, and a due rent goes first (P). A clock due 1 ms after a poll began: null until 1,700, then the clock, not a poll (P).
+  The retry 3 s after `ahead-of-feed`: at the first moment that both waits allow. A denial with a retry in 30 s, in 5 minutes (60 s), in the past. `began` NaN: `now` counts. `next` twice gives the same.
+- **The budget (property)**: 48 simulated hours as today and, for one hour, a loop of 100 ms; slow and failing answers, late loops, callers that come early: getSlot never above 6 in any 10 s, counted on the requests themselves; no `method-cap` denial of P0;
+  a due clock begins within 1,700 ms plus one call and one step, when the loop is not late, the provider is open and no cluster check is due (P each). The calm run's old number for getSlot now stands for getBlockTime alone.
+- **The plane**: over 2 hours with the stream up, polls begin 1,700 to 1,800 ms apart at an answer time of 50 ms (P: a loop of 1,000); no denial; the simulations are 0; the polls go out as 'confirmed' at P0 with a minContextSlot (P: 'processed').
+  The stream cut for 20 s, for 16 minutes: looked at every 50 ms, the slot is known from the first poll above the last stream slot on, but for one hole of at most 2,000 ms at each clock try (P);
+  entries stay off all that time by DATA_STALE (P: a poll opens them). Each other row of the table above, the server that hangs on one slot and comes back included. A cut from a stream that was 5 slots ahead.
+- **P280**: the rule alone: 150 and 151 slots, a reading 2,000 and 2,001 ms old, two and three polls, a failed poll between, 59,999 and 60,000 ms after the last renewal (P each). The plane: a stream good for 100 s that then lags by 200, and one that hangs: known again within 15 s when the new stream is good or silent (P: 215 s without the rule); a stream 100 behind, a hanging HTTP server: never renewed (P).
+- **`slot-one-channel`**: a position held, both work, 10 minutes: never (P: without polls it comes); the stream cut: once after 30 s, and again at the limiter's pace.
+- **RPC_ERRORS**: 65 good polls, and of 5 other reads 2 fail: open (P: judged over all); 1 of 5: not; polls alone, 1 of 10 and 3 of 10 failing; one poll failing as the only result of the two minutes: open, as today for any read; a denied poll opens it (P0).
+- **`why`**: each cause alone and each pair (P: the order); before the first check 'cluster'; after a block that lifted 'cluster' until the check is good; a wrong chain at the hourly check: 'cluster', and no P3 read after it (P: stays null); an hourly check that times out: null; after stop() null.
+
+*3k-6b.* **Fakes**: `client` recording every call with its options, answering from the vet's and the probe's fixtures (tests/unit/safety/vet-fixtures.ts, probe-fixtures.ts); a `probe` with settable words; for the way through, the real `createProbe` with a recording simulate; a settable clock that can throw.
+- **Exactly the tokens held**: through the real probe, amounts 1, 7 and one far from the planned buy, both venues and both token programs: the bytes sent to simulate sell exactly them (P: the buy's quote); a holder with one unit less is not taken (P); a decrease of one unit less is no `sells` (P). The pricer is never asked for a buy.
+- **Every answer**: each of the 11 words of ProbeOutcome, a word that is none, a throw, a rejection, null. `honeypot` with the self-test green, never green, green 1,800,000 ms ago and 1 ms less (P: ignored). A held pass makes it green and a `honeypot` 5 minutes later counts; five builder errors of held probes give the note once.
+- **P74 (P)**: through `createSafety` with recording clients, both venues, over all fixtures: `not-enabled`, and neither client got a call. The same through the plane: `chain.simulations` 0. `COST_RULES.keptRentLamports` is pinned null for both.
+- **Behaves as without a probe**: the real exit loop with the plane's `held` against one with a `held` that never answers: the same orders, marks and alerts over 30 minutes with a stop-loss in them (P).
+- **The creator**: a fixture for each venue; the zero key: `no-creator` and no holder query (P); one that changes between the batch and the pre-read: `unclear`.
+- **Holders**: `too-large` at the first and at the second query; a sum that does not match; Token-2022 asks two queries, SPL one; a finished curve; a PumpSwap pool whose vaults are learned first.
+- **Priorities**: every call P1, `safety` (P: P0). With the real governor and four P1 or lower requests out, it is denied, answers `unclear`, and two P0 reads still go (P).
+- **Time**: each call in turn hangs until its timeout: none begins at 45,000 ms or later (P), an answer is there by 60,000. The clock throws at first, throws later, goes back, jumps an hour: no call after it.
+- **Hostile**: getters that throw or change, tokens 0, negative, 2^64, a number; a raydium venue; a mint with a wrong length; answers one short; `maxLossBps` NaN or a throw. Never a rejection.
+- **D13 (P)**: every answer over all fixtures searched for each address in them; nothing is written to the console, an alert or a record. **Property**: random answers at every call: the kind is `sells` only after a simulated pass, `honeypot` only with a green self-test, `code` always from the list.
+- **The vet is unchanged**: all of today's probe and vet tests pass as they are; `run` sends the same bytes as before.
+
+To change among today's tests: the P0 plan's unit and property tests (fifth argument, order, rates); data-plane-loops, data-plane-report (getSlot from about 24 to about 4,000 in 2 hours, `getBlockTime` no longer equal to it) and shadow, where they count reads;
+data-plane.test.ts's pins of `createSafety`; the import tables. No assertion about a limit gets weaker.
+
+#### Needs from, offers to
+
+- **From 3k-5**: nothing new. `EXIT_LOOP_RULES.probeLostMs` stays 60,000; a test pins `HELD_RULES.lastAskMs + 15,000 <= probeLostMs`.
+- **To 3k-7 and 3k-8 (BORDER)**: `createExitLoop({ ..., held: (r) => plane.held(r), why: () => plane.why() })`, the plane being `engine.data`. s.24.14's "engine.ts hands on `held`" needs no code: the plane is handed on already.
+- **To 3k-9**: the read-only shadow builds the same plane, so the polls run there too, about 48,000 to 51,000 a day.
+
+| # | Condition | Due |
+|---|---|---|
+| C160 | the first run reports polls sent, failed and denied, how long the slot was unknown while the stream was away, and how often DATA_STALE opened for a poll's `node-behind` or `stale`: if polls alone keep entries off, the reviewers look again. Also how many pool reads of exits and marks ended `node-behind`: every good poll raises the client's minContextSlot mark (chain/client.ts, `markNow`), so such a read now wants a server that is at most about 1.7 s behind the last answer, where the mark was about 5 s old before. Fresher prices, but behind a load balancer with a slow server a sale may ask once or twice more | 3k-9, the first run |
+| C161 | the change that gives C93 its value also turns the held probe on: both reviewers look at it as such; tests through `createSafety` with a value for one venue: that one asks, the other does not; the numbers of P1 denials beside a vet | Phase 4, with C93 |
+| C162 | requests in flight: at most 6. Four marks at once, a poll, a P3 read and a vet are 7: rare, one P0 read denied, entries off for 5 minutes, that mark 5 s late. The first run counts `chain-p0-denied` with `connections`; if there are any, the marks of several positions are spread over their 5 s | 3k-9; Phase 4 |
+| C163 | the public server allows 40 requests in 10 s per method and 100 in all, but "may block without notice" (VERIFIED_FACTS, row Public mainnet RPC). The first run counts 403 and 429 per hour and compares them with the shadow runs, which had no polls. More of them: the reviewers decide on the pace again | 3k-9 |
+| C164 | how often held probes answer `unclear`, by code, goes into the report: a coin over the holder cap or without a creator never gets a probe. The loop does not read the code today | Phase 4, with C105 |
+
+#### Sentences to correct
+
+- **s.24.8**, "The holder list at P1, the simulation at P0." becomes: "All its reads and the simulation at P1 (P237)." The same in s.24.2, row 16, and in C104's text (s.19).
+- **s.24.14**, "getSlot: 5 in 10 s, of 6; a clock try takes the place of a poll. Held probes: per position 1 getProgramAccounts and up to 4 simulations in 5 minutes." becomes:
+  "getSlot: at most 6 in any 10 s, a poll or a clock try 1,700 ms after the last one began (P241). Held probes, after C93: per position 1 or 2 getProgramAccounts, up to 5 getMultipleAccounts and 2 simulations in 5 minutes." Its files for 3k-6: also safety/held.ts, app/chain-health.ts and, for the types, app/exit-loop.ts.
+- **s.24.14**, "stream gone for 20 s: the slot is known": but for up to 2 s at a clock try. **s.24.4**: `held` stands in safety/held.ts.
+
+**For the reviewers, riskiest first**: the polls raise the minContextSlot mark for every other read, exits included (C160; no code of chain/ changes); P243 (a breaker's arithmetic, only stricter); P237 against C104's P0; a hanging HTTP server now makes the slot unknown (table above); P239: one value turns on two things;
+`loss-high` is `unclear`, so a coin that was `honeypot` and can now be sold with a tax over the bound stays blocked for automatic sales until a `sells`; P238: the position's own pass makes its later `honeypot` count.
+
+**For the owner, no decision needed**: until a later step the bot does not test by a trial sale whether a coin it holds can still be sold. It just tries to sell, and tells you when that fails.
+
+**Not verified**: nothing here was run. How far 'confirmed' is behind the stream's slot, and how evenly the public server answers getSlot, was not measured: the 200 ms of room are arithmetic. That `client.slot` and `chainTime` reach the budget in the turn they are called was read, not tested. Timers on Windows can be some 15 ms late: that is inside the room. The 6,500 holders are s.24's number.
+
+**3k-6 as built (2026-12-24).** Both parts as written above: app/data-jobs.ts (the slot job, `createLagWatch`), app/chain-health.ts, app/data-plane.ts (`why`, `held`), safety/held.ts, safety/probe.ts (`held`), and the types out of app/exit-loop.ts. No file of chain/ changed. Where the plan left something open, or was wrong:
+
+- **P280 came out of the tests.** The plan's table had a lagging stream renewed "as today"; that is so only while the feed knows a slot. The test author measured 215 s without one. The rule is in the plan above now. Built: 4.5 s without a slot when the new stream is good, 5 s when it stays silent. Its minute and the client's own (AHEAD_RULES) are counted apart (R664): when every new stream lags, two renewals can come 33 s apart once in a while, each a reconnect; left as it is, for the reviewers.
+- `why()` answers 'slot' when the feed throws, against its contract (R637). Before `start()` it is 'cluster'.
+- A clock whose reading is no number: `done` takes the end in place of the start.
+- `held`: a request field that throws gives `internal`; a holder list without a judged slot is `stale-read` (holdersOf does not look, and neither does the vet: for the reviewers); a failed holder query stays `holders`. A thrown call is `internal`, not the vet's `read-failed`: a client that throws broke its contract.
+- Once the clock failed, went back or passed 45 s, a held probe believes it no more: no further call, also when the clock recovers.
+- `probe.held` with a `mayAsk` that is no function: 'inconclusive', without a request.
+- In use, a poll begins every 1,700 to 1,800 ms. With the stream up its answer changes nothing.
+
+Tests, by two test authors from this section alone, one for each part. The main session's code failed three things at first, all fixed in the code: the unjudged holder list, the missing `mayAsk`, and a `why` that let a throw of the feed through. Changed among today's tests: those with one channel (the polls now time out there, or they would carry the slot), the P0 plan's order and rates, the pins of `createSafety` and the import tables.
+Planted bugs on the real code: all 41 for 3k-6a, 37 of 39 (the two left change no answer) for 3k-6b.
+For R7 also: a stream that hangs while it goes on talking let the feed, at a cold start, take a slot some 700 behind for up to 5 s, before this step too (app/slots.ts, "Limits, written down"); no order can use it, since every pool read is then `ahead`.
+Beside this step: a random test of the paper executor (tests/property/execution/paper-exec.property.test.ts, "item 8 at its edge") could fail by chance, on older commits too: a try whose wait had ended at exactly 60,000 ms because the read before it ended there was called "not waited for". The executor was right; the test now says "at or after".

@@ -362,7 +362,8 @@ Slot channels (app/slots.ts `report`):
 - `'stream'`: each slotNotification's `slot` (its commitment level relative to getSlot: U2).
 - `'http'`: every successful `slot()` result and every `confirmed` `context.slot` of a read. Risk A
   (exits need a known slot after an outage) is met by two `slot()` readings 0.5 to 5 s apart, or by
-  polling `slot()` every 2 s while positions are open (5 per 10 s, hence R3's getSlot cap of 6).
+  polling `slot()` every 2 s while positions are open (5 per 10 s, hence R3's getSlot cap of 6). As built since
+  2026-12-24 (PHASE3_DESIGN s.24.24, P241): always, 1,700 ms after the last getSlot of any kind began.
 - `'http-2'`: not fed in step 7 (R4). One channel is one independent source. Two readings of the
   same host under two names would let one bad node "agree with itself" and adopt a jump past the
   advance budget. It is reserved for the second provider of decision 3 (or `api.mainnet.solana.com`

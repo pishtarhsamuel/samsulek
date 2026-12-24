@@ -50,7 +50,7 @@ import { poolAnswer, poolOf } from '../ingest/notes-fixtures.ts';
 import { acct } from '../ingest/pool-fixtures.ts';
 import { bytesOf, tunablesWith, world as vetWorld, type World } from '../safety/vet-fixtures.ts';
 import {
-  M0, MINTS, TIMEOUT, TOO_LARGE, USERS, heard, isPage, keysAsked, nodeError, pageAsked, planeWorld, result, slotAt, spiedPlane, status, traffic, type Knobs, type Made, type PlaneWorld, type Sent,
+  M0, MINTS, TIMEOUT, TOO_LARGE, USERS, heard, isClock, isPage, isPoll, keysAsked, nodeError, pageAsked, planeWorld, result, slotAt, spiedPlane, status, traffic, type Knobs, type Made, type PlaneWorld, type Sent,
 } from './data-plane-world.ts';
 
 const { PLANE_RULES, createDataPlane } = planeFile;
@@ -90,7 +90,7 @@ const vet = async (w: PlaneWorld, v: World) => {
 
 describe('PLANE_RULES and construction', () => {
   it('the numbers of s.21.3 and s.21.6, frozen', () => {
-    assert.deepEqual({ ...PLANE_RULES }, { tickMs: 250, secondMs: 1_000, notesPerTick: 100, signalMs: 10_000, sampleMs: 60_000, stuckMs: 60_000, auditsKept: 720 });
+    assert.deepEqual({ ...PLANE_RULES }, { tickMs: 250, secondMs: 1_000, p0Ms: 100, notesPerTick: 100, signalMs: 10_000, sampleMs: 60_000, stuckMs: 60_000, auditsKept: 720 });
     assert.ok(Object.isFrozen(PLANE_RULES));
   });
 
@@ -151,7 +151,7 @@ describe('PLANE_RULES and construction', () => {
     assert.equal(w.sockets.length, 1);
     const { tick, health, p0, p3 } = w.report().loops;
     assert.deepEqual([tick.steps, health.steps], [41, 11]);
-    near(p0.steps, 9, 11, 'p0');
+    near(p0.steps, 95, 101, 'p0'); // every 100 ms, from the end of each step
     near(p3.steps, 9, 11, 'p3');
     assert.equal(w.asked('getGenesisHash').length, 1);
     assert.equal(w.report().runMs, 10_100, 'from the first start');
@@ -206,7 +206,7 @@ describe('one of each part, wired together (s.21.2)', () => {
       of(m);
     }
     const loops = made.filter((m) => m.maker === 'createLoop').map((m) => m.args[0] as LoopOptions);
-    assert.deepEqual(Object.fromEntries(loops.map((l) => [l.name, l.everyMs])), { tick: 250, health: 1_000, p0: 1_000, p3: 1_000 });
+    assert.deepEqual(Object.fromEntries(loops.map((l) => [l.name, l.everyMs])), { tick: 250, health: 1_000, p0: 100, p3: 1_000 });
     assert.equal(loops.length, 4);
 
     const governor = of('createBudgetGovernor').out;
@@ -257,18 +257,18 @@ describe('one of each part, wired together (s.21.2)', () => {
     const pool = w.plane.pools.read({ venue: v.venue, pool: v.pool, mint: v.mint }, slot(0n), 'P0');
     await w.advance(1_000);
     assert.ok((await pool) !== null);
-    assert.deepEqual([...read].filter((n) => ['simulate', 'transaction', 'blockHeight', 'finalizedBlockHeight', 'slot'].includes(n)), []);
-    for (const used of ['verifyCluster', 'needsClusterCheck', 'chainTime', 'rentExemptMinimum', 'recentSignatures', 'accounts']) {
+    assert.deepEqual([...read].filter((n) => ['simulate', 'transaction', 'blockHeight', 'finalizedBlockHeight'].includes(n)), []);
+    for (const used of ['verifyCluster', 'needsClusterCheck', 'chainTime', 'rentExemptMinimum', 'recentSignatures', 'accounts', 'slot']) {
       assert.ok(read.has(used), `${used} was used, so the proxy sees`);
     }
     // s.21.6: the clock, the cluster and the rent at P0; the pages and the stream's pools at P3; a vet at P1
     const said = [...calls].filter((c) => !/^(?:verifyCluster|needsClusterCheck) /.test(c)).sort();
     assert.deepEqual(said, [
-      'accounts P0 exit-marks', 'accounts P1 safety', 'accounts P3 crowdflow', 'chainTime P0 clock', 'recentSignatures P3 anchors', 'recentSignatures P3 audit', 'rentExemptMinimum P0 rent',
+      'accounts P0 exit-marks', 'accounts P1 safety', 'accounts P3 crowdflow', 'chainTime P0 clock', 'recentSignatures P3 anchors', 'recentSignatures P3 audit', 'rentExemptMinimum P0 rent', 'slot P0 slot',
     ]);
   });
 
-  it("the client's name in the source: once as probeClient, else only a call of one of the seven reads (C106; P: the client handed to a loop or a helper)", () => {
+  it("the client's name in the source: once as probeClient, else only a call of one of the eight reads (C106; P: the client handed to a loop or a helper)", () => {
     const text = readFileSync(new URL('../../../src/app/data-plane.ts', import.meta.url), 'utf8');
     const sf = ts.createSourceFile('data-plane.ts', text, ts.ScriptTarget.Latest, true);
     const nodes: ts.Node[] = [];
@@ -291,7 +291,7 @@ describe('one of each part, wired together (s.21.2)', () => {
       const p = n.parent;
       return !((ts.isPropertyAccessExpression(p) && p.name === n) || (ts.isPropertyAssignment(p) && p.name === n) || (ts.isPropertySignature(p) && p.name === n));
     });
-    const reads = ['accounts', 'chainTime', 'needsClusterCheck', 'programAccounts', 'recentSignatures', 'rentExemptMinimum', 'verifyCluster'];
+    const reads = ['accounts', 'chainTime', 'needsClusterCheck', 'programAccounts', 'recentSignatures', 'rentExemptMinimum', 'slot', 'verifyCluster'];
     let whole = 0;
     for (const u of uses) {
       const p = u.parent;
@@ -512,7 +512,7 @@ describe('the reads (s.21.6)', () => {
     const rents = w.asked(RENT);
     assert.deepEqual(rents.map((s) => Number(s.params[0])), [165, 170, 0]);
     const [first, second, third] = timesOf(rents);
-    near(first, 1_000, 3_100, 'rent 165');
+    near(first, 200, 400, 'rent 165, a step after the clock');
     near((second ?? 0) - (first ?? 0), 15_000, 17_100, 'rent 170 after 165');
     near((third ?? 0) - (second ?? 0), 15_000, 17_100, 'rent 0 after 170');
     const pages = w.asked(SIGNATURES);
@@ -521,10 +521,13 @@ describe('the reads (s.21.6)', () => {
     near(at[0], 0, 2_100, 'the marker');
     near((at[1] ?? 0) - (at[0] ?? 0), 15_000, 16_100, 'the signer');
     near((at[2] ?? 0) - (at[1] ?? 0), 15_000, 16_100, 'the fee account');
-    near(timesOf(w.asked('getSlot'))[0], 15_000, 18_100, 'the clock (its first try finds no slot yet)');
+    near(timesOf(w.sent.filter(isClock))[0], 15_000, 18_100, 'the clock (its first try finds no slot yet)');
     assert.equal(w.asked('getBlockTime').length, 1);
     const { chain } = w.report();
-    assert.deepEqual([chain.read, chain.background.answered], [{ answered: 6, failed: 0 }, 3], 'P0 is one tally, P3 the other (C49)');
+    const polls = timesOf(w.sent.filter(isPoll));
+    near(polls.length, 60, 70, 'the polls');
+    near(polls[0], 1_700, 2_000, 'the first one, after the clock\'s first try');
+    assert.deepEqual([chain.read, chain.background.answered], [{ answered: 6 + polls.filter((x) => x <= 118_000 - 40).length, failed: 0 }, 3], 'P0 is one tally, P3 the other (C49)');
     assert.deepEqual([w.plane.rent.wsolHelperRent(), w.plane.rent.rentFor(165), w.plane.rent.rentFor(170), w.plane.rent.rentFor(0), w.plane.rent.rentFor(82)], [rentFormula(165), rentFormula(165), rentFormula(170), rentFormula(0), null]);
   });
 
@@ -559,21 +562,27 @@ describe('the reads (s.21.6)', () => {
     assert.equal(w.report().health.events['chain-wrong-cluster'], 1);
   });
 
-  for (const [method, gap] of [['getGenesisHash', 'the cluster check'], ['getSlot', 'the clock'], [RENT, 'the first rent']] as const) {
-    it(`a P0 read that throws is over for its plan too: ${gap} comes again after 15 s, not at once, and the loop goes on (R194, R271; P: done not called)`, async () => {
+  const P0_READS: readonly (readonly [string, (s: Sent) => boolean, number, number])[] = [
+    ['the cluster check', (s) => s.method === 'getGenesisHash', 15_000, 17_100],
+    ['the clock', isClock, 15_000, 17_100],
+    ['the first rent', (s) => s.method === RENT, 15_000, 17_100],
+    ['a slot poll', isPoll, 1_700, 1_800],
+  ];
+  for (const [what, is, from, to] of P0_READS) {
+    it(`a P0 read that throws is over for its plan too: ${what} comes again after ${String(from)} ms, not at once, and the loop goes on (R194, R271; P: done not called)`, async () => {
       let left = 1;
       const w = await started(60_000, {
         answer: (s) => {
-          if (s.method === method && left > 0) {
+          if (is(s) && left > 0) {
             left -= 1;
             throw new Error('the transport broke');
           }
           return undefined;
         },
       });
-      const [first, second] = timesOf(w.asked(method));
-      near((second ?? 0) - (first ?? 0), 15_000, 17_100, 'the next try');
-      if (method === RENT) {
+      const [first, second] = timesOf(w.sent.filter(is));
+      near((second ?? 0) - (first ?? 0), from, to, 'the next try');
+      if (what === 'the first rent') {
         assert.deepEqual(w.asked(RENT).slice(0, 2).map((s) => Number(s.params[0])), [165, 165]);
       }
       const r = w.report();
@@ -656,14 +665,14 @@ describe('the reads (s.21.6)', () => {
     let wild = 2;
     const w = await started(60_000, {
       answer: (s) => {
-        if (s.method === 'getSlot' && wild > 0) {
+        if (isClock(s) && wild > 0) {
           wild -= 1;
           return result(s, slotAt(s.at) + 6n);
         }
         return undefined;
       },
     });
-    const at = timesOf(w.asked('getSlot'));
+    const at = timesOf(w.sent.filter(isClock));
     assert.equal(at.length, 3);
     near((at[1] ?? 0) - (at[0] ?? 0), 3_000, 5_100, 'the quick one');
     near((at[2] ?? 0) - (at[1] ?? 0), 15_000, 17_100, 'the next');
@@ -974,7 +983,7 @@ describe('what it hands out', () => {
   });
 
   it('with a position open and one channel left, the owner hears of it; an entry refused for its token or its money check too (C52, C24; P: the reports not told to health)', async () => {
-    const w = await started(45_000, { openPositions: 1 });
+    const w = await started(45_000, { openPositions: 1, answer: (s) => (isPoll(s) ? TIMEOUT : undefined) }); // the stream alone
     assert.deepEqual(w.alertsOf('slot-one-channel').map((a) => a.severity), ['warn']);
     w.plane.entryRefusal('token-expired');
     w.plane.entryRefusal('money-check-stale');

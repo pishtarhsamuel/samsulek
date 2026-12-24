@@ -27,7 +27,7 @@
 //   paper-model's quote on the vet's read, and the payout is that quote less 12 bps (lossBps 12, within the default
 //   bound of 100). No number of the pass comes from the probe's own output.
 // - R36 (3f-4, C95) the world's 20 ordinary holders (the default shares: 1.49% each) are on-curve wallets holding their
-//   ATAs (synthetic keys, salt C95_SALT), so the vet's holder list has qualified candidates at ranks 11 to 20; the
+//   ATAs (synthetic keys, salt C95_SALT; since 3k-6b the world is held-fixtures.ts's c95World), so the vet's holder list has qualified candidates at ranks 11 to 20; the
 //   creator keeps the default 0.2% in a non-ATA account. Everything else is vet-fixtures.ts's default world.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,24 +45,17 @@ import { NO_OVERLAY, exactQuote } from '../../../src/execution/paper-model.ts';
 import { createSafetyService, createVerdictCache } from '../../../src/safety/cache.ts';
 import { createProbe } from '../../../src/safety/probe.ts';
 import type { ProbeStep, VetDeps, VetVerdict } from '../../../src/safety/vet.ts';
-import { pumpGlobalPda, swapGlobalConfigPda } from '../../../src/venues/pda.ts';
-import { PROGRAMS } from '../../../src/venues/programs.ts';
 import { addBan } from '../../../src/storage/repo-flags.ts';
 import { dump } from '../storage/helpers.ts';
-import { acct } from '../ingest/pool-fixtures.ts';
-import { buildPumpGlobal, buildSwapGlobalConfig } from '../venues/layouts.ts';
-import type { Holding } from '../safety/holder-fixtures.ts';
-import { concat, createV2Tlv, tlvEntry, transferFeeConfig, type MintSpec } from '../safety/mint-fixtures.ts';
-import { RENT0, S0, S1, harness, holderAccountsOf, holderOf, keysOnCurve, okAccounts, passWith, preKeys, sentTx, tokenProgramIdOf, type Harness, type PW } from '../safety/probe-fixtures.ts';
+import { c95World, type C95World } from '../safety/held-fixtures.ts';
+import { concat, createV2Tlv, tlvEntry, transferFeeConfig } from '../safety/mint-fixtures.ts';
+import { RENT0, S0, S1, harness, okAccounts, passWith, preKeys, sentTx, type Harness } from '../safety/probe-fixtures.ts';
 import {
   MONO_NOW,
   PASS_SUMMARY,
   RENT_165,
   RENT_170,
-  SUPPLY,
   VERSION,
-  creatorBytesOf,
-  holderAccountOf,
   holdersOfWorld,
   readOf,
   recorder,
@@ -71,9 +64,7 @@ import {
   vetDeps,
   world,
   type DepsOpts,
-  type Program,
   type Recorder,
-  type VetVenue,
   type World,
 } from '../safety/vet-fixtures.ts';
 import { KEPT_RENT_ZERO_COST } from './entry-cost-fixtures.ts';
@@ -178,59 +169,6 @@ describe('C72: a vet\'s pass through entryVerdictOf, the entry step and T1 (s.18
 });
 
 // ---------------------------------------------------------------- C95 (3f-4): C72 with the real probe
-
-/** The salt of the C95 holders' keys (free: pool-fixtures 1 to 4, holder 20 to 24, mint 40 to 42, vet 60 to 65, deploy 71, metaplex 90 and 91, probe 150 to 156). */
-const C95_SALT = 160;
-
-interface C95World {
-  readonly w: World;
-  /** The same world as probe-fixtures.ts's harness takes it (its seats: the creator and the 20 holders). */
-  readonly pw: PW;
-}
-
-/** R36: vet-fixtures.ts's default world, its 20 ordinary holders on-curve wallets holding their ATAs. */
-function c95World(venue: VetVenue, program: Program, index: number, mint?: Partial<MintSpec>): C95World {
-  const spec = { venue, program, index, ...(mint === undefined ? {} : { mint }) };
-  const plain = world(spec);
-  const tokenProgramId = tokenProgramIdOf(program);
-  const base = { mint: plain.mint, tokenProgramId };
-  const venueShare = (SUPPLY * 7n) / 10n;
-  const creatorShare = SUPPLY / 500n;
-  const each = (SUPPLY - venueShare - creatorShare) / 20n;
-  const creatorBytes = creatorBytesOf(index);
-  const creatorHolder = holderOf(base, creatorBytes, creatorShare, 0, holderAccountOf(index * 100 + 98));
-  const holders = keysOnCurve(20, C95_SALT, true, index * 40).map((b) => holderOf(base, b, each, 0));
-  const query: 1 | 2 = program === 'spl' ? 1 : 2;
-  const holdings: Holding[] = [
-    { owner: plain.pool, amount: venueShare, pubkey: holderAccountOf(index * 100 + 99), query: 1 },
-    { owner: creatorHolder.owner, amount: creatorShare, pubkey: creatorHolder.account, query },
-    ...holders.map((h): Holding => ({ owner: h.owner, amount: h.amount, pubkey: h.account, query })),
-  ];
-  const w = world({ ...spec, holdings });
-  assert.equal(w.pool, plain.pool, 'the holdings change no venue account');
-  assert.equal(w.creator, creatorHolder.owner);
-  const pw: PW = Object.freeze({
-    venue,
-    program,
-    cashback: false,
-    w,
-    read: readOf(w),
-    mint: w.mint,
-    pool: w.pool,
-    creator: creatorHolder.owner,
-    creatorBytes,
-    tokenProgramId,
-    top: Object.freeze([]),
-    creatorHolder,
-    cands: Object.freeze(holders),
-    holders: holderAccountsOf([creatorHolder, ...holders]),
-    venueAccount: w.chain.get(w.pool) ?? assert.fail('the venue account'),
-    configKey: venue === 'pump-curve' ? pumpGlobalPda() : swapGlobalConfigPda(),
-    config: venue === 'pump-curve' ? acct(PROGRAMS.pump, buildPumpGlobal()) : acct(PROGRAMS.pumpswap, buildSwapGlobalConfig()),
-    recipients: Object.freeze([]),
-  });
-  return { w, pw };
-}
 
 interface C95Run {
   /** The real createProbe's service, as createSafety builds it (R34). */

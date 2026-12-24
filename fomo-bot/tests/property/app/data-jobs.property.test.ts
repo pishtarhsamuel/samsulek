@@ -12,6 +12,9 @@
 //   three pages together; a page 15 s after the START of a slow one is still 10 s apart: the unit test catches that).
 // - Every answer of both plans, null included, is the one a reference written here from s.21.6 gives (so nothing runs too
 //   early, too late or in the wrong order), and the rent book gives each rent under 25 h of age and no longer.
+// - The slot polls (step 3k-6a, P241, P242) run in every one of them, and in hours of their own with the P0 loop at 100 ms: any 10 s
+//   hold at most 6 getSlot, counted on the requests, and a due clock is never starved. Planted bugs: the spacing from a poll's
+//   end or without the clock's getSlot, a poll while the clock waits, a poll before rent or the clock, no hold after a 429.
 // - A calm run never meets a denial of any kind, and has the rates of s.21.6's table.
 // - A rent far too low (P150) ends its job as failed, as the data plane will do with `learn`'s answer: it is asked again
 //   15 s later and the one known stays; and the rent book alone equals its model at any values, sizes and times.
@@ -24,7 +27,7 @@ import fc from 'fast-check';
 import { createP0Plan, createP3Plan, createRentBook } from '../../../src/app/data-jobs.ts';
 import type { P0Job, P0Result, P3Job } from '../../../src/app/data-jobs.ts';
 import { createBudgetGovernor, type DenyReason } from '../../../src/chain/budget.ts';
-import { METHOD_TABLE, type Priority, type ReadMethod } from '../../../src/chain/limits.ts';
+import { BUDGET_RULES, METHOD_TABLE, type Priority, type ReadMethod } from '../../../src/chain/limits.ts';
 import { lamports } from '../../../src/core/units.ts';
 
 const HOUR = 3_600_000;
@@ -81,6 +84,8 @@ interface Outcome {
   /** The first answer of a plan or the rent book that is not the reference's, or null. */
   readonly wrong: string | null;
   readonly asked: ReadonlyMap<string, number>;
+  /** The most getSlot of the plan within one window of the governor. */
+  readonly mostSlots: number;
   readonly seen: ReadonlySet<string>;
 }
 
@@ -94,7 +99,8 @@ const RENTS = { 165: lamports(2_039_280n), 170: lamports(2_074_080n), 0: lamport
 const formula = (bytes: number): bigint => (128n + BigInt(bytes)) * 2_575n;
 const LADDER = [1_000, 500, 250, 100] as const;
 
-function simulate(k: Knobs, hours = 48): Outcome {
+/** `everyMs`: the P0 loop's; the other two keep 1,000. */
+function simulate(k: Knobs, hours = 48, everyMs = 1_000): Outcome {
   const random = rng(k.seed);
   const chance = (perMille: number): boolean => random() * 1_000 < perMille;
   const upTo = (ms: number): number => Math.floor(random() * ms * 4) / 4;
@@ -107,6 +113,9 @@ function simulate(k: Knobs, hours = 48): Outcome {
   const refusals: Refusal[] = [];
   const asked = new Map<string, number>();
   const seen = new Set<string>();
+  /** The plan's getSlot requests of the last 10 s. */
+  let slots: number[] = [];
+  let mostSlots = 0;
   let wrong: string | null = null;
   const check = (ok: boolean, what: () => string): void => {
     if (!ok && wrong === null) {
@@ -143,6 +152,10 @@ function simulate(k: Knobs, hours = 48): Outcome {
     if (own) {
       count(method);
     }
+    if (method === 'getSlot') {
+      slots = [...slots.filter((at) => at > now - BUDGET_RULES.windowMs), now];
+      mostSlots = Math.max(mostSlots, slots.length);
+    }
     if (!g.ok) {
       if (own) {
         refusals.push({ method, priority, reason: g.reason, at: now - START });
@@ -156,13 +169,13 @@ function simulate(k: Knobs, hours = 48): Outcome {
     gov.settle(g.ticket, { decodedBytes: status === 200 ? bytes : 0, status, rate: { methodLimit: null, methodRemaining: null, retryAfterSec } });
     return status === 200 ? { ok: true } : { ok: false, retryAtMs: null };
   }
-  /** The loop's 1,000 ms from the end of a step, now and then sooner (as an impatient caller) or late. */
-  const pause = (): number => {
+  /** The loop's wait from the end of a step, now and then sooner (as an impatient caller) or late. */
+  const pause = (ms = 1_000): number => {
     if (chance(k.late)) {
       seen.add('late');
-      return 1_000 + upTo(600_000);
+      return ms + upTo(600_000);
     }
-    return chance(50) ? 0.25 + upTo(999) : 1_000;
+    return chance(50) ? 0.25 + upTo(ms - 1) : ms;
   };
 
   // ---- the P0 loop beside its reference
@@ -171,6 +184,9 @@ function simulate(k: Knobs, hours = 48): Outcome {
     clock: null as null | { readonly end: number; readonly hold: number; readonly r: P0Result; readonly retry: boolean },
     rent: null as null | { readonly end: number; readonly hold: number },
   };
+  /** The start of the last getSlot of either kind, and a denied poll's hold. */
+  let slotAt = Number.NEGATIVE_INFINITY;
+  let pollHold = Number.NEGATIVE_INFINITY;
   let timeSeen = false;
   const rentAt = new Map<number, number>();
   const holdOf = (retryAtMs: number | null): number => {
@@ -196,13 +212,14 @@ function simulate(k: Knobs, hours = 48): Outcome {
     }
     return now >= l.hold ? 'due' : l.blockedDenial && !isBlocked ? 'either' : 'not'; // R196
   };
-  const clockDue = (): boolean => {
+  /** When its own waits let the clock go. */
+  const clockDueAt = (): number => {
     const l = last.clock;
     if (l === null) {
-      return true;
+      return Number.NEGATIVE_INFINITY;
     }
     const wait = l.r === 'ok' ? 300_000 : l.r === 'ahead-of-feed' && !l.retry ? 3_000 : timeSeen ? 60_000 : 15_000;
-    return now - l.end >= wait && now >= l.hold;
+    return Math.max(l.end + wait, l.hold);
   };
   const rentDue = (): 0 | 165 | 170 | undefined => {
     const l = last.rent;
@@ -215,11 +232,17 @@ function simulate(k: Knobs, hours = 48): Outcome {
       check(j?.kind === 'cluster', () => `the cluster check is due, not ${show(j)}`);
     } else if (isBlocked || !everGood) {
       check(j === null, () => `only the cluster check may run now, not ${show(j)}`);
-    } else if (clockDue()) {
-      check(j?.kind === 'clock', () => `the clock is due, not ${show(j)}`);
+    } else if (now >= clockDueAt()) {
+      const spaced = now - slotAt >= 1_700;
+      if (!spaced) {
+        seen.add('the clock waits for the spacing');
+      }
+      check(spaced ? j?.kind === 'clock' : j === null, () => `the clock is due${spaced ? '' : ' and waits for the spacing'}, not ${show(j)}`);
     } else {
       const bytes = rentDue();
-      check(bytes === undefined ? j === null : j?.kind === 'rent' && j.bytes === bytes, () => `${bytes === undefined ? 'nothing' : `rent ${String(bytes)}`} is due, not ${show(j)}`);
+      const poll = now - slotAt >= 1_700 && now >= pollHold;
+      const want = bytes !== undefined ? `rent ${String(bytes)}` : poll ? 'a poll' : 'nothing';
+      check(bytes !== undefined ? j?.kind === 'rent' && j.bytes === bytes : poll ? j?.kind === 'slot' : j === null, () => `${want} is due, not ${show(j)}`);
     }
     for (const b of SIZES) {
       const want = now - (rentAt.get(b) ?? Number.NEGATIVE_INFINITY) < 25 * HOUR ? RENTS[b] : null;
@@ -246,9 +269,21 @@ function simulate(k: Knobs, hours = 48): Outcome {
     return !time.ok ? lost(time) : { r: chance(k.noTime) ? 'none' : 'ok', retryAtMs: null };
   }
   function* p0Loop(): Sleeper<never> {
+    /** The last call, and until when something other than calls and spacing may keep the clock back: a block, a cluster check, a late loop. */
+    let call = { from: now, to: now };
+    let excused = Number.NEGATIVE_INFINITY;
     for (;;) {
       const j = p0.next(now, now - goodAt >= HOUR);
+      const began = now;
       judgeP0(j);
+      if (isBlocked || j?.kind === 'cluster') {
+        excused = now;
+      }
+      const dueAt = clockDueAt();
+      if (j?.kind === 'clock' && excused < dueAt) {
+        const running = call.to > dueAt ? call.to - call.from : 0;
+        check(now - dueAt <= 1_700 + running + everyMs, () => `the clock was due ${String(now - dueAt)} ms ago, the last call took ${String(running)}`);
+      }
       if (j?.kind === 'cluster') {
         const reply = yield* request(true, 'getGenesisHash', 'P0');
         if (reply.ok) {
@@ -258,14 +293,28 @@ function simulate(k: Knobs, hours = 48): Outcome {
         }
         const retryAtMs = reply.ok ? null : reply.retryAtMs;
         last.cluster = { end: now, hold: holdOf(retryAtMs), blockedDenial: refusals.at(-1)?.reason === 'blocked' && retryAtMs !== null };
-        p0.done(j, reply.ok ? 'ok' : 'failed', now, retryAtMs);
+        p0.done(j, reply.ok ? 'ok' : 'failed', now, retryAtMs, began);
       } else if (j?.kind === 'clock') {
         const { r, retryAtMs } = yield* clockTry();
         const retry = last.clock?.r === 'ahead-of-feed' && !last.clock.retry;
         seen.add(`clock ${r}${retry ? ' at the retry' : ''}${timeSeen ? '' : ' before any time'}`);
         last.clock = { end: now, hold: holdOf(retryAtMs), r, retry };
         timeSeen ||= r === 'ok';
-        p0.done(j, r, now, retryAtMs);
+        slotAt = began;
+        p0.done(j, r, now, retryAtMs, began);
+      } else if (j?.kind === 'slot') {
+        count('poll');
+        const reply = yield* request(true, 'getSlot', 'P0');
+        const retryAtMs = reply.ok ? null : reply.retryAtMs;
+        if (retryAtMs !== null) {
+          seen.add('a poll denied');
+        }
+        if (now - began > 1_700) {
+          seen.add('a poll longer than the spacing');
+        }
+        slotAt = began;
+        pollHold = holdOf(retryAtMs);
+        p0.done(j, reply.ok ? 'ok' : 'failed', now, retryAtMs, began);
       } else if (j?.kind === 'rent') {
         const reply = yield* request(true, 'getMinimumBalanceForRentExemption', 'P0');
         const retryAtMs = reply.ok ? null : reply.retryAtMs;
@@ -279,9 +328,12 @@ function simulate(k: Knobs, hours = 48): Outcome {
         } else if (low) {
           seen.add(rentAt.has(j.bytes) ? 'a rent refused beside a known one' : 'a rent refused');
         }
-        p0.done(j, kept ? 'ok' : 'failed', now, retryAtMs);
+        p0.done(j, kept ? 'ok' : 'failed', now, retryAtMs, began);
       }
-      yield pause();
+      call = j === null ? call : { from: began, to: now };
+      const rest = pause(everyMs);
+      excused = rest > everyMs ? now + rest : excused;
+      yield rest;
     }
   }
 
@@ -364,7 +416,7 @@ function simulate(k: Knobs, hours = 48): Outcome {
   for (;;) {
     const first = loops.reduce((a, b) => (b.at < a.at ? b : a));
     if (first.at > end) {
-      return { refusals, wrong, asked, seen }; // to the end also after a wrong answer: the governor judges on its own
+      return { refusals, wrong, asked, mostSlots, seen }; // to the end also after a wrong answer: the governor judges on its own
     }
     now = first.at;
     first.at += first.run.next().value;
@@ -419,14 +471,21 @@ describe('48 hours of both plans through the real governor, fixed seeds', () => 
     }
   });
 
+  it('any 10 s hold at most 6 getSlot, polls and clock tries together (P241)', () => {
+    for (const [name, knobs] of FIXED) {
+      assert.ok(fixed(name, knobs).mostSlots <= 6, `${name}: ${String(fixed(name, knobs).mostSlots)}`);
+    }
+  });
+
   it("calm: no denial at all, and the rates of s.21.6's table", () => {
     const { refusals, asked } = fixed('calm', CALM);
     assert.deepEqual(refusals, []);
     const n = (what: string): number => asked.get(what) ?? 0;
     const near = (what: string, from: number, to: number): void => assert.ok(n(what) >= from && n(what) <= to, `${what}: ${String(n(what))}, not ${String(from)} to ${String(to)}`);
     near('getGenesisHash', 48, 49); // 1 an hour
-    near('getSlot', 565, 577); // 1 per 5 min, each a little late
-    near('getBlockTime', 565, 577);
+    near('getBlockTime', 565, 577); // 1 per 5 min, each a little late
+    assert.equal(n('getSlot'), n('poll') + n('getBlockTime'));
+    near('poll', 57_600, 101_648); // a loop of 1 s: from one in 3 s to one in 1.7 s
     assert.equal(n('getMinimumBalanceForRentExemption'), 6); // 3 a day: at the start and at 24 h (the next at 48 h and a little)
     near('getSignaturesForAddress', 4_230, 4_320); // 3 per 2 min
     assert.ok(n('marker') >= n('signer') && n('signer') >= n('fee-account') && n('marker') - n('fee-account') <= 1, 'whole cycles');
@@ -441,6 +500,7 @@ describe('48 hours of both plans through the real governor, fixed seeds', () => 
       ...['clock none before any time', 'clock ahead-of-feed before any time', 'clock ahead-of-feed at the retry before any time'],
       ...SIZES.flatMap((b) => [`rent ${String(b)}`, `rent ${String(b)} again`]),
       ...LADDER.map((l) => `marker at ${String(l)}`),
+      ...['a poll denied', 'a poll longer than the spacing', 'the clock waits for the spacing'],
       ...['a step up', 'a rent past 25 h', 'a rent refused', 'a rent refused beside a known one'],
     ];
     assert.deepEqual(wanted.filter((w) => !seen.has(w)), []);
@@ -489,31 +549,55 @@ describe('the rent book alone (P150)', () => {
   });
 });
 
-describe('48 hours of both plans through the real governor, random', () => {
-  const knobsArb: fc.Arbitrary<Knobs> = fc.record({
-    seed: fc.integer(),
-    forbidden: fc.constantFrom(0, 0, 1, 5),
-    limited: fc.constantFrom(0, 0, 2, 20),
-    broken: fc.constantFrom(0, 20, 150, 600),
-    unjudged: fc.constantFrom(0, 50, 500),
-    ahead: fc.constantFrom(0, 50, 300, 900),
-    noTime: fc.constantFrom(0, 50, 300, 900),
-    tooLarge: fc.constantFrom(0, 20, 100, 500),
-    slow: fc.constantFrom(0, 100, 1_000),
-    late: fc.constantFrom(0, 0, 1, 10),
-    busy: fc.constantFrom(0, 100, 1_000),
-    deadFrom: fc.constantFrom(48, 48, 48, 20),
-    low: fc.constantFrom(0, 0, 300, 1_000),
-  });
+const knobsArb: fc.Arbitrary<Knobs> = fc.record({
+  seed: fc.integer(),
+  forbidden: fc.constantFrom(0, 0, 1, 5),
+  limited: fc.constantFrom(0, 0, 2, 20),
+  broken: fc.constantFrom(0, 20, 150, 600),
+  unjudged: fc.constantFrom(0, 50, 500),
+  ahead: fc.constantFrom(0, 50, 300, 900),
+  noTime: fc.constantFrom(0, 50, 300, 900),
+  tooLarge: fc.constantFrom(0, 20, 100, 500),
+  slow: fc.constantFrom(0, 100, 1_000),
+  late: fc.constantFrom(0, 0, 1, 10),
+  busy: fc.constantFrom(0, 100, 1_000),
+  deadFrom: fc.constantFrom(48, 48, 48, 20),
+  low: fc.constantFrom(0, 0, 300, 1_000),
+});
 
+describe('48 hours of both plans through the real governor, random', () => {
   it('no cap ever refuses a plan, and every answer is the design\'s', () => {
     fc.assert(
       fc.property(knobsArb, (knobs) => {
         const o = simulate(knobs);
         assert.deepEqual([capped(o, 'P0', P0_MAY).slice(0, 5), capped(o, 'P3', P3_MAY).slice(0, 5), o.wrong], [[], [], null]);
+        assert.ok(o.mostSlots <= 6, String(o.mostSlots));
       }),
       { numRuns: 25, endOnFailure: true }, // a run is 48 hours: the seed and the knobs it prints are enough, no shrinking
     );
+  });
+});
+
+describe('an hour with the P0 loop at 100 ms (P242), through the real governor', () => {
+  const hour = (knobs: Knobs): Outcome => simulate(knobs, 1, 100);
+
+  it('calm: a poll every 1.7 to 1.8 s, no denial', () => {
+    const { refusals, wrong, asked, mostSlots } = hour(CALM);
+    assert.deepEqual([refusals, wrong, mostSlots], [[], null, 6]);
+    const polls = asked.get('poll') ?? 0;
+    assert.ok(polls >= 1_980 && polls <= 2_118, String(polls));
+  });
+
+  it('never above 6 getSlot in any 10 s, no cap refuses a plan, a due clock is not starved, every answer is the design\'s', () => {
+    // every answer near the longest there is, or none: the calls take longer than the spacing
+    const slow = [{ ...CALM, seed: 21, slow: 1_000, ahead: 300 }, { ...CALM, seed: 22, broken: 1_000 }, { ...CALM, seed: 23, slow: 300, ahead: 900, noTime: 500, low: 1_000 }];
+    const judge = (knobs: Knobs): void => {
+      const o = hour(knobs);
+      assert.deepEqual([capped(o, 'P0', P0_MAY).slice(0, 5), capped(o, 'P3', P3_MAY).slice(0, 5), o.wrong], [[], [], null]);
+      assert.ok(o.mostSlots <= 6, String(o.mostSlots));
+    };
+    slow.forEach(judge);
+    fc.assert(fc.property(knobsArb, judge), { numRuns: 100, endOnFailure: true });
   });
 });
 

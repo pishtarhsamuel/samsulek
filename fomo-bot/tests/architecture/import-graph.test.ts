@@ -261,6 +261,8 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => rel === 'app/data-plane.ts' || rel === 'app/engine.ts' || rel.startsWith('cli/'),
     who: 'app/data-plane.ts, app/engine.ts and cli/ (one pool reader per process, made by the data plane: P136, A4)',
   },
+  // step 3k-6b (s.24.24): the held probe is made by createSafety, on the one probe; the exit loop is handed the plane's
+  'safety/held.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (createSafety makes the one held probe, s.24.24)' },
   'safety/probe-tx.ts': { allows: (rel) => rel === 'safety/probe.ts', who: 'safety/probe.ts (the sell probe builds its unsigned transactions, A4)' },
   'fomo/addresses.ts': {
     allows: (rel) => rel.startsWith('fomo/') || rel.startsWith('ingest/') || rel.startsWith('app/'),
@@ -314,16 +316,17 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
  * same file); a node: module or a package only where it is listed.
  */
 /**
- * A13 (PHASE3_DESIGN s.18.10, widened by s.19.12, P73): the only runtime edges from safety/ to ingest/, exactly two
- * (compared exactly: a look-alike is refused). The second is a static named import of `parseLogs` alone (`names`):
+ * A13 (PHASE3_DESIGN s.18.10, widened by s.19.12, P73, and by s.24.24, P236: safety/held.ts to ingest/pools.ts): the only
+ * runtime edges from safety/ to ingest/, exactly three (compared exactly: a look-alike is refused). The second is a static named import of `parseLogs` alone (`names`):
  * never a namespace, a default, a bare import or another value of ingest/logs.ts.
  */
 const SAFETY_INGEST: readonly { readonly from: string; readonly to: string; readonly names: readonly string[] | null }[] = Object.freeze([
   Object.freeze({ from: 'safety/vet.ts', to: 'ingest/pools.ts', names: null }),
   Object.freeze({ from: 'safety/probe.ts', to: 'ingest/logs.ts', names: Object.freeze(['parseLogs']) }),
+  Object.freeze({ from: 'safety/held.ts', to: 'ingest/pools.ts', names: null }),
 ]);
 const SAFETY_INGEST_RULE =
-  'A13: safety/ imports ingest/ at runtime only as safety/vet.ts importing ingest/pools.ts and safety/probe.ts importing parseLogs by name from ingest/logs.ts, statically (types are fine)';
+  'A13: safety/ imports ingest/ at runtime only as safety/vet.ts and safety/held.ts importing ingest/pools.ts and safety/probe.ts importing parseLogs by name from ingest/logs.ts, statically (types are fine)';
 /** A11 (PHASE3_DESIGN s.17.6): what the safety checks may import at run time besides each other. */
 const SAFETY_JUDGE_IMPORTS: readonly string[] = ['core/encode.ts', 'core/solana.ts', 'venues/bytes.ts', 'venues/spl.ts', 'venues/programs.ts'];
 const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly string[]; readonly why: string }>> = {
@@ -416,6 +419,12 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
       'venues/pumpswap.ts',
     ],
     why: 'the vet reads through the injected client and judges with the safety checks and the pool-read rules only (A12)',
+  },
+  // Phase 3 step 3k-6b (PHASE3_DESIGN s.24.24, P236): the held probe reads through its injected client and sells, in a
+  // simulation only, through its injected probe. Not safety/probe.ts, safety/cost.ts, safety/vet.ts or chain/ (types are free)
+  'safety/held.ts': {
+    files: ['ingest/pools.ts', 'safety/mint.ts', 'safety/holders.ts', 'venues/pump-curve.ts', 'venues/pumpswap.ts', 'core/encode.ts'],
+    why: 'the held probe reads through the injected client, and only the injected probe can simulate (s.24.24, P236)',
   },
   'safety/cache.ts': {
     files: ['safety/vet.ts', 'safety/policy.ts', 'safety/deploy.ts', 'core/solana.ts', 'core/units.ts'],
@@ -534,7 +543,8 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
     why: 'the breakers judge what they are handed: no client, no clock, no time guard, no latch of their own (s.21.12, A12)',
   },
   // review R4 part 2 (PHASE3_DESIGN s.21.21, P155): the read-only shadow runs the data plane, so what the plane imports the
-  // shadow can reach. Exactly the files of 2026-12-22; one more is a reviewed change here (types are free)
+  // shadow can reach. Exactly the files of 2026-12-22, and safety/held.ts since step 3k-6b (s.24.24); one more is a
+  // reviewed change here (types are free)
   'app/data-plane.ts': {
     files: [
       'node:crypto',
@@ -555,6 +565,7 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
       'safety/cache.ts',
       'safety/cost.ts',
       'safety/deploy.ts',
+      'safety/held.ts',
       'safety/holders.ts',
       'safety/mint.ts',
       'safety/policy.ts',
@@ -1094,7 +1105,7 @@ export function checkSource(rel: string, text: string): string[] {
         problems.push(`${rel}: only app/authority.ts may import risk/approval.ts at runtime (types are fine)`);
       }
       const targetFolder = target.split('/')[0] ?? '';
-      // A13 (PHASE3_DESIGN s.18.10, P58; s.19.12, P73): safety/ reaches ingest/ at run time only by SAFETY_INGEST's two
+      // A13 (PHASE3_DESIGN s.18.10, P58; s.19.12, P73): safety/ reaches ingest/ at run time only by SAFETY_INGEST's
       // edges, and only by a static import (never re-exported or loaded whole: stricter than the text); the named-only
       // rule of the second edge is checked at the import declaration below
       if (!typeOnly && folder === 'safety' && targetFolder.toLowerCase() === 'ingest' && (!SAFETY_INGEST.some((e) => e.from === rel && e.to === target) || reexport || dynamic)) {
@@ -4450,7 +4461,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.deepEqual(checkSource('safety/cache.ts', cache), []);
   });
 
-  it('CANARY: A13, safety/ reaches ingest/ at runtime only by two edges, statically: safety/vet.ts to ingest/pools.ts, and safety/probe.ts to ingest/logs.ts by a named import of parseLogs only (PHASE3_DESIGN s.18.10, P58; s.19.12, P73)', () => {
+  it('CANARY: A13, safety/ reaches ingest/ at runtime only by three edges, statically: safety/vet.ts and, since 3k-6b, safety/held.ts to ingest/pools.ts, and safety/probe.ts to ingest/logs.ts by a named import of parseLogs only (PHASE3_DESIGN s.18.10, P58; s.19.12, P73)', () => {
     const a13 = 'A13:';
     flaggedFor([
       // s.18.10's three canaries
@@ -4501,12 +4512,13 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.deepEqual(checkSource('safety/probe.ts', "import type { LogFailure, ParsedLogs } from '../ingest/logs.ts';\nimport { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;\nexport type P = [LogFailure, ParsedLogs];"), []);
     assert.deepEqual(checkSource('safety/x.ts', "import type { ParsedLogs } from '../ingest/logs.ts';\nexport type P = ParsedLogs;"), []);
     assert.deepEqual(checkSource('safety/vet.ts', "import type { ParsedLogs } from '../ingest/logs.ts';\nexport type P = ParsedLogs;"), []);
-    // exactly two edges, the second named
+    // exactly three edges, the second named
     assert.deepEqual(
       SAFETY_INGEST.map((e) => [e.from, e.to, e.names]),
       [
         ['safety/vet.ts', 'ingest/pools.ts', null],
         ['safety/probe.ts', 'ingest/logs.ts', ['parseLogs']],
+        ['safety/held.ts', 'ingest/pools.ts', null],
       ],
     );
     // the one edge, and types from any ingest/ file anywhere in safety/
@@ -4516,6 +4528,60 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     // ingest/ is pure, so ALLOWED.safety stays inside the pure folders (the meta-test's premise)
     assert.ok(ALLOWED['safety']?.includes('ingest'));
     assert.ok(Object.hasOwn(PURE, 'ingest'));
+  });
+
+  it('CANARY: 3k-6b, safety/held.ts is made in app/data-plane.ts alone, reads by ingest/pools.ts alone and imports only its s.24.24 list; no second safety/ file gets that edge (PHASE3_DESIGN s.24.24, P236)', () => {
+    const made = 'safety/held.ts may be imported at runtime only by app/data-plane.ts';
+    const runs = 'safety/held.ts: may import at runtime only ingest/pools.ts, safety/mint.ts';
+    const a13 = 'A13:';
+    flaggedFor([
+      ...['app/engine.ts', 'app/exit-loop.ts', 'app/run-loop.ts', 'app/Data-plane.ts', 'cli/start.ts'].map((rel) => [rel, "import { createHeldProbe } from '../safety/held.ts';\nexport const f = (): unknown => createHeldProbe;", made] as const),
+      ['safety/cache.ts', "import { createHeldProbe } from './held.ts';\nexport const f = createHeldProbe;", made],
+      ['app/data-plane.ts', "export { createHeldProbe } from '../safety/held.ts';", made],
+      ['app/data-plane.ts', "export const load = async (): Promise<unknown> => import('../safety/held.ts');", made],
+      ['app/exit-loop.ts', "import { HELD_RULES } from '../safety/held.ts';\nexport const f = HELD_RULES;", 'app/exit-loop.ts: may import at runtime only'],
+      ['safety/held.ts', "import { createReadClient } from '../chain/client.ts';\nexport const f = createReadClient;", runs],
+      ['safety/held.ts', "import { createProbe } from './probe.ts';\nexport const f = createProbe;", runs],
+      ['safety/held.ts', "import { COST_RULES } from './cost.ts';\nexport const f = COST_RULES;", runs],
+      ['safety/held.ts', "import { VET_CHECKS } from './vet.ts';\nexport const f = VET_CHECKS;", runs],
+      ['safety/held.ts', "import { systemMono } from '../core/clock.ts';\nexport const f = systemMono;", runs],
+      ['safety/held.ts', "import { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;", runs],
+      ['safety/held.ts', "import { parseLogs } from '../ingest/logs.ts';\nexport const f = parseLogs;", a13],
+      ['safety/held.ts', "export { poolReadOf } from '../ingest/pools.ts';", a13],
+      ['safety/held.ts', "export const load = async (): Promise<unknown> => import('../ingest/pools.ts');", a13],
+      ['safety/Held.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", a13], // a look-alike importer
+      ['safety/held2.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", a13], // a second file
+      ['safety/probe.ts', "import { poolReadOf } from '../ingest/pools.ts';\nexport const f = poolReadOf;", a13], // P236: held.ts reads, probe.ts does not
+    ]);
+    const held = [
+      "import type { ReadClient } from '../chain/client.ts';",
+      "import type { MonoClock } from '../core/clock.ts';",
+      "import type { ProbeService, ProbeVenue } from './probe.ts';",
+      "import { base58Exact } from '../core/encode.ts';",
+      "import { learnPoolKeys, poolKeys, poolReadOf } from '../ingest/pools.ts';",
+      "import { decodeCurve } from '../venues/pump-curve.ts';",
+      "import { decodeSwapPool } from '../venues/pumpswap.ts';",
+      "import { holderQueries, holdersOf } from './holders.ts';",
+      "import { parseMint } from './mint.ts';",
+      'export const f = [base58Exact, learnPoolKeys, poolKeys, poolReadOf, decodeCurve, decodeSwapPool, holderQueries, holdersOf, parseMint];',
+      'export type T = [ReadClient, MonoClock, ProbeService, ProbeVenue];',
+    ].join('\n');
+    assert.deepEqual(checkSource('safety/held.ts', held), []);
+    assert.deepEqual(checkSource('app/data-plane.ts', "import { createHeldProbe } from '../safety/held.ts';\nexport const f = createHeldProbe;"), []);
+    assert.deepEqual(checkSource('app/exit-loop.ts', "import type { HeldOutcome, HeldRequest } from '../safety/held.ts';\nexport type { HeldOutcome, HeldRequest };"), []);
+  });
+
+  it('CANARY: 3k-6b, the held probe calls no simulate, and no client that has one is handed to it (A3, C60; PHASE3_DESIGN s.24.24)', () => {
+    const CLIENT = 'export interface CallOpts { readonly n: number }\nexport interface ReadClient {\n  accounts(o: CallOpts): Promise<number>;\n  simulate(tx: Uint8Array, o: CallOpts): Promise<number>;\n}';
+    const HEAD = "import type { CallOpts, ReadClient } from '../chain/client.ts';\n";
+    const bad: Record<string, readonly [string, ...string[]]> = {
+      'safety/held.ts': [`${HEAD}export const f = (d: { readonly client: Pick<ReadClient, 'accounts' | 'simulate'> }, o: CallOpts): Promise<number> => d.client.simulate(new Uint8Array(1), o);`, "ReadClient's simulate taken as a value or called here"],
+      'app/data-plane.ts': [`${HEAD}const make = (d: { readonly client: Pick<ReadClient, 'accounts'> }): number => (d === null ? 0 : 1);\nexport const f = (client: ReadClient): number => make({ client });`, 'a read client erased to a type without its simulate'],
+    };
+    const { program, srcRoot } = virtualProgram({ ...Object.fromEntries(Object.entries(bad).map(([rel, [text]]) => [rel, text])), 'chain/client.ts': CLIENT }, Object.keys(bad));
+    const { problems, calls } = simulateProblems(program, srcRoot);
+    typedFlaggedFor(problems, bad);
+    assert.equal(calls, 0);
   });
 
   it('CANARY: A4, app/data-plane.ts at runtime only from app/engine.ts and cli/, statically; 3e-3 changes nothing there (PHASE3_DESIGN s.18.10)', () => {
@@ -8680,6 +8746,7 @@ describe('architecture: the data plane\'s own imports (review R4 part 2; PHASE3_
       'safety/cache.ts',
       'safety/cost.ts',
       'safety/deploy.ts',
+      'safety/held.ts',
       'safety/holders.ts',
       'safety/mint.ts',
       'safety/policy.ts',
@@ -8927,6 +8994,56 @@ describe('step 3k-5a: what /status reads of the orders, and who may have a loop 
       ['app/run-loop.ts', make],
       ['app/exit-loop.ts', "import { createLoop, type LoopOptions } from './loops.ts';\nexport const f = (o: LoopOptions<'exits'>): unknown => createLoop(o);"],
     ]);
+  });
+});
+
+describe('step 3k-6a: one asker of getSlot (PHASE3_DESIGN s.24.24, P241)', () => {
+  const ASKER = 'app/data-plane.ts';
+  /** The calls of a member named `slot` or `chainTime`, and each `feature: 'slot'`; chain/ has its own. */
+  const slotAsks = (rel: string, text: string): string[] => {
+    const out: string[] = [];
+    const nameOf = (n: ts.Node): string => (ts.isIdentifier(n) || ts.isStringLiteralLike(n) ? n.text : '');
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const f = node.expression;
+        const called = ts.isPropertyAccessExpression(f) ? f.name.text : ts.isElementAccessExpression(f) ? nameOf(f.argumentExpression) : '';
+        if (called === 'slot' || called === 'chainTime') {
+          out.push(`.${called}(`);
+        }
+      } else if (ts.isPropertyAssignment(node) && nameOf(node.name) === 'feature' && nameOf(node.initializer) === 'slot') {
+        out.push("feature: 'slot'");
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true));
+    return out;
+  };
+  const elsewhere = (rel: string, text: string): string[] => (rel.startsWith('chain/') || rel === ASKER ? [] : slotAsks(rel, text).map((x) => `${rel}: ${x} stands in ${ASKER} only`));
+
+  it("outside chain/ a call of `slot` or `chainTime` and `feature: 'slot'` stand in app/data-plane.ts only; there one place asks for the poll", () => {
+    const files = sourceFiles().map((rel) => [rel, readFileSync(path.join(SRC, rel), 'utf8')] as const);
+    assert.ok(files.some(([rel]) => rel === ASKER));
+    assert.deepEqual(files.flatMap(([rel, text]) => elsewhere(rel, text)), []);
+    const asks = slotAsks(ASKER, readFileSync(path.join(SRC, ASKER), 'utf8'));
+    assert.equal(asks.filter((x) => x === "feature: 'slot'").length, 1);
+    assert.ok(asks.includes('.slot(') && asks.includes('.chainTime('));
+  });
+
+  it('CANARY: another file that asks is found, however it is written; a field of that name is free', () => {
+    for (const rel of ['app/run-loop.ts', 'app/engine.ts', 'app/Data-plane.ts', 'cli/start.ts']) {
+      for (const bad of [
+        "client.slot({ priority: 'P0', feature: 'clock' });",
+        'client?.slot(o);',
+        "client['slot'](o);",
+        'reads.chainTime(o);',
+        "const o = { priority: 'P2', feature: 'slot' };",
+        "const o = { 'feature': `slot` };",
+      ]) {
+        assert.equal(elsewhere(rel, bad).length, 1, `${rel}: ${bad}`);
+      }
+      assert.deepEqual(elsewhere(rel, "// client.slot(o)\nconst a = read.slot; slot(5n); say('slot'); const o = { feature: 'rent', slot: 1n };"), [], rel);
+    }
+    assert.deepEqual([elsewhere('chain/client.ts', 'calls.slot(sent);'), elsewhere(ASKER, 'client.slot(o);')], [[], []]);
   });
 });
 

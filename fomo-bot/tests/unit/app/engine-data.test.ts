@@ -71,7 +71,7 @@ import { attemptsOf, readFill } from '../../../src/storage/repo-settle.ts';
 import { readShadowFill } from '../../../src/storage/repo-shadow.ts';
 import { tunablesWith, world as vetWorld, type World as Coin } from '../safety/vet-fixtures.ts';
 import { count } from '../storage/helpers.ts';
-import { TIMEOUT, slotAt, status } from './data-plane-world.ts';
+import { TIMEOUT, isPoll, slotAt, status } from './data-plane-world.ts';
 import {
   FAILS,
   LANDS,
@@ -304,11 +304,12 @@ describe('the data plane of the engine: made, not started (s.21.2, s.21.5)', { s
   });
 
   it("and what health tells of it: one channel left is told only while a position is held (C52), and a database that broke under a running plane is 'some may be held'", async () => {
-    // the stream alone says no slot in the first 45 s: one channel, no alert for nobody's position
+    // the slot polls get no answer: the stream is the one channel, and no alert for nobody's position
     const run = async (prepare: (e: PaperEngine) => void): Promise<readonly string[]> => {
       let codes: readonly string[] = [];
       await engineOf(async (w, e) => {
         prepare(e);
+        w.net.knobs.answer = (s) => (isPoll(s) ? TIMEOUT : undefined);
         e.data.start();
         await w.net.until(45_000);
         codes = w.alerts.seen.filter((a) => a.code === 'slot-one-channel').map((a) => a.severity);
@@ -846,7 +847,7 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
     }
   });
 
-  it('214 ms a slot, a node 9 slots behind and a stream that falls silent 300 ms after a sale began: refused, silent for good or back with one old slot; the position is kept, and sells once both are well (P: the floor of S0 alone, which filled it 1.3 s too early)', async () => {
+  it('214 ms a slot, a node 9 slots behind, and a stream that falls silent 300 ms after a sale began while the slot polls get no answer: refused, silent for good or back with one old slot; the position is kept, and sells once both are well (P: the floor of S0 alone, which filled it 1.3 s too early)', async () => {
     // A was told 250 ms before the run (the exit step's own time), S0 is the slot told at 300 ms: 550 ms later, A + 2 or A + 3. Silent for
     // good, it is 2,700 ms old by S1's moment and so unknown (the feed keeps a slot for 2,000 ms): no read; and attempt 2 has no slot
     // at its window. With one old slot at 2,500 ms S1 is S0 + 1 and the read goes, at A + 8: it ends 3,290 ms after A was told, 15 or
@@ -864,6 +865,7 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
           await w.net.advance(6_000);
           const order = await p.sell(id);
           w.net.knobs.slots = false;
+          w.net.knobs.answer = (s) => (isPoll(s) ? TIMEOUT : undefined); // else the slot polls would carry the slot on
           const start = w.net.now();
           let last = 0n;
           w.net.at(start + 300, () => {
@@ -889,6 +891,7 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
           assert.deepEqual(attemptsOf(e.deps.db, out.orderId).map((a) => [a.outcome, a.baseFee > 0n]), [lost, ...(back ? [lost] : []), ['window-passed', false]]);
           assert.deepEqual([out.fill, out.status, readPosition(e.deps.db, id).tokenUnits], ['expired', 'open', held]);
           w.net.knobs.slots = true;
+          w.net.knobs.answer = () => undefined;
           w.chain.behind = 0n;
           await w.net.advance(30_000);
           assert.deepEqual([(await p.run(await p.sell(id))).status, readPosition(e.deps.db, id).tokenUnits], ['closed', 0n]);

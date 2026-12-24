@@ -90,7 +90,7 @@ function retold(net: PlaneWorld, chain: Chain): Pick<DataParts, 'transport' | 's
     const node = chain.top() - chain.behind; // the chain at the end of the read
     let result = body['result'] as Json;
     if (asked.method === 'getSlot') {
-      result = node - finalized;
+      result = (asked.params[0] as Fields)['commitment'] === 'finalized' ? node - finalized : node; // the clock's, else a poll's
     } else if (asked.method === 'getMultipleAccounts') {
       const r2 = result as Fields;
       result = { ...r2, context: { ...(r2['context'] as Fields), slot: node } };

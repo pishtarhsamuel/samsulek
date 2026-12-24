@@ -6,6 +6,7 @@
 //   method it must never see is an answer too, and is kept in `sent`: the tests judge it.
 // - The socket speaks slotSubscribe and logsSubscribe as the node does (acks with a new id each, slotNotification once a
 //   second, logsNotification per trade) and keeps every message sent to it.
+// - getSlot is answered by its commitment: 'finalized' is FINALIZED_BEHIND under 'confirmed'.
 // - The chain: one slot every 400 ms from BASE. The block time of a slot is the wall time it began, in seconds. Everything
 //   traded is also on the marker's page, whether the stream carried it or not.
 // - `spiedPlane` loads a copy of app/data-plane.ts whose makers (createReadClient, createLoop, ...) tell what they were
@@ -106,6 +107,9 @@ export interface Knobs {
   refuseLogs: boolean;
   /** No slotNotification while false. */
   slots: boolean;
+  /** What the stream tells, and the newest confirmed slot of the node behind HTTP: the chain's own, unless a test bends one. */
+  streamSlot: (mono: number) => bigint;
+  httpSlot: (mono: number) => bigint;
   /** The monotonic clock throws. */
   monoFails: boolean;
   /** `after` throws for these waits. */
@@ -226,6 +230,9 @@ export const pageAsked = (s: Sent): { readonly of: string; readonly limit: numbe
   const [of, config] = s.params as readonly [string, { readonly limit: number | bigint }];
   return { of, limit: Number(config.limit) };
 };
+/** A getSlot of a poll ('confirmed') or, else, of a clock try ('finalized'). */
+export const isPoll = (s: Sent): boolean => s.method === 'getSlot' && (s.params[0] as { readonly commitment: string }).commitment !== 'finalized';
+export const isClock = (s: Sent): boolean => s.method === 'getSlot' && !isPoll(s);
 export const isPage = (s: Sent, of: Address): boolean => s.method === 'getSignaturesForAddress' && pageAsked(s).of === of;
 export const keysAsked = (s: Sent): readonly string[] => (s.method === 'getMultipleAccounts' ? (s.params[0] as readonly string[]) : []);
 
@@ -258,6 +265,8 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     refuseSockets: false,
     refuseLogs: false,
     slots: true,
+    streamSlot: slotAt,
+    httpSlot: slotAt,
     monoFails: false,
     timerFails: () => false,
     tunables: DEFAULT_TUNABLES,
@@ -307,12 +316,12 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
   };
   /** A good answer, from the chain as it is now. */
   const good = (s: Sent): HttpOutcome => {
-    const top = slotAt(clock.mono);
+    const top = slot(knobs.httpSlot(clock.mono));
     switch (s.method) {
       case 'getGenesisHash':
         return result(s, MAINNET_GENESIS_HASH);
       case 'getSlot':
-        return result(s, top - FINALIZED_BEHIND);
+        return result(s, isPoll(s) ? top : top - FINALIZED_BEHIND);
       case 'getBlockTime':
         return result(s, BigInt(secOf(slot(s.params[0] as bigint))));
       case 'getMinimumBalanceForRentExemption':
@@ -365,7 +374,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
       return;
     }
     if (knobs.slots) {
-      const top = slotAt(clock.mono);
+      const top = knobs.streamSlot(clock.mono);
       tell(s, `{"jsonrpc":"2.0","method":"slotNotification","params":{"result":{"parent":${String(top - 1n)},"root":${String(top - FINALIZED_BEHIND)},"slot":${String(top)}},"subscription":${String(s.slotSub)}}}`);
     }
     put('world', clock.mono + 1_000, () => {

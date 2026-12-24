@@ -19,6 +19,7 @@ import type { ReadTarget } from '../execution/paper-model.ts';
 import { exitCall, type ExitCall, type ExitReason, type ExitSettings } from '../exits/universal.ts';
 import type { PlanUrgency } from '../risk/plan.ts';
 import type { ApprovedPool } from '../risk/recheck.ts';
+import type { HeldOutcome, HeldRequest } from '../safety/held.ts';
 import { readActivePositions, readPosition, type StoredPosition } from '../storage/repo-book.ts';
 import { exitsInFlight, outstandingExitApprovals, ownerTriesOf } from '../storage/repo-orders.ts';
 import { activeOrders, finishRequest, requestCovers, type OwnerOrder } from '../storage/repo-requests.ts';
@@ -69,23 +70,14 @@ const RULES = EXIT_LOOP_RULES;
 /** How often the exit watch hears of an order left behind. */
 const LEFT_BEHIND_EVERY_MS = 60_000;
 
-/** BORDER with 3k-6: it makes the function; the types live here until then. */
-export interface HeldRequest {
-  readonly mint: string;
-  readonly venue: 'pump-curve' | 'pumpswap';
-  readonly pool: string;
-  readonly tokens: bigint;
-}
-export interface HeldOutcome {
-  readonly kind: 'sells' | 'honeypot' | 'unclear';
-  readonly code: string;
-}
+export type { HeldOutcome, HeldRequest };
 export interface ExitLoopDeps {
   readonly steps: ExitStepDeps;
   readonly paper: PaperStepDeps;
   readonly marks: MarkBook;
+  /** The data plane's held probe (safety/held.ts). */
   readonly held: (p: HeldRequest) => Promise<HeldOutcome>;
-  /** BORDER with 3k-6 (from the plane). A throw or another answer counts as null. */
+  /** The data plane's. A throw or another answer counts as null. */
   readonly why: () => 'provider-blocked' | 'cluster' | 'slot' | null;
   readonly mono: MonoClock;
   readonly timers: Pick<Timers, 'after'>;

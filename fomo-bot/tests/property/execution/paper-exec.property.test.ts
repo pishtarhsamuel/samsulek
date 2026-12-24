@@ -206,7 +206,7 @@ describe('P156: no paper fill is of a state from before its floor, whatever the 
         }
         const settles = asked.waits.filter((x) => x.ms === 1_000).length;
         if (off <= 0) {
-          assert.ok(settles >= at && asked.waits.some((x) => x.at + x.ms === 60_000 + off || x.at > 60_000 + off), 'waited for');
+          assert.ok(settles >= at && asked.waits.some((x) => x.at + x.ms === 60_000 + off || x.at >= 60_000 + off), 'waited for');
         } else {
           assert.deepEqual([rowsOf(result).length, settles, row[2]], [at, at - 1, null], 'not waited for, and the last');
           const closed = row[1] === 'gate-closed';

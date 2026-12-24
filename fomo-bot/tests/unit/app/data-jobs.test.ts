@@ -51,8 +51,11 @@
 //   read is not pinned (such a value is not given out either way); a value above the formula is kept, however high.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createP0Plan, createP3Plan, createRentBook } from '../../../src/app/data-jobs.ts';
+import { LAG_RULES, P0_RULES, createLagWatch, createP0Plan, createP3Plan, createRentBook } from '../../../src/app/data-jobs.ts';
 import type { P0Job, P0Plan, P0Result, P3Job, P3Plan } from '../../../src/app/data-jobs.ts';
+import { SLOT_FEED_DEFAULTS } from '../../../src/app/slots.ts';
+import { AHEAD_RULES } from '../../../src/chain/client.ts';
+import { BUDGET_RULES, METHOD_TABLE } from '../../../src/chain/limits.ts';
 import { AUDIT_RULES } from '../../../src/fomo/audit.ts';
 import { lamports, type Lamports } from '../../../src/core/units.ts';
 
@@ -77,24 +80,40 @@ interface P0Run {
   readonly to: number;
   readonly script?: Script;
   readonly clusterDue?: (now: number) => boolean;
-  /** The wait between two calls: 1 ms, or the loop's 1,000. */
+  /** The wait between two calls: 1 ms, or the loop's 100. */
   readonly every?: number;
+  /** The slot polls run and are listed too; else they are kept out of the way. */
+  readonly polls?: boolean;
+}
+
+/**
+ * The next job that is no poll, so that the other waits show to the ms. A poll given is over at once, as one that began the
+ * whole spacing ago (the clock need not wait for it), and is held for a minute.
+ */
+function nextButPolls(plan: P0Plan, now: number, clusterDue: boolean): P0Job | null {
+  const j = plan.next(now, clusterDue);
+  if (j?.kind !== 'slot') {
+    return j;
+  }
+  plan.done(j, 'failed', now, now + 60_000, now - P0_RULES.slotEveryMs);
+  return null; // a poll is last in the order
 }
 
 /** Asks for a job at every step from `from` to `to`, answers it and lists it as "time job". */
-function p0Run(plan: P0Plan, { from, to, script = {}, clusterDue = () => false, every = 1 }: P0Run): readonly string[] {
-  const left = { cluster: [...(script.cluster ?? [])], clock: [...(script.clock ?? [])], rent: [...(script.rent ?? [])] };
+function p0Run(plan: P0Plan, { from, to, script = {}, clusterDue = () => false, every = 1, polls = false }: P0Run): readonly string[] {
+  const left = { slot: [...(script.slot ?? [])], cluster: [...(script.cluster ?? [])], clock: [...(script.clock ?? [])], rent: [...(script.rent ?? [])] };
   const log: string[] = [];
   let now = from;
   while (now <= to) {
-    const j = plan.next(now, clusterDue(now));
+    const j = polls ? plan.next(now, clusterDue(now)) : nextButPolls(plan, now, clusterDue(now));
     if (j !== null) {
       log.push(`${String(now)} ${nameOf(j)}`);
       assert.ok(log.length <= 200, `the plan gives job after job: ${log.slice(-5).join(', ')}`);
       const a = left[j.kind].shift() ?? 'ok';
+      const began = now;
       const { r, took = 0, retryAtMs } = typeof a === 'string' ? { r: a } : a;
       now += took;
-      plan.done(j, r, now, retryAtMs === undefined ? null : retryAtMs(now));
+      plan.done(j, r, now, retryAtMs === undefined ? null : retryAtMs(now), began);
     }
     now += j !== null && every === 1 ? 0 : every; // at 1 ms: the same ms again after a job, so nothing hides behind it
   }
@@ -119,18 +138,12 @@ describe('the P0 plan: order, and the first minutes', () => {
     assert.deepEqual(p0Run(createP0Plan(), { from: 0, to: 310_000, script }), ['0 cluster', '700 clock', '1900 rent-165', '17300 rent-170', '37300 rent-0', '301900 clock']);
   });
 
-  it("s.21.5's first minutes with the 1 s loop: the clock's reading at about 16 s, all three rents within the first minute", () => {
+  it("s.21.5's first minutes with the 100 ms loop and the polls: the first poll waits for the clock try, the clock's reading at about 16 s, all three rents within the first minute", () => {
     const quick = { r: 'ok', took: 200 } as const;
     const script: Script = { cluster: [quick], clock: ['none', { r: 'ok', took: 400 }], rent: [quick, quick, quick] }; // the first clock try finds no slot yet
-    assert.deepEqual(p0Run(createP0Plan(), { from: 0, to: 330_000, script, every: 1_000 }), [
-      '0 cluster',
-      '1200 clock',
-      '2200 rent-165',
-      '16400 clock',
-      '17800 rent-170',
-      '33000 rent-0',
-      '317200 clock',
-    ]);
+    const log = p0Run(createP0Plan(), { from: 0, to: 60_000, script, every: 100, polls: true });
+    assert.deepEqual(log.slice(0, 5), ['0 cluster', '300 clock', '400 rent-165', '2000 slot', '3700 slot']);
+    assert.deepEqual(log.filter((l) => !l.endsWith('slot')), ['0 cluster', '300 clock', '400 rent-165', '15600 clock', '16100 rent-170', '31300 rent-0']);
   });
 
   it('all three due at one moment: cluster, then clock, then rent', () => {
@@ -227,7 +240,7 @@ describe('the P0 plan: blocked', () => {
     const probe = plan.next(299_999, false);
     assert.deepEqual(probe, { kind: 'cluster' });
     plan.blocked(false);
-    plan.done(probe as P0Job, 'ok', 299_999, null);
+    plan.done(probe as P0Job, 'ok', 299_999, null, 299_999);
     assert.deepEqual(p0Run(plan, { from: 300_000, to: 599_999 }), ['300000 clock']);
   });
 
@@ -371,6 +384,152 @@ describe('the P0 plan: a denial moves the next try of its kind', () => {
   });
 });
 
+describe('the P0 plan: the slot polls (P241, P242)', () => {
+  const POLL: P0Job = { kind: 'slot' };
+  /** Cluster, clock and rents good at 0, the clock's getSlot begun at 0: only polls are due before 300,000. `rents`: no size read yet. */
+  const quiet = (rents: 'read' | 'due' = 'read'): P0Plan => {
+    const plan = createP0Plan();
+    const jobs: readonly P0Job[] = [{ kind: 'cluster' }, { kind: 'clock' }, ...(rents === 'read' ? ([165, 170, 0] as const).map((bytes) => ({ kind: 'rent', bytes }) as const) : [])];
+    for (const j of jobs) {
+      plan.done(j, 'ok', 0, null, 0);
+    }
+    return plan;
+  };
+  /** `next` is asked twice each time: it changes nothing. */
+  const ask = (plan: P0Plan, now: number, clusterDue = false): string | null => {
+    const [a, b] = [plan.next(now, clusterDue), plan.next(now, clusterDue)];
+    assert.deepEqual(a, b, `${String(now)}: the same answer twice`);
+    return a === null ? null : nameOf(a);
+  };
+
+  it('1,700 ms apart, so seven span more than the window and the cap is never met', () => {
+    assert.equal(P0_RULES.slotEveryMs, 1_700);
+    assert.ok(METHOD_TABLE.getSlot.capPer10s * P0_RULES.slotEveryMs > BUDGET_RULES.windowMs);
+  });
+
+  it('goes last: a due cluster check, clock and rent each go before a due poll (P: before the clock; before rent)', () => {
+    const cluster = quiet();
+    assert.deepEqual([ask(cluster, 100_000), ask(cluster, 100_000, true)], ['slot', 'cluster']);
+    cluster.done({ kind: 'cluster' }, 'failed', 100_000, null, 100_000);
+    assert.equal(ask(cluster, 100_000, true), 'slot');
+    const clock = quiet();
+    assert.deepEqual([ask(clock, 299_999), ask(clock, 300_000)], ['slot', 'clock']);
+    const rent = quiet('due');
+    assert.equal(ask(rent, 1_700), 'rent-165');
+    rent.done({ kind: 'rent', bytes: 165 }, 'ok', 1_700, null, 1_700);
+    assert.deepEqual([ask(rent, 1_700), ask(rent, 16_699), ask(rent, 16_700)], ['slot', 'slot', 'rent-170']);
+  });
+
+  it('none before the first good check, whatever a failed one says, nor while blocked (P); after a block they go on between the cluster tries (R185)', () => {
+    for (const r of ['failed', 'none', 'ahead-of-feed'] as const) {
+      assert.deepEqual(p0Run(createP0Plan(), { from: 0, to: 30_000, script: { cluster: [r, r, r] }, polls: true }), ['0 cluster', '15000 cluster', '30000 cluster'], r);
+    }
+    const plan = quiet();
+    plan.blocked(true);
+    assert.deepEqual(p0Run(plan, { from: 50_000, to: 111_000, script: { cluster: ['failed', 'failed'] }, polls: true }), ['60000 cluster']);
+    plan.blocked(false);
+    assert.deepEqual(p0Run(plan, { from: 111_001, to: 113_000, script: { cluster: ['failed'] }, polls: true }), ['111001 cluster', '111001 slot', '112701 slot']);
+  });
+
+  it('1,700 ms after the START of the last one, however long it took (P: from its end), and 1 ms before that nothing', () => {
+    for (const took of [0, 900, 1_699]) {
+      const plan = quiet();
+      assert.deepEqual([ask(plan, 1_699), ask(plan, 1_700)], [null, 'slot']);
+      plan.done(POLL, 'ok', 1_700 + took, null, 1_700);
+      assert.deepEqual([ask(plan, 3_399), ask(plan, 3_400)], [null, 'slot'], `it took ${String(took)} ms`);
+    }
+  });
+
+  it('after a poll of 5,000 ms the next is due at once, but a due rent goes first (P)', () => {
+    const plan = quiet('due');
+    plan.done({ kind: 'rent', bytes: 165 }, 'ok', 0, null, 0);
+    plan.done(POLL, 'failed', 15_000, null, 10_000);
+    assert.equal(ask(plan, 15_000), 'rent-170');
+    plan.done({ kind: 'rent', bytes: 170 }, 'ok', 15_000, null, 15_000);
+    assert.equal(ask(plan, 15_000), 'slot');
+  });
+
+  it('a clock due 1 ms after a poll began waits for the spacing, and no poll and no rent is put in between (P)', () => {
+    const plan = quiet();
+    plan.done(POLL, 'ok', 300_050, null, 299_999);
+    assert.deepEqual([ask(plan, 300_050), ask(plan, 301_698), ask(plan, 301_699)], [null, null, 'clock']);
+    assert.equal(ask(plan, 300_050, true), 'cluster', 'the cluster check does not wait');
+    const rents = quiet('due');
+    rents.done(POLL, 'ok', 300_050, null, 299_999);
+    assert.deepEqual([ask(rents, 299_999), ask(rents, 300_050), ask(rents, 301_699)], ['rent-165', null, 'clock']);
+  });
+
+  it('a clock try is a getSlot too: the next poll 1,700 ms after its start, whatever it gave, also when it asked nothing', () => {
+    for (const r of ['ok', 'failed', 'none', 'ahead-of-feed'] as const) {
+      for (const took of [0, 400]) {
+        const plan = quiet();
+        plan.done({ kind: 'clock' }, r, 300_000 + took, null, 300_000);
+        assert.deepEqual([ask(plan, 301_699), ask(plan, 301_700)], [null, 'slot'], `${r}, ${String(took)} ms`);
+      }
+    }
+  });
+
+  it("the clock's retry 3,000 ms after 'ahead-of-feed' goes at the first moment both waits allow", () => {
+    // [the try's end, the starts of the polls after it, the retry]
+    for (const [end, polls, retry] of [
+      [300_400, [301_700], 303_400], // both at the same moment: the clock, not a third poll
+      [300_400, [302_000], 303_700], // its own wait is over first
+      [300_900, [301_700, 303_400], 305_100], // the spacing is over first: a poll goes, and it waits once more
+    ] as const) {
+      const plan = quiet();
+      plan.done({ kind: 'clock' }, 'ahead-of-feed', end, null, 300_000);
+      for (const at of polls) {
+        assert.equal(ask(plan, at), 'slot', String(at));
+        plan.done(POLL, 'ok', at + 50, null, at);
+      }
+      assert.notEqual(ask(plan, retry - 1), 'clock', String(retry - 1));
+      assert.equal(ask(plan, retry), 'clock', String(retry));
+    }
+  });
+
+  it('a failed poll has no wait of its own; a denied one waits for the time given, at most 60 s from its end and never less than the spacing, and holds back no other kind', () => {
+    // [the retry time, the next poll], for a poll from 10,000 to 10,300
+    for (const [retryAtMs, next] of [
+      [null, 11_700],
+      [5_000, 11_700],
+      [11_699, 11_700],
+      [11_701, 11_701],
+      [40_300, 40_300],
+      [70_300, 70_300],
+      [310_300, 70_300],
+      [Number.POSITIVE_INFINITY, 11_700],
+      [Number.NaN, 11_700],
+    ] as const) {
+      const plan = quiet();
+      plan.done(POLL, 'failed', 10_300, retryAtMs, 10_000);
+      assert.deepEqual([ask(plan, next - 1), ask(plan, next)], [null, 'slot'], String(retryAtMs));
+    }
+    const others = quiet('due');
+    others.done(POLL, 'failed', 299_000, 358_000, 298_300);
+    assert.deepEqual([ask(others, 299_999), ask(others, 300_000), ask(others, 300_000, true)], ['rent-165', 'clock', 'cluster']);
+    const clock = quiet();
+    clock.done({ kind: 'clock' }, 'failed', 300_000, 360_000, 300_000);
+    assert.equal(ask(clock, 301_700), 'slot', "the clock's denial is the clock's");
+  });
+
+  it('a `began` that is not finite: `now` counts', () => {
+    for (const began of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      for (const j of [POLL, { kind: 'clock' }] as const) {
+        const plan = quiet();
+        plan.done(j, 'ok', 10_500, null, began);
+        assert.deepEqual([ask(plan, 12_199), ask(plan, 12_200)], [null, 'slot'], `${j.kind}, ${String(began)}`);
+      }
+    }
+  });
+
+  it('of the other kinds `began` is not read: they set no spacing', () => {
+    const plan = quiet();
+    plan.done({ kind: 'cluster' }, 'ok', 10_000, null, 10_000);
+    plan.done({ kind: 'rent', bytes: 0 }, 'ok', 10_000, null, Number.NaN);
+    assert.equal(ask(plan, 10_000), 'slot');
+  });
+});
+
 describe('the P0 plan: nothing throws', () => {
   it('odd times and results give null or a job', () => {
     const results: readonly P0Result[] = ['ok', 'failed', 'none', 'ahead-of-feed', 'x' as P0Result];
@@ -378,14 +537,75 @@ describe('the P0 plan: nothing throws', () => {
       const plan = createP0Plan();
       assert.doesNotThrow(() => plan.next(now, true));
       for (const r of results) {
-        for (const j of [{ kind: 'cluster' }, { kind: 'clock' }, { kind: 'rent', bytes: 165 }] as const) {
+        for (const j of [{ kind: 'cluster' }, { kind: 'clock' }, { kind: 'rent', bytes: 165 }, { kind: 'slot' }] as const) {
           assert.doesNotThrow(() => {
-            plan.done(j, r, now, now);
+            plan.done(j, r, now, now, now);
             plan.next(now, false);
           });
         }
       }
     }
+  });
+});
+
+describe('the lag watch: a stream far behind the polls is renewed (P280)', () => {
+  type Stream = Parameters<ReturnType<typeof createLagWatch>['poll']>[2];
+  type Poll = readonly [now: number, http: bigint | null, stream: Stream];
+  /** What each poll says, in order. */
+  const ask = (polls: readonly Poll[], watch = createLagWatch()): readonly boolean[] => polls.map(([now, http, stream]) => watch.poll(http, now, stream));
+  /** A poll 151 slots above a stream that spoke at that moment. */
+  const far = (now: number): Poll => [now, 1_151n, { slot: 1_000n, at: now }];
+  const YES = [false, false, true];
+  const NO = [false, false, false];
+
+  it("its numbers are the read client's and the slot feed's, frozen", () => {
+    assert.ok(Object.isFrozen(LAG_RULES));
+    assert.deepEqual({ ...LAG_RULES }, { slots: 150n, freshMs: 2_000, count: 3, everyMs: 60_000 });
+    assert.deepEqual({ ...LAG_RULES }, { slots: BigInt(SLOT_FEED_DEFAULTS.agreeSlots), freshMs: SLOT_FEED_DEFAULTS.maxAgeMs, count: AHEAD_RULES.count, everyMs: AHEAD_RULES.everyMs });
+  });
+
+  it('151 slots above the stream count, 150 do not, and a poll below it never does (P)', () => {
+    for (const [http, want] of [[1_151n, YES], [1_150n, NO], [700n, NO]] as const) {
+      assert.deepEqual(ask([0, 1_700, 3_400].map((now) => [now, http, { slot: 1_000n, at: now }])), want, String(http));
+    }
+  });
+
+  it("the stream's word counts at 2,000 ms of age, not at 2,001, nor from a later time than now (P)", () => {
+    for (const [age, want] of [[0, YES], [2_000, YES], [2_001, NO], [-1, NO]] as const) {
+      assert.deepEqual(ask([10_000, 11_700, 13_400].map((now) => [now, 1_151n, { slot: 1_000n, at: now - age }])), want, String(age));
+    }
+  });
+
+  it('three in a row: a failed poll, a silent or an old stream, one close enough or a time that is no number starts the count again (P)', () => {
+    const breaks: readonly Poll[] = [
+      [3_400, null, { slot: 1_000n, at: 3_400 }],
+      [3_400, 1_151n, null],
+      [3_400, 1_151n, { slot: 1_000n, at: 1_399 }],
+      [3_400, 1_150n, { slot: 1_000n, at: 3_400 }],
+      [Number.NaN, 1_151n, { slot: 1_000n, at: 3_400 }],
+      [Number.POSITIVE_INFINITY, 1_151n, { slot: 1_000n, at: 3_400 }],
+    ];
+    breaks.forEach((b, i) => {
+      assert.deepEqual(ask([far(0), far(1_700), b, far(5_100), far(6_800), far(8_500)]), [...NO, ...YES], `break ${String(i)}`);
+    });
+  });
+
+  it('after a renewal none within 59,999 ms, one at 60,000 ms, counted from the renewal; the polls between go on counting (P)', () => {
+    for (const [last, want] of [[63_399, false], [63_400, true]] as const) {
+      const watch = createLagWatch();
+      assert.deepEqual(ask([far(0), far(1_700), far(3_400)], watch), YES);
+      assert.deepEqual(ask([far(5_100), far(6_800), far(8_500), far(10_200), far(last)], watch), [...NO, false, want], String(last));
+    }
+    // and only polls in a row: a good stream between ends the count there too
+    const watch = createLagWatch();
+    ask([far(0), far(1_700), far(3_400), far(5_100), far(6_800), far(8_500), [10_200, 1_000n, { slot: 1_000n, at: 10_200 }]], watch);
+    assert.deepEqual(ask([far(70_000), far(71_700), far(73_400)], watch), YES);
+  });
+
+  it('a renewal starts the count again: a minute later it takes three polls (P)', () => {
+    const watch = createLagWatch();
+    ask([far(0), far(1_700), far(3_400)], watch);
+    assert.deepEqual(ask([far(70_000), far(71_700), far(73_400)], watch), YES);
   });
 });
 
@@ -739,10 +959,10 @@ describe('createRentBook', () => {
     book.learn(165, RENT[165]);
     const refresh = (from: number, to: number, r: P0Result): void => {
       for (mono.now = from; mono.now <= to; mono.now += 1_000) {
-        const j = plan.next(mono.now, false);
+        const j = nextButPolls(plan, mono.now, false);
         if (j !== null) {
           const result = j.kind === 'rent' && j.bytes === 165 ? r : 'ok';
-          plan.done(j, result, mono.now, null);
+          plan.done(j, result, mono.now, null, mono.now);
           if (j.kind === 'rent' && result === 'ok') {
             book.learn(j.bytes, RENT[j.bytes]);
           }
@@ -758,9 +978,9 @@ describe('createRentBook', () => {
     lateBook.learn(165, RENT[165]);
     let tries = 0;
     for (lateClock.now = DAY - 60_000; lateClock.now <= 90_060_000; lateClock.now += 1_000) {
-      const j = late.next(lateClock.now, false);
+      const j = nextButPolls(late, lateClock.now, false);
       if (j !== null) {
-        late.done(j, j.kind === 'rent' ? 'failed' : 'ok', lateClock.now, null);
+        late.done(j, j.kind === 'rent' ? 'failed' : 'ok', lateClock.now, null, lateClock.now);
         tries += j.kind === 'rent' ? 1 : 0;
       }
       assert.equal(lateBook.rent.wsolHelperRent(), lateClock.now < 90_000_000 ? RENT[165] : null, String(lateClock.now));

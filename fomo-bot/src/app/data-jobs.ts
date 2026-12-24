@@ -1,7 +1,7 @@
-// What the data plane reads next (PHASE3_DESIGN s.21.6, step 3h-4): the P0 plan, the P3 plan and the rent book. Pure:
+// What the data plane reads next (PHASE3_DESIGN s.21.6, step 3h-4; the slot job s.24.24): the P0 plan, the P3 plan and the rent book. Pure:
 // no clock of its own, every plan call takes the time; the loops of app/data-plane.ts do the reads and report each end.
 //
-// P0, one job at a time, in this order; every wait runs from the end of the last try of that kind.
+// P0, one job at a time, in this order; every wait but the slot's runs from the end of the last try of that kind.
 // - cluster: at once, then every 15 s while it was never good, is due, or was not good since a block lifted. While the
 //   provider is blocked it is the only job, once a minute: after 15 minutes the governor lets it through as the probe.
 //   Nothing else runs before the first good check.
@@ -9,6 +9,9 @@
 //   3 s later (C12).
 // - rent: 165, 170 and 0 bytes, 15 s after the last rent try of any size (the method's cap is 1 per 10 s); asked again
 //   at 24 h, given out while under 25 h old.
+// - slot: always on, so the feed knows the slot without the stream too. Every getSlot, a poll's or a clock try's, begins
+//   1,700 ms after the last one BEGAN: seven span 10,200 ms, so no 10 s hold more than the method's 6 (P241). A clock
+//   that is due waits for that and for nothing else.
 // - a denial's retry time moves that kind's next try to it, at most 60 s ahead and never sooner than the rule.
 // P3, only while the cluster is good and the provider open: the three signature pages of an audit cycle, each 15 s after
 // the last one's end (the method leaves P3 one grant per 10 s), then the pools the reader asks for.
@@ -22,14 +25,14 @@ import type { RentSource } from './approve-tx.ts';
 import type { AccountRent } from './entry-step.ts';
 
 export type RentBytes = 0 | 165 | 170;
-export type P0Job = { readonly kind: 'cluster' } | { readonly kind: 'clock' } | { readonly kind: 'rent'; readonly bytes: RentBytes };
+export type P0Job = { readonly kind: 'cluster' } | { readonly kind: 'clock' } | { readonly kind: 'rent'; readonly bytes: RentBytes } | { readonly kind: 'slot' };
 export type P0Result = 'ok' | 'failed' | 'none' | 'ahead-of-feed';
 
 export interface P0Plan {
   /** The job due now, or null. Changes nothing: the job stays due until its `done`. */
   next(now: number, clusterDue: boolean): P0Job | null;
-  /** The end of a job; `retryAtMs` is a denial's, else null. */
-  done(job: P0Job, r: P0Result, now: number, retryAtMs: number | null): void;
+  /** The end of a job; `retryAtMs` is a denial's, else null; `began` is the `now` that `next` gave it out at. */
+  done(job: P0Job, r: P0Result, now: number, retryAtMs: number | null, began: number): void;
   blocked(on: boolean): void;
 }
 
@@ -45,18 +48,23 @@ export const P0_RULES = Object.freeze({
   rentKeepMs: 90_000_000,
   /** A rent under one part in ten of what the recorded formula gives is not believed (P150): it would pass for no cost. */
   rentFormulaParts: 10n,
+  /** From the start of the last getSlot: 10,000 / 6 is 1,667, and 33 ms each for the timers (P241). */
+  slotEveryMs: 1_700,
   retryMaxMs: 60_000,
 });
 
 const RENT_SIZES: readonly RentBytes[] = Object.freeze([165, 170, 0]);
 const CLUSTER: P0Job = Object.freeze({ kind: 'cluster' });
 const CLOCK: P0Job = Object.freeze({ kind: 'clock' });
+const SLOT: P0Job = Object.freeze({ kind: 'slot' });
 const RENT: ReadonlyMap<RentBytes, P0Job> = new Map(RENT_SIZES.map((bytes) => [bytes, Object.freeze({ kind: 'rent', bytes } as const)]));
 
 export function createP0Plan(): P0Plan {
-  const ends: Record<P0Job['kind'], number> = { cluster: Number.NEGATIVE_INFINITY, clock: Number.NEGATIVE_INFINITY, rent: Number.NEGATIVE_INFINITY };
+  const ends: Record<P0Job['kind'], number> = { cluster: Number.NEGATIVE_INFINITY, clock: Number.NEGATIVE_INFINITY, rent: Number.NEGATIVE_INFINITY, slot: Number.NEGATIVE_INFINITY };
   /** A denial's retry time per kind, already bounded. */
-  const retry: Record<P0Job['kind'], number> = { cluster: Number.NEGATIVE_INFINITY, clock: Number.NEGATIVE_INFINITY, rent: Number.NEGATIVE_INFINITY };
+  const retry: Record<P0Job['kind'], number> = { cluster: Number.NEGATIVE_INFINITY, clock: Number.NEGATIVE_INFINITY, rent: Number.NEGATIVE_INFINITY, slot: Number.NEGATIVE_INFINITY };
+  /** When the last getSlot began: a poll's, or a clock try's. */
+  let slotAt = Number.NEGATIVE_INFINITY;
   const rentAt = new Map<RentBytes, number>();
   let everGood = false;
   let goodSinceBlock = false;
@@ -92,17 +100,21 @@ export function createP0Plan(): P0Plan {
       if (!everGood) {
         return null;
       }
+      const spaced = now >= slotAt + P0_RULES.slotEveryMs;
       if (dueAfter('clock', clockWaitMs, now)) {
-        return CLOCK;
+        return spaced ? CLOCK : null; // nothing goes in between: it waits one spacing at most
       }
-      if (!dueAfter('rent', P0_RULES.rentMs, now)) {
-        return null;
+      const bytes = dueAfter('rent', P0_RULES.rentMs, now) ? RENT_SIZES.find((b) => now >= (rentAt.get(b) ?? Number.NEGATIVE_INFINITY) + P0_RULES.rentAskMs) : undefined;
+      if (bytes !== undefined) {
+        return RENT.get(bytes) ?? null;
       }
-      const bytes = RENT_SIZES.find((b) => now >= (rentAt.get(b) ?? Number.NEGATIVE_INFINITY) + P0_RULES.rentAskMs);
-      return bytes === undefined ? null : (RENT.get(bytes) ?? null);
+      return spaced && now >= retry.slot ? SLOT : null;
     },
-    done: (job: P0Job, r: P0Result, now: number, retryAtMs: number | null): void => {
+    done: (job: P0Job, r: P0Result, now: number, retryAtMs: number | null, began: number): void => {
       ends[job.kind] = now;
+      if (job.kind === 'slot' || job.kind === 'clock') {
+        slotAt = Number.isFinite(began) ? began : now;
+      }
       retry[job.kind] = retryAtMs !== null && Number.isFinite(retryAtMs) ? Math.min(retryAtMs, now + P0_RULES.retryMaxMs) : Number.NEGATIVE_INFINITY;
       if (job.kind === 'clock') {
         clockWaitMs = clockWait(r);
@@ -118,6 +130,36 @@ export function createP0Plan(): P0Plan {
         goodSinceBlock = false; // the provider is open again: the cluster is asked once more
       }
       isBlocked = on;
+    },
+  });
+}
+
+/** AHEAD_RULES' count and pace (chain/client.ts) and the slot feed's agreeSlots and maxAgeMs (P280); a test pins them. */
+export const LAG_RULES = Object.freeze({ slots: 150n, freshMs: 2_000, count: 3, everyMs: 60_000 });
+
+export interface LagWatch {
+  /** After every slot poll: its slot, or null for a failed one, and the stream's last reading. True: renew the stream now. */
+  poll(http: bigint | null, now: number, stream: { readonly slot: bigint; readonly at: number } | null): boolean;
+}
+
+/**
+ * A stream that goes on talking far behind the polls (P280): the feed then believes neither side and knows no slot, and
+ * the client's own rule for a stream behind needs a known one.
+ */
+export function createLagWatch(): LagWatch {
+  let inRow = 0;
+  let renewedAt = Number.NEGATIVE_INFINITY;
+  return Object.freeze({
+    poll: (http: bigint | null, now: number, stream: { readonly slot: bigint; readonly at: number } | null): boolean => {
+      const age = stream === null ? Number.NaN : now - stream.at;
+      const isBehind = http !== null && stream !== null && age >= 0 && age <= LAG_RULES.freshMs && http > stream.slot + LAG_RULES.slots;
+      inRow = isBehind ? inRow + 1 : 0;
+      if (inRow < LAG_RULES.count || now - renewedAt < LAG_RULES.everyMs) {
+        return false;
+      }
+      inRow = 0;
+      renewedAt = now;
+      return true;
     },
   });
 }

@@ -6,7 +6,7 @@
 // source is a real FirstSeenBook or nothing is built (P91): a book stamps its own clock, so no caller can make a coin
 // look older. Every production vet still rejects before the probe (P74: at 'cost-rule', until C93).
 // Four loops, each on its own timer chain (loops.ts): tick (the stream's notes into ingest), health (the breakers, the
-// FOMO signal, the settings), p0 (cluster, clock, rent) and p3 (the audit pages, new pools). Nothing here places an order.
+// FOMO signal, the settings), p0 (cluster, clock, rent, slot) and p3 (the audit pages, new pools). Nothing here places an order.
 // What it sees is written down through `records` alone (3i-4, s.22.5): it opens no database, and a passed vet that was not
 // written down is handed on as a voided one, which no entry takes.
 import { createHash } from 'node:crypto';
@@ -39,6 +39,7 @@ import { attemptCost, reserveCapsInEffect, type ReserveCaps } from '../risk/rese
 import { CACHE_RULES, createSafetyService, createVerdictCache, type SafetyService } from '../safety/cache.ts';
 import { COST_RULES, costAt, type Pricer } from '../safety/cost.ts';
 import { DEPLOY_RULES, DEPLOY_SLOTS, createDeployWatch, type DeployNotes } from '../safety/deploy.ts';
+import { createHeldProbe, type HeldOutcome, type HeldRequest } from '../safety/held.ts';
 import { HOLDER_RULES } from '../safety/holders.ts';
 import { MINT_RULES } from '../safety/mint.ts';
 import { EXTENSION_POLICY, PUMP_SUPPLY } from '../safety/policy.ts';
@@ -50,7 +51,7 @@ import { METAPLEX_RULES } from '../venues/metaplex.ts';
 import { PROGRAM_DATA_RULES } from '../venues/program-data.ts';
 import type { BreakerSource, RentSource } from './approve-tx.ts';
 import type { ChainCounts } from './chain-health.ts';
-import { createP0Plan, createP3Plan, createRentBook, type P0Job, type P0Result, type P3Job } from './data-jobs.ts';
+import { createLagWatch, createP0Plan, createP3Plan, createRentBook, type P0Job, type P0Result, type P3Job } from './data-jobs.ts';
 import type { AccountRent, EntryCost, SafetyVerdict } from './entry-step.ts';
 import type { AlertSink, EntryLatch } from './faults.ts';
 import { createAlertLimiter } from './health-alerts.ts';
@@ -135,9 +136,10 @@ export function ruleVersionOf(t: Tunables): string {
  * The safety service as production runs it (s.18.9, s.19.13, s.20.11): the paper pricer and the kept rent fixed here,
  * the probe built here on probeClient (the narrow client goes to the vet and the deploy watch only). A TypeError unless
  * `firstSeen` is a real book (the vet's type shows only its reading member, and A14 keeps `see` to the stream reader).
- * `selfTest` is the probe's, for VENUE_CHANGED (s.21.4).
+ * `selfTest` is the probe's, for VENUE_CHANGED (s.21.4). `held` is the exit loop's held probe (s.24.24): on for a venue
+ * exactly while COST_RULES has its kept rent, the value every vet waits for too (P74, P239).
  */
-export function createSafety(w: SafetyWiring): SafetyService & Pick<ProbeService, 'selfTest'> {
+export function createSafety(w: SafetyWiring): SafetyService & Pick<ProbeService, 'selfTest'> & { held(r: HeldRequest): Promise<HeldOutcome> } {
   const { client, probeClient, firstSeen, mono, wall, rent, tagger, random, notes } = w; // each read once
   if (!FirstSeenBook.isBook(firstSeen)) {
     throw new TypeError('createSafety needs firstSeen to be the FirstSeenBook the stream reader writes');
@@ -162,7 +164,8 @@ export function createSafety(w: SafetyWiring): SafetyService & Pick<ProbeService
   });
   const probe = createProbe({ client: probeClient, rent, pricer: PAPER_PRICER, random, mono, notes });
   const service = createSafetyService({ client, deploy, firstSeen, mono, wall, rent, tagger, notes, probe, pricer: PAPER_PRICER, keptRent: COST_KEPT_RENT }, rules, cache);
-  return Object.freeze({ ...service, selfTest: (v: ProbeVenue) => probe.selfTest(v) });
+  const held = createHeldProbe({ client, probe, maxLossBps: () => tunables().safety.maxProbeLossBps, enabled: (v) => COST_KEPT_RENT.keptRentFor(v) !== null, mono });
+  return Object.freeze({ ...service, selfTest: (v: ProbeVenue) => probe.selfTest(v), held });
 }
 
 const WSOL = 'So11111111111111111111111111111111111111112';
@@ -368,14 +371,20 @@ export interface DataPlane {
   /** null: no trade of this coin in the last 15 minutes. */
   crowd(mint: Address): CrowdFlowSnapshot | null;
   mints(): readonly Address[];
+  /** Why no pool can be priced now, for the exit loop (P244): the first that holds; null for none, and after stop(). Never throws. */
+  why(): 'provider-blocked' | 'cluster' | 'slot' | null;
+  /** The held probe, for the exit loop: no answer moves a sale. Never rejects; in no tally and not recorded. */
+  held(r: HeldRequest): Promise<HeldOutcome>;
   entryRefusal(k: 'token-expired' | 'money-check-stale'): void;
   report(): DataPlaneReport;
 }
 
 export const PLANE_RULES = Object.freeze({
   tickMs: 250,
-  /** The health loop, and the two loops that read. */
+  /** The health loop and the p3 loop. */
   secondMs: 1_000,
+  /** The p0 loop: a slot poll begins at most this long after it is due (P242). */
+  p0Ms: 100,
   notesPerTick: 100,
   /** The FOMO signal, the decode baseline and the settings. */
   signalMs: 10_000,
@@ -386,6 +395,7 @@ export const PLANE_RULES = Object.freeze({
 });
 
 const D = PLANE_RULES;
+const HELD_STOPPED: HeldOutcome = Object.freeze({ kind: 'unclear', code: 'stopped' });
 const WHYS: Readonly<Record<CompletenessWhy, 0>> = Object.freeze({ 'gap-free': 0, audited: 0, pending: 0, 'hard-gap': 0, 'open-gap': 0, 'slot-unknown': 0, unaudited: 0, 'too-few': 0, 'coverage-low': 0 });
 const GAPS: DataPlaneReport['gaps'] = Object.freeze({
   'seq-jump': 0,
@@ -481,11 +491,21 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   let sharedSuspectsHighest = 0;
   const windows = { 1: { ...WHYS }, 5: { ...WHYS }, 15: { ...WHYS } };
   const isStopped = (): boolean => stoppedAt !== null;
+  const monoNow = (): number => {
+    try {
+      return mono.nowMs();
+    } catch {
+      return Number.NaN;
+    }
+  };
 
   // ---------------------------------------------------------------- the parts, in the design's order
 
   const p0 = createP0Plan();
   const p3 = createP3Plan();
+  const lag = createLagWatch();
+  /** The stream's last slot, for the lag watch alone. */
+  let streamSlot: { readonly slot: bigint; readonly at: number } | null = null;
   const events: ChainEvents = Object.freeze({
     event: (e: ChainEvent): void => {
       if (isStopped()) {
@@ -495,6 +515,9 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
         isBlocked = e.code === 'chain-blocked';
         clusterGood = clusterGood && isBlocked; // once it is open again the cluster is asked anew
         p0.blocked(isBlocked);
+      }
+      if (e.code === 'chain-wrong-cluster') {
+        clusterGood = false; // latched in the client until a restart: every read is refused from here on
       }
       health.event(e);
     },
@@ -529,6 +552,9 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   const reporter: SlotReporter = Object.freeze({
     report: (channel: 'stream' | 'http' | 'http-2', slot: unknown): void => {
       health.reported(channel);
+      if (channel === 'stream' && typeof slot === 'bigint') {
+        streamSlot = { slot, at: monoNow() };
+      }
       slotFeed.report(channel, slot);
     },
   });
@@ -563,11 +589,12 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   const accounts: ReadClient['accounts'] = (keys, opts) => client.accounts(keys, opts);
   const vetReads = Object.freeze({ accounts, programAccounts: ((q, opts) => client.programAccounts(q, opts)) satisfies ReadClient['programAccounts'] });
   const poolReads = Object.freeze({ accounts });
-  const p0Reads: Pick<ReadClient, 'verifyCluster' | 'needsClusterCheck' | 'chainTime' | 'rentExemptMinimum'> = Object.freeze({
+  const p0Reads: Pick<ReadClient, 'verifyCluster' | 'needsClusterCheck' | 'chainTime' | 'rentExemptMinimum' | 'slot'> = Object.freeze({
     verifyCluster: () => client.verifyCluster(),
     needsClusterCheck: () => client.needsClusterCheck(),
     chainTime: (opts) => client.chainTime(opts),
     rentExemptMinimum: (bytes, opts) => client.rentExemptMinimum(bytes, opts),
+    slot: (opts) => client.slot(opts),
   });
   const p3Reads: Pick<ReadClient, 'recentSignatures'> = Object.freeze({ recentSignatures: (of, q, opts) => client.recentSignatures(of, q, opts) });
 
@@ -781,6 +808,13 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
       }
       return { r: isStopped() || rents.learn(job.bytes, r.value) ? 'ok' : 'failed', retryAt: null }; // P150: a rent not believed is asked again
     }
+    if (job.kind === 'slot') {
+      const r = await p0Reads.slot({ priority: 'P0', feature: 'slot' }); // the client itself tells the feed what it read
+      if (!isStopped() && lag.poll(r.ok ? r.value : null, monoNow(), streamSlot)) {
+        stream.recycle(); // the next connection may reach a node that keeps up
+      }
+      return r.ok ? { r: 'ok', retryAt: null } : { r: 'failed', retryAt: retryOf(r.failure) };
+    }
     const reading = await p0Reads.chainTime({ priority: 'P0', feature: 'clock' });
     if (isStopped()) {
       return { r: 'none', retryAt: null };
@@ -796,7 +830,8 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     return reading.why === 'failed' ? { r: 'failed', retryAt: retryOf(reading.failure) } : { r: 'none', retryAt: null };
   };
   const p0Step = async (): Promise<void> => {
-    const job = p0.next(mono.nowMs(), p0Reads.needsClusterCheck());
+    const began = mono.nowMs();
+    const job = p0.next(began, p0Reads.needsClusterCheck());
     if (job === null) {
       return;
     }
@@ -804,7 +839,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     try {
       end = await runP0(job);
     } finally {
-      p0.done(job, end.r, mono.nowMs(), end.retryAt);
+      p0.done(job, end.r, mono.nowMs(), end.retryAt, began);
     }
   };
 
@@ -901,17 +936,9 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   const loops: Readonly<Record<LoopName, Loop>> = Object.freeze({
     tick: loopOf('tick', D.tickMs, tickStep),
     health: loopOf('health', D.secondMs, healthStep),
-    p0: loopOf('p0', D.secondMs, p0Step),
+    p0: loopOf('p0', D.p0Ms, p0Step),
     p3: loopOf('p3', D.secondMs, p3Step),
   });
-
-  const monoNow = (): number => {
-    try {
-      return mono.nowMs();
-    } catch {
-      return Number.NaN;
-    }
-  };
 
   return Object.freeze({
     start: (): void => {
@@ -949,6 +976,20 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
       }
     },
     mints: () => flow.mints(),
+    why: () => {
+      if (isStopped()) {
+        return null;
+      }
+      if (isBlocked || !clusterGood) {
+        return isBlocked ? 'provider-blocked' : 'cluster';
+      }
+      try {
+        return slotFeed.currentSlot() === null ? 'slot' : null;
+      } catch {
+        return 'slot';
+      }
+    },
+    held: (r: HeldRequest): Promise<HeldOutcome> => (isStopped() ? Promise.resolve(HELD_STOPPED) : vetting.held(r)),
     entryRefusal: (k: 'token-expired' | 'money-check-stale'): void => {
       health.entryRefusal(k);
     },
