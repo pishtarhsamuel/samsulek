@@ -10319,3 +10319,257 @@ Tests: 14 new ones by the test author of 3k-5b, from this section alone; 6 of to
 One more old test changed with it (exit-loop-pool, "no pool yet"): marks now get their turn beside failing sales, so when the new pool comes with a good price a mark may read it first, and rule 5 has no reason to sell any more. The test now uses a price at which the coin has to be sold.
 Both reviewers read the fix round before its commit; the correction of P283 is looked at in R8.
 Beside it: the random test of planExit failed once in the full run, since a random address spelled "secret" (seed 238462976). T1 refuses the buy of such a coin already (STORAGE_DESIGN, "One exception, written down"), so the test draws no such address now; the planner is unchanged.
+
+### 24.26 Step 3k-7 in detail: the run loop, in two parts (3k-7a, 3k-7b)
+
+Written against 2950d6b. The step adds the one loop that looks after the engine every second: it sees the KILL file, checks the money, settles orders a crash or fault left behind, watches the disk and its own lateness, and cleans up once a day.
+It also adds the two breakers the data plane does not know, RESOURCES and TELEGRAM_DOWN. It buys nothing, sells nothing, starts no process and lifts nothing: no halt, no pause, no KILL. 3k-8 builds the process around it and calls it, never the other way.
+
+#### 1. Where s.24.9 is outdated or wrong
+
+| s.24.9 says | Now |
+|---|---|
+| owner requests end here, every 1 s | dropped: the exit loop ends them (P224) |
+| `applyDueTx` every 60 s | left out (P246): in paper nothing can wait (`LIVE_ARMED_IN_PAPER` is false). C165 |
+| openings without an order, every 60 s | left out (P246): no buy exists yet, and the boot abandons them. C166 |
+| reconcile also 130 s after a failed `recoverAtBoot` | no job of its own: the first step reconciles, and `needsReconcile()` asks again (P254) |
+| engine.ts hands on `held` and `readWhy` (s.24.14) | built (s.24.24): `engine.data.held`, `engine.data.why`, `engine.slotLead`; engine.ts does not change |
+| alerts name one position; five /help lines; /status shows running stop orders and those that gave up | built (3k-2, 3k-5, C144) |
+| a builder for a `flag` line | left out: KILL and every halt have their audit row, and nothing reads such a line |
+
+"No stop is ever limited" (C146) is built (P181). `entryRefusal` (C119) is Phase 4's (C138).
+
+#### 2. Decisions
+
+- **P245, the split.** 3k-7a: `app/own-breakers.ts`, `app/run-loop.ts`, one fault site, the alert texts, the TypeError of C43. 3k-7b: what is written down and shown: the `health` and `boot` lines, the late sinks, /status, /help, the refusals, superseded questions. 7a takes any `AlertSink` and any `HealthLog`, so it works and is tested without 7b.
+- **P246, no job that nothing needs yet.** `applyDueTx` and the openings job come with what makes them necessary (C165, C166). No `RunLoop.running()`: the set is 3k-8's own.
+- **P247, the two breakers are made before the engine**, for `PaperEngineOptions.breakers` needs them at its start and the run loop needs the engine. So they are one small object in its own file. RESOURCES is open until the first step, TELEGRAM_DOWN until Telegram is bound and has polled. Without a token it is never bound: that process can never buy.
+- **P248, the quiet time is shown as open** (`until: null`), without an end time. T1 and the buy gate refuse the same for both. So no wall clock is needed, and a clock step cannot shorten it.
+- **P249, RESOURCES** is open when stopped, when the monotonic clock is unreadable or went back, before the first step, and for 10 minutes after the last bad moment; then 5 quiet minutes. Bad: steps over 5 s late for 30 s; a gap over 60 s on either clock (P196); more than 3 restarts in 30 minutes, or an unreadable count (bad moment: the start); free space unreadable. Asked by T1 it also judges the age of the last step, so a dead loop closes entries by itself after 36 s (1 + 5 + 30).
+- **P250, TELEGRAM_DOWN** is open when not bound, `ready()` is not true, `down()` is not false, or either throws; then 5 quiet minutes. It is asked fresh at every `breakers()`. No alert: the Telegram loop has its own. Only the log line is new.
+- **P251, KILL goes first**, before any clock is read. Present: `latch.markKill()` at once, then `persistKillTx('sentinel')`. `set` or `already`: not asked again in this process, for KILL is lifted only with the bot stopped (P191). `failed`: again after 15 s; the latch and T1's own look at the file hold meanwhile.
+- **P252, a busy database.** One busy write blocks everything for 5 s. After a busy answer the loop starts no other database job in that step and for 15 s; a pending KILL write does not wait for that. 15 s is s.24.23's number for the same reason (`EXIT_LOOP_RULES.mediumMs`).
+- **P253, `observe()`** is `exits.look()`, then `observeDayTx`: synchronous, never throws, returns nothing. The 5 s job and the entry step use the same function. When `look()` throws there is NO observation: old marks must not trip a stop (C151). It does not wait for P252's pause: the buy that asked needs it.
+- **P254, the reconciler** runs in the first step, every 5 minutes, and at most once a minute while `needsReconcile()` is true. After an error: again after 60 s. Always with the shared `running` set.
+- **P255, the disk.** Under 300 MB: `persistHaltTx('disk-db')` and an own alert, for that function is silent when it works. Unreadable: RESOURCES stays open while it is, but no lasting halt: a call that fails on Windows must not halt the bot for good (C167). 300 MB is read as 300 x 1,048,576 bytes, the stricter reading (it halts earlier).
+- **P256, the daily clean-up** runs only on a clock the guard trusts, else a minute later: a wrong clock must not delete.
+- **P257, /status** gets the new facts from one function that 3k-8 hands in. A part that cannot be read shows "unknown"; /status never fails for it.
+- **P258, before the log and the queue exist**, alerts and breaker changes wait in memory: the oldest 200 of each are kept, the rest counted.
+- **P259, a superseded question is dropped, not skipped**: skipped rows would stay queued for ever. The schema allows `overflow` and `rejected` only; `overflow` is used (/status: "dropped"), so no migration. The sender does it just before the send, so it never hits a message on its way.
+
+#### 3. Step 3k-7a
+
+**3.1 `src/app/own-breakers.ts` (new)**
+
+```ts
+export const OWN_BREAKER_RULES = Object.freeze({
+  everyMs: 1_000, // s.24.9
+  lagMs: 5_000, lagForMs: 30_000, restartsMax: 3, normalMs: 600_000, // RISK_POLICY s.8, RESOURCES
+  gapMs: 60_000, // P196
+  quietMs: 300_000, // RISK_POLICY s.7
+});
+export interface TelegramState { ready(): boolean; down(): boolean } // the Telegram loop has both
+export interface OwnBreakers extends BreakerSource {
+  telegram(t: TelegramState): void; // once; a second call or a missing function: TypeError
+  step(wallMs: number | null): void; // the run loop, at the begin of each step
+  disk(known: boolean): void; // the run loop, after each look at the free space
+  stop(): void; // final: RESOURCES open
+}
+/** restarts: the starts in the 30 minutes before this one; null: unreadable. */
+export function createOwnBreakers(o: { readonly mono: MonoClock; readonly alerts: AlertSink; readonly log: HealthLog; readonly restarts: number | null }): OwnBreakers;
+```
+
+A missing part, or `restarts` neither null nor a whole number from 0: TypeError. After that only `telegram()` can throw; a sink or log that throws is swallowed (no latch exists yet). `step(wall)`, with `at` the monotonic clock (not finite, or below the last one: bad, why `clock`; the next good reading starts afresh and is a bad moment), in this order:
+1. The first step ends `starting`. `restarts` null or over 3: the bad moment is the time of creation (this step's, if the clock was unreadable then), why `restarts`.
+2. Gap: the larger of `at - last` and `wall - lastWall` (left out when one is null; a wall that went back is the time guard's). Over `gapMs`: bad now, why `slept`.
+3. Late: `at - last - everyMs`. Over `lagMs`: `lagSince` becomes, if not set, `last + everyMs + lagMs`; else it becomes null. `at - lagSince >= lagForMs`: bad now, why `lag`.
+4. The disk is unknown: bad now, why `disk-unknown`.
+5. Open while `at < lastBad + normalMs`, then quiet for `quietMs`, then closed. `starting` counts as open, so the quiet time follows it too.
+6. TELEGRAM_DOWN moves the same way (open, quiet, closed), why `not-bound`, `not-ready`, `down`, `unreadable` or `clock`.
+
+- Log: each change `{ breaker, venue: null, to: 'open' | 'quiet' | 'closed', why }`; for quiet and closed the why is `normal`.
+- Alerts, RESOURCES only, warn, each why once per opening but `slept` each time: `lag` and `clock` -> `loop-late`; `slept` -> `slept`, codes `['seconds:<n>']`; `restarts` -> `restart-loop`; `disk-unknown` -> `disk-unknown`. None for `starting` and `stopped`. Closed after an alerted opening: `breaker-clear:resources` info.
+- `breakers()`: a new frozen list, RESOURCES then TELEGRAM_DOWN, only those open or quiet, each `{ name, scope: { kind: 'all' }, until: null }`. It logs and changes nothing and never throws: when anything inside goes wrong, or the clock is unreadable, both are open.
+
+**3.2 `src/app/run-loop.ts` (new)**
+
+```ts
+export const RUN_LOOP_RULES = Object.freeze({
+  everyMs: 1_000, observeMs: 5_000, pruneMs: 86_400_000, // s.24.9
+  heldMs: 300_000, // C45
+  reconcileMs: 300_000, // ENGINE s.5
+  reconcileAgainMs: 60_000, // s.24.23: at most once a minute
+  diskMs: 300_000, diskMinBytes: 314_572_800, // ARCHITECTURE s.12; RISK_POLICY s.8 (P255)
+  pruneAgainMs: 60_000, retryMs: 15_000, // P256, P252
+});
+export interface RunLoopDeps {
+  readonly engine: EngineDeps;
+  readonly guard: VerdictGuard; // engine.time.guard
+  readonly exits: Pick<ExitLoop, 'look' | 'needsReconcile'>;
+  readonly reconcile: Pick<ReconcileDeps, 'decisions' | 'ids' | 'running'>;
+  readonly breakers: Pick<OwnBreakers, 'step' | 'disk' | 'stop'>;
+  readonly freeBytes: () => number | null; // BORDER, 3k-8
+  readonly mono: MonoClock;
+  readonly timers: Pick<Timers, 'after'>;
+}
+export interface RunLoop {
+  start(): void; // a second call does nothing
+  stop(): void; // final; also stops the breakers
+  observe(): void; // the entry step's `observe` (C53, C138)
+}
+export function createRunLoop(d: RunLoopDeps): RunLoop;
+```
+
+`createRunLoop` throws a TypeError for a missing part, and makes the one day watch, `createDayWatch({ alerts, latch, startedAt: engine.clock.now() })`: a clock that throws there refuses the start. Nothing else here throws. The loop is `createLoop<'run'>` of app/loops.ts: a late step runs once, not once for each one missed. One step, all synchronous, each row in its own try:
+
+| # | Job | When | Result |
+|---|---|---|---|
+| 1 | KILL (P251) | every step, until stored | needs no clock; a `present()` that throws counts as present |
+| 2 | clocks | every step | `breakers.step(wall)`; wall null when `engine.clock.now()` throws. Monotonic clock not finite: the step ends here |
+| 3 | held orders | every step | an id of `running` seen for over 5 minutes (monotonic): `order-held-long` warn, once per order; an id that is gone is forgotten. Nothing is done to the order |
+| 4 | `observe()` | 5 s after the last one, whoever called it | error with `halt: 'not-tried'` is busy |
+| 5 | `reconcilePaperTx` | P254 | `error:storage-busy` is busy |
+| 6 | free space | first step, then 5 min | null, not finite, negative or a throw: `disk(false)`. Else `disk(true)`; under the limit `persistHaltTx(engine, 'disk-db')`: `set` -> `disk-low` warn; `already` -> nothing; `failed` (it alerted itself) -> P252's pause, again after 15 s |
+| 7 | clean-up | first trusted step, then 24 h | `pruneBans(tx, now)`, then `pruneRequests(tx, now)`, a transaction and a try each, written in place (C32) |
+
+- Rows 4 to 7 do not start in P252's pause; they stay due and run when it ends. A throw in a row: `faults.report('run-loop', classify(e))`, and that row waits 15 s; the others run. A TypeError latches entries (`error:unexpected`): it is a bug.
+- A wall clock that is unreadable, back or ahead: `observeDayTx` and the reconciler answer with their own errors or halts (`clock-wall-mono:paper`), the clean-up waits. The loop has no opinion of its own.
+- After `stop()`: no timer, and `observe()` does nothing.
+
+**3.3 Small changes**
+- `app/faults.ts`: `FaultSite` gains `'run-loop'`, no exit site.
+- `app/reconcile-tx.ts`: `recoverAtBoot` first throws a TypeError when `running.size` is not 0 (C43, not built until now). The only throw of that file.
+- `telegram/format.ts`, `ALERTS` (Telegram drops the seconds of `slept`; only the console shows them):
+  - `loop-late`: "The bot was more than 5 seconds late for 30 seconds, or its clock could not be read. No new buys until 10 minutes are normal. Selling goes on."
+  - `slept`: "The bot stood still for more than a minute (did the PC sleep?). No new buys for 15 minutes. Check /positions."
+  - `restart-loop`: "The bot was started more than 3 times in 30 minutes, or it cannot count its starts. No new buys for 15 minutes."
+  - `order-held-long`: "An order has been running for more than 5 minutes. The bot waits for it."
+  - `disk-low`: "Less than 300 MB is free on the disk. New buys are stopped until you make room and lift the halt at the PC. Selling goes on."
+  - `disk-unknown`: "The bot cannot see how much disk space is free. No new buys until it can. Selling goes on."
+  - `breaker-clear:resources`: "The bot runs normally again. New buys may start, unless something else stops them (/status)."
+
+**3.4 Failure modes**
+
+| What fails | How it is seen | What the bot does |
+|---|---|---|
+| another program locks the database | busy answers | one 5 s wait, then 15 s without this loop's jobs; the third busy fault in 10 minutes latches and asks for the disk halt (built) |
+| KILL cannot be stored | `failed` | no buys in this process at once; a new try every 15 s; a fatal alert |
+| the loop dies (no timer) | the last step gets old | RESOURCES opens by itself after 36 s; exits go on; nobody reconciles |
+| the PC sleeps | Windows: both clocks jump (UNVERIFIED, U52); Linux: the wall alone | `slept`; the exit loop forgets old marks first. Linux: the time guard also halts, and the owner lifts it |
+| the Telegram loop ended | `ready()`, `down()` | TELEGRAM_DOWN: no buys; exits go on |
+| a fatal fault of the database | `onFatal` (3k-8) | 3k-8 calls `stop()` |
+
+**3.5 Tests to write first (P: plant a bug here)**
+
+New `tests/unit/app/own-breakers.test.ts`; fakes: a settable `mono`, recorders for alerts and log, a settable Telegram:
+1. Before the first step both are open, nothing alerted. After it RESOURCES is quiet (still listed, `until: null`) for 300,000 ms, then gone (P: quiet left out).
+2. 5,000 ms late on every step for a minute: never open. 5,001 ms: open at the first step 30,000 ms after `lagSince` (P: `>=` for `>`). One step in time starts the count again (P).
+3. One block of 36,000 ms between two begins opens, 35,999 does not. Without any step `breakers()` alone says so too (P: judged only in `step`).
+4. Restarts 3: only the start's quiet time. 4 and null: open until creation + 600,000, then quiet; `restart-loop` once (P: 3 for 4).
+5. Gap 60,000 on either clock: nothing. 60,001 on the monotonic, and on the wall alone: open, `slept` (P: one clock only). A second sleep alerts again and starts the 10 minutes again.
+6. The wall 10 minutes back: nothing. The monotonic clock back, NaN or throwing: both open; readable again: 10 minutes more.
+7. Telegram not bound; `ready()` false; `down()` true; either throws or answers undefined or 1: open (P each). Good: quiet 300,000 ms, then closed. Down again between two steps: open at once. Never an alert.
+8. `stop()`: RESOURCES open for ever, also after more steps. A throwing sink or log: all goes on. A second `telegram()`, a missing part: TypeError.
+
+New `tests/unit/app/run-loop.test.ts`, over exit-loop-world.ts (real database, T1, T3, marks, exit loop) with the real own breakers and a settable `freeBytes`:
+
+9. The KILL file appears: latched in the next step, stored with source `sentinel`, then no more writes. A busy database first (faulty-db.ts): `killSeen()` at once, stored 15 s later (P: marked only after the write). Also with a monotonic clock that throws.
+10. C151, C155: a position is open, the exit loop never stepped after the gap, both clocks go 6 minutes ahead. The next step observes and no stop trips (P: no `look()`; P: `look()` after). The same through `observe()` alone. `look()` throws: no snapshot, one `run-loop` fault.
+11. `observe()` returns undefined, and the snapshot is stored when it returns, before any microtask. The 5 s job then waits 5 s from there.
+12. An order held in `running` for 10 minutes stays `submitted` through every reconcile (P: another Set handed on); taken out, the next one settles it. `order-held-long` comes once, over 300,000 ms, and again only for another order.
+13. `needsReconcile()` true for 5 minutes: at most one reconcile a minute (P). After an error none before 60 s.
+14. Rows 3 to 7 throw in turn (one hostile part each): all others still run (P: one shared try); the thrower is asked again after 15 s, not before.
+15. Busy at row 4: rows 5 to 7 start no transaction in this step or for 15 s (P); `observe()` called by hand still runs.
+16. 314,572,800 bytes free: nothing. One less: the `disk-db` halt and one `disk-low`; 5 minutes later no second alert. null, NaN, -1, a throw: no halt, RESOURCES open; readable again: 10 minutes, then quiet.
+17. The clean-up does not run on an untrusted clock (P), runs once it is trusted, then not for 24 h. `pruneBans` failing does not stop `pruneRequests`.
+18. Nothing is lifted: with KILL, the pause and a halt stored, 48 hours of steps leave the three as they are.
+19. `stop()`: no later timer, `observe()` writes nothing, RESOURCES open. Each missing part: TypeError.
+
+In reconcile-tx.test.ts: `recoverAtBoot` with one id in `running` throws and changes no row (P). In format.test.ts: the new texts are sendable. Of today's tests only import-graph.test.ts changes.
+
+**3.6 Import rules**
+- `RESTRICTED_FILES`: app/run-loop.ts and app/own-breakers.ts only from `cli/start.ts` (types are free). Canaries refused: app/engine.ts, app/exit-loop.ts, app/telegram-loop.ts, cli/setup.ts, `cli/Start.ts`.
+- `RUNTIME_IMPORTS_ONLY`: own-breakers.ts none; run-loop.ts the six files of the next line that it takes a value from, and app/loops.ts.
+- `NAMED_IMPORTS_ONLY`, run-loop.ts: approve-tx `alertSafely`, `persistKillTx`, `persistHaltTx`; day-tx `observeDayTx`, `createDayWatch`; reconcile-tx `reconcilePaperTx`; faults `classify`; repo-flags `pruneBans`; repo-requests `pruneRequests`; own-breakers nothing (type only).
+- Canaries refused in run-loop.ts: `finishRequest`, `recoverAtBoot`, `demote`, and app/exit-loop.ts, app/config-tx.ts, app/jump-tx.ts. So it cannot lift, sell or buy.
+
+#### 4. Step 3k-7b
+
+**4.1 Lines and late sinks**
+- `ops/decision-log.ts`: `DECISION_KINDS` gains `'health'` at the end (not synced). New `futureDayFiles(dir: string, at: number, fs?: LogFs): number | null`: the day files dated more than one day after `at`, by `rotate`'s rule; no folder: 0; unreadable: null. Never throws.
+- `app/decisions.ts`: `healthLine(c: Parameters<HealthLog['change']>[0], at: number)`: codes `breaker:<name in lower case, _ as ->`, `to:<to>`, `why:<why>`, and `venue:<venue>` if any. `bootLine(r: BootReport, more: { restarts: number | null; futureDays: number | null }, at: number)`: codes `boot:paper`, each warning, `halt:<reason>` each, `restarts-unknown` or `log-days-unknown` for a null; nums `schemaVersion`, `kill`, `abandoned`, `openingsWithOrders` (counts, never ids), `restarts`, `futureDays`.
+- New `app/log-wiring.ts` (C44) opens the log, makes the one writer, and turns changes into lines on the guarded clock:
+
+```ts
+export interface LogWiring { readonly decisions: CountingDecisionWriter; readonly health: HealthLog; boot(r: BootReport, restarts: number | null): void; close(): void }
+export function openLog(o: { readonly dir: string; readonly clock: Clock; readonly latch: EntryLatch; readonly alerts: AlertSink; readonly faults: FaultSink; readonly fs?: LogFs }): LogWiring;
+```
+
+  `boot` writes the boot line and, with `futureDays` over 0, one alert `log-rotation-stopped` warn: "A log file has a date in the future, so old logs are not deleted. Delete the file with the wrong date in the log folder." Once is enough: a running log refuses lines a day ahead, so it cannot make such a file. A missing part: TypeError; after that nothing throws (a clock that throws: a `run-loop` fault, the line is lost).
+- New `app/late.ts` (P258), for 3k-8 before the queue and the log exist:
+
+```ts
+export const LATE_MAX = 200; // s.24.14
+export function lateAlerts(also: AlertSink | null): AlertSink & { bind(to: AlertSink): void };
+export function lateHealthLog(): HealthLog & { bind(to: HealthLog): void };
+```
+
+  The oldest 200, in order. `bind` hands them on, then all goes straight through; what comes in during `bind` goes after them. Alerts lost: one `alert-queue-overflow` warn at the end. `also` (the console) gets every alert at once. A target that throws loses that entry only. A second `bind`: TypeError. Kept lines get the time of `bind`.
+
+**4.2 /status, /help, refusals**
+- New `app/status-facts.ts`: `statusFacts(p: { breakers: BreakerSource; exits: Pick<ExitLoop, 'report'>; slots: SlotSource; records: { counts(): RecordCounts }; restarts: number | null }): StatusFacts`, each part in its own try, null when it throws. The type is in `telegram/format.ts`:
+
+```ts
+export interface StatusFacts {
+  readonly breakers: readonly string[] | null; // lower case, _ as -, each once
+  readonly chainSeen: boolean | null; // the slot feed knows a slot
+  readonly cannotSell: readonly string[] | null; // own position ids
+  readonly records: { readonly paused: number; readonly slow: number; readonly impossible: number; readonly notLater: number } | null;
+  readonly restarts: number | null;
+}
+```
+
+- `TelegramLoopOptions` gains `facts: () => StatusFacts` (BORDER, 3k-8); the loop puts it into `OwnerMemory` beside `telegramDown`. `StatusView` gains `facts: StatusFacts | null`, null when it throws.
+- `statusText` hands `fitted` as second argument, in this order: `Buys stopped by:` (room 100); `Chain seen: yes|no`; `Cannot be sold now:` (room 160); `Records: paused n, slow n, impossible n, late n`; `Restarts in 30 min: n`. A null: `unknown`. Today's lines stay first: 874 characters at their longest (s.24.23), so the breakers always fit.
+- `helpText`, a last line: "No answer means it was NOT done: send it again, or type fomo kill at the PC."
+- `telegram/commands.ts`: `looksLikeStop(text: string): boolean`: after spaces and an optional `/`, the first word in any case is stop, halt, pause, kill, panic or sell. `Parsed` does not change. `refusalText(reason, name, stop = false)` then adds the line "Nothing was stopped."; owner.ts hands in `looksLikeStop(text)`.
+- `ALERTS`: new `telegram-unauthorized`: "Telegram refuses the bot's token: it can read and send nothing, and new buys stop. Selling goes on. To stop the bot, type fomo kill at the PC." `telegram-conflict` gets the same last sentence. After a 401 nothing is sent, so that text reaches the owner on the console only (3k-8).
+
+**4.3 Superseded questions.** `storage/repo-telegram.ts`: `dropClosedQuestion(tx: Tx, at: number, id: number, nonce: string): boolean`: the question is open (the existing `CONFIRMATION_OPEN`): false, nothing written; else the message is dropped with `overflow`: true. No longer waiting: row-count, as `markSent`. `sendOnce` asks it, for a row with a nonce, in a transaction written in place before the send. True: the line `question-superseded`, no send, return 0.
+
+**4.4 Tests to write first**
+
+20. Each breaker change gives one `health` line with exactly these codes; a why that is no code: `bad-code`. The boot line holds counts, never an id or an address (P: `abandoned` as ids).
+21. `futureDayFiles`: today and tomorrow 0, two days ahead 1 (P: one day); other names not counted; no folder 0; unreadable null. The alert comes once, or not at all.
+22. `late.ts`: 201 early alerts: the first 200 in order, then `alert-queue-overflow` (P: the newest kept); 200 health lines in order; one that comes during `bind` is last; a throwing target; `also`.
+23. /status: today's longest view with the longest facts is at most 1,000 characters and shows the breakers. Each part throwing alone: `unknown`, the rest right (P: one shared try). `facts` throwing: /status still answers. A breaker open for two venues is named once.
+24. /help has the sentence and fits. `/Kill`, `kill`, `/stop`, ` STOP now`, `/kill now`, `/sell x`: "Nothing was stopped." (P: without the slash). `/status now`, `/foo`, `stopwatch`: not.
+25. Two questions queued, the second supersedes the first: only the second is sent, its buttons work, `overflow` is 1 (P: both sent). An open one is sent. One superseded while on its way ends as sent, without a fault. For /set and for /panic.
+
+Today's tests that change: decision-log.test.ts and decisions.test.ts (exports, kinds); format.test.ts (`STATUS` gets `facts`, the longest status); owner.test.ts, owner-stop-world.ts, owner-stop-lost.test.ts (`memory.facts`); telegram-loop.test.ts, telegram-loop-stop.test.ts (the option `facts`); import-graph.test.ts.
+
+**4.5 Import rules.** `ops/decision-log.ts` also from app/log-wiring.ts; its canaries for all others stay. log-wiring.ts, late.ts and status-facts.ts only from `cli/start.ts` (canaries refused: app/engine.ts, app/run-loop.ts, app/telegram-loop.ts, `cli/Start.ts`). At run time late.ts and status-facts.ts import nothing; log-wiring.ts only ops/decision-log.ts, app/decisions.ts, app/faults.ts and `alertSafely` of app/approve-tx.ts.
+
+#### 5. Needs and offers
+
+Needs, all built: `ExitLoop.look`, `needsReconcile`, `report`; `TelegramLoop.ready`, `down`; `PaperEngine.deps`, `time.guard`, `slotFeed`, `records`, `report`, `ids.seedId`. What 3k-8 does with this step, in s.24.5's order:
+1. `run/starts.json` -> `restarts`: the starts in the 30 minutes BEFORE this one; unreadable: null (BORDER).
+2. `lateAlerts(console)`, `lateHealthLog()`, `createOwnBreakers`, then the engine with them. Then `openLog`, `bind(log.health)`, `log.boot(...)`, and `recoverAtBoot` with the one `running` set, still empty.
+3. The exit loop, then `createRunLoop` with that same set; both start. Then the Telegram loop with `facts: () => statusFacts(...)`, `lateAlerts` bound to its sink, `breakers.telegram(loop)`.
+4. `freeBytes`: statfs of the data folder, available blocks times block size; null on any error (BORDER).
+5. Its stop calls `runLoop.stop()` first (s.24.10, 1). The 20 s, 5 s and 5 s, the second Ctrl+C and the exit codes are 3k-8's. A stop never waits for this loop: a step has no await.
+
+| # | Condition | Due |
+|---|---|---|
+| C165 | `applyDueTx` becomes a job here, every 60 s, with `config-clock-behind` at most once an hour (C53), before anything can queue a loosening | Phase 8 |
+| C166 | openings without an order over 120 s old are abandoned by a job here, before the first paper buy | Phase 4 |
+| C167 | statfs on the owner's Windows PC gives the true free space (U54); until it works there, "unknown" keeps entries off | 3k-8, 3k-9 (`fomo.cmd check`) |
+| C168 | a test of 3k-8's wiring: the paper step, `recoverAtBoot` and the run loop have the very same `running` set | 3k-8 |
+| C169 | a dropped /kill or /panic question takes its words "New buys are stopped now (paused)" with it; /status shows the pause. The runbook says so | 3k-9 |
+
+#### 6. For the reviewers, and not verified
+
+- Riskiest: (1) the 15 s after a busy answer: the money check may be 20 s old; T1 refuses a buy on one over 30 s. (2) Unreadable free space is no halt (P255). (3) KILL is not looked at again once stored (P251): right only while it cannot be lifted under a running bot. (4) A dead run loop is seen only by RESOURCES. (5) `overflow` for a superseded question (P259).
+- Without a source in RISK_POLICY, ENGINE or ARCHITECTURE: the 15 s (s.24.23), the 200 kept entries (s.24.14), the 60 s after a failed reconcile or a refused clean-up (from s.24.23's "at most once a minute").
+- For the owner: nothing to decide. Good to know: no new buys for at least 5 minutes after every start, and for 15 after a sleep or too many restarts.
+- Not verified: no test, typecheck or lint was run. What both clocks do when Windows sleeps (U52); statfs on Windows (U54); the 874 characters are s.24.23's count.
