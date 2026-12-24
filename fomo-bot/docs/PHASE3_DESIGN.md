@@ -10958,3 +10958,38 @@ The tests (37 in five new files, and the import rules) are by the test-engineer,
 - Seen by hand (a throw-away folder, a real terminal, no token, 25 s): setup 0, start 0 after Ctrl+C. A first start also warns `no-audit-anchor`, as it must: the runbook says so. Node prints two experimental warnings at each start.
 - Planted bugs: 65 on start.ts, 4 on the two changes below it: all caught but two that change nothing (a `token` variable nobody reads; Node hands an unhandled rejection to `uncaughtException` anyway). Seven were missed at first: the connections between the parts, now held by start-wiring.test.ts (5 tests, by the main session).
 - UNREVIEWED until R8. Not proven here: Windows, Ctrl+Break, C170 and an hour on the real network (3k-9).
+
+### 24.28 Review R8: the fix round (P286 to P290)
+
+Both reviewers approved 3k-7 and 3k-8 (2950d6b..f5c2e6e), without a BLOCKER or HIGH; the security MEDIUM is due before a real token is typed, the risk MEDIUM before the first paper buy. All of it is fixed here. Accepted as built: P283's correction, R664,
+P262, P268 with C171, `hurry`, `endWaitMs`, `START_RULES.keep`, `createOverlaySource` for cli/start.ts, `also`, `openPositions()`, `setup-not-closed` without a test, `overflow` for questions and messages that are no longer true.
+
+- **P286, the end of a hidden question (security S1).** Today the first Enter, or a line that is no answer, turns raw mode off at once: what is pasted after it is shown and read by the shell as a command, a token too. Now a hidden question that has its answer (given or none) stays in raw
+  mode, keeps listening and throws away what comes, until `HIDDEN_END.quietMs` (300) passed without input, at most `HIDDEN_END.maxMs` (2,000) after the answer. Only then raw mode ends, the line feed is shown and the answer is returned. Ctrl+C (`\x03`) in that time makes it none. The end or an error of the input
+  ends the wait at once and keeps the answer. A question that is not hidden ends as today. The waits come from core/clock.ts (`systemTimers`). No raw mode at all: as today, at once.
+  The prompt says what to paste: "Telegram bot token (paste only the token; it is not shown; Enter alone: no Telegram, no buying):".
+- **P287, a program is imported by nobody (security S2).** Of src/cli/ only cli/terminal.ts may be imported at run time, by any file, in any form (static, dynamic, re-export); types stay free. Canaries for start, setup, pair, kill and reset-halt, from cli/ and from app/.
+- **P288, what a refused start says (security S3).** `bootText`: for the code `boot:path` as today; for every other code "The start is refused (<code>). Delete nothing, move nothing: see the runbook." The error's own words are not shown then.
+- **P289, a start and a stop are told each time (risk 1 and 2).** `TELEGRAM_RULES.lifeCodes`: `bot-started`, `bot-stopped`, `bot-stopped-open`, `run-lock-lost`, `uncaught`. `queueAlert` gives them `send_after = at`, whenever one was last sent; one that still waits is counted up as today.
+  And `dropOldLife(tx, at): number` drops every waiting alert of `TELEGRAM_RULES.staleCodes` (`bot-started`, `bot-stopped`, `bot-stopped-open`; drop reason `overflow`: no migration), and says how many. The Telegram loop calls it once, at the very begin of `run()`, before anything is sent or queued: what waits then is of an earlier run and no longer true. A failure there is
+  reported as the loop's other faults are, and the loop goes on. Replies and all other alerts of the earlier run stay; why it died (`uncaught`, `run-lock-lost`) is told by the next start, before `bot-started`. (The test author's doubt: the first form dropped these two as well.)
+  And the stop waits its 5 s for the message whenever the Telegram loop runs and is not known to be down, no longer only after a first finished poll, which takes up to 25 s (the test author's other doubt).
+- **P290, a KILL that could not be marked as new (risk 3).** `askKill` answers `'kept'` when the file is there and could not be written. `kill` then says "KILL was set already and stays set. It could not be marked as new: if a .\fomo reset-halt is waiting for its code, close that window." and exits 0.
+
+**Tests to write first**
+1. The keyboard of terminal-question.test.ts with a hand clock, or real time of at most 3 s in all: the paste in two and in three parts (P: the rest is shown; P: raw mode ends before it came); a stray Enter, then a token 20 ms later: the answer is '', nothing shown; quiet after 300 ms; input without end: at most 2 s; Ctrl+C in the
+   wait: none; `end` in the wait: the answer at once; nobody listens afterwards; a question that is not hidden: no wait.
+2. P287's canaries; the real tree passes.
+3. `bootText`: path, and one other code without the error's words; start.ts on a folder whose books do not hold says it.
+4. repo-telegram: each life code is due at once although it was sent a second ago; another code waits as today; `dropOldLife` takes exactly the waiting alerts of the three stale codes, no reply, no sent one, none of another code. The loop: a waiting `bot-stopped` of an earlier run is never sent, a waiting other alert is; it is
+   dropped before the first send (P: after). start: two runs one minute apart give two starts and two stops on the phone, and nothing old arrives while the third goes on (P).
+5. `askKill` with a file that cannot be written (a folder of that name): `'kept'`; the program's words and exit 0.
+
+| # | Condition | Due |
+|---|---|---|
+| C173 | on the owner's PC: a made-up text of several lines pasted at the hidden prompt shows nothing, on the screen or in PowerShell's history (`Get-History` and the history file) | 3k-9 (`fomo.cmd check`) |
+| C174 | on the owner's PC: `.\fomo kill` from a second window reaches the running bot (the same data folder in both) | 3k-9 |
+| C177 | the runbook says: a token that ever stood on the screen: /revoke in BotFather; the token variable only from a hidden `Read-Host`, never typed in a command; the way out when Node itself fails (Ctrl+C in the bot's window, or an empty file `KILL` in the run folder); "dropped" messages in /status can be old questions and old stop messages; a /panic or /sell that a stop cut off is carried out at the next start, even days later; closing the window is a crash; no answer means it was not done | 3k-9 |
+
+**As built.** Tests by the test-engineer from this section alone (readings R730 to R733; 18 new ones), one more by the main session. The code passed them at the first run, but for the two doubts written into P289 above. The security reviewer's paste trial, run again on a real pseudo-terminal: nothing is shown or
+handed to the shell in any of its four cases. Planted bugs: 25, all caught. P289's fix is in now, not only before Phase 4.

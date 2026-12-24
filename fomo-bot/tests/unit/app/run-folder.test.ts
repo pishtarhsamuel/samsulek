@@ -201,7 +201,7 @@ describe('app/run-files.ts: the KILL file (P272)', () => {
   it('5: a folder named KILL counts as there, and is not deleted; one nobody can look at is there without a mark', () => {
     withDir((dir) => {
       mkdirSync(fileIn(dir));
-      assert.equal(askKill(dir), 'done', 'its presence is what counts');
+      assert.equal(askKill(dir), 'kept', 'there, but not marked as new (s.24.28, P290)');
       const mark = markOf(dir);
       assert.equal(clearKillFile(dir, mark), 'failed');
       assert.equal(lookKill(dir).there, true);

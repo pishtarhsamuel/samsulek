@@ -86,7 +86,7 @@ export async function runStart(p: StartParts, args: readonly string[]): Promise<
   const { dataDir } = begun;
   let token = begun.token;
   if (token === null && term.interactive) {
-    const typed = await term.ask('Telegram bot token (not shown; Enter alone: no Telegram, no buying):', { hidden: true });
+    const typed = await term.ask('Telegram bot token (paste only the token; it is not shown; Enter alone: no Telegram, no buying):', { hidden: true });
     if (typed === null) {
       return no('Nothing was started.');
     }
@@ -198,7 +198,7 @@ export async function runStart(p: StartParts, args: readonly string[]): Promise<
       });
       alerts.alert(Object.freeze({ code: open ? 'bot-stopped-open' : 'bot-stopped', severity: open ? 'warn' : 'info' }));
     }
-    if (telegram !== null && telegram.ready() && !telegram.down()) {
+    if (telegram !== null && telegramRuns && !telegram.down()) {
       await waitFor(() => false, RULES.sayWaitMs, true); // the running loop sends it: a second sender could send it twice
     }
     shutdown.abort();

@@ -16,6 +16,10 @@ export function runKill(p: Pick<OwnerParts, 'term' | 'host'>, args: readonly str
     term.say('KILL is set. No new buys. A running bot sees it within a second or two, a stopped one at its next start. It sells nothing: /panic sells. To lift it: .\\fomo reset-halt --clear-kill');
     return EXIT.ok;
   }
+  if (outcome === 'kept') {
+    term.say('KILL was set already and stays set. It could not be marked as new: if a .\\fomo reset-halt is waiting for its code, close that window.');
+    return EXIT.ok;
+  }
   if (outcome === 'no-folder') {
     term.say('There is no bot here. Nothing was stopped.');
   } else {

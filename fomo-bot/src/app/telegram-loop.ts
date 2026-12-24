@@ -35,7 +35,7 @@ import { isOwnId } from '../core/ids.ts';
 import { MESSAGE_MAX_CHARS, messageTextProblem } from '../core/redact.ts';
 import { isTimestamp } from '../core/time.ts';
 import { StorageError } from '../storage/sqlite.ts';
-import { claimPairing, dropClosedQuestion, markRejected, markSent, nextToSend, pruneTelegram, queueAlert, queueReply, readOffset, readOwnerId, readPairing, storeOffset } from '../storage/repo-telegram.ts';
+import { claimPairing, dropClosedQuestion, dropOldLife, markRejected, markSent, nextToSend, pruneTelegram, queueAlert, queueReply, readOffset, readOwnerId, readPairing, storeOffset } from '../storage/repo-telegram.ts';
 import { checkOwner, isPairClaim, pairClaimOf } from '../telegram/auth.ts';
 import { alertText, droppedText, pairCodeNoticeText, pairedText, repairedText, slowDownText, type StatusFacts } from '../telegram/format.ts';
 import type { BotOutcome, BotTransport, Button } from '../telegram/transport.ts';
@@ -726,6 +726,12 @@ export function createTelegramLoop(o: TelegramLoopOptions): TelegramLoop {
         await sleep(R.housekeepEveryMs);
       }
     };
+    try {
+      const at = clock.now();
+      db.transaction((tx) => dropOldLife(tx, at)); // before anything is sent: what waits is of an earlier run (P289)
+    } catch (e) {
+      report(e);
+    }
     try {
       await Promise.all([polling(), sending(), housekeeping()]);
     } finally {

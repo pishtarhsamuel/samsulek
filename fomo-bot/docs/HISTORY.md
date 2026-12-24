@@ -891,3 +891,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   broken; reset-halt makes you type a fresh code and never removes an emergency stop that was set while you were typing. The fifth, start, comes next.
 - Dec 24, part 3k-8c: the fifth command, .\fomo start. The bot now runs as one program: it checks everything first, watches the chain, and stops cleanly with Ctrl+C (it waits
   up to 20 seconds for a sale that is on its way). It still buys nothing: that is Phase 4. Next is the safety review of all of this.
+- Dec 24, review R8: both safety reviewers approve the main loop and the five commands. They found five things, all fixed: a token pasted together with other text could show up on
+  the screen; a quick second stop was not told on the phone; one misleading error text; two small ones. Before your first run: the guard's new rules (your OK), then the checks on your PC.

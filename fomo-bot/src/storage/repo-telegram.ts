@@ -35,6 +35,10 @@ const DAY_MS = 86_400_000;
 export const TELEGRAM_RULES = Object.freeze({
   /** After an alert is sent, the next of its code, severity and text waits this long from that send (s.7). */
   coalesceMs: 600_000,
+  /** A run begins or ends: told each time, never held back by the last one (P289). */
+  lifeCodes: Object.freeze(['bot-started', 'bot-stopped', 'bot-stopped-open', 'run-lock-lost', 'uncaught'] as const),
+  /** Of these, what is no longer true once the next run starts. Why a run died stays: it is told then, before that start. */
+  staleCodes: Object.freeze(['bot-started', 'bot-stopped', 'bot-stopped-open'] as const),
   /** At most this many messages wait (s.7). */
   maxQueued: 500,
   /** Sent and dropped messages are kept this long (s.7). */
@@ -398,11 +402,19 @@ export function queueAlert(tx: Tx, at: number, alert: AlertText): 'queued' | 'co
   }
   const last = required(tx.get(LAST_SENT, code, severity, text), 'the last send');
   const lastSent = last['at'] === null ? null : msCell(last, 'at');
-  const sendAfter = lastSent === null ? at : Math.max(at, lastSent + TELEGRAM_RULES.coalesceMs);
+  const sendAfter = lastSent === null || TELEGRAM_RULES.lifeCodes.some((c) => c === code) ? at : Math.max(at, lastSent + TELEGRAM_RULES.coalesceMs);
   const sendAfterParam = msParam(sendAfter);
   makeRoom(tx, atParam);
   expectChanges(tx.run(INSERT, 'alert', severity, code, text, null, atParam, sendAfterParam, atParam), 1, 'the alert');
   return 'queued';
+}
+
+const DROP_OLD_LIFE =
+  "UPDATE outbox SET dropped_at = ?, drop_reason = 'overflow' WHERE kind = 'alert' AND code IN (?, ?, ?) AND sent_at IS NULL AND dropped_at IS NULL";
+
+/** Drops what an earlier run still wanted to say about its own begin and end: it is no longer true (P289). How many. */
+export function dropOldLife(tx: Tx, at: number): number {
+  return tx.run(DROP_OLD_LIFE, msParam(at), ...TELEGRAM_RULES.staleCodes);
 }
 
 /** A reply to the owner's command, due now, never coalesced; it may carry the buttons of an open confirmation or stop request. */

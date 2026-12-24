@@ -120,6 +120,8 @@ const RELATIVE_SPEC = /^\.{1,2}\/[./A-Za-z0-9_-]*\.ts$/;
  */
 const SQLITE_FILE = 'storage/sqlite.ts';
 const SCRIPT_FILES = new Set([SQLITE_FILE, 'storage/migrations.ts']);
+/** P287 (s.24.28). */
+const PROGRAM_RULE = 'is a program: of src/cli/ only cli/terminal.ts may be imported at runtime, by any file, in any form (types are fine)';
 /** The bot's own process (step 3k-8c, s.24.27): it holds no owner's writer; a name in another case is held to the same. */
 const isStart = (rel: string): boolean => rel.toLowerCase() === 'cli/start.ts';
 /**
@@ -1242,6 +1244,11 @@ export function checkSource(rel: string, text: string): string[] {
       // A re-export hands the values on to whoever imports this file: only the folder itself may do that.
       if (onlyFrom !== undefined && !typeOnly && reexport && folder.toLowerCase() !== targetFolder.toLowerCase()) {
         problems.push(`${rel}: ${target} may not be re-exported outside ${targetFolder}/ (types are fine)`);
+      }
+      // P287 (PHASE3_DESIGN s.24.28): a program of the owner's is run, never imported. Only the exact name of the shared
+      // file is free: a look-alike in another case is another file on Linux
+      if (!typeOnly && targetFolder.toLowerCase() === 'cli' && target !== 'cli/terminal.ts') {
+        problems.push(`${rel}: ${target} ${PROGRAM_RULE}`);
       }
       // a dynamic import hands the whole module on as a value, past the rule that its functions are only called
       const restricted = RESTRICTED_FILES[target.toLowerCase()];
@@ -4232,7 +4239,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.deepEqual(checkSource('app/x.ts', "export type { ApprovalToken } from '../risk/approval.ts';"), []); // types are fine
     assert.deepEqual(checkSource('app/x.ts', "import { approveBuy } from '../risk/approve.ts'; export const build = () => approveBuy;"), []); // using it is the point of app/
     assert.deepEqual(checkSource('cli/y.ts', "import { build } from '../app/x.ts';"), []);
-    assert.deepEqual(checkSource('cli/main.ts', "import { reset } from './reset.ts'; export const r = reset;"), []);
+    assert.deepEqual(checkSource('cli/main.ts', "import { reset } from './terminal.ts'; export const r = reset;"), []); // the one shared file (P287)
     assert.deepEqual(checkSource('app/x.ts', "import type { Reset } from '../cli/reset.ts'; export const f = (r: Reset): Reset => r;"), []); // types are fine
     assert.deepEqual(checkSource('risk/z.ts', "export { approveBuy } from './approve.ts';"), []); // risk/ itself may
   });
@@ -9554,5 +9561,32 @@ describe('step 3k-7a: the run loop and the own breakers, who makes them and what
       ...writers.map(([file, name]) => ['cli/reset-halt.ts', take(name, `../${file}`)] as const),
       ['cli/start.ts', "import type { OwnerActor } from '../storage/repo-owner.ts';\nexport type A = OwnerActor;"],
     ]);
+  });
+
+  it('CANARY (P287, s.24.28): a program of src/cli/ is imported by nobody at run time, in any form or case; the shared terminal.ts and types are free', () => {
+    const rule = 'is a program: of src/cli/ only cli/terminal.ts';
+    for (const [name, run] of [['start', 'runStart'], ['setup', 'runSetup'], ['pair', 'runPair'], ['kill', 'runKill'], ['reset-halt', 'runResetHalt']] as const) {
+      const forms = (file: string): string[] => [
+        take(run, file),
+        `import * as m from '${file}';\nexport const f = (): unknown => m;`,
+        `import '${file}';`,
+        `export { ${run} } from '${file}';`,
+        `export * from '${file}';`,
+        `export const f = async (): Promise<unknown> => import('${file}');`,
+      ];
+      flaggedFor([
+        ...forms(`./${name}.ts`).map((text) => ['cli/other.ts', text, `cli/other.ts: cli/${name}.ts ${rule}`] as const),
+        ...forms(`../cli/${name}.ts`).map((text) => ['app/engine.ts', text, `app/engine.ts: cli/${name}.ts ${rule}`] as const),
+        ['cli/terminal.ts', take(run, `./${name}.ts`), rule],
+        ['cli/other.ts', take(run, `./${name.toUpperCase()}.ts`), rule],
+        ['app/engine.ts', take(run, `../CLI/${name}.ts`), rule],
+      ]);
+      allows([
+        ['cli/other.ts', `import type * as m from './${name}.ts';\nexport type M = typeof m;`],
+        ['app/engine.ts', `import type * as m from '../cli/${name}.ts';\nexport type M = typeof m;`],
+      ]);
+    }
+    flaggedFor([['cli/other.ts', take('begin', './Terminal.ts'), rule], ['cli/other.ts', take('begin', './sub/terminal.ts'), rule]]);
+    allows([['cli/other.ts', take('begin', './terminal.ts')]]);
   });
 });

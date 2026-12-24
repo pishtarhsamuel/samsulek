@@ -1162,6 +1162,96 @@ describe('run: the two loops until the shutdown signal', () => {
     assert.ok(w.latch.blocked().includes('bug'), 'an unexpected throw is a bug the fault sink latches');
   });
 
+  /** Timers that fire only when a test says so, and some rounds of the running loop. */
+  function stepped(): { readonly timers: TelegramLoopOptions['timers']; rounds(n: number): Promise<void> } {
+    const pending: (() => void)[] = [];
+    return {
+      timers: { timeoutSignal: () => new AbortController().signal, after: (_ms, fn) => (pending.push(fn), () => undefined) },
+      rounds: async (n) => {
+        for (let i = 0; i < n; i += 1) {
+          await new Promise((r) => setImmediate(r));
+          pending.splice(0).forEach((fn) => fn());
+        }
+      },
+    };
+  }
+  const LIFE = [['bot-stopped', 'info'], ['bot-stopped-open', 'warn'], ['bot-started', 'info']] as const;
+  const old = (w: LoopWorld): void => {
+    for (const [code, severity] of [...LIFE, ['uncaught', 'fatal'] as const]) {
+      w.db.transaction((tx) => queueAlert(tx, w.clock.now(), { code, severity, text: `earlier: ${code}` }));
+    }
+  };
+
+  it('what an earlier run left waiting about its start and stop is never sent (P: dropped after the first send), its other alerts are; this run\'s own go out (s.24.28, P289)', async () => {
+    const step = stepped();
+    const w = await pairedWorld({ timers: step.timers });
+    old(w);
+    w.loop.sink.alert({ code: 'bot-started', severity: 'info' }); // this run's, before run()
+    const done = w.loop.run();
+    await step.rounds(20);
+    w.loop.sink.alert({ code: 'bot-stopped', severity: 'info' }); // and one while it runs: not dropped
+    await step.rounds(20);
+    w.shutdown.abort();
+    await step.rounds(3);
+    await done;
+    const earlier = sentTexts(w).filter((t) => t.includes('earlier: '));
+    assert.equal(earlier.length, 1, sentTexts(w).join(' | '));
+    assert.ok(earlier[0]?.includes('earlier: uncaught'));
+    for (const code of ['bot-started', 'bot-stopped']) {
+      assert.equal(sentTexts(w).filter((t) => t.includes(`Alert (info): ${code}\n`)).length, 1, code);
+    }
+    assert.deepEqual(outbox(w.db).filter((r) => r.dropped !== null).map((r) => [r.code, r.dropped]), LIFE.map(([code]) => [code, 'overflow']));
+  });
+
+  it('that drop fails (the database, or the clock): reported, and the loop goes on (s.24.28, P289)', async () => {
+    for (const how of ['database', 'clock'] as const) {
+      const step = stepped();
+      const w = await pairedWorld({ timers: step.timers });
+      old(w);
+      let armed = true;
+      const fail = (): void => {
+        if (armed) {
+          armed = false;
+          throw new StorageError('io', 'injected by the test');
+        }
+      };
+      const { owner } = w.options;
+      const db = new Proxy(w.db, {
+        get: (real, name) => {
+          const member: unknown = Reflect.get(real, name, real);
+          if (typeof member !== 'function') {
+            return member;
+          }
+          return (...a: unknown[]): unknown => {
+            if (name === 'transaction' && how === 'database') {
+              fail();
+            }
+            return Reflect.apply(member, real, a);
+          };
+        },
+      });
+      const clock = Object.assign(Object.create(Object.getPrototypeOf(owner.clock) as object) as typeof owner.clock, owner.clock, {
+        now: () => {
+          if (how === 'clock') {
+            fail();
+          }
+          return owner.clock.now();
+        },
+      });
+      const reported: unknown[] = [];
+      const faults: typeof owner.faults = { report: (site, f) => void reported.push([site, f]) };
+      const loop = createTelegramLoop({ ...w.options, owner: { ...owner, db, clock, faults } });
+      const done = loop.run();
+      await step.rounds(20);
+      assert.ok(!armed && reported.length === 1, `${how}: ${String(reported.length)}`);
+      assert.ok(polls(w).length >= 2 && sentTexts(w).some((t) => t.includes('earlier: uncaught')), how);
+      assert.equal(loop.down(), false, how);
+      w.shutdown.abort();
+      await step.rounds(3);
+      await done;
+    }
+  });
+
   it('ends at once when the signal has already aborted', async () => {
     const w = await pairedWorld();
     w.shutdown.abort();

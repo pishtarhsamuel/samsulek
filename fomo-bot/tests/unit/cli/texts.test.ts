@@ -73,8 +73,8 @@ describe('what the owner is told to type (P263)', () => {
   it('11: every text of the programs is printable ASCII, on one line', () => {
     for (const rel of files.filter((f) => f.startsWith('src/cli/'))) {
       const odd = textsOf(rel).filter((t) => !/^[\x20-\x7e]*$/.test(t));
-      // what the terminal itself writes or reads: line ends and the backspace; start.ts cuts an alert into its lines
-      assert.deepEqual(odd.filter((t) => !(rel === 'src/cli/terminal.ts' ? /^[\r\n\b\x7f ]+$/ : rel === 'src/cli/start.ts' ? /^\n$/ : /^$/).test(t)), [], rel);
+      // what the terminal itself writes or reads: line ends, the backspace and Ctrl+C; start.ts cuts an alert into its lines
+      assert.deepEqual(odd.filter((t) => !(rel === 'src/cli/terminal.ts' ? /^[\r\n\b\x7f\x03 ]+$/ : rel === 'src/cli/start.ts' ? /^\n$/ : /^$/).test(t)), [], rel);
     }
   });
 });

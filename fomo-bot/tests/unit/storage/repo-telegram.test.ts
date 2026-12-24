@@ -18,6 +18,7 @@ import {
   confirmedSince,
   markRejected,
   markSent,
+  dropOldLife,
   nextToSend,
   openConfirmation,
   pruneTelegram,
@@ -535,6 +536,62 @@ describe('the outbox: texts checked again, alerts coalesced, at most 500 queued,
       const panic = tapOf(NONCE(52));
       assert.deepEqual(db.transaction((tx) => useRequest(tx, T + 20_001, OWNER, panic)), { kind: 'confirmed', request: 'panic', positions: 1 });
       refusedUnchanged(db, 'bad-param', () => reply(db, 'panic', T + 20_002, 'Sell all?', NONCE(52)));
+    });
+  });
+
+  const STALE = [['bot-started', 'info'], ['bot-stopped', 'info'], ['bot-stopped-open', 'warn']] as const;
+  const LIFE = [...STALE, ['run-lock-lost', 'fatal'], ['uncaught', 'fatal']] as const;
+
+  it('a start and a stop are due at once, whenever the last one was sent; another alert waits its ten minutes (s.24.28, P289, P)', () => {
+    withDb((db) => {
+      assert.deepEqual([...TELEGRAM_RULES.lifeCodes].sort(), LIFE.map(([code]) => code).sort());
+      assert.ok(Object.isFrozen(TELEGRAM_RULES.lifeCodes));
+      for (const [code, severity] of [...LIFE, ['recover-failed', 'warn'] as const]) {
+        assert.equal(alert(db, code, T, severity), 'queued');
+        assert.equal(sendNext(db, T), `${code}x1`);
+        assert.equal(alert(db, code, T + 1_000, severity), 'queued', code);
+        assert.equal(alert(db, code, T + 1_000, severity), 'coalesced', `${code}: one that waits is counted up`);
+        if (code === 'recover-failed') {
+          assert.equal(nextToSend(db, T + 10 * MIN - 1), null);
+          assert.equal(sendNext(db, T + 10 * MIN), `${code}x2`);
+        } else {
+          assert.equal(sendNext(db, T + 1_000), `${code}x2`, code);
+        }
+      }
+    });
+  });
+
+  it('dropOldLife: every waiting `bot-started` and `bot-stopped...` alert, and nothing else: no reply, no sent one, not why a run died, no other code (s.24.28, P289, P)', () => {
+    withDb((db) => {
+      const rows = (): string[] => db.all('SELECT kind, code, sent_at, dropped_at, drop_reason FROM outbox ORDER BY id').map((r) => [r['kind'], r['code'], r['sent_at'], r['dropped_at'], r['drop_reason']].join(' '));
+      const drop = (at: number): number => db.transaction((tx) => dropOldLife(tx, at));
+      assert.equal(drop(T), 0, 'nothing waits');
+      for (const [code, severity] of LIFE) {
+        alert(db, code, T, severity);
+        sendNext(db, T);
+      }
+      for (const [code, severity] of STALE) {
+        alert(db, code, T + 1, severity);
+      }
+      // one that is held back for ten minutes, as it was before this rule
+      const [t, later] = [BigInt(T + 1), BigInt(T + 10 * MIN)];
+      db.transaction((tx) =>
+        tx.run("INSERT INTO outbox (kind, severity, code, text, count, confirm_nonce, created_at, send_after, updated_at, sent_at, dropped_at, drop_reason) VALUES ('alert', 'info', 'bot-started', 'other words', 1, NULL, ?, ?, ?, NULL, NULL, NULL)", t, later, t),
+      );
+      alert(db, 'uncaught', T + 1, 'fatal');
+      alert(db, 'run-lock-lost', T + 1, 'fatal');
+      alert(db, 'recover-failed', T + 1);
+      alert(db, 'bot-stopped-x', T + 1);
+      reply(db, 'bot-stopped', T + 1);
+      const before = rows();
+      const at = T + 60_000;
+      assert.equal(drop(at), 4);
+      const dropped = [...STALE.map(([code]) => code), 'bot-started'].map((code) => `alert ${code}  ${String(at)} overflow`);
+      assert.deepEqual(rows(), [...before.slice(0, 5), ...dropped, ...before.slice(9)]);
+      assert.equal(drop(at + 1), 0, 'once');
+      assert.deepEqual(readOutboxCounts(db), { queued: 5, overflow: 4, rejected: 0 });
+      assert.equal(alert(db, 'bot-started', at + 1, 'info'), 'queued', 'a new one is not counted into a dropped one');
+      refusedUnchanged(db, 'bad-param', () => drop(-1));
     });
   });
 

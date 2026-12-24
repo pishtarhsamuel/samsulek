@@ -179,6 +179,17 @@ describe('cli/kill.ts (P262)', () => {
     });
   });
 
+  it('P290: a KILL that is there and cannot be written (a folder of that name): it stays set, exit 0, and what to do about a program that waits (P)', async () => {
+    await fresh((w) => {
+      mkdirSync(w.kill, { recursive: true });
+      const term = terminal();
+      assert.equal(runKill({ term, host: host() }, w.args), 0);
+      assert.equal(term.words(), 'KILL was set already and stays set. It could not be marked as new: if a .\\fomo reset-halt is waiting for its code, close that window.');
+      assert.ok(createKillSentinel(w.run).present());
+      assert.deepEqual(readdirSync(w.kill), []);
+    });
+  });
+
   it('9: a set-up folder: the next start of the bot has KILL on', async () => {
     await ready((w) => {
       assert.equal(boot(w).killOn, false);

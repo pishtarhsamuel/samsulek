@@ -13,7 +13,7 @@ import type { StartSpy } from './start-copy.ts';
 import { host } from './owner-world.ts';
 import { BOT_TOKEN, alerted, started, type Run, type StartWorld } from './start-world.ts';
 
-const PROMPT = 'Telegram bot token (not shown; Enter alone: no Telegram, no buying):'; // the terminal adds the blank
+const PROMPT = 'Telegram bot token (paste only the token; it is not shown; Enter alone: no Telegram, no buying):'; // the terminal adds the blank
 const HALF = BOT_TOKEN.slice(BOT_TOKEN.indexOf(':') + 1);
 /** The token is nowhere: not on the screen, not in the environment, not in a file. */
 function nowhere(s: StartWorld, r: Run): void {

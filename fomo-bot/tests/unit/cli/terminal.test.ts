@@ -13,8 +13,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BootError } from '../../../src/app/storage-boot.ts';
-import { EXIT, PLACES, TOKEN_NAME, begin, bootCodeOf, bootPaths, openReady, realHost, takeToken, typedCode, type Host, type Terminal } from '../../../src/cli/terminal.ts';
+import { BOOT_REFUSALS, BootError } from '../../../src/app/storage-boot.ts';
+import { EXIT, PLACES, TOKEN_NAME, begin, bootCodeOf, bootPaths, bootText, openReady, realHost, takeToken, typedCode, type Host, type Terminal } from '../../../src/cli/terminal.ts';
 import { ALLOWED_EXEC_ARGV, NODE_VERSION, refusalText, runtimeRefusals } from '../../../src/core/runtime-check.ts';
 import { MIGRATIONS, migrateWith } from '../../../src/storage/migrations.ts';
 import { StorageError } from '../../../src/storage/sqlite.ts';
@@ -146,6 +146,17 @@ describe('cli/terminal.ts: the parts', () => {
       const shown = [...t.said, t.asked[0]?.prompt].join('\n');
       assert.ok(shown.includes('K7Q2MX') && shown.includes('This lifts the halts.'), shown);
     }
+  });
+
+  it('bootText (P288): the rule in words for `boot:path` only; every other code alone, with what not to do; anything else is thrown on', () => {
+    assert.equal(bootText(new BootError('path', 'the rule')), 'The data folder cannot be used: the rule (boot:path).');
+    const others = BOOT_REFUSALS.filter((r) => r !== 'path');
+    assert.ok(others.length > 10);
+    for (const r of others) {
+      assert.equal(bootText(new BootError(r, 'the words of the error')), `The start is refused (boot:${r}). Delete nothing, move nothing: see the runbook.`);
+    }
+    const other = new Error('x');
+    assert.throws(() => bootText(other), (e) => e === other);
   });
 
   it('bootCodeOf: the code of a BootError, else null', () => {

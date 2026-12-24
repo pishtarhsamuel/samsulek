@@ -93,15 +93,15 @@ const killThere = (file: string): boolean => {
   }
 };
 
-/** Makes the KILL file, or marks the one that is there as new (P272: a reset-halt that waits then leaves it). */
-export function askKill(runDir: string): 'done' | 'no-folder' | 'failed' {
+/** Makes the KILL file, or marks the one that is there as new (P272: a reset-halt that waits then leaves it). 'kept': it is there, unmarked (P290). */
+export function askKill(runDir: string): 'done' | 'kept' | 'no-folder' | 'failed' {
   try {
     const file = path.join(runDir, KILL_FILE);
     try {
       appendFileSync(file, 'KILL\n', { mode: 0o600 });
       return 'done';
     } catch (e) {
-      return killThere(file) ? 'done' : errnoOf(e) === 'ENOENT' ? 'no-folder' : 'failed'; // its presence is what counts
+      return killThere(file) ? 'kept' : errnoOf(e) === 'ENOENT' ? 'no-folder' : 'failed'; // its presence stops the bot
     }
   } catch {
     return 'failed'; // no path at all

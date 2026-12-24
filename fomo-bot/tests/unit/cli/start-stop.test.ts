@@ -2,6 +2,8 @@
 // src/cli/start.ts). The clock is a hand clock; the real signals are in start-process.test.ts. Readings:
 // - R724: a "hanging sale" is an exit loop whose running() says 1, or an order in the shared Set: the wait asks for nothing else.
 // - R725: the times are held with a second of room (the look every 250 ms, and the turns of the promises).
+// - R733: in the first test of P289 each run is stopped after its first long poll (25 s), in the second one within it: the stop
+//   waits for its message whenever the loop runs and Telegram is not known to be down.
 // - R726: in test 18 the button is pressed as soon as the console says `bot-stopped-open`, that is within step 4.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -83,6 +85,55 @@ describe('cli/start.ts: the stop (test 16)', () => {
       const out = s.events.length;
       await s.pass(60_000);
       assert.equal(s.events.length, out, 'nothing goes out after the end');
+    });
+  });
+
+  it('P289: runs one minute apart: each start and each stop is told; a stop that could not be told is not told by the next run (P)', async () => {
+    await started(async (s) => {
+      const told = (): number[] => ['bot-started', 'bot-stopped'].map((code) => texts(s, `Alert (info): ${code}\n`));
+      for (const n of [1, 2]) {
+        const r = await s.begin();
+        await s.until(() => told()[0] === n, 30_000, `start ${String(n)}`);
+        await s.pass(30_000);
+        r.signal();
+        assert.equal((await s.over(r)).code, 0);
+        assert.deepEqual(told(), [n, n]);
+        await s.pass(60_000);
+      }
+      const third = await s.begin();
+      await s.until(() => told()[0] === 3, 30_000, 'the third start');
+      await s.pass(30_000);
+      s.bot.mute = true;
+      third.signal();
+      assert.equal((await s.over(third)).code, 0);
+      s.bot.mute = false;
+      const waits = (): unknown => s.db((db) => db.get("SELECT count(*) AS n FROM outbox WHERE code = 'bot-stopped' AND sent_at IS NULL AND dropped_at IS NULL")?.['n']);
+      assert.equal(Number(waits()), 1, 'its message is still there');
+      await s.pass(60_000);
+      const fourth = await s.begin();
+      await s.pass(12 * 60_000); // longer than an alert is held back
+      assert.deepEqual([told(), fourth.code()], [[4, 2], null]);
+    });
+  });
+
+  it('P289: a stop within the first long poll is told too, and a crash that could not be told is told by the next start, before it says that it started (P)', async () => {
+    await started(async (s) => {
+      const r = await s.begin();
+      await s.pass(3_000);
+      r.signal();
+      assert.equal((await s.over(r)).code, 0);
+      assert.equal(texts(s, 'Alert (info): bot-stopped\n'), 1);
+      const second = await s.begin();
+      await s.pass(3_000);
+      s.bot.mute = true;
+      second.fault();
+      assert.equal((await s.over(second)).code, 1);
+      s.bot.mute = false;
+      assert.equal(texts(s, 'uncaught'), 0);
+      await s.begin();
+      await s.pass(10_000);
+      const last = s.bot.sent.slice(-2).map((m) => m.text);
+      assert.deepEqual([last[0]?.includes('uncaught'), last[1]?.includes('bot-started')], [true, true], last.join(' | '));
     });
   });
 

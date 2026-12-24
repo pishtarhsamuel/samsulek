@@ -192,7 +192,8 @@ describe('cli/start.ts: refused before anything is made (test 12)', () => {
       const run = await s.begin();
       assert.deepEqual([(await s.over(run)).code, s.events], [2, []]);
       // in the start's own words too, not only in the boot's alert
-      assert.ok(run.term.shown.some((l) => l.includes('boot:open') && !l.startsWith('[') && !l.startsWith('Alert')), run.term.words());
+      assert.ok(run.term.shown.includes('The start is refused (boot:open). Delete nothing, move nothing: see the runbook.'), run.term.words());
+      assert.ok(!run.term.words().includes('The data folder cannot be used'), run.term.words());
       writeFileSync(s.file, kept);
     });
   });

@@ -3,11 +3,13 @@
 // - The token's name leaves the environment in every program, before anything can refuse for another reason than the
 //   runtime; its value is never said.
 // - A question is read in raw mode, so that Ctrl+C is an answer ("none") and nothing hidden is ever echoed; the mode is
-//   off again before anything else happens, so that Ctrl+C is a signal again (C170).
+//   off again before anything else happens, so that Ctrl+C is a signal again (C170). A hidden question first throws away
+//   what still comes after its answer: else the rest of a paste, a token too, would be shown and read by the shell (P286).
 import { existsSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { REFUSAL_EXIT_CODE, refusalText, runtimeRefusals } from '../core/runtime-check.ts';
+import { systemTimers, type Timers } from '../core/clock.ts';
 import type { Rng } from '../core/rng.ts';
 import { nodeFsProbe, type FsProbe } from '../app/run-files.ts';
 import { BootError, checkDataPath, type BootOptions } from '../app/storage-boot.ts';
@@ -20,6 +22,8 @@ export const EXIT = Object.freeze({ ok: 0, fault: 1, refused: 2, config: REFUSAL
 export const TOKEN_NAME = 'FOMO_BOT_TOKEN';
 const BUSY_TIMEOUT_MS = 5_000;
 const MAX_ANSWER = 200;
+/** After its answer a hidden question keeps the keyboard until nothing came for `quietMs`, at most `maxMs` (P286). */
+export const HIDDEN_END = Object.freeze({ quietMs: 300, maxMs: 2_000 });
 
 export interface Terminal {
   /** Both stdin and stdout are a terminal. */
@@ -80,10 +84,16 @@ function typed(answer: string, chunk: string): { readonly answer: string; readon
   return { answer: text, echo, end: 'open' };
 }
 
-function askOn(stdin: NodeJS.ReadStream, prompt: string, hidden: boolean): Promise<string | null> {
+function askOn(stdin: NodeJS.ReadStream, prompt: string, hidden: boolean, timers: Timers): Promise<string | null> {
   return new Promise((resolve) => {
     let answer = '';
+    /** Set once the answer is known; from then on the input is thrown away. */
+    let ending: { result: string | null } | null = null;
+    let endQuiet = (): void => undefined;
+    let endMax = (): void => undefined;
     const done = (result: string | null): void => {
+      endQuiet();
+      endMax();
       stdin.removeListener('data', onData);
       stdin.removeListener('end', onEnd);
       stdin.removeListener('error', onEnd);
@@ -97,17 +107,41 @@ function askOn(stdin: NodeJS.ReadStream, prompt: string, hidden: boolean): Promi
       resolve(result);
     };
     const onEnd = (): void => {
-      done(null);
+      done(ending === null ? null : ending.result);
+    };
+    const waitQuiet = (e: { readonly result: string | null }): void => {
+      endQuiet();
+      endQuiet = timers.after(HIDDEN_END.quietMs, () => {
+        done(e.result);
+      });
     };
     const onData = (chunk: Buffer | string): void => {
+      if (ending !== null) {
+        if (chunk.toString('latin1').includes('\x03')) {
+          ending.result = null; // Ctrl+C still counts
+        }
+        waitQuiet(ending);
+        return;
+      }
       const t = typed(answer, chunk.toString('latin1'));
       answer = t.answer;
       if (!hidden) {
         put(t.echo);
       }
-      if (t.end !== 'open') {
-        done(t.end === 'given' ? answer : null);
+      if (t.end === 'open') {
+        return;
       }
+      const result = t.end === 'given' ? answer : null;
+      if (!hidden) {
+        done(result);
+        return;
+      }
+      const e = { result };
+      ending = e;
+      endMax = timers.after(HIDDEN_END.maxMs, () => {
+        done(e.result);
+      });
+      waitQuiet(e);
     };
     stdin.on('end', onEnd);
     stdin.on('error', onEnd);
@@ -123,14 +157,14 @@ function askOn(stdin: NodeJS.ReadStream, prompt: string, hidden: boolean): Promi
   });
 }
 
-export function realTerminal(): Terminal {
+export function realTerminal(timers: Timers = systemTimers): Terminal {
   const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
   return Object.freeze({
     interactive,
     say: (text: string): void => {
       put(`${plain(text)}\n`);
     },
-    ask: async (prompt: string, o: { readonly hidden: boolean }): Promise<string | null> => (interactive ? askOn(process.stdin, prompt, o.hidden) : null),
+    ask: async (prompt: string, o: { readonly hidden: boolean }): Promise<string | null> => (interactive ? askOn(process.stdin, prompt, o.hidden, timers) : null),
   });
 }
 
@@ -256,10 +290,10 @@ export function pathProblem(h: Host, dataDir: string, fs: FsProbe): string | nul
   }
 }
 
-/** Why the data folder is refused: the rule in our own fixed words, never a path. Anything but a BootError is thrown on. */
+/** Why the folder, or the start, is refused: a path rule in our own fixed words, else the code alone (P288); never a path. Anything but a BootError is thrown on. */
 export function bootText(e: unknown): string {
   if (e instanceof BootError) {
-    return `The data folder cannot be used: ${e.message} (${e.code}).`;
+    return e.code === 'boot:path' ? `The data folder cannot be used: ${e.message} (${e.code}).` : `The start is refused (${e.code}). Delete nothing, move nothing: see the runbook.`;
   }
   throw e;
 }

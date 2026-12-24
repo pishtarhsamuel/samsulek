@@ -2140,6 +2140,9 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in the fix round of review R8 (s.24.28), readings R730 to R733: a paste in several parts at the hidden question, Ctrl+C and the end of the input in its wait; no program is imported by another file; the words of a refused start;
+   each start and stop told on the phone, nothing old told later, why a run died told by the next one; a KILL that could not be marked as new. Planted bugs: 25, all caught.
+
    Done in step 3k-8c (s.24.27), readings R718 to R729:
    - start-order: the order by spies on every part, each refusal, a throw in each of steps 6 to 12, a fatal fault inside the boot, a second start, one set of running orders.
    - start-token: the token by variable and typed is on no screen, in no file and in no child; a wrong one; none; what the console shows after a 401.
