@@ -68,6 +68,8 @@ export interface PaperEngine {
   readonly deps: EngineDeps;
   /** For the executor: redeem only, never the issuer or the verifier (review N security 2, C65). */
   readonly redeemer: ApprovalRedeemer;
+  /** For the exit loop: how far the authority's highest slot stands above the feed's (P281). */
+  readonly slotLead: () => bigint | null;
   /** The chain clients report the slot here (a later step); the deps and the authority read it. */
   readonly slotFeed: SlotFeed;
   /** The one time guard: the loop notes each chainTime reading, and the day observation takes the guard. */
@@ -212,7 +214,7 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
         db.close();
       }
     };
-    return Object.freeze({ deps, redeemer: authority.redeemer, slotFeed, time, ids, report: booted.report, data: plane, records: Object.freeze({ counts: () => records.counts() }), close });
+    return Object.freeze({ deps, redeemer: authority.redeemer, slotLead: () => authority.slotLead(), slotFeed, time, ids, report: booted.report, data: plane, records: Object.freeze({ counts: () => records.counts() }), close });
   } catch (e) {
     db.close();
     try {

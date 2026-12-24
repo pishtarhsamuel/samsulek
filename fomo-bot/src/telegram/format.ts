@@ -764,6 +764,8 @@ const ALERTS: Readonly<Record<string, string>> = Object.freeze({
   'exits-blind-pool': 'This coin cannot be priced now, so it cannot be sold. The bot keeps trying.',
   'exits-see-again': 'Every open position can be priced again.',
   'exit-honeypot': 'A test sale of this coin fails. Automatic sales of it wait until one works. /sell still tries.',
+  'exit-blocked': 'Five tries to sell this position failed in a row. The bot keeps trying. /status shows more.',
+  'approvals-stuck': 'The data server gave a false time of the chain for a while. Nothing can be bought or sold until you restart the bot.',
   'owner-order-gave-up':
     'Ten sales in a row failed, so your order for this position stopped. Its automatic sales may be off until the next day (Athens). /sell tries again at once.',
   'exit-rest-locked': 'Sold, but its account could not be closed yet: the rent stays locked. The bot keeps trying.',

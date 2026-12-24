@@ -6,6 +6,8 @@
 // - R623: an `exiting` position whose curve says `curve-complete` may go to the new pool at the next step or after its 5
 //   minutes: the plan's table has a row for each. Tested is that it gets there, and closes there.
 // - R624: what the probe is asked of a coin that moved is not fixed: only that the tokens are exactly those held.
+// - R667 (review R7, P282): the 30 minutes of `exit-honeypot` run from its last message by the loop's own steps, not by the
+//   probe's answers; a second `honeypot` in a row moves nothing.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { HeldOutcome } from '../../../src/app/exit-loop.ts';
@@ -55,9 +57,9 @@ describe('the pool a position is sold in', () => {
     }
     assert.ok(new Set(asked(w, 4 * MIN).map(([, pool]) => pool)).size === 2, 'both are still asked');
     assert.deepEqual(w.said('exits-blind-pool')[0]?.codes?.[0], idOf(1));
-    w.newPool(1, GOOD);
+    w.newPool(1, LOSS); // a good price would end rule 5 when a mark reads it before a sale does (P283)
     await w.runTo(6 * MIN);
-    assert.equal(w.statusOf(1), 'closed'); // no price for minutes: sold at the first read
+    assert.equal(w.statusOf(1), 'closed');
     assert.ok(w.tries(canonicalOf(1)).length > 0);
   });
 
@@ -182,6 +184,46 @@ describe('the held probe', () => {
     w.order(1, 'sell');
     await w.run(10_000);
     assert.deepEqual([w.statusOf(1), w.sales(1)[0]?.reason], ['closed', 'owner-sell']);
+  });
+
+  it('honeypot is told again every 30 minutes while it counts, whatever the probe says meanwhile, and no sale of its own begins (P282)', async () => {
+    for (const later of ['unclear', 'honeypot', 'never'] as const) {
+      const w = loopWorld();
+      const p = w.buy(1, GOOD);
+      let n = 0;
+      w.set.held = () => ((n += 1) === 1 ? says('honeypot')() : later === 'never' ? new Promise(() => undefined) : says(later)());
+      w.loop.start();
+      await w.runTo(62_000);
+      p.value = LOSS;
+      const told = (): number[] => w.said('exit-honeypot').map((a) => a.at);
+      await w.runTo(31 * MIN - 1_000);
+      assert.deepEqual(told(), [MIN], later);
+      await w.runTo(61 * MIN - 1_000);
+      assert.deepEqual(told(), [MIN, 31 * MIN], later);
+      await w.runTo(62 * MIN);
+      assert.deepEqual(told(), [MIN, 31 * MIN, 61 * MIN], later);
+      assert.ok(w.said('exit-honeypot').every((a) => a.severity === 'warn' && show(a.codes) === show([idOf(1)])));
+      assert.deepEqual([w.tries(1), w.numbersUsed(1), w.loop.report().cannotSell], [[], 0, [idOf(1)]], later);
+      w.order(1, 'sell');
+      await w.run(10_000);
+      assert.deepEqual([w.statusOf(1), w.sales(1)[0]?.reason], ['closed', 'owner-sell']);
+    }
+  });
+
+  it('after a sells the next honeypot is told at once; one whose position is sold or only its rest is left is told no more (P282)', async () => {
+    const w = loopWorld();
+    w.buy(1, GOOD).fill = 'fail'; // when a test sale works it is sold for its missing price; it does not land, and stays
+    w.buy(2, GOOD);
+    const first =[says('honeypot'), says('sells'), says('honeypot')];
+    w.set.held = (r) => (r.mint === mintOf(1) ? (first.shift() ?? says('unclear')) : says('honeypot'))();
+    w.loop.start();
+    await w.runTo(12 * MIN);
+    const told = (n: number): number[] => w.said('exit-honeypot').filter((a) => a.codes?.[0] === idOf(n)).map((a) => Math.floor(a.at / MIN));
+    assert.deepEqual([told(1), told(2)], [[1, 11], [1]]);
+    w.soldOut(2);
+    (w.pools.get(poolOf(2)) as { code: string | null }).code = 'read-failed'; // its account stays open
+    await w.runTo(42 * MIN);
+    assert.deepEqual([told(1), told(2), w.statusOf(2)], [[1, 11, 41], [1], 'exiting']);
   });
 
   it('sells ends it, unclear and a rejection change nothing, in either direction', async () => {

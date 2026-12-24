@@ -39,6 +39,10 @@ import { readActiveConfig } from './snapshot.ts';
 export const EXIT_LOOP_RULES = Object.freeze({
   everyMs: 1_000,
   markEveryMs: 5_000,
+  /** While a sale of the position runs: its run reads the pool too (P283). */
+  markSellingMs: 20_000,
+  /** No try puts a mark off longer than this after the last one: tries that fail quickly would starve the marks. */
+  markAtMostMs: 25_000,
   // the waits (s.24.8; P227: from the fourth quick failure in a row the slower one)
   quickMs: 2_000,
   quickSlowMs: 5_000,
@@ -63,6 +67,8 @@ export const EXIT_LOOP_RULES = Object.freeze({
   leftBehindMs: 130_000,
   leftBehindTellMs: 300_000,
   blindEveryMs: 1_800_000,
+  /** Further above the chain than this, the approval authority does not come back by itself (P281). */
+  slotLeadMax: 1_000n,
   restTellMs: 86_400_000,
   badSteps: 5,
 });
@@ -79,6 +85,8 @@ export interface ExitLoopDeps {
   readonly held: (p: HeldRequest) => Promise<HeldOutcome>;
   /** The data plane's. A throw or another answer counts as null. */
   readonly why: () => 'provider-blocked' | 'cluster' | 'slot' | null;
+  /** The engine's. BORDER with 3k-8. A throw or another answer counts as null. */
+  readonly slotLead: () => bigint | null;
   readonly mono: MonoClock;
   readonly timers: Pick<Timers, 'after'>;
 }
@@ -135,6 +143,8 @@ interface Memory {
   skipUntil: number;
   reading: boolean;
   readDue: number;
+  /** When the last mark was asked for. */
+  markAt: number;
   selling: boolean;
   wait: Wait | null;
   /** The end of the last try that reached T1. */
@@ -228,7 +238,7 @@ const plain = (counts: ReadonlyMap<string, number>): Readonly<Record<string, num
 const byId = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 function checkDeps(d: ExitLoopDeps): void {
-  const { steps, paper, marks, held, why, mono, timers } = d;
+  const { steps, paper, marks, held, why, slotLead, mono, timers } = d;
   const parts =
     hasFn(steps?.pools, 'readWhy') &&
     hasFn(steps.overlays, 'overlayOf') &&
@@ -242,10 +252,11 @@ function checkDeps(d: ExitLoopDeps): void {
     hasFn(marks, 'took', 'facts', 'gap', 'keep', 'marks') &&
     typeof held === 'function' &&
     typeof why === 'function' &&
+    typeof slotLead === 'function' &&
     hasFn(mono, 'nowMs') &&
     hasFn(timers, 'after');
   if (!parts) {
-    throw new TypeError('the exit loop needs the exit step, the paper step, the mark book, the probe, the cause, a monotonic clock and a timer');
+    throw new TypeError('the exit loop needs the exit step, the paper step, the mark book, the probe, the cause, the slot lead, a monotonic clock and a timer');
   }
   if (steps.engine !== paper.engine || steps.engine.marks !== marks) {
     throw new TypeError('the exit loop sells by the marks the engine values with, in one engine');
@@ -491,7 +502,7 @@ export function createExitLoop(d: ExitLoopDeps): ExitLoop {
     }
   };
 
-  const sell = async (t: Try, where: Where): Promise<void> => {
+  const sell = async (t: Try, where: Where, began: number): Promise<void> => {
     const { m } = t;
     m.selling = true;
     running += 1;
@@ -504,6 +515,7 @@ export function createExitLoop(d: ExitLoopDeps): ExitLoop {
       after(t, 'medium');
     } finally {
       m.selling = false;
+      m.readDue = Math.min(m.readDue, Math.max(monoNow() ?? lastMono, began + RULES.markEveryMs));
       running -= 1;
     }
   };
@@ -532,8 +544,8 @@ export function createExitLoop(d: ExitLoopDeps): ExitLoop {
       after(t, 'refused');
       return;
     }
-    m.readDue = at + RULES.markEveryMs; // P227: the try takes the turn of a mark read
-    void sell(t, where);
+    m.readDue = Math.min(at + RULES.markSellingMs, m.markAt + RULES.markAtMostMs); // P227: the try takes the turn of a mark read
+    void sell(t, where, at);
   };
 
   // ---------------------------------------------------------------- marks and the probe
@@ -585,10 +597,15 @@ export function createExitLoop(d: ExitLoopDeps): ExitLoop {
     }
     if (kind === 'sells') {
       m.sells = true;
-    } else if (kind === 'honeypot' && m.sells) {
+      told.delete(`honeypot|${m.id}`);
+    } else if (kind === 'honeypot') {
       m.sells = false;
-      alertSafely(e.alerts, e.latch, { code: 'exit-honeypot', severity: 'warn', codes: Object.freeze([m.id]) });
+      honeypotSaid(m);
     }
+  };
+  /** Said again while it holds (P282): an unclear answer ends nothing, and `hearing` leaves such a coin to this message. */
+  const honeypotSaid = (m: Memory): void => {
+    tell(`honeypot|${m.id}`, RULES.blindEveryMs, 'exit-honeypot', 'warn', [m.id]);
   };
 
   /** One at a time in the whole loop, the longest due first. */
@@ -650,6 +667,9 @@ export function createExitLoop(d: ExitLoopDeps): ExitLoop {
   const hearing = (open: readonly Memory[]): void => {
     const dark = open.filter((m) => m.facts !== null && m.facts.unmarkedMs > HARD_CAPS.markProtectiveMs);
     const all = dark.length === 0 ? null : causeOf();
+    for (const m of open.filter((x) => !x.sells)) {
+      honeypotSaid(m);
+    }
     for (const m of dark) {
       const last = m.facts?.lastNone ?? null;
       const cause = all ?? (last !== null && SLOT_REASONS.has(last) ? 'slot' : 'pool');
@@ -711,6 +731,13 @@ export function createExitLoop(d: ExitLoopDeps): ExitLoop {
       quietUntil = Math.max(quietUntil, at + RULES.quietMs);
     }
 
+    const lead = given(() => d.slotLead()) as unknown;
+    if (typeof lead === 'bigint' && lead > RULES.slotLeadMax) {
+      tell('slot-lead', RULES.blindEveryMs, 'approvals-stuck', 'bug');
+    } else {
+      told.delete('slot-lead');
+    }
+
     // 3. the world, by plain reads; a throw ends the step
     const active = readActivePositions(e.db).filter((p) => p.mode === 'paper');
     const settings: ExitSettings = readActiveConfig(e.db).tunables.exits;
@@ -737,6 +764,7 @@ export function createExitLoop(d: ExitLoopDeps): ExitLoop {
         skipUntil: at,
         reading: false,
         readDue: at,
+        markAt: at,
         selling: false,
         wait: null,
         lastOrder: Number.NEGATIVE_INFINITY,
@@ -816,9 +844,10 @@ export function createExitLoop(d: ExitLoopDeps): ExitLoop {
         if (m.reading || at < m.readDue) {
           return;
         }
-        m.readDue = at + RULES.markEveryMs;
+        m.readDue = at + (m.selling ? RULES.markSellingMs : RULES.markEveryMs);
         const where = poolOf(m);
         if (where !== null) {
+          m.markAt = at;
           readMark(m, where); // without a pool rule 5 asks for a sale after 60 s, and that says exit-no-pool
         }
       });

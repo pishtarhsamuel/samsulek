@@ -18,7 +18,7 @@
 // Limits, written down: the feed trusts what its channels agree on. One channel alone, at a cold
 // start, or two channels that lie together, can move it ahead; tokens then expire early, exits
 // included, and the authority's ratchet keeps the higher slot until a restart: a loss of liveness
-// that slot-behind reports, never a token that outlives its expiry. A source can also hold the slot
+// that the exit loop reports (approvals-stuck, PHASE3_DESIGN P281), never a token that outlives its expiry. A source can also hold the slot
 // back within the floor of 1 slot a second; T2 refuses a token used more than 15 s after its issue
 // (storage/repo-redeem.ts), which bounds that.
 import { HARD_CAPS } from '../config/caps.ts';

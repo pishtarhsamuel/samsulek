@@ -116,9 +116,9 @@ describe('the K gate files: only what they may do', () => {
     assert.deepEqual(Object.keys(authorityFile), ['createEngineAuthority']);
   });
 
-  it('the engine authority holds the issuer, the redeemer and its mode, frozen, and no verifier', () => {
+  it('the engine authority holds the issuer, the redeemer, its mode and the lead of its slot, frozen, and no verifier', () => {
     withApp((w) => {
-      assert.deepEqual(Object.keys(w.engine).sort(), ['issuer', 'mode', 'redeemer']);
+      assert.deepEqual(Object.keys(w.engine).sort(), ['issuer', 'mode', 'redeemer', 'slotLead']);
       assert.equal(w.engine.mode, 'paper');
       assert.equal(w.engine.redeemer.mode, 'paper');
       assert.ok(Object.isFrozen(w.engine));
@@ -327,6 +327,33 @@ describe('the slot comes only from the bound feed', () => {
       const sell = approveExit(w, SELL, 0);
       assert.equal(w.engine.redeemer.redeem(sell, SELL).ok, true);
       assert.equal(w.db.get('SELECT consumed_slot FROM approvals WHERE token_id = ?', sell.id)?.['consumed_slot'], 1_012n);
+    });
+  });
+});
+
+describe('slotLead: how far the authority stands above the chain (P281)', () => {
+  // R670: a feed that went on since the last approval gives a lead below 0; the design's subtraction, not a 0
+  it('the highest slot it was given less the feed now; null before an approval and while the feed is unknown, breaks or gives no slot; no throw, and asking raises nothing', () => {
+    withApp((w) => {
+      let feed: () => unknown = () => 1_005n;
+      const { issuer, slotLead } = createEngineAuthority({ db: w.db, clock: w.clock, slots: { currentSlot: () => feed() as bigint | null }, rng: testRng(9), faults: w.faults, latch: w.latch, sentinel: w.sentinel });
+      assert.equal(slotLead(), null, 'the feed knows a slot, the authority does not');
+      issuer.issue(checked(BUY));
+      assert.equal(slotLead(), 0n);
+      feed = () => 1_020n;
+      assert.equal(slotLead(), -15n, 'the chain went on, nobody asked for an approval');
+      feed = () => 5n;
+      assert.equal(slotLead(), 1_000n, 'still from 1,005');
+      for (const bad of [null, undefined, 1_005, '1005', {}]) {
+        feed = () => bad;
+        assert.equal(slotLead(), null, String(bad));
+      }
+      feed = () => {
+        throw new Error('no feed');
+      };
+      assert.equal(slotLead(), null);
+      feed = () => 1_004n;
+      assert.equal(slotLead(), 1n);
     });
   });
 });

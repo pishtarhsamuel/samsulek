@@ -9,6 +9,9 @@
 // - R628: `report()`'s `waiting` counts by the plan's names of the waits; whether it is the waits now or all so far is not
 //   fixed. A refusal's key in `notSold` is not fixed either.
 // - R629: a sale whose pool read is under way at `stop()` may end there or go on to its one order; nothing else begins.
+// Review R7 (s.24.25, P281):
+// - R665: "asked once in each step" is counted in steps whose world can be read; a step that failed before is not fixed.
+// - R666: null, a throw and an answer that is no bigint end the state too, so a lead that comes back after them is told at once.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as loopFile from '../../../src/app/exit-loop.ts';
@@ -118,6 +121,59 @@ describe('a position whose pool nobody knows', () => {
     assert.deepEqual([w.reads.filter((r) => r.pool !== poolOf(2)), w.sales(1), w.statusOf(2)], [[], [], 'closed']);
     await w.runTo(32 * MIN);
     assert.equal(w.said('exit-no-pool').length, 2);
+  });
+});
+
+describe("the authority's slot far above the chain's (P281)", () => {
+  const stuck = (w: World): number[] => w.said('approvals-stuck').map((a) => a.at);
+
+  it('1,000 slots: nothing; 1,001: told at once, with no position open too, as a bug without codes; asked once in each step', async () => {
+    for (const open of [false, true]) {
+      const w = loopWorld();
+      if (open) {
+        w.buy(1, GOOD);
+      }
+      w.set.slotLead = () => 1_000n;
+      w.loop.start();
+      await w.runTo(5_500);
+      assert.deepEqual([stuck(w), w.leadCalls], [[], [0, 1_000, 2_000, 3_000, 4_000, 5_000]]);
+      w.set.slotLead = () => 1_001n;
+      await w.runTo(20_000);
+      assert.deepEqual(w.said('approvals-stuck').map((a) => [a.at, a.severity, a.codes ?? []]), [[6_000, 'bug', []]]);
+      assert.deepEqual([w.latch.blocked(), w.said('exit-loop-failed')], [[], []]);
+    }
+  });
+
+  it('while it lasts again at 30 minutes, not at 29:59; at once when it comes back after it ended, whatever ended it', async () => {
+    const w = loopWorld();
+    const far = (): bigint => 1_000_000n;
+    w.set.slotLead = far;
+    w.loop.start();
+    await w.runTo(HALF - 1_000);
+    assert.deepEqual(stuck(w), [0]);
+    await w.runTo(HALF + 1_000);
+    assert.deepEqual(stuck(w), [0, HALF]);
+    const want = [0, HALF];
+    const ends: readonly (() => unknown)[] = [() => 1_000n, () => -5n, () => null, () => { throw new Error('no authority'); }, () => 5_000, () => '5000'];
+    for (const end of ends) {
+      w.set.slotLead = end;
+      await w.run(2_000);
+      assert.deepEqual(stuck(w), want, 'nothing is known, or all is well');
+      w.set.slotLead = far;
+      want.push(w.at() + 1_000);
+      await w.run(5_000);
+      assert.deepEqual(stuck(w), want);
+    }
+    assert.deepEqual(w.said('exit-loop-failed'), []);
+  });
+
+  it('it stops no sale of the loop: the exit step and T1 say what is refused', async () => {
+    const w = loopWorld();
+    w.buy(1, LOSS);
+    w.set.slotLead = () => 1_000_000n;
+    w.loop.start();
+    await w.runTo(20_000);
+    assert.deepEqual([w.tries(1), w.statusOf(1)], [[10_000], 'closed']);
   });
 });
 
@@ -266,7 +322,7 @@ describe('createExitLoop', () => {
         everyMs: 1_000, markEveryMs: 5_000, quickMs: 2_000, quickSlowMs: 5_000, quickSlowAfter: 3, mediumMs: 15_000, failedMs: [15_000, 30_000, 60_000],
         refusedMs: 60_000, worthlessMs: 300_000, restMs: 300_000, afterOrderMs: 15_000, gapMs: 5_000, graceGapMs: 30_000, graceEveryMs: 600_000, quietMs: 10_000,
         probeFirstMs: 60_000, probeEveryMs: 300_000, probeLostMs: 60_000, leftBehindMs: 130_000, leftBehindTellMs: 300_000, blindEveryMs: 1_800_000,
-        restTellMs: 86_400_000, badSteps: 5,
+        restTellMs: 86_400_000, badSteps: 5, slotLeadMax: 1_000n, markSellingMs: 20_000, markAtMostMs: 25_000, // the last three: review R7
       },
     );
   });
@@ -275,7 +331,7 @@ describe('createExitLoop', () => {
     const w = loopWorld();
     w.buy(1, LOSS);
     const made = (over: Partial<Record<keyof ExitLoopDeps, unknown>>): (() => unknown) => () => createExitLoop({ ...w.deps, ...over } as ExitLoopDeps);
-    for (const key of ['steps', 'paper', 'marks', 'held', 'why', 'mono', 'timers'] as const) {
+    for (const key of ['steps', 'paper', 'marks', 'held', 'why', 'slotLead', 'mono', 'timers'] as const) {
       assert.throws(made({ [key]: undefined }), TypeError, key);
       assert.throws(made({ [key]: null }), TypeError, key);
     }

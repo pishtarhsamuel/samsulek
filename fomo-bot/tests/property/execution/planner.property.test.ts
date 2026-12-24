@@ -16,7 +16,11 @@ import { checkPlan, type PlanCaps, type PlanContext } from '../../../src/risk/re
 fc.configureGlobal({ numRuns: 1_000 }); // TEST_PLAN.md s.4
 
 const WSOL = 'So11111111111111111111111111111111111111112';
-const address = fc.uint8Array({ minLength: 32, maxLength: 32 }).map((b) => base58Of(b));
+/** None that spells a credential word: T1 refuses the buy of such a coin (STORAGE_DESIGN, "One exception, written down"). */
+const address = fc
+  .uint8Array({ minLength: 32, maxLength: 32 })
+  .map((b) => base58Of(b))
+  .filter((a) => secretKinds(a).length === 0);
 const hex = (n: number): fc.Arbitrary<string> => fc.uint8Array({ minLength: n / 2, maxLength: n / 2 }).map((b) => hexOf(b));
 
 const caps = fc.record({

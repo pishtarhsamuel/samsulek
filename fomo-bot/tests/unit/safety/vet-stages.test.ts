@@ -477,6 +477,21 @@ describe('stage F: the holder reads and checks (s.18.4, s.17.4, C79)', () => {
     assertNoAddress(v, [w.mint, w.pool], 'vet-verdict');
   });
 
+  // R669: `query: n` counts from 1, as in every other `holders` error
+  it('an answer nobody could date stops the holder reads: stale-read {why: unjudged, query: n}, no next query, no creator, no probe (P284; P: a truthy judged taken, one of the two queries not looked at)', async () => {
+    for (const [program, kind, n] of [['spl', 'holders-1', 1], ['token-2022', 'holders-1', 1], ['token-2022', 'holders-2', 2]] as const) {
+      for (const judged of [false, 1, 'true', undefined, null]) {
+        const w = world({ program });
+        const probe = stubProbe();
+        const d = vetDeps(w, { probe });
+        d.rec.script[kind] = () => ({ ...(kind === 'holders-1' ? w.holderAnswers[1] : w.holderAnswers[2]), judged });
+        const v = await vetOnce(d.deps, w.request, rules());
+        assert.deepEqual(checkNamed(v, 'holders'), { name: 'holders', result: 'error', code: 'stale-read', numbers: { why: 'unjudged', query: n } }, `${program} ${kind} ${String(judged)}`);
+        assert.deepEqual([holderCalls(d), checkNamed(v, 'creator'), probe.contexts.length, v.holders, ttl(v)], [n, undefined, 0, null, 30_000]);
+      }
+    }
+  });
+
   // (main session, after the planted-bug run: R6 left the numbers open; as built, a thrown holder read is read-failed
   // {why: throw, query: n} like s.18.2's rule 1, with the query that threw)
   it('as built: a throw is read-failed {why: throw, query: n}, n the query that threw (P: always query 1)', async () => {

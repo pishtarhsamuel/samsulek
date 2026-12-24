@@ -150,6 +150,8 @@ export interface ApprovalAuthority {
   readonly verifier: ApprovalVerifier;
   /** redeem only, for the executor. */
   readonly redeemer: ApprovalRedeemer;
+  /** The highest slot the source has reported to this authority; null before the first. It asks the source nothing. */
+  highestSlot(): bigint | null;
 }
 
 export interface ApprovalOptions {
@@ -457,5 +459,5 @@ export function createApprovalAuthority(options: ApprovalOptions): ApprovalAutho
   };
 
   const redeemer: ApprovalRedeemer = { mode: authorityMode, redeem: verifier.redeem };
-  return Object.freeze({ issuer: Object.freeze(issuer), verifier: Object.freeze(verifier), redeemer: Object.freeze(redeemer) });
+  return Object.freeze({ issuer: Object.freeze(issuer), verifier: Object.freeze(verifier), redeemer: Object.freeze(redeemer), highestSlot: () => highest });
 }

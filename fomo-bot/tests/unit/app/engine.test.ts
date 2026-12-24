@@ -34,8 +34,10 @@ import { verifyAuditChain } from '../../../src/storage/repo-audit.ts';
 import { readHalts, setKill } from '../../../src/storage/repo-flags.ts';
 import { buyOrderOf } from '../../../src/storage/repo-orders.ts';
 import { StorageError } from '../../../src/storage/sqlite.ts';
-import { WSOL } from '../risk/fixtures.ts';
+import type { OrderPlan } from '../../../src/risk/plan.ts';
+import { WSOL, checked } from '../risk/fixtures.ts';
 import { removeDir } from '../storage/helpers.ts';
+import { BUY } from '../storage/money-fixtures.ts';
 import { POSIX, atSlot, buyNow, closed, engineWorld, healthy, withEngine, type EngineWorld } from './engine-world.ts';
 import { SLOT } from './tx-world.ts';
 import { T, testRng } from './world.ts';
@@ -65,7 +67,7 @@ describe('the paper engine: a start', { skip: !POSIX }, () => {
   it('boots, then builds one paper authority and the deps the transactions need; frozen; the key drawn once and wiped', async () => {
     await withEngine(engineWorld(), async (w) => {
       await started(w, (e) => {
-        assert.deepEqual(Object.keys(e).sort(), ['close', 'data', 'deps', 'ids', 'records', 'redeemer', 'report', 'slotFeed', 'time']);
+        assert.deepEqual(Object.keys(e).sort(), ['close', 'data', 'deps', 'ids', 'records', 'redeemer', 'report', 'slotFeed', 'slotLead', 'time']);
         assert.ok(Object.isFrozen(e) && Object.isFrozen(e.data) && Object.isFrozen(e.deps) && Object.isFrozen(e.ids));
         assert.deepEqual(Object.keys(e.deps).sort(), ['alerts', 'anchors', 'breakers', 'clock', 'db', 'exitWatch', 'faults', 'identity', 'issuer', 'latch', 'marks', 'mode', 'rent', 'sentinel', 'slots']);
         assert.equal(e.deps.mode, 'paper');
@@ -211,6 +213,27 @@ describe('the paper engine: the K gate against its redeemer (C1)', { skip: !POSI
         assert.ok(!r.ok && r.problems.includes('expired'), JSON.stringify(r));
         assert.equal(buyOrderOf(e.deps.db, 'ps_new1'), null);
       });
+    });
+  });
+
+  it('a feed that lied during one approval and is honest again: slotLead gives the distance, and until a restart nothing is approved (P281)', async () => {
+    await withEngine(engineWorld(), async (w) => {
+      await started(w, (e) => {
+        const at = (quoteSlot: bigint, n: number): OrderPlan => ({ ...BUY, orderId: `or_lead${n}`, intentId: `in_lead${n}`, quoteSlot, feeConfigSlot: quoteSlot - 5n });
+        assert.equal(e.slotLead(), null);
+        atSlot(e, SLOT + 1_000_000n);
+        assert.equal(e.slotLead(), null, 'no approval yet');
+        e.deps.issuer.issue(checked(at(SLOT + 999_995n, 1)));
+        assert.equal(e.slotLead(), 0n);
+        w.clock.advance(20_000); // over 15 s without a slot: the feed begins again
+        assert.equal(e.slotLead(), null, 'the feed knows no slot');
+        atSlot(e, SLOT);
+        assert.equal(e.slotFeed.currentSlot(), SLOT);
+        assert.equal(e.slotLead(), 1_000_000n);
+        assert.throws(() => e.deps.issuer.issue(checked(at(SLOT - 5n, 2))), /expired/);
+        assert.equal(e.slotLead(), 1_000_000n);
+      });
+      closed(w);
     });
   });
 

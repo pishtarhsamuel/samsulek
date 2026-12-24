@@ -2140,6 +2140,11 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in review R7's fix round (s.24.25), readings from R665:
+   - exit-loop, authority, engine, approval: the authority's slot far above the chain's is told every 30 minutes; a failed test sale is told again; fewer marks while a sale runs.
+   - vet: a holder list that nobody could date is refused. import-graph: one seller in the code (P285).
+   - Planted bugs on the real code: all 22, then all 8 for the marks beside sales that keep failing.
+
    Done in step 3k-6 (s.24.24), readings R635 to R664:
    - data-jobs (unit and property), data-plane-slot: the slot poll's place, its spacing from the start of the last getSlot, at most 6 in any 10 s, a clock and a rent never starved; the stream cut, lagging or stuck, the server stuck, both gone; what the exit loop hears as the cause.
    - chain-health: good polls do not hide other reads that fail.

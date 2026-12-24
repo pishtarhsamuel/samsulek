@@ -20,6 +20,9 @@ const TEXTS: readonly (readonly [code: string, severity: string, position: boole
   ['exit-rest-locked', 'warn', true, 'Sold, but its account could not be closed yet: the rent stays locked. The bot keeps trying.'],
   ['exit-no-pool', 'bug', true, 'The bot does not know where it bought this coin, so it cannot sell it.'],
   ['exit-loop-failed', 'bug', false, 'The part that sells failed five times in a row. New buys are off until a restart. It keeps trying.'],
+  // review R7 (s.24.25, P281)
+  ['approvals-stuck', 'bug', false, 'The data server gave a false time of the chain for a while. Nothing can be bought or sold until you restart the bot.'],
+  ['exit-blocked', 'warn', true, 'Five tries to sell this position failed in a row. The bot keeps trying. /status shows more.'],
 ];
 
 describe("the exit loop's alerts, word for word", () => {

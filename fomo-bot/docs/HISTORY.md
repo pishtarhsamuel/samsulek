@@ -879,3 +879,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   tries again when one fails, and tells you when it cannot sell. The bot still does not start it: that comes with 3k-8.
 - Dec 24, part 3k-6: the bot now asks for the chain's position every two seconds or so, so it can still sell when the live feed is gone. And it
   can test by a pretend sale whether a coin you hold can still be sold; that test stays off until one cost figure is settled.
+- Dec 24, review R7: both safety reviewers approved the parts that sell. Fixed after it: if a data server lied about the chain's time, the bot could have
+  refused every sale until a restart without saying so; now it tells you to restart it.

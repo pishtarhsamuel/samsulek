@@ -377,7 +377,7 @@ describe('one at a time', () => {
       assert.equal(w.loop.running(), 1);
     }
     assert.deepEqual([w.tries(1), w.sales(1).length, w.numbersUsed(1)], [[10_000], 1, 1]);
-    assert.ok(w.markReads(1).length >= 59, `${w.markReads(1).length} marks`);
+    assert.deepEqual(w.markReads(1), [0, 5_000, ...Array.from({ length: 15 }, (_v, i) => 30_000 + i * 20_000)], 'every 20 s while the sale runs (review R7, P283)');
     assert.equal(w.loop.needsReconcile(), false, 'a run holds it');
   });
 

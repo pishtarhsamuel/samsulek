@@ -794,6 +794,10 @@ async function stages(d: VetDeps, run: Run, tunables: Tunables): Promise<void> {
     if (a.ok !== true) {
       break;
     }
+    if ((a.judged as unknown) !== true) {
+      push(checkResult('holders', 'error', 'stale-read', { why: 'unjudged', query: i + 1 })); // holdersOf does not look (P284)
+      return;
+    }
   }
   const outcome = holdersOf({ mint, program: facts.program, supply: facts.supply, excludeOwner: pool, creator, answers });
   const held = holderChecks(outcome, tunables.safety);

@@ -289,6 +289,25 @@ describe('the slot comes from the bound source, never from a caller (REVIEWS.md 
     assert.throws(() => a.issuer.issue(checked(PLAN)), /expired/); // nor can a new token be issued against the old slot
   });
 
+  it('highestSlot: null before the first reading, then the highest good one; it reads no slot itself and changes nothing (P281)', () => {
+    const { a, slots } = authority();
+    assert.deepEqual([a.highestSlot(), slots.reads], [null, 0]);
+    const t = issue(a);
+    assert.equal(a.highestSlot(), 1_005n);
+    slots.value = 1_026n;
+    const { reads } = slots;
+    assert.deepEqual([a.highestSlot(), slots.reads], [1_005n, reads], 'what it was given, not the source now');
+    slots.value = 1_010n;
+    assert.deepEqual(verify(a, t), []);
+    for (const none of [1_000n, null, 2n ** 64n - 1n, 1_020]) {
+      slots.value = none;
+      verify(a, t);
+      assert.equal(a.highestSlot(), 1_010n, String(none));
+    }
+    slots.value = 1_010n;
+    assert.equal(a.verifier.redeem(t, PLAN).ok, true, 'the token is as good as before');
+  });
+
   it('one reading above any storable slot (a parse bug, a lying RPC) is unknown and never sticks in the ratchet (REVIEWS.md N)', () => {
     const { a, slots } = authority();
     const t = issue(a);

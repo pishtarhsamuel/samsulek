@@ -169,6 +169,10 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => rel === 'app/exit-loop.ts' || rel === 'cli/start.ts',
     who: 'app/exit-loop.ts and cli/start.ts (which makes the one book)',
   },
+  // review R7 (PHASE3_DESIGN s.24.25, P285): one seller in the code. What sells is the exit loop, so the two steps it sells
+  // through are run by nothing else; Phase 4 adds its one named buy file for the paper step (C138)
+  'app/exit-step.ts': { allows: (rel) => rel === 'app/exit-loop.ts', who: 'app/exit-loop.ts (one seller, s.24.25)' },
+  'app/paper-step.ts': { allows: (rel) => rel === 'app/exit-loop.ts', who: 'app/exit-loop.ts (one seller, s.24.25; Phase 4 adds its buy file, C138)' },
   // step 3k-5b (s.24.23): the exit loop is made once, by the start; neither the engine nor the run loop makes a second one
   'app/exit-loop.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (one exit loop per process, s.24.23)' },
   'app/owner-stop.ts': { allows: (rel) => rel === 'app/owner.ts', who: 'app/owner.ts (after the owner check, s.24.19)' },
@@ -624,6 +628,76 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   // step 3k-5b: the exit loop sends its alerts as T1 does, and approves nothing itself
   'app/exit-loop.ts': { 'app/approve-tx.ts': ['alertSafely'] },
 };
+
+/**
+ * P285 (review R7, PHASE3_DESIGN s.24.25, security M2): T1's two approvers, each with the one file that may take it from
+ * app/approve-tx.ts, by a static named import, and only to call it there. The other values of that file are free; the whole
+ * file as a value (a namespace, a default, a dynamic import, `export *`) is nobody's, for it holds both approvers.
+ */
+const T1_FILE = 'app/approve-tx.ts';
+const T1_APPROVERS: ReadonlyMap<string, string> = new Map([
+  ['approveExitTx', 'app/exit-step.ts'],
+  ['approveBuyTx', 'app/entry-step.ts'],
+]);
+const T1_WHOLE = `${T1_FILE} is taken whole by no file: it holds both approvers (P285; types are fine)`;
+const t1Rule = (name: string): string => `${name} is taken from ${T1_FILE} only by ${T1_APPROVERS.get(name) ?? 'no file'}, by a static named import, and only called there (P285; types are fine)`;
+function approverProblems(rel: string, source: ts.SourceFile): string[] {
+  if (rel === T1_FILE) {
+    return [];
+  }
+  const out: string[] = [];
+  const isT1 = (spec: ts.Expression | undefined): boolean =>
+    spec !== undefined &&
+    ts.isStringLiteralLike(spec) &&
+    spec.text.startsWith('.') &&
+    path.relative(SRC, path.resolve(SRC, path.dirname(rel), spec.text)).split(path.sep).join('/').toLowerCase() === T1_FILE; // any case: Windows and macOS
+  /** What an approver is called in this file, where this file may have it. */
+  const local = new Map<string, string>();
+  for (const s of source.statements) {
+    if (ts.isImportDeclaration(s) && isT1(s.moduleSpecifier) && s.importClause !== undefined && !s.importClause.isTypeOnly) {
+      const { name, namedBindings } = s.importClause;
+      if (name !== undefined || (namedBindings !== undefined && ts.isNamespaceImport(namedBindings))) {
+        out.push(`${rel}: ${T1_WHOLE}`);
+      }
+      for (const e of namedBindings !== undefined && ts.isNamedImports(namedBindings) ? namedBindings.elements : []) {
+        const taken = (e.propertyName ?? e.name).text;
+        if (taken === 'default' && !e.isTypeOnly) {
+          out.push(`${rel}: ${T1_WHOLE}`);
+        } else if (!e.isTypeOnly && T1_APPROVERS.has(taken)) {
+          if (T1_APPROVERS.get(taken) === rel) {
+            local.set(e.name.text, taken);
+          } else {
+            out.push(`${rel}: ${t1Rule(taken)}`);
+          }
+        }
+      }
+    } else if (ts.isExportDeclaration(s) && isT1(s.moduleSpecifier) && !s.isTypeOnly) {
+      if (s.exportClause === undefined || ts.isNamespaceExport(s.exportClause)) {
+        out.push(`${rel}: ${T1_WHOLE}`);
+      } else {
+        for (const e of s.exportClause.elements) {
+          const taken = (e.propertyName ?? e.name).text;
+          if (!e.isTypeOnly && (taken === 'default' || T1_APPROVERS.has(taken))) {
+            out.push(`${rel}: ${taken === 'default' ? T1_WHOLE : t1Rule(taken)}`);
+          }
+        }
+      }
+    }
+  }
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isTypeNode(node)) {
+      return; // named above, or erased
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && isT1(node.arguments[0])) {
+      out.push(`${rel}: ${T1_WHOLE}`);
+    } else if (ts.isIdentifier(node) && local.has(node.text) && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
+      out.push(`${rel}: ${t1Rule(local.get(node.text) ?? '')}`); // handed on: an export, a variable, an argument
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return out;
+}
 
 /**
  * Who each writer of the audit chain may write as (review Q re-check, security R1): its every call
@@ -1524,7 +1598,7 @@ export function checkSource(rel: string, text: string): string[] {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return problems;
+  return [...problems, ...approverProblems(rel, source)];
 }
 
 function sourceFiles(): string[] {
@@ -9185,5 +9259,84 @@ describe('step 3k-5b: the exit loop, who makes it, what it takes and what it can
       assert.equal(heldWords(bad).length, 1, bad);
     }
     assert.deepEqual(heldWords("// idle\nconst a = x.idleMs; say('pending'); x.running;"), []);
+  });
+});
+
+describe('review R7: one seller in the code (PHASE3_DESIGN s.24.25, P285)', () => {
+  // Reading R671: a file that may take an approver may only call it: handed on under another name it would be anyone's; and
+  // the whole of app/approve-tx.ts as a value is refused to the two step files as well, for each would hold the other's.
+  const allows = (cases: readonly (readonly [string, string])[]): void => {
+    for (const [rel, text] of cases) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
+    }
+  };
+
+  it('CANARY: the exit step and the paper step are run by app/exit-loop.ts alone, statically, and handed on by none; their types are free', () => {
+    for (const [file, name] of [['exit-step', 'exitStep'], ['paper-step', 'paperStep']] as const) {
+      const only = 'may be imported at runtime only by app/exit-loop.ts (one seller, s.24.25';
+      const use = `import { ${name} } from '../app/${file}.ts';\nexport const f = (): unknown => ${name};`;
+      const others = ['app/engine.ts', 'app/run-loop.ts', 'app/entry-step.ts', 'app/owner.ts', 'app/telegram-loop.ts', 'app/reconcile-tx.ts', 'app/Exit-loop.ts', 'app/exit-loop2.ts', 'cli/start.ts', 'cli/exit-loop.ts'];
+      flaggedFor([
+        ...others.map((rel) => [rel, use, only] as const),
+        ['app/engine.ts', `import * as s from './${file}.ts';\nexport const f = (): unknown => s.${name};`, only],
+        ['app/engine.ts', `import './${file}.ts';`, only],
+        ['app/engine.ts', use.replace(`${file}.ts`, `${file.toUpperCase()}.ts`), only], // the same file on Windows and macOS
+        ['app/exit-loop.ts', `export { ${name} } from './${file}.ts';`, only],
+        ['app/exit-loop.ts', `export * from './${file}.ts';`, only],
+        ['app/exit-loop.ts', `export const load = async (): Promise<unknown> => import('./${file}.ts');`, only],
+      ]);
+      allows([
+        ['app/exit-loop.ts', use],
+        ['app/run-loop.ts', `import type { ${name} } from './${file}.ts';\nexport type S = typeof ${name};`],
+      ]);
+    }
+  });
+
+  it("CANARY: approveExitTx is the exit step's and approveBuyTx the entry step's, in every form of import and re-export; the rest of T1's file and the types are free", () => {
+    const file = './approve-tx.ts';
+    for (const [name, home, other] of [['approveExitTx', 'app/exit-step.ts', 'app/entry-step.ts'], ['approveBuyTx', 'app/entry-step.ts', 'app/exit-step.ts']] as const) {
+      const why = `${name} is taken from app/approve-tx.ts only by ${home}`;
+      const use = `import { ${name} } from '${file}';\nexport const f = (): unknown => ${name}();`;
+      flaggedFor([
+        ...[other, 'app/engine.ts', 'app/paper-step.ts', 'app/run-loop.ts', 'app/owner.ts', home.replace('app/e', 'app/E'), home.replace('.ts', '2.ts')].map((rel) => [rel, use, why] as const),
+        ['cli/start.ts', use.replace(file, '../app/approve-tx.ts'), why],
+        ['app/engine.ts', `import { persistHaltTx, ${name} as g } from '${file}';\nexport const f = (): unknown => [persistHaltTx, g()];`, why], // beside another, under another name
+        ['app/engine.ts', use.replace('approve-tx', 'Approve-TX'), why],
+        ['app/engine.ts', `export { ${name} } from '${file}';`, why],
+        ['app/engine.ts', `export { ${name} as persistHaltTx } from '${file}';`, why],
+        [home, `export { ${name} } from '${file}';`, why],
+        // it may call it, and hand it to nobody
+        [home, `import { ${name} } from '${file}';\nexport { ${name} };`, why],
+        [home, `import { ${name} as g } from '${file}';\nexport const sell = g;`, why],
+        [home, `import { ${name} } from '${file}';\nexport const f = (take: (x: unknown) => void): void => take(${name});`, why],
+        [home, `import { ${name} } from '${file}';\nexport const o = { ${name} };`, why],
+      ]);
+      allows([
+        [home, use],
+        [home, `import { ${name} as g, alertSafely } from '${file}';\nexport const f = (): unknown => [g(), alertSafely];`],
+        ['app/engine.ts', `import type { ${name} } from '${file}';\nexport type F = typeof ${name};`],
+        ['app/engine.ts', `import { persistHaltTx, type ${name} } from '${file}';\nexport type F = typeof ${name};\nexport const f = (): unknown => persistHaltTx;`],
+        ['app/engine.ts', `export type { ${name} } from '${file}';`],
+        ['app/engine.ts', `export type F = import('${file}').EntryOutcome;`],
+        ['app/engine.ts', `import { alertSafely, persistHaltTx } from '${file}';\nexport const f = (): unknown => [alertSafely, persistHaltTx];`],
+      ]);
+    }
+  });
+
+  it("CANARY: T1's file is taken whole by nobody, the two step files included", () => {
+    const why = 'app/approve-tx.ts is taken whole by no file';
+    for (const rel of ['app/exit-step.ts', 'app/entry-step.ts', 'app/engine.ts', 'app/exit-loop.ts', 'app/day-tx.ts', 'cli/start.ts']) {
+      const file = '../app/approve-tx.ts';
+      flaggedFor([
+        [rel, `import * as t1 from '${file}';\nexport const f = (): unknown => t1.alertSafely;`, why],
+        [rel, `import t1 from '${file}';\nexport const f = (): unknown => t1;`, why],
+        [rel, `import { default as t1 } from '${file}';\nexport const f = (): unknown => t1;`, why],
+        [rel, `export * from '${file}';`, why],
+        [rel, `export * as t1 from '${file}';`, why],
+        [rel, `export const load = async (): Promise<unknown> => import('${file}');`, why],
+        [rel, `export const load = async (): Promise<unknown> => (await import('${file}')).alertSafely;`, why],
+      ]);
+      allows([[rel, `import type * as t1 from '${file}';\nexport type E = t1.EntryOutcome;`]]);
+    }
   });
 });

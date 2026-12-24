@@ -9674,7 +9674,7 @@ C1, C2, C54 and C81: the marks' part is done, asking for them in time is 3k-5's.
 
 ### 24.23 Step 3k-5 in detail: the exit loop (C40, C41, C46, C54, C73, C122, C144, C151 in part, C152)
 
-Written 2026-12-24 against 1fc4e63, UNREVIEWED until R7. This step adds `app/exit-loop.ts`, the only thing that sells. Once a second it looks at every open position, asks the rules of `exits/universal.ts`, and starts a sale when one says so; every 5 seconds it asks for a new price.
+Written 2026-12-24 against 1fc4e63; reviewed in R7 (s.24.25). This step adds `app/exit-loop.ts`, the only thing that sells. Once a second it looks at every open position, asks the rules of `exits/universal.ts`, and starts a sale when one says so; every 5 seconds it asks for a new price.
 It carries out /panic and /sell, also after a restart, and ends them. T1 gets one more check: an owner's order stops after ten failed orders. /status shows an order that still runs. It does not start the loop (3k-8), build the held probe (3k-6) or observe the equity (3k-7). No limit is loosened.
 
 #### Decided, and changed against s.24.4, s.24.8 and s.24.21
@@ -9970,7 +9970,7 @@ A file database with positions bought through T1 to T3 (s.24.13's drill), the re
 "a passing sell simulation, and never a sell that expects nothing" becomes (what P175 means, said exactly; the rule stays):
 > a sell simulation that passed, the newest that gave an answer: the one before the buy or a later one of the held position; an unclear one is no answer; and never a sell that expects nothing
 
-A restart forgets a failed one until the next probe, 60 s later at the earliest: the reviewers judge this again in R7. s.3a's "only after a passing sell simulation" stays as it is and agrees with it.
+A restart forgets a failed one until the next probe, 60 s later at the earliest: the reviewers judge this again in R7. s.3a's "only after a passing sell simulation" stays as it is; the loop goes further, in paper only (corrected in R7: C176).
 
 "so a failed exit is always re-issued. /panic sells every position within the emergency cap, then pauses." becomes:
 > so a failed exit is asked for again after a wait (PHASE3_DESIGN s.24.23), never at once. /panic pauses first, then sells every position that was open at the button, within the emergency cap.
@@ -10277,3 +10277,45 @@ Tests, by two test authors from this section alone, one for each part. The main 
 Planted bugs on the real code: all 41 for 3k-6a, 37 of 39 (the two left change no answer) for 3k-6b.
 For R7 also: a stream that hangs while it goes on talking let the feed, at a cold start, take a slot some 700 behind for up to 5 s, before this step too (app/slots.ts, "Limits, written down"); no order can use it, since every pool read is then `ahead`.
 Beside this step: a random test of the paper executor (tests/property/execution/paper-exec.property.test.ts, "item 8 at its edge") could fail by chance, on older commits too: a try whose wait had ended at exactly 60,000 ms because the read before it ended there was called "not waited for". The executor was right; the test now says "at or after".
+
+### 24.25 Review R7 (2026-12-24): what it changes
+
+Both reviewers approved 3k-4 to 3k-6 (13ebc49), without a BLOCKER or HIGH. Accepted as built: P214, P215, P218 with C152, P219, P222, P223, P226, P227 (but for P283), P233, P237 to P243, P280, R664, C157, C159, C160 to C164; R6's open points for these steps are met. The questions for 3k-7 and 3k-8 stay as they are (sections 24.26 and 24.27 now). The fix round:
+
+- **P281, the authority's slot may stand far above the chain's (security M1).** The approval authority never lets its highest slot come down, so that no token outlives its expiry. After a server that lied about the slot, the feed finds the true slot again, but each new plan counts as expired: nothing can be sold or bought until a restart, and nobody said so. Now the owner hears it.
+  - risk/approval.ts: `ApprovalAuthority.highestSlot(): bigint | null`, read-only, null before the first reading. It reads no slot itself and changes nothing.
+  - app/authority.ts: `EngineAuthority.slotLead(): bigint | null`: that highest less the feed's slot now; null when either is unknown or the feed throws. Never throws.
+  - app/engine.ts: `PaperEngine.slotLead`, the same function.
+  - app/exit-loop.ts: `ExitLoopDeps.slotLead: () => bigint | null` (BORDER with 3k-8), asked once in each step, with or without positions. More than `EXIT_LOOP_RULES.slotLeadMax` = 1,000n: alert `approvals-stuck`, severity `bug`, no codes, at once and then every `blindEveryMs` (30 minutes) while it lasts. At or under it, or null: nothing, and the next time is a new one, told at once.
+    A throw or an answer that is no bigint counts as null. A plan is expired from 26 slots on; up to 1,000 slots (about 7 minutes) the chain catches up by itself, and `exit-blocked` is sent for sales that fail meanwhile.
+  - Text: "The data server gave a false time of the chain for a while. Nothing can be bought or sold until you restart the bot." And `exit-blocked` gets one: "Five tries to sell this position failed in a row. The bot keeps trying. /status shows more."
+  - Bringing the highest slot down without a restart (all open tokens void, a new key) is C175.
+- **P282, a `honeypot` answer is told again while it counts (risk 1, security L1).** One answer stops automatic sales until a `sells`, however long the probe stays `unclear`, and the owner heard it once. Now `exit-honeypot` is sent at the first answer and again every `blindEveryMs` (30 minutes) for as long as `m.sells` is false and the position is `open`, whatever the probe answers meanwhile; after a `sells` the next `honeypot` is told at once. The text stays.
+  The risk reviewer also proposed that the answer stops counting after 30 minutes. Not built: RISK_POLICY s.9 says that the newest simulation that gave an answer decides and an unclear one is no answer, so that would loosen a rule, which is the owner's to decide. It is part of C176, due with C161 (no held probe answers before).
+- **P283, fewer marks while a sale runs (risk 2).** A sale's own run reads the pool too, so four sales at once could pass the 20 reads in 10 s and lose a try to a denial. While a sale of the position runs, its marks are read every `EXIT_LOOP_RULES.markSellingMs` = 20,000 ms, counted from the start of the sale; from its end on, again at most 5,000 ms later: at the later of its end and its start + 5,000. And no try puts a mark off longer than `EXIT_LOOP_RULES.markAtMostMs` = 25,000 ms after the last one was asked for.
+  Both came with the risk reviewer's reading of the fix round: counted from the end, a sale that fails quickly again and again came due just before each mark and put it off for ever, so a coin with good marks would turn blind, and be worth 0 for the stops after 5 minutes. The second bound is ours: with a timer a few ms late the first alone would still starve them. Not "none at all", as proposed: a run can last over a minute, and without marks the loop would call the position blind and forget its highs.
+- **P284, the vet refuses a holder list nobody could date (risk 4).** After each `programAccounts` answer that is `ok` with `judged` not true: check `holders`, `error`, `stale-read`, details `{ why: 'unjudged', query: n }`, no further query, as safety/held.ts does. No vet can pass today, so no buy could use the gap.
+- **P285, one seller in the code (security M2).** Architecture rules: app/exit-step.ts and app/paper-step.ts at run time only from app/exit-loop.ts (Phase 4 adds its one named buy file for the paper step, C138); `approveExitTx` of app/approve-tx.ts at run time only in app/exit-step.ts and `approveBuyTx` only in app/entry-step.ts, by any form of import or re-export (a namespace or dynamic import of approve-tx.ts by any other file is refused, since it could reach them). Types stay free. With canaries.
+- Texts: the sentence of s.24.23 that RISK_POLICY s.3a "agrees" with retries without a passing sell simulation is wrong: s.3a allows them only after one. For paper the reviewers accept it (P175, P233: trying is safer than waiting, and the day's budget bounds the fees). RISK_POLICY stays as it is until the owner has decided: C176. app/slots.ts no longer says that `slot-behind` reports the authority's loss.
+
+| # | Condition | Due |
+|---|---|---|
+| C175 | the authority's highest slot can be brought down without a restart, safely: every open token void, a new key, both reviewers | Phase 8 |
+| C176 | the owner is asked in plain words: may a stuck position be tried without a passing sell simulation (RISK_POLICY s.3a says no, the loop does it, in paper only until then), and may a failed one stop counting after a time without a new answer (s.9 says no, P282) | the second with C161, the first before live |
+| C162 | (widened) the first run also counts P0 reads denied with `method-cap` | 3k-9 |
+
+For 3k-8's runbook: a confirmed order is still carried out after a long stop.
+Tests for the fix round (P: fails with the older code): 1,000 and 1,001 slots, null, a throw, a number; told at once, again at 30 minutes, not at 29:59, at once after it ended; with no position open. The engine: a feed that is 1,000,000 slots ahead during one approval and honest later gives that lead; before any approval null. `honeypot` then `unclear` for ever: told at once and at 30 and 60 minutes, not at 29:59 (P), no automatic sale; after a `sells` the next `honeypot` is told at once (P); an owner's /sell goes at once as before. Marks during a sale of 70 s: every 20 s, never blind; 5 s after its end at the latest. The vet: each of its holder queries unjudged. The three rules with canaries both ways.
+
+**The fix round as built (2026-12-24).** P281 to P285 as written above. Readings and what the plan left out:
+
+- `PaperEngine.slotLead` is a function of its own that calls the authority's: the import rules let the functions of app/authority.ts only be called, never handed on.
+- The lead is looked at once in each step, before the database is read; a negative one stays negative and says nothing (R665, R666, R670). `query` counts from 1 (R669).
+- The honeypot message is repeated by the loop's steps, not by the probe's answers (R667). The 20 s of P283 count from the step that starts the sale (R668).
+- P285 is stricter than its text: exit-step.ts and entry-step.ts may call their approver, not hand it on, and may not take approve-tx.ts whole either (R671).
+- For C161: a position whose sales were off has had no price for over a minute, so after a `sells` rule 5 sells it in the next step, before a new mark is read. That was so before this round.
+
+Tests: 14 new ones by the test author of 3k-5b, from this section alone; 6 of today's changed (exact lists of rules, keys and texts, and the pace of marks while a sale runs). The code passed all of them at the first run. Planted bugs on the real code: all 22, and after the correction of P283 all 8 aimed at the marks (one of them is the rule as first built). The main session wrote the test for that correction, from the reviewer's case.
+One more old test changed with it (exit-loop-pool, "no pool yet"): marks now get their turn beside failing sales, so when the new pool comes with a good price a mark may read it first, and rule 5 has no reason to sell any more. The test now uses a price at which the coin has to be sold.
+Both reviewers read the fix round before its commit; the correction of P283 is looked at in R8.
+Beside it: the random test of planExit failed once in the full run, since a random address spelled "secret" (seed 238462976). T1 refuses the buy of such a coin already (STORAGE_DESIGN, "One exception, written down"), so the test draws no such address now; the planner is unchanged.

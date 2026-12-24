@@ -19,6 +19,11 @@ export interface EngineAuthority {
   readonly issuer: ApprovalIssuer;
   readonly redeemer: ApprovalRedeemer;
   readonly mode: 'paper';
+  /**
+   * How far the authority's highest slot stands above the feed's slot now; null when either is unknown. The authority
+   * never lets it come down, so far above means that every new plan counts as expired until a restart (P281).
+   */
+  slotLead(): bigint | null;
 }
 
 export interface EngineAuthorityOptions {
@@ -47,7 +52,16 @@ export function createEngineAuthority(o: EngineAuthorityOptions): EngineAuthorit
     registerOwnSecret(key);
     // the one mode is written here as a literal: risk's tests pin that an authority serves its given mode
     const authority = createApprovalAuthority({ mode: 'paper', key, newTokenId: () => rng.tokenId(), planFreshSlots: HARD_CAPS.planFreshSlots, slots, store });
-    return Object.freeze({ issuer: authority.issuer, redeemer: authority.redeemer, mode: 'paper' });
+    const slotLead = (): bigint | null => {
+      try {
+        const now = slots.currentSlot();
+        const highest = authority.highestSlot();
+        return typeof now === 'bigint' && highest !== null ? highest - now : null;
+      } catch {
+        return null;
+      }
+    };
+    return Object.freeze({ issuer: authority.issuer, redeemer: authority.redeemer, mode: 'paper', slotLead });
   } finally {
     key.fill(0);
   }

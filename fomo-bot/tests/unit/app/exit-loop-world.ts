@@ -203,6 +203,8 @@ export function loopWorld(o: WorldOptions = {}) {
     why: null as 'provider-blocked' | 'cluster' | 'slot' | null | 'throw',
     held: ((): Promise<HeldOutcome> => Promise.resolve({ kind: 'unclear', code: 'x' })) as (r: HeldRequest) => Promise<HeldOutcome>,
     breakersOpen: false,
+    /** What the engine says of the authority's slot (P281), null: nothing known. A function, so that it can throw or lie. */
+    slotLead: null as (() => unknown) | null,
     /** Asked at every alert, before it is kept. */
     onAlert: null as ((a: Alert) => void) | null,
   };
@@ -485,7 +487,13 @@ export function loopWorld(o: WorldOptions = {}) {
     shadow: { start: () => ({ done: () => undefined }) } as unknown as PaperStepDeps['shadow'],
   };
   const heldCalls: (HeldRequest & { readonly at: number })[] = [];
+  /** When the loop asked how far the authority's slot stands above the chain's. */
+  const leadCalls: number[] = [];
   const deps: ExitLoopDeps = {
+    slotLead: () => {
+      leadCalls.push(sinceStart());
+      return (set.slotLead === null ? null : set.slotLead()) as bigint | null;
+    },
     steps,
     paper,
     marks,
@@ -577,7 +585,7 @@ export function loopWorld(o: WorldOptions = {}) {
   return {
     raw, db, set, run, runTo, jump, at: sinceStart, wall: wallAt, guard, engine, deps, steps, paper, marks, loop, latch, sentinel,
     alerts, said, gaps, faults, watchCalls, txs, beforeTx, afterTx, beforeT1, die, isDead: () => dead, touchedDead: () => touchedDead, dbReads: () => dbReads,
-    pools, reads, runReads, heldCalls, running, reconcile, written, nextId: () => ids,
+    pools, reads, runReads, heldCalls, leadCalls, running, reconcile, written, nextId: () => ids,
     buy, newPool, soldOut, order, endOf, endOrder, wrote, statusOf, sales, tries, markReads, numbersUsed, currentSlot, slotAfter,
   };
 }

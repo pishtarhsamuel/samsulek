@@ -5,13 +5,15 @@
 //   the loop does asks for a transaction without a sale or an end of a request behind it.
 // - R614: a position whose reader breaks its word by a throw waits 15 s with its reads; one that rejects counts as a failed
 //   read (5 s, or the sale's quick wait). A reader never does either by its contract.
+// - R668 (review R7, P283): the 20 s are counted from the step that started the sale; "at most 5,000 ms later" leaves open
+//   whether the first mark after a sale comes sooner.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { persistHaltTx } from '../../../src/app/approve-tx.ts';
 import { lamports } from '../../../src/core/units.ts';
-import { insertOpening } from '../../../src/storage/repo-book.ts';
+import { insertOpening, readPosition } from '../../../src/storage/repo-book.ts';
 import { setEntriesStopped, setKill, setPaused } from '../../../src/storage/repo-flags.ts';
-import { FLAT, GOOD, LOSS, MIN, idOf, loopWorld, mintOf, poolOf, show, type World } from './exit-loop-world.ts';
+import { FLAT, GOOD, LOSS, M0, MIN, idOf, loopWorld, mintOf, poolOf, show, type World } from './exit-loop-world.ts';
 
 const open4 = (w: World, value = LOSS): void => [1, 2, 3, 4].forEach((n) => void w.buy(n, value));
 
@@ -183,6 +185,73 @@ describe('the order of the sales, and how often the server is asked', () => {
         assert.ok(at.slice(1).every((t, i) => t - (at[i] ?? 0) <= 5_000), 'a price is asked for at least every 5 s');
       }
     }
+  });
+});
+
+describe('fewer marks while a sale runs (P283)', () => {
+  it('a sale of over 70 s: a mark every 20 s from its start, never blind; within 5 s of its end again, then every 5 s; the other position as always', async () => {
+    const w = loopWorld();
+    const p = w.buy(1, LOSS);
+    w.buy(2, GOOD);
+    p.fill = 'fail'; // it does not land, so the position is there after it
+    w.loop.start();
+    await w.runTo(9_500);
+    p.delay = 78_000; // it ends just after a mark: the next one may not wait for its 20 s
+    await w.runTo(10_000);
+    assert.deepEqual([w.tries(1), w.loop.running()], [[10_000], 1]);
+    p.delay = 0; // the sale's own read stays that slow, the marks answer
+    let end = 0;
+    let highest = 0;
+    while (end === 0) {
+      await w.run(500);
+      highest = Math.max(highest, w.marks.facts(idOf(1), { tokenUnits: readPosition(w.raw, idOf(1)).tokenUnits, now: w.wall(), mono: M0 + w.at(), since: M0 }).unmarkedMs);
+      end = w.loop.running() === 0 ? w.at() : 0;
+    }
+    assert.ok(end > 80_000 && end < 100_000, `the sale ended at ${end}`);
+    assert.deepEqual(w.markReads(1).filter((t) => t < end), [0, 5_000, 30_000, 50_000, 70_000].concat(end > 90_000 ? [90_000] : []));
+    assert.ok(highest <= 26_000, `${highest} ms without a mark`);
+    await w.runTo(end + 14_000); // the next sale comes 15 s after the end
+    const since = w.markReads(1).filter((t) => t >= end - 500);
+    assert.ok(since.length >= 2 && (since[0] ?? 0) <= end + 5_000, show([end, since]));
+    assert.ok(since.slice(1).every((t, i) => t - (since[i] ?? 0) <= 5_000), show(since));
+    assert.deepEqual(w.alerts.filter((a) => a.code.startsWith('exits-blind')), []);
+    assert.equal(w.markReads(2).length, Math.floor(w.at() / 5_000) + 1);
+  });
+
+  it('sales that keep failing quickly: the marks go on and the position never turns blind, however fast the answers come (P: the marks starved)', async () => {
+    for (const ms of [0, 80, 900]) {
+      const w = loopWorld();
+      const p = w.buy(1, LOSS);
+      p.delay = ms;
+      p.bend = (r) => ({ ...r, contextSlot: r.contextSlot - 24n }); // too old for a sale, good enough for a mark
+      w.loop.start();
+      let highest = 0;
+      while (w.at() < 8 * MIN) {
+        await w.run(500);
+        const f = w.marks.facts(idOf(1), { tokenUnits: readPosition(w.raw, idOf(1)).tokenUnits, now: w.wall(), mono: M0 + w.at(), since: M0 });
+        highest = Math.max(highest, f.unmarkedMs);
+      }
+      assert.ok(w.tries(1).length > 60, `${ms}: ${w.tries(1).length} tries`);
+      assert.ok(highest <= 36_000, `${ms}: ${highest} ms without a mark`);
+      const reads = w.markReads(1);
+      const gaps = reads.slice(1).map((t, i) => t - (reads[i] ?? 0));
+      assert.ok(Math.max(...gaps) <= 26_000, `${ms}: ${show(gaps)}`);
+      // once the tries come every 5 s, an answer that takes any time at all leaves each mark its turn
+      assert.ok(ms === 0 || Math.max(...gaps.slice(2)) <= 7_000, `${ms}: ${show(gaps)}`);
+      assert.deepEqual(w.alerts.filter((a) => a.code.startsWith('exits-blind')), []);
+    }
+  });
+
+  it('four sales at once, none of which lands: with the reads of their own runs never over 20 in any 10 s', async () => {
+    const w = loopWorld();
+    open4(w);
+    w.pools.forEach((p) => void (p.fill = 'fail'));
+    w.loop.start();
+    await w.runTo(3 * MIN);
+    assert.ok(w.sales().length >= 12);
+    const at = [...w.reads, ...w.runReads].map((r) => r.at);
+    const most = Math.max(...at.map((from) => at.filter((t) => t >= from && t < from + 10_000).length));
+    assert.ok(most <= 20, `${most} reads in 10 s`);
   });
 });
 
