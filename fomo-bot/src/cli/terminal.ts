@@ -8,7 +8,8 @@ import { existsSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { REFUSAL_EXIT_CODE, refusalText, runtimeRefusals } from '../core/runtime-check.ts';
-import { nodeFsProbe } from '../app/run-files.ts';
+import type { Rng } from '../core/rng.ts';
+import { nodeFsProbe, type FsProbe } from '../app/run-files.ts';
 import { BootError, checkDataPath, type BootOptions } from '../app/storage-boot.ts';
 import { migrate } from '../storage/migrations.ts';
 import { StorageError, openDb, type Db } from '../storage/sqlite.ts';
@@ -35,6 +36,14 @@ export interface Host {
   readonly version: string;
   readonly platform: string;
   readonly uid: number | null;
+}
+
+/** What each program is given; only the last block of its file makes the real ones. */
+export interface OwnerParts {
+  readonly term: Terminal;
+  readonly host: Host;
+  readonly now: () => number;
+  readonly rng: Rng;
 }
 
 const plain = (text: string): string => String(text).replace(/[^\x20-\x7e]/g, '?');
@@ -228,17 +237,41 @@ export function openReady(h: Host, t: Terminal, dataDir: string, now: () => numb
     if (e instanceof StorageError) {
       return no(e.code === 'readonly' ? 'The database waits for an upgrade. Start the bot once first: .\\fomo start' : storageText(e));
     }
-    const code = bootCodeOf(e);
-    if (code === null) {
-      throw e;
-    }
-    return no(`The data folder cannot be used (${code}).`);
+    return no(bootText(e));
   }
 }
 
 /** Shows a code it was given and wants exactly it, once. */
 export async function typedCode(t: Terminal, code: string, what: string): Promise<boolean> {
   return (await t.ask(`${what} Type ${code} to go on:`, { hidden: false })) === code;
+}
+
+/** null: the data folder keeps the boot's path rules, as `fs` sees it. Else why not. The only door to that check for setup. */
+export function pathProblem(h: Host, dataDir: string, fs: FsProbe): string | null {
+  try {
+    checkDataPath({ ...bootPaths(h, dataDir), fs });
+    return null;
+  } catch (e) {
+    return bootText(e);
+  }
+}
+
+/** Why the data folder is refused: the rule in our own fixed words, never a path. Anything but a BootError is thrown on. */
+export function bootText(e: unknown): string {
+  if (e instanceof BootError) {
+    return `The data folder cannot be used: ${e.message} (${e.code}).`;
+  }
+  throw e;
+}
+
+/** Runs a program; an error it does not know ends it with 1 and a fixed text, never the error's own (it may name paths). */
+export async function guarded(t: Terminal, program: () => number | Promise<number>): Promise<number> {
+  try {
+    return await program();
+  } catch {
+    t.say('The program met an error it does not know, and stopped. Try again.');
+    return EXIT.fault;
+  }
 }
 
 /** 'boot:...' for a BootError, else null. */

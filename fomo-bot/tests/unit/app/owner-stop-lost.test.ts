@@ -161,7 +161,7 @@ describe('something around a stop fails', () => {
       assert.equal(readFlags(w.db).kill, null);
       assert.equal(w.latch.blocked().includes('kill-write-failed'), choice === 'c');
       assert.equal(w.alerts.codes().includes('kill-write-failed'), choice === 'c');
-      assert.equal(replies(w.db).at(-1), '/kill failed (error:storage-busy): KILL is NOT stored. New buys are paused. Send it again, or type fomo kill at the PC.');
+      assert.equal(replies(w.db).at(-1), '/kill failed (error:storage-busy): KILL is NOT stored. New buys are paused. Send it again, or type .\\fomo kill at the PC.');
     }
   });
 

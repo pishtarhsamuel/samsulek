@@ -887,3 +887,5 @@ blocks; nothing can trade, and no key or account exists anywhere.
   If you mistype a stop, it answers "Nothing was stopped."; a question that a newer one replaced is not sent any more; every start and every safety stop goes into the log.
 - Dec 24, part 3k-8a: the base of the programs you will type. Only one bot can run on one folder, even after a crash; your Telegram token stays hidden when you paste it;
   and your emergency-stop file is only removed when it is the one you were shown. No program uses this yet.
+- Dec 24, part 3k-8b: four of the five commands you will type at the PC: .\fomo setup (once), pair, kill and reset-halt. kill asks nothing and works even when other things are
+  broken; reset-halt makes you type a fresh code and never removes an emergency stop that was set while you were typing. The fifth, start, comes next.

@@ -18,7 +18,7 @@ import { T } from './world.ts';
 
 const TAP = 'Tap Confirm within 60 s, or Cancel.';
 const PAUSE_STAYS = 'New buys stay paused; /resume pause ends that.';
-const AT_PC = 'Send it again, or type fomo kill at the PC.';
+const AT_PC = 'Send it again, or type .\\fomo kill at the PC.';
 const UNTIL_RESTART = 'New buys are stopped only until a restart. ';
 const SOLD_NOTHING = 'Nothing was sold: the exit rules go on, and /panic sells. The pause stays too.';
 

@@ -180,7 +180,7 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   'app/run-loop.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (one run loop per process, s.24.26)' },
   'app/own-breakers.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (made before the engine, s.24.26)' },
   'app/owner-stop.ts': { allows: (rel) => rel === 'app/owner.ts', who: 'app/owner.ts (after the owner check, s.24.19)' },
-  'storage/repo-pairing.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (`fomo pair` at the server)' },
+  'storage/repo-pairing.ts': { allows: (rel) => rel === 'cli/pair.ts', who: 'cli/pair.ts (`fomo pair` at the server, s.24.27)' },
   'storage/repo-owner.ts': {
     allows: (rel) => ['app/owner.ts', 'app/owner-tx.ts', 'app/owner-stop.ts', 'storage/repo-owner-requests.ts'].includes(rel) || rel.startsWith('cli/'),
     who: 'app/owner.ts (Telegram, after the owner check), app/owner-tx.ts (the owner\'s transactions), app/owner-stop.ts and storage/repo-owner-requests.ts (the stop commands, s.24.19) and cli/',
@@ -188,7 +188,7 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // the owner's transactions write the owner's rows, so they are restricted like the writer itself
   // (6e-4, STORAGE_DESIGN s.17.3): if any app/ file could call them, the engine could forge an owner command
   'app/owner-tx.ts': { allows: (rel) => rel === 'app/owner.ts' || rel.startsWith('cli/'), who: 'app/owner.ts (Telegram, after the owner check) and cli/' },
-  'storage/repo-server.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the owner at the server)' },
+  'storage/repo-server.ts': { allows: (rel) => rel === 'cli/setup.ts' || rel === 'cli/reset-halt.ts', who: 'cli/setup.ts and cli/reset-halt.ts (the owner at the server, s.24.27)' },
   // step 8h: the handler of the owner's checked updates, only from the Telegram loop (review Q, security 1b; C37)
   'app/owner.ts': { allows: (rel) => rel === 'app/telegram-loop.ts', who: 'app/telegram-loop.ts (its one Telegram wiring file, step 8h)' },
   // the money path (6c-2b-2, STORAGE_DESIGN s.15.11): T1 lives in app/; only the token store bound into
@@ -260,8 +260,8 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // itself, and takes nothing else of it
   // (NAMED_IMPORTS_ONLY): the check, the claim and the code functions stay the loop's
   'telegram/auth.ts': {
-    allows: (rel) => rel === 'app/telegram-loop.ts' || rel === 'app/owner.ts',
-    who: 'app/telegram-loop.ts (the poller, step 8h) and app/owner.ts (isOwnerUpdate and takeOwnerUpdate only, s.23.3 and s.24.19)',
+    allows: (rel) => rel === 'app/telegram-loop.ts' || rel === 'app/owner.ts' || rel === 'cli/pair.ts',
+    who: 'app/telegram-loop.ts (the poller, step 8h), app/owner.ts (isOwnerUpdate and takeOwnerUpdate only, s.23.3 and s.24.19) and cli/pair.ts (pairCodeFrom and pairCodeHash only, s.24.27)',
   },
   'app/telegram-loop.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry starts Telegram)' },
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
@@ -667,6 +667,8 @@ const NAMED_IMPORTS_ONLY: Readonly<Record<string, Readonly<Record<string, readon
   'app/log-wiring.ts': { 'app/approve-tx.ts': ['alertSafely'] },
   // step 3k-8a (s.24.27): the check of the data folder, and what its refusal is called; never the boot itself
   'cli/terminal.ts': { 'app/storage-boot.ts': ['checkDataPath', 'BootError'] },
+  // step 3k-8b (s.24.27): the server makes a code and its hash; the check and the claim stay the loop's
+  'cli/pair.ts': { 'telegram/auth.ts': ['pairCodeFrom', 'pairCodeHash'] },
 };
 
 /**
@@ -4288,7 +4290,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
     assert.deepEqual(importersOf('app/telegram-loop.ts'), [], 'the process entry (cli/) will start it');
     assert.deepEqual(importersOf('telegram/updates.ts'), ['app/telegram-loop.ts']);
     // step 3j (PHASE3_DESIGN s.23.3): the handler asks isOwnerUpdate itself, and may take no other value (NAMED_IMPORTS_ONLY)
-    assert.deepEqual(importersOf('telegram/auth.ts'), ['app/owner.ts', 'app/telegram-loop.ts']);
+    assert.deepEqual(importersOf('telegram/auth.ts'), ['app/owner.ts', 'app/telegram-loop.ts', 'cli/pair.ts']);
     assert.deepEqual(importersOf('app/config-tx.ts'), ['app/owner-tx.ts', 'app/owner.ts'], 'the scan sees a real import');
     // step 3k-2 (PHASE3_DESIGN s.24.19): the stop commands only from the handler, and the code that confirms a request only
     // from those two
@@ -4900,7 +4902,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-owner.ts', "export * from './audit-chain.ts';", only],
       ['cli/x.ts', "export { clearKill } from '../storage/repo-server.ts';", only],
       ['app/engine.ts', "export const load = async () => import('../storage/repo-server.ts');", only],
-      ['cli/x.ts', "export const load = async () => import('../storage/repo-server.ts');", 'with a static import'], // an allowed importer, but the whole module as a value
+      ['cli/setup.ts', "export const load = async () => import('../storage/repo-server.ts');", 'with a static import'], // an allowed importer, but the whole module as a value
       ['app/engine.ts', "import { resumeHalt } from '../storage/Repo-Owner.ts'; export function f(): boolean { return resumeHalt(); }", only], // case
       ['app/Owner.ts', "import { resumeHalt } from '../storage/repo-owner.ts'; export function f(): boolean { return resumeHalt(); }", only], // a look-alike importer
       // app/owner.ts is restricted itself: only its Telegram wiring file (Phase 3) may reach it (review Q, security 1b)
@@ -5018,7 +5020,7 @@ describe('architecture: purity across imports, re-exports and links (REVIEWS.md 
       ['storage/repo-owner.ts', "import { appendAuditRow } from './audit-chain.ts'; export function f(): number { return appendAuditRow(); }"],
       ['storage/repo-server.ts', "import { appendAuditRow } from './audit-chain.ts'; export function f(): number { return appendAuditRow(); }"],
       ['app/owner.ts', "import { resumeHalt } from '../storage/repo-owner.ts'; export function onResume(): boolean { return resumeHalt(); }"],
-      ['cli/reset.ts', "import { clearKill } from '../storage/repo-server.ts'; import { unpause } from '../storage/repo-owner.ts'; export function reset(): void { clearKill(); unpause(); }"],
+      ['cli/reset-halt.ts', "import { clearKill } from '../storage/repo-server.ts'; import { unpause } from '../storage/repo-owner.ts'; export function reset(): void { clearKill(); unpause(); }"],
       ['app/engine.ts', "import type { OwnerActor } from '../storage/repo-owner.ts'; export const x = (a: OwnerActor): OwnerActor => a;"],
       ['app/engine.ts', "import type { OwnerHandler } from './owner.ts'; export const x = (h: OwnerHandler): OwnerHandler => h;"],
       ['app/token-store.ts', "import { redeemApproval } from '../storage/repo-redeem.ts'; export function consume(): boolean { return redeemApproval(); }"],
@@ -8215,8 +8217,9 @@ describe('architecture: step 3g-3 (PHASE3_DESIGN s.20.1 and s.20.19: the trade d
         },
         'app/log-wiring.ts': { 'app/approve-tx.ts': ['alertSafely'] },
         'cli/terminal.ts': { 'app/storage-boot.ts': ['checkDataPath', 'BootError'] },
+        'cli/pair.ts': { 'telegram/auth.ts': ['pairCodeFrom', 'pairCodeHash'] },
       },
-      'eleven files, twenty targets (the last eight: steps 3k-7a, 3k-7b and 3k-8a, their canaries at the end; the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
+      'twelve files, twenty-one targets (the last nine: steps 3k-7a, 3k-7b, 3k-8a and 3k-8b, their canaries at the end; the second: P148, the third: step 3h-4 and P150, the next two: steps 3h-2 and 3h-3, their canaries below; the two after them: steps 3j and 3k-2, their canaries with the Telegram files; the second of app/owner.ts and the last: steps 3k-5a and 3k-5b, their canaries at the end)',
     );
     allows([
       [rel, "import { isOnCurve } from '../venues/pda.ts';\nexport const f = isOnCurve;"],
@@ -9485,6 +9488,32 @@ describe('step 3k-7a: the run loop and the own breakers, who makes them and what
       [LOCK, "import { takeExclusive } from './sqlite.ts';\nexport const f = (): unknown => takeExclusive('lock.sqlite', 1);"],
       ['cli/terminal.ts', "import { BootError, checkDataPath, type BootOptions } from '../app/storage-boot.ts';\nexport const f = (o: BootOptions, e: unknown): boolean => {\n  checkDataPath(o);\n  return e instanceof BootError;\n};"],
       ['cli/kill.ts', "import type { RunLock } from '../storage/run-lock.ts';\nexport type L = RunLock; // never lock.sqlite"],
+    ]);
+  });
+
+  it('CANARY (3k-8b, s.24.27): the server\'s writers, a new pairing code and its two functions, each only from the program that needs it', () => {
+    const at = 'may be imported at runtime only by';
+    const server = take('clearKill', '../storage/repo-server.ts');
+    const code = take('newPairingCode', '../storage/repo-pairing.ts');
+    const auth = take('pairCodeFrom', '../telegram/auth.ts');
+    const two = 'takes only pairCodeFrom, pairCodeHash from telegram/auth.ts';
+    flaggedFor([
+      ...['cli/start.ts', 'cli/terminal.ts', 'cli/kill.ts'].flatMap((rel) => [
+        [rel, server, `storage/repo-server.ts ${at} cli/setup.ts and cli/reset-halt.ts`] as const,
+        [rel, code, `storage/repo-pairing.ts ${at} cli/pair.ts`] as const,
+        [rel, auth, `telegram/auth.ts ${at} app/telegram-loop.ts`] as const,
+      ]),
+      ['cli/pair.ts', server, `storage/repo-server.ts ${at}`],
+      ['cli/setup.ts', code, `storage/repo-pairing.ts ${at}`],
+      ['cli/Pair.ts', code, `storage/repo-pairing.ts ${at}`], // a look-alike importer
+      ['cli/pair.ts', take('pairClaimOf', '../telegram/auth.ts'), two],
+      ['cli/pair.ts', "import * as auth from '../telegram/auth.ts';\nexport const f = (): unknown => auth.pairCodeFrom();", two],
+    ]);
+    allows([
+      ['cli/setup.ts', server],
+      ['cli/reset-halt.ts', server],
+      ['cli/pair.ts', code],
+      ['cli/pair.ts', "import { pairCodeFrom, pairCodeHash } from '../telegram/auth.ts';\nexport const f = (b: Uint8Array): unknown => pairCodeHash(pairCodeFrom(b));"],
     ]);
   });
 });

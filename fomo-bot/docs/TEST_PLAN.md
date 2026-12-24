@@ -2140,6 +2140,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    - paper-model (unit and property) and settle-tx: what a landed paper sale takes out of its pool; part sales never beat one sale.
    - Planted bugs: 25 in a trial version, 12 on the real code.
 
+   Done in step 3k-8b (s.24.27), readings R705 to R717:
+   - setup: each refusal leaves the folder as it was; a copy of the folder at every point where a setup could be cut off is set up again with one deposit; Windows paths by a fake probe.
+   - pair-kill: the code is shown only after its hash is stored and pairs through the real claim; kill works whatever else is wrong. The real programs, one process each, without a terminal.
+   - reset-halt: every row of the order, a wrong code, the bot running, a file made meanwhile, a file that cannot be deleted, a halt that cannot be lifted.
+   - texts: fomo.cmd by its text (CRLF, flags, names); no text tells the owner to type `fomo` without `.\`.
+   - Planted bugs on the real code: 34, all caught; none on reset-halt.ts (s.24.27 part 10).
+
    Done in step 3k-8a (s.24.27), readings R694 to R704:
    - run-lock: real child processes. Held through garbage collection, freed by a hard end of the process, one taker at a time; a deleted or replaced file is noticed.
    - run-folder: the starts of the last 30 minutes (this one not counted, a broken file is unknown), the KILL file made, marked as new, and deleted only when it is the one that was seen; free space.

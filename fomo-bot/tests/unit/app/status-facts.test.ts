@@ -124,7 +124,7 @@ describe('what the owner reads when a stop did not run (4.2)', () => {
     const text = helpText();
     assert.equal(messageTextProblem(text), null);
     assert.ok(text.length <= MESSAGE_MAX_CHARS, `${text.length}`);
-    assert.equal(text.split('\n').at(-1), 'No answer means it was NOT done: send it again, or type fomo kill at the PC.');
+    assert.equal(text.split('\n').at(-1), 'No answer means it was NOT done: send it again, or type .\\fomo kill at the PC.');
   });
 
   it('24: looksLikeStop: the first word, in any case, with its slash or without (P: without the slash)', () => {
@@ -171,9 +171,9 @@ describe('what the owner reads when a stop did not run (4.2)', () => {
       assert.equal(messageTextProblem(text), null, code);
       return text.split('\n')[1] ?? '';
     };
-    assert.equal(words('telegram-unauthorized', 'fatal'), "Telegram refuses the bot's token: it can read and send nothing, and new buys stop. Selling goes on. To stop the bot, type fomo kill at the PC.");
+    assert.equal(words('telegram-unauthorized', 'fatal'), "Telegram refuses the bot's token: it can read and send nothing, and new buys stop. Selling goes on. To stop the bot, type .\\fomo kill at the PC.");
     assert.equal(words('log-rotation-stopped', 'warn'), 'A log file has a date in the future, so old logs are not deleted. Delete the file with the wrong date in the log folder.');
     const conflict = words('telegram-conflict', 'fatal');
-    assert.ok(conflict.startsWith("Another program is reading this bot's messages") && conflict.endsWith(' To stop the bot, type fomo kill at the PC.'), conflict);
+    assert.ok(conflict.startsWith("Another program is reading this bot's messages") && conflict.endsWith(' To stop the bot, type .\\fomo kill at the PC.'), conflict);
   });
 });

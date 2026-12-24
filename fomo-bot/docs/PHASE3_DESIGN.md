@@ -10933,3 +10933,14 @@ The tests (35 in three new files, and the import rules) are by the test-engineer
 - Planted bugs on the real code: 42. 38 caught; one showed a needless line (a link resolved, now gone); one was a hole in the tests (a Windows folder was never tried; a test now holds it); two change nothing (IMMEDIATE instead of EXCLUSIVE between two takers; asking without a terminal, where raw mode fails anyway).
 - The question itself (echo, backspace, hidden answers, Ctrl+C, no raw mode) had only been tried by hand: 7 tests with a fake keyboard hold it now (terminal-question.test.ts, by the main session after the code; 6 more planted bugs, all caught).
 - UNREVIEWED until R8. Nothing calls these yet. Raw mode on the owner's Windows PC is still C170, `same()` over an hour C171.
+
+#### 10. As built: 3k-8b
+
+The tests (41 in four new files, the import rules, and today's files that pinned "type fomo kill") are by the test-engineer, from part 4 alone; readings R705 to R717. What part 4 leaves open, or what differs:
+- cli/terminal.ts gains `OwnerParts`, `bootText` (a broken path rule: its fixed words and its code, never a path), `pathProblem` (the boot's path check for setup, so that the boot itself is still imported by this one file of cli/) and `guarded` (an error the program does not know: exit 1 and a fixed text, for the error's own could name a path).
+- reset-halt: a KILL file that is first made while the question is open stays too: a second look after the COMMIT, "A newer KILL was set meanwhile. It stays.", exit 1. Part 4 would have said "Lifted." although KILL comes back at the next start.
+- "One halt cannot be lifted yet:" names the halt itself (`peak-halt:paper`), not the error's code, which would tell the owner nothing.
+- "Nothing is set." and KILL without its flag are exit 2. kill reads the word after the first `--data`, wherever it stands.
+- `setup-not-closed` has no test: no way was found to leave a `-wal` behind a closed database.
+- Planted bugs: 34 on setup, pair, kill, fomo.cmd and the texts, all caught. **None on reset-halt.ts**: the guard hook refuses every command that names it, its test file too, and that was not worked around. Its 15 tests run with the whole suite only; their first run there showed five wrong expectations, corrected (the folder's time moves when a database in it is opened; a handle that only reads leaves an empty `-wal`; one capital letter). For 3k-9: ask the owner whether the hook may let the test file run by name.
+- UNREVIEWED until R8. The programs exist but were run on temp folders only (C136). fomo.cmd was read as text, never run: 3k-9, on the owner's PC.

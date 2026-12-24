@@ -167,7 +167,7 @@ export function helpText(): string {
       '/kill - stop new buys; only the PC can undo it (confirm)',
       '/panic - stop new buys and sell everything (confirm)',
       '/sell <position id> - sell one position (confirm)',
-      'No answer means it was NOT done: send it again, or type fomo kill at the PC.',
+      'No answer means it was NOT done: send it again, or type .\\fomo kill at the PC.',
     ],
     'help',
   );
@@ -719,9 +719,9 @@ export function stopFailedText(f: { readonly command: 'pause' | 'kill' | 'panic'
   const buys = f.paused ? 'New buys are paused.' : 'New buys are stopped only until a restart.';
   switch (f.command) {
     case 'pause':
-      return finish([`${head} it is NOT stored. New buys are stopped only until a restart. Send it again, or type fomo kill at the PC.`], 'stop');
+      return finish([`${head} it is NOT stored. New buys are stopped only until a restart. Send it again, or type .\\fomo kill at the PC.`], 'stop');
     case 'kill':
-      return finish([`${head} KILL is NOT stored. ${buys} Send it again, or type fomo kill at the PC.`], 'stop');
+      return finish([`${head} KILL is NOT stored. ${buys} Send it again, or type .\\fomo kill at the PC.`], 'stop');
     case 'panic':
       return finish([`${head} nothing is sold by it. ${buys} Send it again.`], 'stop');
     case 'sell':
@@ -781,18 +781,18 @@ const ALERTS: Readonly<Record<string, string>> = Object.freeze({
   'telegram-poll-failing': 'The bot has not been able to read your messages for 10 minutes; at 30 new buys stop.',
   'alert-move-failed': 'An alert could not be stored for Telegram and was dropped (its code is in the decision log).',
   'telegram-conflict':
-    'Another program is reading this bot\'s messages (a second copy, or the token leaked): this one stopped reading them and new buys stop. Stop the other copy, or make a new token with BotFather (/token) and put it on the server. To stop the bot, type fomo kill at the PC.',
+    'Another program is reading this bot\'s messages (a second copy, or the token leaked): this one stopped reading them and new buys stop. Stop the other copy, or make a new token with BotFather (/token) and put it on the server. To stop the bot, type .\\fomo kill at the PC.',
   'telegram-unauthorized':
-    "Telegram refuses the bot's token: it can read and send nothing, and new buys stop. Selling goes on. To stop the bot, type fomo kill at the PC.",
+    "Telegram refuses the bot's token: it can read and send nothing, and new buys stop. Selling goes on. To stop the bot, type .\\fomo kill at the PC.",
   'telegram-malformed': 'Telegram answered twice with something unreadable: new buys stop until it has been readable for 5 minutes.',
   'telegram-rate-limited': 'Telegram asked the bot to wait more than 10 minutes: new buys stop until it is reachable again.',
   'telegram-text-withheld': 'A reply was replaced by "text withheld": it failed the message rule.',
   'alert-queue-overflow': 'More than 500 alerts waited at once: the oldest of the least urgent were dropped.',
   'log-rotation-stopped': 'A log file has a date in the future, so old logs are not deleted. Delete the file with the wrong date in the log folder.',
   // the stop commands (PHASE3_DESIGN s.24.19)
-  'owner-update-refused': 'A message was refused. Nothing ran: no stop, no sale. To stop the bot, type fomo kill at the PC.',
-  'pause-write-failed': 'A pause could not be stored: new buys are stopped only until a restart. Send /pause again, or type fomo kill at the PC.',
-  'kill-write-failed': 'KILL could not be stored: new buys are stopped only until a restart. Type fomo kill at the PC.',
+  'owner-update-refused': 'A message was refused. Nothing ran: no stop, no sale. To stop the bot, type .\\fomo kill at the PC.',
+  'pause-write-failed': 'A pause could not be stored: new buys are stopped only until a restart. Send /pause again, or type .\\fomo kill at the PC.',
+  'kill-write-failed': 'KILL could not be stored: new buys are stopped only until a restart. Type .\\fomo kill at the PC.',
   // the exit loop (PHASE3_DESIGN s.24.23)
   'exits-blind-provider': 'The data server blocks the bot for about 15 minutes. It cannot sell until then. Restarting makes it worse.',
   'exits-blind-cluster': 'The data server did not prove which chain it is on. The bot cannot sell. If this stays for 10 minutes, restart it.',

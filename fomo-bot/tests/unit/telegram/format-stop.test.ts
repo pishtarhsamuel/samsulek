@@ -100,9 +100,9 @@ describe('the words of the stop commands, exactly', () => {
 describe('the alerts of the stop commands, and the position of an alert', () => {
   it('each of the three says what is not stored, for how long buys are stopped, and what to do; severity, code and count as before', () => {
     const words = {
-      'owner-update-refused': 'A message was refused. Nothing ran: no stop, no sale. To stop the bot, type fomo kill at the PC.',
-      'pause-write-failed': 'A pause could not be stored: new buys are stopped only until a restart. Send /pause again, or type fomo kill at the PC.',
-      'kill-write-failed': 'KILL could not be stored: new buys are stopped only until a restart. Type fomo kill at the PC.',
+      'owner-update-refused': 'A message was refused. Nothing ran: no stop, no sale. To stop the bot, type .\\fomo kill at the PC.',
+      'pause-write-failed': 'A pause could not be stored: new buys are stopped only until a restart. Send /pause again, or type .\\fomo kill at the PC.',
+      'kill-write-failed': 'KILL could not be stored: new buys are stopped only until a restart. Type .\\fomo kill at the PC.',
     };
     for (const [code, line] of Object.entries(words)) {
       const text = alertText({ code, severity: 'fatal', count: 1 });
