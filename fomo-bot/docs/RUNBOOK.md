@@ -42,6 +42,7 @@ it watches, answers you in Telegram and shows that starting and stopping work. Y
    .\fomo check
    ```
    The last lines must say `ALL GOOD`. If a check failed: stop here and send Claude the lines (there is nothing secret in them).
+   If Windows asks "Terminate batch job (Y/N)?" after a Ctrl+C, here or with the bot: type `y` and press Enter. The program has ended by then.
    Then press the Up arrow a few times: none of the three pasted lines may come up.
 6. Make a **new** Telegram bot: in Telegram, open `@BotFather`, send `/newbot`, choose a name. It gives you a token (a long text with a `:`). Use this bot for nothing else.
 7. Set up the bot:
@@ -57,7 +58,7 @@ it watches, answers you in Telegram and shows that starting and stopping work. Y
 .\fomo start
 ```
 
-1. It asks for the token. Copy **only** the token from BotFather, paste it, press Enter. Nothing shows while you paste: that is right. Then copy some other text, so that the token is no longer in the clipboard. If you use the clipboard history (Windows key + V), delete it there too.
+1. It asks for the token. Copy **only** the token from BotFather, paste it with a right click, press Enter. Nothing shows while you paste: that is right. Then copy some other text, so that the token is no longer in the clipboard. If you use the clipboard history (Windows key + V), delete it there too.
 2. You should see `boot-ok` and "The bot has started (paper, no real money)". Two "ExperimentalWarning" lines from Node are normal. So is `no-audit-anchor`, but only at the very first start, and `day-clock-untrusted` in the first minute.
 3. The first time only: connect your phone. Open a **second** window in the same folder and type:
 

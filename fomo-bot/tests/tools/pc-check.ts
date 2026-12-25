@@ -246,7 +246,37 @@ async function network(): Promise<void> {
 
 // ---------------------------------------------------------------- with the owner
 
-const yes = async (question: string): Promise<boolean> => ((await term.ask(`${question} (y or n)`, { hidden: false })) ?? '').trim().toLowerCase() === 'y';
+/** y or n, asked up to three times; null when neither came: then nothing is taken as good. */
+const yesNo = async (question: string): Promise<boolean | null> => {
+  for (let i = 0; i < 3; i += 1) {
+    const a = ((await term.ask(`${question} (y or n)`, { hidden: false })) ?? '').trim().toLowerCase();
+    if (a === 'y' || a === 'n') {
+      return a === 'y';
+    }
+  }
+  return null;
+};
+
+/** Three made-up lines at the hidden question: the first is the answer, the rest is thrown away, nothing is shown. Null: good. */
+async function paste(): Promise<string | null> {
+  let why = '';
+  for (let i = 0; i < 3; i += 1) {
+    const pasted = await term.ask('Paste:', { hidden: true });
+    const seen = await yesNo('Did any pasted line show up after "Paste:"?');
+    if (seen !== false) {
+      return seen === null ? 'no y or n' : 'a pasted line was shown'; // no second try for this one
+    }
+    if (pasted === 'echo first-line') {
+      return null;
+    }
+    // Only what kind of thing came, never the text itself.
+    why = pasted === null ? 'a key came, not a text' : pasted === '' ? 'only an empty line came' : `another text of ${pasted.length} characters came`;
+    if (i < 2) {
+      term.say(`   Not yet: ${why}. Copy the three lines again, from the first "echo" on, and paste with a RIGHT CLICK this time.`);
+    }
+  }
+  return `three tries, and at the last one ${why}`;
+}
 
 /** Waits for `signal`; then "stops" for 8 s, as the bot does, whatever keys come. */
 function keyStops(signal: NodeJS.Signals): Promise<string | null> {
@@ -282,8 +312,8 @@ async function keyboard(): Promise<void> {
   term.say('');
   term.say('1. Type the word   river   and press Enter. The letters must NOT show.');
   const word = await term.ask('Word:', { hidden: true });
-  const shown = await yes('Did you see the letters?');
-  note(word === 'river' && !shown ? 'PASS' : 'FAIL', 'a hidden answer', word === 'river' ? '' : 'the word did not arrive');
+  const shown = await yesNo('Did you see the letters?');
+  note(word === 'river' && shown === false ? 'PASS' : 'FAIL', 'a hidden answer', word !== 'river' ? 'the word did not arrive' : shown === null ? 'no y or n' : '');
   term.say('');
   term.say('2. Copy these three lines with the mouse:');
   term.say('');
@@ -291,10 +321,9 @@ async function keyboard(): Promise<void> {
   term.say('echo second-line');
   term.say('echo third-line');
   term.say('');
-  term.say('   Then paste them at the question below (right click, or Ctrl+V). Press Enter if nothing happens.');
-  const pasted = await term.ask('Paste:', { hidden: true });
-  const seen = await yes('Did any pasted line show up after "Paste:"?');
-  note(pasted === 'echo first-line' && !seen ? 'PASS' : 'FAIL', 'a paste of several lines', pasted === 'echo first-line' ? '' : 'the first line did not arrive');
+  term.say('   Then paste them at the question below with a right click. You will see nothing: that is right. Press Enter if nothing happens.');
+  const bad = await paste();
+  note(bad === null ? 'PASS' : 'FAIL', 'a paste of several lines', bad ?? '');
   term.say('');
   term.say('3. Press Ctrl+C at the question below. This program must go on.');
   const none = await term.ask('Ctrl+C now:', { hidden: true });
@@ -303,7 +332,7 @@ async function keyboard(): Promise<void> {
   term.say('4. Press Ctrl+C again, now. You have 60 seconds.');
   await check('Ctrl+C after a question lets the bot stop in its own time', () => keyStops('SIGINT'));
   term.say('');
-  if (await yes('5. Does your keyboard have a Pause/Break key?')) {
+  if (await yesNo('5. Does your keyboard have a Pause/Break key?')) {
     term.say('   Press Ctrl+Break now. You have 60 seconds.');
     await check('Ctrl+Break does the same', () => keyStops('SIGBREAK'));
   } else {
