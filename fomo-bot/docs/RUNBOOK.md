@@ -17,14 +17,25 @@ it watches, answers you in Telegram and shows that starting and stopping work. Y
    ```powershell
    node --version
    ```
-4. Go to the bot's folder, inside your copy of the project, and get the newest code. Change the first path to where your copy is:
+4. Get the newest code and go to the bot's folder. It is the folder `fomo-bot` inside your copy of the project. One line at a time:
 
    ```powershell
-   cd C:\path\to\samsulek\fomo-bot
+   cd $HOME\samsulek
+   ```
+   ```powershell
+   git fetch origin
+   ```
+   ```powershell
+   git checkout ccr-b67b75ef-9wt6mh
    ```
    ```powershell
    git pull
    ```
+   ```powershell
+   cd fomo-bot
+   ```
+   If the first line says the path does not exist, there is no copy there yet. Type `cd $HOME`, then `git clone https://github.com/pishtarhsamuel/samsulek.git`, and start step 4 again.
+   If `git checkout` or `git pull` shows an error: stop and send it to Claude. Delete nothing.
 5. Check your PC. It takes about 3 minutes and asks you to press a few keys:
 
    ```powershell
