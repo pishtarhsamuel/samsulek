@@ -895,3 +895,4 @@ blocks; nothing can trade, and no key or account exists anywhere.
   the screen; a quick second stop was not told on the phone; one misleading error text; two small ones. Before your first run: the guard's new rules (your OK), then the checks on your PC.
 - Dec 25: the guard on Claude is stricter (your OK): it can no longer read or change the bot's data folder, set your Telegram token, or start the real bot. New for you: `.\fomo check` tests your PC,
   and docs/RUNBOOK.md says step by step how to set up, start, stop and what to do when something halts. Next: you, at your PC.
+- Dec 25, the bot ran here for one hour: it started, kept its books right and stopped cleanly. But the live data feed kept dropping, so it could not have bought anything. Whether that is only this test machine or the free feed itself, your PC will show.

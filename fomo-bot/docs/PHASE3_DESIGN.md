@@ -11033,3 +11033,11 @@ and the new hook: 0 weaker without G7; 12,724 tool calls of the build so far: 17
 - Exit 0 only when nothing failed. C139 is met by it but for U52 (the sleep), which is line 10 of the first run in docs/RUNBOOK.md, as C171 (an hour of `same()`: a wrong one ends the bot with `run-lock-lost`) is line 9 and C174 line 5.
 - docs/research/pc-check.mjs stays as the research note's record; this one replaces it for the owner.
 - **docs/RUNBOOK.md** holds C130, C169, C177 and s.24.27 part 6's notes.
+
+**The hour here, as run** (2026-12-25, 07:42 to 08:43 UTC; bot of the working tree of 3k-9, throw-away folder, no token, a made clean environment, network through the sandbox's proxy):
+- Held: setup and start end with 0, no uncaught error, a clean stop 0.2 s after the signal, 12 books checks after the one at the start, all without a problem; memory 136 to 209 MB without a trend, database 340 to 560 KB.
+- **Not held: the data stream.** The `data-stale` breaker opened 19 times, was open 2,581 of 3,660 s, and never closed (it needs 5 calm minutes), so **the bot could not have bought once in this hour**. The clock breaker opened twice: a clock reading needs a slot of the stream to be judged by, and none came for more than 10 minutes.
+  The bot did what it should: no data, no buying.
+- The cause is **not known**. A separate small client saw the same here before (34 drops in 60 minutes, VERIFIED_FACTS s. of 3g), so it is not new with the run loop; the proxy is suspected, the public node is possible, and nothing here can tell them apart.
+- **C178** (before any paper result counts, with C124): on the owner's PC, one hour with the stream steady enough that `data-stale` closes and stays closed most of the time. Read from line 9 of the first run: "Buys stopped by" in both `/status` answers, and how often the phone said `breaker-open:data-stale`.
+  If it drops there too, the free public node is not enough and another provider is the owner's decision.
