@@ -21,10 +21,15 @@ describe('fomo.cmd', () => {
     assert.ok(lines.length > 5 && lines.every((l) => /^[\x20-\x7e]*$/.test(l)));
   });
 
-  it('11: the node line: exactly the flags the bot allows (P), the program of that name, the data folder, two more words', () => {
+  it('11: the node lines: exactly the flags the bot allows (P), the program of that name, the data folder, two more words; `check` has its own (s.24.30)', () => {
     const node = lines.filter((l) => /\bnode\b/i.test(l));
-    assert.deepEqual(node, [`node ${ALLOWED_EXEC_ARGV.join(' ')} "%~dp0src\\cli\\%~1.ts" --data "%LOCALAPPDATA%\\fomo-bot\\data" %2 %3`]);
-    const at = lines.indexOf(node[0] ?? '');
+    const data = '--data "%LOCALAPPDATA%\\fomo-bot\\data"';
+    const flags = ALLOWED_EXEC_ARGV.join(' ');
+    assert.deepEqual(node, [`node ${flags} "%~dp0tests\\tools\\pc-check.ts" ${data}`, `node ${flags} "%~dp0src\\cli\\%~1.ts" ${data} %2 %3`]);
+    const own = lines.indexOf(node[0] ?? '');
+    assert.deepEqual([lines[own - 1], lines[own + 1]], [':check', 'exit /b %ERRORLEVEL%']);
+    assert.ok(lines.indexOf('if "%~1"=="check" goto check') < own && readdirSync(path.join(ROOT, 'tests/tools')).includes('pc-check.ts'));
+    const at = lines.indexOf(node[1] ?? '');
     assert.deepEqual([lines[at - 1], lines.slice(at + 1)], [':run', ['exit /b %ERRORLEVEL%', '']], 'its exit code is handed on');
   });
 
@@ -35,7 +40,7 @@ describe('fomo.cmd', () => {
   });
 
   it('11: another word, or no LOCALAPPDATA: said, exit 2, before the node line', () => {
-    const before = lines.slice(0, lines.indexOf(':run'));
+    const before = lines.slice(0, lines.indexOf(':check'));
     assert.deepEqual(before.filter((l) => l.trim() === 'exit /b 2').length, 2);
     assert.equal(before.at(-1), 'exit /b 2');
     assert.ok(before.includes('if "%LOCALAPPDATA%"=="" ('));

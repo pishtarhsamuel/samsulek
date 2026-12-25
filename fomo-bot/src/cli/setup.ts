@@ -22,7 +22,7 @@ import { EXIT, PLACES, begin, guarded, pathProblem, realHost, realTerminal, stor
 const BUILD_FILE = 'setup.sqlite';
 
 /** What is missing reads as the folder setup would make: this user's, on the nearest existing parent's file system. No mode is changed. */
-function plannedProbe(h: Host, dataDir: string): FsProbe {
+export function plannedProbe(h: Host, dataDir: string): FsProbe {
   const p = h.platform === 'win32' ? path.win32 : path.posix;
   const folders = new Set([dataDir, p.join(dataDir, PLACES.copyDir), p.join(dataDir, PLACES.runDir)]);
   const nearest = (target: string): string => {

@@ -259,12 +259,14 @@ describe('cli/reset-halt.ts: the KILL file after the commit', () => {
     }, both(halted('some-halt'), killed('cli')));
   });
 
-  it('10: a first KILL file made during the question is not deleted either: the next start has KILL', async () => {
+  it('10: a first KILL file made during the question is not deleted either: its words, exit 1, and the next start has KILL', async () => {
     await ready(async (w) => {
-      await reset(w, true, (prompt) => {
+      const r = await reset(w, true, (prompt) => {
         assert.equal(runKill({ term: terminal(), host: host() }, w.args), 0);
         return codeIn(w.rng)(prompt);
       });
+      assert.equal(r.code, 1, r.words);
+      assert.ok(r.words.endsWith('A newer KILL was set meanwhile. It stays.') && !r.words.includes('Lifted.'), r.words);
       assert.ok(existsSync(w.kill));
       assert.equal(boot(w).killOn, true);
     }, killed('telegram'));

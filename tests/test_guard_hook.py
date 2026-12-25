@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parents[1] / ".claude" / "hooks" / "guard.py"
@@ -42,6 +43,11 @@ def run_hook(raw_stdin: str) -> str | None:
 
 def decide(tool: str, **tool_input: object) -> str | None:
     return run_hook(json.dumps({"tool_name": tool, "tool_input": tool_input}))
+
+
+def decide_in(cwd: object, tool: str, **tool_input: object) -> str | None:
+    """As `decide`, with the working folder Claude Code sends beside the tool's name."""
+    return run_hook(json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": cwd}))
 
 
 class LiveModeIsBlocked(unittest.TestCase):
@@ -728,16 +734,874 @@ class FomoBotGuardrailsAndData(unittest.TestCase):
                 with self.subTest(tool=tool, path=path):
                     self.assertEqual(decide(tool, file_path=path, content="x"), "deny")
 
-    def test_fomo_runtime_data_reads_and_root_data_allowed(self) -> None:
-        for cmd in [
-            "ls fomo-bot/data",
-            "cat fomo-bot/data/run/KILL",
-            "rm -rf data/solana/tmp",
-            "rm src/samsulek/data/x.pyc",
-        ]:
+    def test_fomo_runtime_data_reads_denied_and_root_data_allowed(self) -> None:
+        """Reads of fomo-bot/data were allowed until step 3k-9a (PHASE3_DESIGN.md s.24.29, G1)."""
+        for cmd in ["ls fomo-bot/data", "cat fomo-bot/data/run/KILL"]:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decide("Bash", command=cmd), "deny")
+        self.assertEqual(decide("Read", file_path="fomo-bot/data/run/KILL"), "deny")
+        for cmd in ["rm -rf data/solana/tmp", "rm src/samsulek/data/x.pyc"]:
             with self.subTest(cmd=cmd):
                 self.assertIsNone(decide("Bash", command=cmd))
-        self.assertIsNone(decide("Read", file_path="fomo-bot/data/run/KILL"))
+
+
+# Step 3k-9a, fomo-bot/docs/PHASE3_DESIGN.md s.24.29: one class for each rule, G1 to G9.
+
+ROOT = "/home/me/samsulek"
+FOMO = "/home/me/samsulek/fomo-bot"
+FOMO_WIN = r"C:\Users\me\samsulek\fomo-bot"
+RESET_TEST = "tests/unit/cli/reset-halt.test.ts"
+
+
+class RuleCase(unittest.TestCase):
+    """Loops shared by the rule classes; `cwd=None` sends no cwd at all."""
+
+    def shell(self, want: str | None, cmds: list[str], tool: str = "Bash", cwd: str | None = None) -> None:
+        self.tools(want, [(tool, {"command": cmd}) for cmd in cmds], cwd)
+
+    def tools(
+        self, want: str | None, cases: list[tuple[str, dict[str, str]]], cwd: str | None = None
+    ) -> None:
+        def ask_hook(case: tuple[str, dict[str, str]]) -> str | None:
+            tool, tool_input = case
+            return decide(tool, **tool_input) if cwd is None else decide_in(cwd, tool, **tool_input)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:  # each question starts a Python process
+            answers = list(pool.map(ask_hook, cases))
+        for (tool, tool_input), got in zip(cases, answers, strict=True):
+            with self.subTest(tool=tool, tool_input=tool_input, cwd=cwd):
+                self.assertEqual(got, want)
+
+
+class G1FomoDataFolder(RuleCase):
+    def test_shell_commands_that_name_the_folder_denied(self) -> None:
+        self.shell(
+            "deny",
+            [
+                "ls fomo-bot/data/",
+                "ls fomo-bot/data && git status",
+                "git status; ls fomo-bot/data; pwd",
+                "ls fomo-bot/data | head -3",
+                "cat 'fomo-bot/data/bot.db'",
+                'ls "fomo-bot/data"',
+                'cat fomo-bot/"data"/bot.db',
+                "cat fomo-bot/da''ta/bot.db",
+                r"cat fomo-bot\data\bot.db",
+                r"cat fomo-bot\\data\\bot.db",
+                "cat fomo-bot//data/bot.db",
+                "cat fomo-bot/./data/bot.db",
+                "cat fomo-bot/src/../data/bot.db",
+                "cat fomo-bot/src/config/../../data/bot.db",
+                "cat FOMO-BOT/Data/bot.db",
+                "cp /home/me/samsulek/fomo-bot/data/bot.db /tmp/x.db",
+                "node fomo-bot/src/cli/kill.ts --data fomo-bot/data",
+            ],
+        )
+        self.shell(
+            "deny",
+            [
+                r"Get-Content .\fomo-bot\data\bot.db",
+                r"type C:\Users\me\samsulek\fomo-bot\data\bot.db",
+                r"type fomo-bot\da^ta\bot.db",
+                r"Get-Content fomo-bot\da`ta\bot.db",
+            ],
+            tool="PowerShell",
+        )
+        self.shell("deny", ["tail -f fomo-bot/data/log.jsonl"], tool="Monitor")
+
+    def test_shell_wildcards_that_could_mean_it_denied(self) -> None:
+        self.shell(
+            "deny",
+            [
+                "ls fomo-bot/*",
+                "ls fomo-bot/d*",
+                "cat fomo-bot/d*/bot.db",
+                "cat fomo-bot/dat?/bot.db",
+                "cat fomo-bot/[d]ata/bot.db",
+                r"dir fomo-bot\d*",
+                "ls FOMO-BOT/D*",
+                "ls */data",
+                "cat */data/bot.db",
+                "rm -rf */data",
+            ],
+        )
+
+    def test_two_wildcards_in_a_row_count_only_for_a_write(self) -> None:
+        self.shell("deny", ["rm -rf src/*/*", "rm -rf */*"])
+        self.shell(None, ["ls src/*/*", "ls */*"])
+
+    def test_shell_neighbours_allowed(self) -> None:
+        cmds = [
+            "cat fomo-bot/src/data/prices.ts",
+            "ls fomo-bot/src/data",
+            "cat fomo-bot/data.ts",
+            "ls fomo-bot/database",
+            "cat fomo-bot/docs/STATUS.md",
+            "ls fomo-bot",
+            "ls fomo-bot/docs/*.md",
+            "ls fomo-bot/s*",
+        ]
+        self.shell(None, cmds)
+        self.shell(None, ["cat data/solana/x.jsonl", "ls data", "rm -rf data/solana/tmp"], cwd=ROOT)
+
+    def test_shell_owner_data_under_the_user_profile_denied(self) -> None:
+        self.shell(
+            "deny",
+            [
+                r"dir %LOCALAPPDATA%\fomo-bot",
+                r"type %LOCALAPPDATA%\fomo-bot\data\bot.db",
+                r"type %localappdata%\Fomo-Bot\data\bot.db",
+                r"dir $env:LOCALAPPDATA\fomo-bot",
+                r'Get-ChildItem "$env:LOCALAPPDATA\fomo-bot"',
+                "Get-Content $env:LOCALAPPDATA/fomo-bot/x.txt",
+                r"Remove-Item -Recurse C:\Users\me\AppData\Local\fomo-bot",
+                r"dir C:\Users\me\AppData\Local\fomo-bot\x",
+            ],
+            tool="PowerShell",
+        )
+        self.shell("deny", ["ls /c/Users/me/AppData/Local/fomo-bot", "ls ~/appdata/local/fomo-bot/"])
+        self.shell(None, [r"dir %LOCALAPPDATA%\Programs"], tool="PowerShell")
+        self.shell(None, ["ls /c/Users/me/AppData/Local/Programs"])
+
+    def test_file_tools_denied(self) -> None:
+        self.tools(
+            "deny",
+            [
+                ("Read", {"file_path": "fomo-bot/data"}),
+                ("Read", {"file_path": "/home/me/samsulek/fomo-bot/data/bot.db"}),
+                ("Read", {"file_path": r"C:\Users\me\samsulek\fomo-bot\data\bot.db"}),
+                ("Read", {"file_path": "fomo-bot/src/../data/bot.db"}),
+                ("Edit", {"file_path": "fomo-bot/src/../data/x", "old_string": "a", "new_string": "b"}),
+                ("Write", {"file_path": "fomo-bot/./data/x", "content": "x"}),
+                ("Read", {"file_path": "FOMO-BOT/Data/bot.db"}),
+                ("MultiEdit", {"file_path": "fomo-bot/data/x"}),
+                ("NotebookEdit", {"notebook_path": "fomo-bot/data/x.ipynb", "new_source": "x"}),
+                ("Read", {"file_path": r"C:\Users\me\AppData\Local\fomo-bot\data\bot.db"}),
+                ("Read", {"file_path": "/c/Users/me/appdata/local/fomo-bot/x.json"}),
+                ("Write", {"file_path": r"C:\Users\me\AppData\Local\fomo-bot\x.json", "content": "x"}),
+            ],
+        )
+
+    def test_file_tools_join_a_relative_path_to_cwd(self) -> None:
+        for cwd, path in [
+            (FOMO, "data/bot.db"),
+            (FOMO, "./data/bot.db"),
+            (f"{FOMO}/src", "../data/bot.db"),
+            (f"{FOMO}/data", "bot.db"),
+            (FOMO_WIN, r"data\bot.db"),
+            (ROOT, "fomo-bot/data/bot.db"),
+            (r"C:\Users\me\AppData\Local", r"fomo-bot\x.json"),
+        ]:
+            with self.subTest(cwd=cwd, path=path):
+                self.assertEqual(decide_in(cwd, "Read", file_path=path), "deny")
+        self.assertEqual(decide_in(FOMO, "Write", file_path="data/x", content="x"), "deny")
+        for cwd, path in [
+            (FOMO, "src/data/prices.ts"),
+            (FOMO, "data.ts"),
+            (FOMO, "../data/solana/x.jsonl"),
+            (FOMO, f"{ROOT}/data/solana/x.jsonl"),
+            (f"{FOMO}/data", r"C:\Users\me\notes.txt"),
+            (ROOT, "data/solana/x.jsonl"),
+        ]:
+            with self.subTest(cwd=cwd, path=path):
+                self.assertIsNone(decide_in(cwd, "Read", file_path=path))
+
+    def test_file_tools_neighbours_allowed(self) -> None:
+        self.tools(
+            None,
+            [
+                ("Read", {"file_path": "fomo-bot/src/data/prices.ts"}),
+                ("Edit", {"file_path": "fomo-bot/src/data/x.ts", "old_string": "a", "new_string": "b"}),
+                ("Read", {"file_path": "fomo-bot/data.ts"}),
+                ("Read", {"file_path": "fomo-bot/database/x.sql"}),
+                ("Read", {"file_path": "data/solana/x.jsonl"}),
+                ("Read", {"file_path": r"C:\Users\me\AppData\Local\Programs\x.txt"}),
+            ],
+        )
+
+    def test_grep_and_glob_denied(self) -> None:
+        self.tools(
+            "deny",
+            [
+                ("Grep", {"pattern": "x", "path": "fomo-bot/data"}),
+                ("Grep", {"pattern": "x", "path": r"fomo-bot\data\run"}),
+                ("Grep", {"pattern": "x", "path": "fomo-bot/src/../data"}),
+                ("Grep", {"pattern": "x", "glob": "fomo-bot/data/**"}),
+                ("Grep", {"pattern": "x", "path": "fomo-bot", "glob": "data/*.jsonl"}),
+                ("Grep", {"pattern": "x", "path": "fomo-bot", "glob": "d*/x"}),
+                ("Glob", {"pattern": "fomo-bot/data/**/*.db"}),
+                ("Glob", {"pattern": "fomo-bot/d*/x"}),
+                ("Glob", {"pattern": "fomo-bot/*/bot.db"}),
+                ("Glob", {"pattern": "*.jsonl", "path": "fomo-bot/data"}),
+                ("Glob", {"pattern": "data/*.db", "path": "fomo-bot"}),
+                ("Glob", {"pattern": "Data/*.db", "path": "/home/me/samsulek/FOMO-BOT/"}),
+                ("Grep", {"pattern": "x", "path": r"C:\Users\me\AppData"}),
+                ("Grep", {"pattern": "x", "path": "/c/Users/me/AppData/Local/"}),
+                ("Grep", {"pattern": "x", "path": r"C:\Users\me\appdata\local\fomo-bot"}),
+                ("Grep", {"pattern": "x", "path": r"C:\Users\me\AppData\Local\fomo-bot\data"}),
+                ("Glob", {"pattern": "*.db", "path": r"C:\Users\me\AppData\Local"}),
+                ("Glob", {"pattern": "C:/Users/me/AppData/Local/fomo-bot/*.db"}),
+            ],
+        )
+        self.tools(
+            "deny",
+            [
+                ("Grep", {"pattern": "x", "path": "data"}),
+                ("Glob", {"pattern": "data/*.db"}),
+            ],
+            cwd=FOMO,
+        )
+
+    def test_grep_and_glob_allowed(self) -> None:
+        self.tools(
+            None,
+            [
+                ("Grep", {"pattern": "fomo-bot/data", "path": "fomo-bot/docs"}),
+                ("Grep", {"pattern": "AppData/Local/fomo-bot", "path": "fomo-bot/src"}),
+                ("Grep", {"pattern": "x", "path": "fomo-bot"}),
+                ("Grep", {"pattern": "x", "path": "fomo-bot", "glob": "*.ts"}),
+                ("Grep", {"pattern": "x", "path": "fomo-bot", "glob": "**/*.ts"}),
+                ("Grep", {"pattern": "x", "path": "fomo-bot", "glob": "src/data/*.ts"}),
+                ("Grep", {"pattern": "x", "path": "fomo-bot/src/data"}),
+                ("Grep", {"pattern": "x", "path": r"C:\Users\me\AppData\Local\Programs"}),
+                ("Glob", {"pattern": "**/*.ts", "path": "fomo-bot"}),
+                ("Glob", {"pattern": "fomo-bot/**/*.ts"}),
+                ("Glob", {"pattern": "fomo-bot/database/*.sql"}),
+                ("Glob", {"pattern": "data/**/*.parquet"}),
+            ],
+        )
+        self.tools(None, [("Grep", {"pattern": "x", "path": "data"})], cwd=ROOT)
+
+
+class G2ShortNamesInFomoBot(RuleCase):
+    def test_words_that_begin_with_data_denied(self) -> None:
+        cmds = [
+            "cat data/bot.db",
+            "cat ./data/bot.db",
+            r"type data\bot.db",
+            'cat "data/bot.db"',
+            'cat "data"/bot.db',
+            "cat ./src/../data/bot.db",
+            "cat Data/bot.db",
+            "sqlite3 data/bot.db .tables",
+            "git status; head -3 data/log.jsonl",
+        ]
+        self.shell("deny", cmds, cwd=FOMO)
+        self.shell("deny", ["cat ../data/bot.db"], cwd=f"{FOMO}/src")
+        self.shell("deny", [r"Get-Content .\data\bot.db"], tool="PowerShell", cwd=FOMO_WIN)
+        self.shell("deny", ["tail -f data/log.jsonl"], tool="Monitor", cwd=FOMO)
+
+    def test_bare_data_beside_a_folder_command_denied(self) -> None:
+        cmds = [
+            "cd data",
+            "pushd data",
+            "ls data",
+            "ls -la ./data",
+            "dir data",
+            "find data -type f",
+            "tree data",
+            "du -sh data",
+            "tar czf /tmp/x.tgz data",
+            "ls DATA",
+            'ls "data"',
+        ]
+        self.shell("deny", cmds, cwd=FOMO)
+        self.shell("deny", ["ls ../data"], cwd=f"{FOMO}/src")
+        cmds = ["Get-ChildItem data", r"gci .\data", "Set-Location data", "sl data", "get-childitem data"]
+        self.shell("deny", cmds, tool="PowerShell", cwd=FOMO_WIN)
+
+    def test_bare_data_beside_a_word_that_writes_denied(self) -> None:
+        cmds = ["rm -rf data", "rm -rf ./data", "mv data /tmp/x", "git status; rm -rf data"]
+        self.shell("deny", cmds, cwd=FOMO)
+        self.shell("deny", ["rm -rf ../data"], cwd=f"{FOMO}/src")
+        self.shell("deny", ["Remove-Item -Recurse data"], tool="PowerShell", cwd=FOMO_WIN)
+
+    def test_bare_data_as_a_search_text_allowed(self) -> None:
+        cmds = [
+            "grep -n data src/app/x.ts",
+            "grep -n data src/app/x.ts > out",
+            "grep -n data src/app/x.ts > /tmp/out 2>&1",
+            "rm /tmp/x1; grep -n data src/app/x.ts",
+            "grep -n data src/app/x.ts && rm /tmp/x1",
+        ]
+        self.shell(None, cmds, cwd=FOMO)
+
+    def test_wildcards_that_could_mean_data_right_here_denied(self) -> None:
+        cmds = [
+            "rm -rf *",
+            "rm -rf ./*",
+            "rm -rf d*",
+            "rm -rf D*",
+            "rm -rf dat?",
+            "mv d* /tmp",
+            "cp -r ./* /tmp/x1",
+            "chmod 600 *",
+            "git status && rm -rf *",
+        ]
+        self.shell("deny", cmds, cwd=FOMO)
+        self.shell("deny", ["cd fomo-bot && rm -rf *", "cd fomo-bot && mv d* /tmp"])
+        cmds = ["del *", "Remove-Item -Recurse d*", r"Move-Item .\* C:\x1", "Copy-Item d* C:\\x1"]
+        self.shell("deny", cmds, tool="PowerShell", cwd=FOMO_WIN)
+
+    def test_other_wildcards_allowed(self) -> None:
+        cmds = ["rm *.log", "rm -f ./*.tmp", "mv s*.txt /tmp", "ls *.ts"]
+        self.shell(None, cmds, cwd=FOMO)
+        cmds = ["mv d* /tmp", "cp -r d* /tmp/x1"]
+        self.shell(None, cmds)
+        self.shell(None, cmds, cwd=ROOT)
+
+    def test_kill_file_in_a_command_that_writes_denied(self) -> None:
+        cmds = ["rm KILL", "rm -f run/KILL", "rm ./run/KILL", "echo x > KILL", 'rm "KILL"', "mv KILL /tmp/x"]
+        self.shell("deny", cmds, cwd=FOMO)
+        self.shell("deny", ["cd fomo-bot && rm run/KILL"])
+        self.shell("deny", [r"Remove-Item run\KILL"], tool="PowerShell", cwd=FOMO_WIN)
+
+    def test_a_command_that_names_fomo_bot_needs_no_cwd(self) -> None:
+        cmds = [
+            "cd fomo-bot && rm -rf data",
+            "cd fomo-bot && ls data",
+            "cd fomo-bot; cat data/bot.db",
+            "cd FOMO-BOT && cat ./data/bot.db",
+        ]
+        self.shell("deny", cmds)
+        self.shell("deny", ["cd fomo-bot && rm -rf data"], cwd=ROOT)
+
+    def test_cwd_is_compared_as_a_whole_folder_name(self) -> None:
+        for cwd in [f"{FOMO}/", f"{FOMO}/src/cli", r"c:\users\me\samsulek\FOMO-BOT\src"]:
+            with self.subTest(cwd=cwd):
+                self.assertEqual(decide_in(cwd, "Bash", command="rm -rf data"), "deny")
+        for cwd in [ROOT, "/home/me/fomo-bot-notes", "/home/me/old-fomo-bot", ""]:
+            with self.subTest(cwd=cwd):
+                self.assertIsNone(decide_in(cwd, "Bash", command="rm -rf data/solana/tmp"))
+
+    def test_cwd_of_a_wrong_type_counts_as_absent(self) -> None:
+        for cwd in [None, 7, True, [FOMO], {"path": FOMO}]:
+            with self.subTest(cwd=cwd):
+                self.assertIsNone(decide_in(cwd, "Bash", command="rm -rf data/solana/tmp"))
+                self.assertIsNone(decide_in(cwd, "Read", file_path="data/solana/x.jsonl"))
+                self.assertEqual(decide_in(cwd, "Bash", command="cd fomo-bot && rm -rf data"), "deny")
+                self.assertEqual(decide_in(cwd, "Read", file_path="fomo-bot/data/bot.db"), "deny")
+
+    def test_outside_fomo_bot_nothing_changes(self) -> None:
+        cmds = ["rm -rf data/solana/tmp", "ls data", "cat data/solana/x.jsonl", "rm KILL"]
+        self.shell(None, cmds)
+        self.shell(None, cmds, cwd=ROOT)
+
+    def test_ordinary_work_in_fomo_bot_allowed(self) -> None:
+        cmds = [
+            "cat src/data/x.ts",
+            "ls src/data",
+            "rm src/data/old.ts",
+            "grep -n KILL src/cli/kill.ts",
+            "cat run/KILL",
+            "kill -KILL 123",
+            "ls database",
+            "rm data.ts",
+            "npm run typecheck",
+            'node --test "tests/**/*.test.ts"',
+        ]
+        self.shell(None, cmds, cwd=FOMO)
+        self.shell(None, ["cat data/prices.ts", "cat ./data/prices.ts"], cwd=f"{FOMO}/src")
+        self.shell(None, ["cat ../data/prices.ts"], cwd=f"{FOMO}/src/app")
+
+
+class G3MoreWordsThatWrite(RuleCase):
+    def test_node_writes_to_a_guarded_path_denied(self) -> None:
+        names = ["writeFile", "appendFile", "rm", "cp", "rename", "mkdir", "copyFile", "truncate", "unlink"]
+        calls = [name + end for name in names for end in ("Sync", "")]
+        for call in [*calls, "createWriteStream"]:
+            cmd = f"node -e \"require('fs').{call}('state/halt.json')\""
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decide("Bash", command=cmd), "deny")
+        cmd = r"""node -e "require('fs').rmSync('state\\halt.json')" """
+        self.assertEqual(decide("PowerShell", command=cmd), "deny")
+
+    def test_sqlite3_on_a_guarded_path_denied(self) -> None:
+        self.shell("deny", ["sqlite3 state/ledger.db 'delete from x'"])
+
+    def test_the_same_words_without_a_guarded_path_allowed(self) -> None:
+        self.shell(
+            None,
+            [
+                "node -e \"require('fs').writeFileSync('/tmp/x.json', '{}')\"",
+                "node -e \"require('fs').rmSync('/tmp/x1', {recursive: true})\"",
+                "node -e \"require('node:fs').mkdirSync('coverage', {recursive: true})\"",
+                "sqlite3 /tmp/x1/bot.db .tables",
+                'grep -nE "writeFile|appendFileSync|createWriteStream|cpSync|renameSync" src/cli/kill.ts',
+                'grep -nE "copyFile|truncate|unlinkSync|sqlite3" fomo-bot/src/cli/kill.ts',
+            ],
+        )
+
+    def test_reading_a_guarded_path_with_node_allowed(self) -> None:
+        self.shell(None, ["node -e \"console.log(require('fs').readFileSync('state/halt.json', 'utf8'))\""])
+
+
+class G4LimitsFilesByShortName(RuleCase):
+    def test_writes_ask(self) -> None:
+        cmds = [
+            "sed -i 's/1/2/' caps.ts",
+            "rm src/config/caps.ts",
+            "echo x > ./caps.ts",
+            'rm "caps.ts"',
+            "rm Caps.TS",
+            "cd fomo-bot/src/config && rm caps.ts",
+            "rm go-live-checklist.md",
+            "sed -i 's/a/b/' ops/go-live-checklist.md",
+            "node -e \"require('fs').writeFileSync('src/config/caps.ts', '')\"",
+        ]
+        self.shell("ask", cmds)
+        self.shell("ask", ["rm caps.ts"], cwd=f"{FOMO}/src/config")
+        cmds = [r"Set-Content src\config\caps.ts x", "Remove-Item go-live-checklist.md"]
+        self.shell("ask", cmds, tool="PowerShell")
+
+    def test_reads_and_neighbours_allowed(self) -> None:
+        self.shell(
+            None,
+            [
+                "cat caps.ts",
+                "grep -n MAX src/config/caps.ts 2>/dev/null",
+                "git diff src/config/caps.ts",
+                "head -5 ops/go-live-checklist.md",
+                "rm caps.test.ts",
+                "sed -i 's/1/2/' tests/unit/config/caps.test.ts",
+                "rm src/ui/recaps.ts",
+            ],
+        )
+
+
+class G5OwnerCommands(RuleCase):
+    def test_fomo_programs_denied_in_every_spelling(self) -> None:
+        both = ("fomo", "fomo.cmd")
+        cmds = [f"{name} {verb}" for name in both for verb in ("setup", "start", "pair", "reset-halt")]
+        cmds += [
+            "./fomo start",
+            "./fomo.cmd pair",
+            "/home/me/samsulek/fomo-bot/fomo setup",
+            "'fomo' pair",
+            'fomo "start"',
+            "FOMO.CMD Start",
+            "fomo  start",
+            "cd fomo-bot && ./fomo start",
+            "git status; fomo pair",
+            "fomo kill && fomo start",
+            "fomo start --data /tmp/x1/data",
+            "fomo reset-halt --clear-kill",
+        ]
+        self.shell("deny", cmds)
+
+    def test_fomo_programs_denied_in_windows_spellings(self) -> None:
+        cmds = [
+            r".\fomo setup",
+            r".\fomo.cmd start",
+            r"C:\Users\me\samsulek\fomo-bot\fomo.cmd pair",
+            r'"C:\Users\me\my code\fomo-bot\fomo.cmd" start',
+            r"& .\fomo.cmd start",
+            r'& "C:\Users\me\samsulek\fomo-bot\fomo.cmd" setup',
+            "& 'fomo.cmd' 'pair'",
+            "cmd /c fomo start",
+            'cmd /c "fomo.cmd pair"',
+            r"cmd.exe /c .\fomo.cmd setup",
+            "Start-Process fomo.cmd -ArgumentList start",
+            r"Start-Process -FilePath .\fomo.cmd -ArgumentList 'pair'",
+            r'Start-Process .\fomo.cmd -ArgumentList "reset-halt","--clear-kill"',
+            "fo^mo start",
+            "fomo sta`rt",
+        ]
+        self.shell("deny", cmds, tool="PowerShell")
+        self.shell("deny", ["fomo start"], tool="Monitor")
+
+    def test_pair_and_reset_halt_run_by_node_denied(self) -> None:
+        self.shell(
+            "deny",
+            [
+                "node src/cli/pair.ts",
+                "node src/cli/reset-halt.ts",
+                "node pair.ts",
+                "node reset-halt.ts",
+                "node ./fomo-bot/src/cli/pair.ts",
+                'node "src/cli/pair.ts"',
+                "node src/cli/Pair.ts",
+                "/usr/local/bin/node src/cli/pair.ts",
+                "npx tsx src/cli/pair.ts",
+                "ts-node src/cli/pair.ts",
+                "bun src/cli/pair.ts",
+                "deno run -A src/cli/pair.ts",
+                "node --disable-sigusr1 src/cli/pair.ts --data /tmp/x1/data",
+                "node src/cli/kill.ts; node src/cli/pair.ts",
+            ],
+        )
+        cmds = [r"node.exe src\cli\reset-halt.ts", r'& "C:\Program Files\nodejs\node.exe" src\cli\pair.ts']
+        self.shell("deny", cmds, tool="PowerShell")
+
+    def test_inline_code_that_imports_an_owner_program_denied(self) -> None:
+        names = ("start", "setup", "pair", "reset-halt")
+        cmds = [f"node -e \"import('./src/cli/{name}.ts')\"" for name in names]
+        cmds += [
+            "node --input-type=module -e \"import './src/cli/pair.ts'\"",
+            "node -e \"import('/home/me/samsulek/fomo-bot/src/cli/setup.ts')\"",
+            "node -e \"import('./src/cli/start.ts')\" -- --data /tmp/x1/data",
+        ]
+        self.shell("deny", cmds)
+
+    def test_harmless_neighbours_allowed(self) -> None:
+        self.shell(
+            None,
+            [
+                "fomo kill",
+                "./fomo.cmd kill",
+                "fomo check",
+                "fomo.cmd check; fomo kill",
+                "node src/cli/kill.ts",
+                "node fomo-bot/src/cli/kill.ts --data /tmp/x1/data",
+                "cat src/cli/pair.ts",
+                "cat fomo-bot/src/cli/start.ts",
+                "cat src/cli/setup.ts",
+                "git diff src/cli/start.ts",
+                "git add fomo-bot/src/cli/pair.ts",
+                "node --test tests/unit/cli/pair-kill.test.ts",
+                "cd fomo-bot && node --test tests/unit/cli/setup.test.ts tests/unit/cli/start-stop.test.ts",
+                "node tests/unit/cli/start-child.ts",
+            ],
+        )
+        self.shell(None, [r".\fomo.cmd kill", r"& .\fomo.cmd check"], tool="PowerShell")
+
+
+class G6StartOnAThrowAwayFolderOnly(RuleCase):
+    def test_start_and_setup_below_a_temp_folder_allowed(self) -> None:
+        cmds = [
+            "node --disable-sigusr1 src/cli/start.ts --data /tmp/x1/data",
+            "node src/cli/setup.ts --data /tmp/x1/data",
+            "node start.ts --data /tmp/x1",
+            "node src/cli/start.ts --data /var/tmp/x1/data",
+            "node src/cli/start.ts --data $TMPDIR/x1/data",
+            "node src/cli/setup.ts --data ${TMPDIR}/x1/data",
+            'node src/cli/start.ts --data "/tmp/x1/data"',
+            "node src/cli/start.ts --data /tmp/x1/data --data /tmp/x2/data",
+            "node src/cli/start.ts --data /tmp/x1/data 2>&1 | tail -5",
+            "cd fomo-bot && node src/cli/start.ts --data /tmp/x1/data",
+            "node src/cli/setup.ts --data /tmp/x1/d; node src/cli/start.ts --data /tmp/x1/d",
+        ]
+        self.shell(None, cmds)
+        self.shell(None, ["node src/cli/start.ts --data /tmp/x1/data"], cwd=FOMO)
+        cmds = [
+            r"node src\cli\start.ts --data %TEMP%\x1\data",
+            r"node src\cli\setup.ts --data %TMP%\x1\data",
+            r"node src\cli\start.ts --data $env:TEMP\x1\data",
+            r'node.exe src\cli\setup.ts --data "$env:TMP\x1\data"',
+            "node src/cli/start.ts --data $env:temp/x1/data",
+            r"node src\cli\start.ts --data C:\Users\me\AppData\Local\Temp\x1\data",
+        ]
+        self.shell(None, cmds, tool="PowerShell")
+
+    def test_without_a_data_folder_of_its_own_denied(self) -> None:
+        self.shell(
+            "deny",
+            [
+                "node src/cli/start.ts",
+                "node src/cli/setup.ts",
+                "node start.ts",
+                "node setup.ts",
+                "node src/cli/START.ts",
+                "/usr/local/bin/node src/cli/start.ts",
+                "npx tsx src/cli/start.ts",
+                "echo --data /tmp/x1/data; node src/cli/start.ts",
+                "node src/cli/start.ts && node src/cli/kill.ts --data /tmp/x1/data",
+                "node src/cli/start.ts | echo --data /tmp/x1/data",
+                "node src/cli/start.ts & echo --data /tmp/x1/data",
+                "node src/cli/start.ts\necho --data /tmp/x1/data",
+                "node src/cli/setup.ts --data /tmp/x1/data; node src/cli/start.ts",
+            ],
+        )
+        cmds = [r"node.exe src\cli\start.ts", r'& "C:\Program Files\nodejs\node.exe" src\cli\setup.ts']
+        self.shell("deny", cmds, tool="PowerShell")
+
+    def test_any_other_folder_denied(self) -> None:
+        folders = [
+            "/home/me/x1/data",
+            "/home/me/tmp/x1",
+            "/tmpx/x1",
+            "./x1/data",
+            "~/x1/data",
+            "$HOME/x1/data",
+            "$MYDIR/x1/data",
+            "/tmp/$NAME/data",
+            "/tmp",
+            "/tmp/",
+            "/tmp/.",
+            "/var/tmp/",
+            "$TMPDIR",
+            "${TMPDIR}/",
+            "/tmp/x1/../../home/me/x",
+            "/tmp/x1/../x2",
+            "/tmp/*/data",
+            "/tmp/x?/data",
+            "/tmp/x1/data --data /home/me/x1",
+            "/home/me/x1 --data /tmp/x1/data",
+        ]
+        self.shell("deny", [f"node src/cli/start.ts --data {folder}" for folder in folders])
+        self.shell("deny", ["node src/cli/setup.ts --data=/home/me/x1"])
+        folders = [
+            r"C:\fomo\data",
+            "%TEMP%",
+            "$env:TEMP",
+            r"%LOCALAPPDATA%\x1",
+            r"$env:USERPROFILE\x1",
+            r"C:\Users\me\AppData\Local\Temp",
+            r"%TEMP%\..\x1",
+        ]
+        self.shell("deny", [rf"node src\cli\start.ts --data {folder}" for folder in folders], "PowerShell")
+
+    def test_the_data_folder_rule_still_holds_inside(self) -> None:
+        cmds = [
+            "node src/cli/start.ts --data /tmp/fomo-bot/data",
+            "node src/cli/start.ts --data /tmp/x1/data && cat fomo-bot/data/bot.db",
+        ]
+        self.shell("deny", cmds)
+
+
+class G7ResetTestByName(RuleCase):
+    def test_the_test_run_by_node_allowed(self) -> None:
+        self.shell(
+            None,
+            [
+                f"node --test {RESET_TEST}",
+                f"node --test fomo-bot/{RESET_TEST}",
+                f"node --test {FOMO}/{RESET_TEST}",
+                f"node --test {RESET_TEST} tests/unit/cli/setup.test.ts",
+                f"cd fomo-bot && node --test {RESET_TEST} 2>&1 | tail -20",
+                f"node --frozen-intrinsics --import ./tests/setup/no-secrets.ts --test {RESET_TEST}",
+            ],
+        )
+        self.shell(None, [f"node --test {RESET_TEST}"], cwd=FOMO)
+        cmds = [r"node --test tests\unit\cli\reset-halt.test.ts"]
+        self.shell(None, cmds, tool="PowerShell", cwd=FOMO_WIN)
+
+    def test_the_word_in_any_other_place_denied(self) -> None:
+        self.shell(
+            "deny",
+            [
+                f"node --test {RESET_TEST} && fomo reset-halt",
+                f"node --test {RESET_TEST}; node src/cli/reset-halt.ts",
+                f"node --test {RESET_TEST} && uv run samsulek reset-halt",
+                f"node --test {RESET_TEST} reset-halt",
+                "node --test src/cli/reset-halt.ts",
+                "node --test tests/unit/risk/reset-halt.test.ts",
+                "node --test reset-halt.test.ts",
+            ],
+        )
+
+    def test_the_file_in_any_other_command_denied(self) -> None:
+        self.shell(
+            "deny",
+            [
+                f"node {RESET_TEST}",
+                f"cat {RESET_TEST}",
+                f"sed -n 1,5p {RESET_TEST}",
+                f"git add {RESET_TEST}",
+                f"echo --test; node {RESET_TEST}",
+                f"node --test tests/unit/cli/setup.test.ts && cat {RESET_TEST}",
+                f"node --test {RESET_TEST}; cat {RESET_TEST}",
+            ],
+        )
+
+    def test_the_rest_of_the_command_is_looked_at_as_before(self) -> None:
+        self.shell(
+            "deny",
+            [
+                f"node --test {RESET_TEST} --clear-kill",
+                f"node --test {RESET_TEST} && rm state/halt.json",
+                f"node --test {RESET_TEST}; cat .env",
+            ],
+        )
+        self.shell("ask", [f"node --test {RESET_TEST} && rm config/risk.yaml"])
+
+
+class G8TelegramToken(RuleCase):
+    def test_giving_it_a_value_denied(self) -> None:
+        self.shell(
+            "deny",
+            [
+                "FOMO_BOT_TOKEN=abc node src/cli/kill.ts",
+                "git status; FOMO_BOT_TOKEN='abc' node src/cli/kill.ts",
+                "env FOMO_BOT_TOKEN=abc node src/cli/kill.ts",
+                "export FOMO_BOT_TOKEN=abc",
+                "read FOMO_BOT_TOKEN",
+                "read -rs FOMO_BOT_TOKEN",
+                "node -e \"process.env['FOMO_BOT_TOKEN'] = 'abc'\"",
+                "node -e 'process.env[\"FOMO_BOT_TOKEN\"] = 1'",
+            ],
+        )
+        self.shell(
+            "deny",
+            [
+                "set FOMO_BOT_TOKEN=abc",
+                "cmd /c set FOMO_BOT_TOKEN=abc",
+                "setx FOMO_BOT_TOKEN abc",
+                "$env:FOMO_BOT_TOKEN = 'abc'",
+                '$env:FOMO_BOT_TOKEN = Read-Host "Token"',
+                "$env:fomo_bot_token='abc'",
+                "${env:FOMO_BOT_TOKEN}='abc'",
+                "New-Item -Path Env: -Name FOMO_BOT_TOKEN -Value abc",
+                "Set-Item -Path Env:FOMO_BOT_TOKEN -Value abc",
+            ],
+            tool="PowerShell",
+        )
+        self.shell("deny", ["FOMO_BOT_TOKEN=abc node src/cli/kill.ts"], tool="Monitor")
+
+    def test_naming_or_removing_it_allowed(self) -> None:
+        self.shell(
+            None,
+            [
+                "grep -n FOMO_BOT_TOKEN src/cli/terminal.ts",
+                'grep -n "FOMO_BOT_TOKEN" fomo-bot/docs/RUNBOOK.md',
+                "git grep -n FOMO_BOT_TOKEN",
+                "unset FOMO_BOT_TOKEN",
+                "unset FOMO_BOT_TOKEN; node src/cli/kill.ts",
+            ],
+        )
+        self.tools(None, [("Grep", {"pattern": "FOMO_BOT_TOKEN=", "path": "fomo-bot/docs"})])
+
+
+class G10ReviewOf9a(unittest.TestCase):
+    """The security review of 2026-12-25 (PHASE3_DESIGN s.24.29): nothing is looser than before but G7."""
+
+    BOT = "/home/me/samsulek/fomo-bot"
+
+    def check(self, cases: list[tuple[str, str | None]]) -> None:
+        for cmd, want in cases:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decide_in(self.BOT, "Bash", command=cmd), want)
+
+    def test_the_old_checks_still_hold_as_they_were(self) -> None:
+        self.check(
+            [
+                ("rm -rf fomo-bot/data/../", "deny"),
+                ("cp x fomo-bot/data/../y", "deny"),
+                ("cp x fomo-bot/src/config/caps.ts.bak", "ask"),
+                ("cp x fomo-bot/ops/go-live-checklist.md.new", "ask"),
+            ]
+        )
+        self.assertEqual(decide("Write", file_path="fomo-bot/data/../x", content="x"), "deny")
+
+    def test_more_ways_to_the_folder_and_the_programs(self) -> None:
+        self.check(
+            [
+                ("cat $(pwd)/data/fomo.sqlite", "deny"),
+                ("ls (Join-Path $env:LOCALAPPDATA -ChildPath fomo-bot)", "deny"),
+                ("$NODE src/cli/start.ts", "deny"),
+                ("${NODE} src/cli/pair.ts", "deny"),
+                ("$(which node) src/cli/start.ts --data /srv/x", "deny"),
+                ("$(command -v node) src/cli/setup.ts", "deny"),
+                ("$NODE src/cli/start.ts --data /tmp/x1/data", None),
+                ("Start-Process .\\fomo.cmd -NoNewWindow -ArgumentList start", "deny"),
+                ("Start-Process .\\fomo.cmd -NoNewWindow -ArgumentList kill", None),
+            ]
+        )
+
+    def test_the_reset_test_only_where_node_begins_the_command(self) -> None:
+        file = "tests/unit/cli/reset-halt.test.ts"
+        self.check(
+            [
+                (f"rm node --test {file}", "deny"),
+                (f"cat {file} | node --test", "deny"),
+                (f"echo node --test {file}", "deny"),
+                (f"timeout 600 /opt/node26/bin/node --test {file}", None),
+                (f"PATH=/opt/node26/bin:$PATH node --test {file}", None),
+                (f"(cd fomo-bot; node --test {file})", None),
+                (f"X=$(node src/cli/reset-halt.ts) node --test {file}", "deny"),
+            ]
+        )
+
+    def test_harmless_words_stay_usable(self) -> None:
+        self.check(
+            [
+                ("timeout -s KILL 60 node x.ts > /tmp/o", None),
+                ("timeout --signal=KILL 60 node x.ts > /tmp/o", None),
+                ("python3 -c \"data = json.load(open('package.json'))\"", None),
+                ("echo x > KILL", "deny"),
+                ("python3 -c \"shutil.rmtree('data')\"", "deny"),
+            ]
+        )
+
+    def test_a_long_command_is_answered_in_time(self) -> None:
+        self.assertIsNone(decide("Bash", command="read " * 10_000))
+
+
+class G9Settings(unittest.TestCase):
+    DENY_BEFORE = (
+        "Read(./secrets/**)",
+        "Read(**/secrets/**)",
+        "Edit(./secrets/**)",
+        "Edit(**/secrets/**)",
+        "Read(./**/*.key)",
+        "Read(**/*.key)",
+        "Edit(**/*.key)",
+        "Read(**/*.pem)",
+        "Edit(**/*.pem)",
+        "Edit(./fomo-bot/data/**)",
+        "Read(./**/*keypair*.json)",
+        "Read(./.env)",
+        "Read(./.env.*)",
+        "Read(**/.env)",
+        "Read(**/.env.*)",
+        "Edit(./.env)",
+        "Edit(./.env.*)",
+        "Edit(**/.env)",
+        "Edit(**/.env.*)",
+        "Read(~/.config/solana/**)",
+        "Read(**/*keypair*.json)",
+        "Read(**/id.json)",
+        "Bash(printenv)",
+        "Bash(printenv *)",
+        "Bash(env)",
+        "Bash(LIVE=*)",
+        "Bash(export LIVE*)",
+        "Bash(solana-keygen *)",
+        "Bash(solana transfer *)",
+        "Bash(spl-token transfer *)",
+    )
+    DENY_NEW = (
+        "Read(./fomo-bot/data/**)",
+        "Read(~/AppData/Local/fomo-bot/**)",
+        "Edit(~/AppData/Local/fomo-bot/**)",
+    )
+    ASK = (
+        "Edit(./.claude/**)",
+        "Edit(./config/risk.yaml)",
+        "Edit(./ops/go_live_checklist.md)",
+        "Edit(./fomo-bot/src/config/caps.ts)",
+        "Edit(./fomo-bot/ops/go-live-checklist.md)",
+    )
+
+    def setUp(self) -> None:
+        self.settings = json.loads((HOOK.parents[1] / "settings.json").read_text(encoding="utf-8"))
+
+    def test_the_three_new_deny_lines_are_there(self) -> None:
+        for line in self.DENY_NEW:
+            with self.subTest(line=line):
+                self.assertIn(line, self.settings["permissions"]["deny"])
+
+    def test_no_line_of_before_is_lost(self) -> None:
+        for key, lines in (("deny", self.DENY_BEFORE), ("ask", self.ASK)):
+            for line in lines:
+                with self.subTest(key=key, line=line):
+                    self.assertIn(line, self.settings["permissions"][key])
+
+    def test_nothing_else_changed(self) -> None:
+        self.assertEqual(set(self.settings), {"$schema", "permissions", "hooks"})
+        permissions = self.settings["permissions"]
+        self.assertEqual(set(permissions), {"deny", "ask"})
+        self.assertEqual(set(permissions["deny"]) - set(self.DENY_NEW), set(self.DENY_BEFORE))
+        self.assertEqual(set(permissions["ask"]), set(self.ASK))
+        hook = {
+            "type": "command",
+            "command": 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/run-guard.sh"',
+            "shell": "bash",
+            "timeout": 15,
+            "onFailure": "block",
+        }
+        matcher = "Bash|PowerShell|Monitor|Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob"
+        self.assertEqual(self.settings["hooks"], {"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]})
 
 
 if __name__ == "__main__":

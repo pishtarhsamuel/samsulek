@@ -13,11 +13,14 @@ DENY (Claude cannot do these at all):
   - read, write, or search key material: *.key and *.pem files and anything in a
     `secrets` folder (any reader: cat, python, node, cp, base64, git show, ssh, scp)
   - run owner-only fomo-bot commands (wallet-create, wallet-backup, arm-live,
-    signer arm, apply-pending)
+    signer arm, apply-pending; `fomo setup`, `start`, `pair`, `reset-halt`). Start and
+    setup may be run by node with `--data` below a temp folder; `fomo kill` is allowed
+  - give FOMO_BOT_TOKEN a value
   - Docker commands that can print secrets or reach the signer (docker inspect,
     docker compose config, exec/run/cp/attach/logs aimed at the signer, secrets or
     the live wallet)
-  - modify fomo-bot runtime data (fomo-bot/data/: KILL flag, database, backups)
+  - read, search or modify fomo-bot runtime data (fomo-bot/data/ and the owner's
+    AppData/Local/fomo-bot: KILL flag, database with the owner's Telegram id, backups)
   - searches that ignore .gitignore, `git clean -x`, `git stash --all`
 
 ASK (the owner must approve in the permission prompt):
@@ -137,8 +140,69 @@ DOCKER_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
 ]
 
-# fomo-bot runtime data (KILL flag, database, backups): written only by the bot and the owner.
-FOMO_DATA_IN_SHELL_RE = re.compile(r"fomo-bot[/\\]+data(?=$|[\s/\\'\";|&)])", re.I)
+# fomo-bot runtime data (KILL flag, database, backups): only the bot and the owner touch it, reads
+# included (the database holds the owner's Telegram id). Checked on text with '/' as the only slash.
+FOMO_DATA_IN_SHELL_RE = re.compile(r"fomo-bot/data(?![\w-]|\.\w)", re.I)
+# The same as it is written, `..` and all: for a command that writes.
+FOMO_DATA_WRITTEN_RE = re.compile(r"fomo-bot[/\\]+data(?=$|[\s/\\'\";|&)])", re.I)
+FOMO_APPDATA_IN_SHELL_RE = re.compile(
+    r"(?:LOCALAPPDATA|AppData/Local)[%}'\")]*[\s/,'\"]+(?:-ChildPath\s+['\"]?)?fomo-bot(?![\w-]|\.\w)", re.I
+)
+# The same folder by its short name, when the command names fomo-bot or runs inside it.
+_WORD_START = r"(?:^|(?<=[\s'\"=(,;|&<>{`@]))"
+_HERE = r"(?:(?:\.{1,2}|\$PWD|\$\{PWD\}|\$\(pwd\))/)*"
+_WORD_END = r"(?=$|[\s'\"`;|&<>)},:])"
+DATA_FILE_RE = re.compile(
+    _WORD_START + _HERE + r"data/(?![^\s'\"`;|&<>(),]*\.ts(?![\w-]|\.\w))", re.I
+)
+DATA_FOLDER_RE = re.compile(_WORD_START + _HERE + r"data" + _WORD_END + r"(?!\s*=(?!=))", re.I)
+KILL_FILE_RE = re.compile(r"(?:^|(?<=[\s/'\"=(,;|&<>{`@]))(?<!-s )(?<!--signal[ =])KILL" + _WORD_END)
+LIST_WORD_RE = re.compile(
+    r"(?<![\w.-])(?:cd|pushd|ls|dir|find|tree|du|tar|Get-ChildItem|gci|Set-Location|sl)(?![\w.-])", re.I
+)
+FILE_MOVE_WORD_RE = re.compile(
+    r"(?<![\w.-])(?:rm|rmdir|mv|cp|chmod|chown|shred|del|erase|rd|ri|Remove-Item|Move-Item|Copy-Item"
+    r"|Rename-Item)(?![\w.-])",
+    re.I,
+)
+
+# The owner's own programs of fomo-bot, by the launcher or by node.
+FOMO_LAUNCHER_RE = re.compile(
+    r"(?:^|[\s/;&|(@{])fomo(?:\.cmd)?(?:\s[^;|&\n]{0,200}?-(?:ArgumentList|Args)\b)?[\s,(@]+"
+    r"(?:setup|start|pair|reset-halt)(?![\w.-])",
+    re.I,
+)
+NODE_RUN_RE = re.compile(
+    r"(?:^|[\s/;&|({=])(?:(?:node|tsx|ts-node|bun|deno)(?:\.exe|\.cmd)?|\$\{?NODE\}?|\$\((?:which|command\s+-v)\s+node\))"
+    r"(?=\s|$)",
+    re.I,
+)
+OWNER_PROGRAM_RE = re.compile(r"(?:^|[\s/=:,(<])(?:pair|reset-halt)\.ts(?![\w-]|\.\w)", re.I)
+PAPER_PROGRAM_RE = re.compile(r"(?:^|[\s/=:,(<])(?:start|setup)\.ts(?![\w-]|\.\w)", re.I)
+IMPORTED_PROGRAM_RE = re.compile(
+    r"\b(?:import|from|require)\b[\s(]*[^\s;]*\bcli/(?:start|setup|pair|reset-halt)\.ts", re.I
+)
+DATA_OPTION_RE = re.compile(r"--data(?![\w-])(?:(?:\s+|=)(\S+))?")
+TEMP_FOLDER_RE = re.compile(
+    r"(?:/tmp|/var/tmp|\$TMPDIR|\$\{TMPDIR\}|(?i:%TEMP%|%TMP%|\$env:TEMP|\$env:TMP"
+    r"|(?:[a-z]:)?(?:/[\w.~-]+)*/AppData/Local/Temp))/[\w~-][\w.~/-]*"
+)
+# The one exception to "reset-halt is owner-only": the tests of that program, run by node --test.
+RESET_TEST_RUN_RE = re.compile(
+    r"^[\s({'\"]*(?:(?:do|time|timeout\s+[\w.]+|(?!FOMO_)\w+=[\w./:$-]*)\s+)*(?:[\w./\\~$:-]*[/\\])?node(?:\.exe)?"
+    r"\s(?:.*\s)?--test(?![\w-])",
+    re.S,
+)
+RESET_TEST_FILE_RE = re.compile(
+    r"(?<![\w./\\~$:-])(?:[\w./\\~$:-]*[/\\])?tests[/\\]unit[/\\]cli[/\\]reset-halt\.test\.ts(?![\w.-])"
+)
+BOT_TOKEN_SET_RE = re.compile(
+    r"FOMO_BOT_TOKEN['\"\]]*\s*\+?=(?!=)"
+    r"|\b(?:export|setx?|read|declare|typeset|local|readonly|printf\s+-v)\b[^;|&\n]{0,200}?\bFOMO_BOT_TOKEN\b"
+    r"|env:[\\/]?['\"]?(?:\s+-Name\s+['\"]?)?FOMO_BOT_TOKEN\b"
+    r"|\benv\s*\[\s*['\"]?FOMO_BOT_TOKEN\b",
+    re.I,
+)
 
 # Prefixes after which a command word starts (so `cmd /c set`, `bash -c env`, `{ env; }` count).
 _CMD_START = (
@@ -262,7 +326,9 @@ SHELL_WRITE_HINT_RE = re.compile(
     r"|\bgit\s+(?:checkout|restore|rm|mv|reset|stash|apply|am)\b"
     r"|\b(?:Remove-Item|Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|Rename-Item|New-Item"
     r"|Clear-Content|Clear-Item|del|erase|rd|ren|move|copy|ri|sc|ac)\b"
-    r"|\b(?:open|write_text|write_bytes|unlink|remove|rmtree|replace|rename)\s*\()",
+    r"|\b(?:open|write_text|write_bytes|unlink|remove|rmtree|replace|rename)\s*\("
+    r"|\b(?:writeFile|appendFile|copyFile|truncate|unlink|rename|mkdir|rm|cp)Sync\b"
+    r"|\b(?:writeFile|appendFile|copyFile|createWriteStream|rename|mkdir|sqlite3)\b)",
     re.I,
 )
 
@@ -279,7 +345,8 @@ PROTECTED_IN_SHELL_RE = re.compile(
     r"|config[/\\]risk\.ya?ml"
     r"|ops[/\\]go_live_checklist\.md"
     r"|fomo-bot[/\\]src[/\\]config[/\\]caps\.ts"
-    r"|fomo-bot[/\\]ops[/\\]go-live-checklist\.md)",
+    r"|fomo-bot[/\\]ops[/\\]go-live-checklist\.md"
+    r"|(?<![\w.-])(?:caps\.ts|go-live-checklist\.md)(?![\w-]|\.\w))",
     re.I,
 )
 DISABLE_HOOKS_RE = re.compile(r"disableAllHooks", re.I)
@@ -363,8 +430,11 @@ def key_file_glob(text: str, dotfiles_need_explicit_dot: bool) -> bool:
     return False
 
 
-def fomo_data_glob(text: str, dotfiles_need_explicit_dot: bool) -> bool:
-    """Could a wildcard word name fomo-bot/data (``fomo-bot/*``, ``fomo-bot/d*``, ``*/data``)?"""
+def fomo_data_glob(text: str, dotfiles_need_explicit_dot: bool, *, writes: bool) -> bool:
+    """Could a wildcard word name fomo-bot/data (``fomo-bot/*``, ``fomo-bot/d*``, ``*/data``)?
+
+    Two wildcards in a row (``src/*/*``) count only for a command that writes.
+    """
     for word in _WORD_SPLIT_RE.split(text):
         w = word.strip("'\"")
         if not w or not (set(w) & _GLOB_CHARS):
@@ -372,11 +442,130 @@ def fomo_data_glob(text: str, dotfiles_need_explicit_dot: bool) -> bool:
         for alt in brace_expand(w):
             segs = [s.split(":", 1)[0].rstrip(" .") for s in re.split(r"[\\/]+", alt) if s]
             for i in range(len(segs) - 1):
+                if not writes and set(segs[i]) & _GLOB_CHARS and set(segs[i + 1]) & _GLOB_CHARS:
+                    continue
                 if pattern_matches(segs[i], ("fomo-bot",), dotfiles_need_explicit_dot) and pattern_matches(
                     segs[i + 1], ("data",), dotfiles_need_explicit_dot
                 ):
                     return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# fomo-bot: its data folder, the owner's programs, the bot token
+# ---------------------------------------------------------------------------
+
+_PATH_STOP = r"\s/'\"=:(,;|&<>`"
+_DOT_RE = re.compile(r"/(?:\./)+")
+_DOTDOT_RE = re.compile(rf"(?<![^{_PATH_STOP}])(?!\.\.?/)[^{_PATH_STOP}]+/\.\./")
+
+
+def slashed(text: str) -> str:
+    """One kind of slash, never two in a row; lines that go on with a backslash or back-tick joined."""
+    return re.sub(r"[\\/]+", "/", re.sub(r"[\\`^]\r?\n", " ", text))
+
+
+def resolve_dots(text: str) -> str:
+    """``/./`` and ``x/../`` taken out of every path in a text that went through ``slashed``."""
+    before = ""
+    while before != text:
+        before = text
+        text = _DOTDOT_RE.sub("", _DOT_RE.sub("/", text))
+    return text
+
+
+def single_commands(text: str) -> list[str]:
+    return re.split(r"[;&|\r\n]+", text)
+
+
+def in_fomo_bot(command: str, cwd: str) -> bool:
+    return "fomo-bot" in command.lower() or "fomo-bot" in _norm(cwd).split("/")
+
+
+def without_reset_test(command: str) -> str:
+    """The command without the reset program's test file where ``node --test`` runs it."""
+    parts = re.split(r"([;&|\r\n]+)", command)
+    return "".join(
+        RESET_TEST_FILE_RE.sub("", p) if RESET_TEST_RUN_RE.search(p) else p for p in parts
+    )
+
+
+def on_temp_folder(single: str) -> bool:
+    """``--data`` is there, and every one names a folder below a temp folder, written out."""
+    given = [m.group(1) or "" for m in DATA_OPTION_RE.finditer(single)]
+    return bool(given) and all(TEMP_FOLDER_RE.fullmatch(d) and ".." not in d.split("/") for d in given)
+
+
+def check_fomo_data(command: str, cwd: str, windows: bool, writes: bool) -> Decision:
+    """G1 and G2 of PHASE3_DESIGN s.24.29."""
+    unquoted = re.sub(r"['\"`^]", "", command)
+    texts = [resolve_dots(slashed(v)) for v in (command, unquoted, re.sub(r"[\\'\"`^]", "", command))]
+    denied = ("deny", "Blocked: fomo-bot runtime data (KILL flag, database) belongs to the bot and the owner, reads too.")
+    if writes and (
+        FOMO_DATA_WRITTEN_RE.search(command)
+        or FOMO_DATA_WRITTEN_RE.search(re.sub(r"[\\'\"`^]", "", command))
+        or fomo_data_glob(command, dotfiles_need_explicit_dot=not windows, writes=True)
+    ):
+        return denied
+    for text in texts:
+        if FOMO_DATA_IN_SHELL_RE.search(text) or FOMO_APPDATA_IN_SHELL_RE.search(text):
+            return denied
+        if fomo_data_glob(text, dotfiles_need_explicit_dot=not windows, writes=writes):
+            return denied
+        if not in_fomo_bot(command, cwd):
+            continue
+        if DATA_FILE_RE.search(text) or (writes and KILL_FILE_RE.search(text)):
+            return denied
+        for single in single_commands(text):
+            # A mere `>` beside the word is no write to the folder: `grep data x.ts > out`.
+            touches = LIST_WORD_RE.search(single) or SHELL_WRITE_HINT_RE.search(single.replace(">", " "))
+            if touches and DATA_FOLDER_RE.search(single):
+                return denied
+            if data_folder_glob(single, windows, below=True):
+                return denied
+            moved = FILE_MOVE_WORD_RE.search(single)
+            if moved and data_folder_glob(single[moved.end() :], windows):
+                return denied
+    return None
+
+
+def data_folder_glob(text: str, windows: bool, *, below: bool = False) -> bool:
+    """Could a wildcard word mean ``data`` right here (``*``, ``./d*``, ``dat?/run``)?
+
+    ``below``: only a word that goes on below it and has a letter in that part (``d*/bot.db``, not ``*/x``).
+    """
+    for word in _WORD_SPLIT_RE.split(text):
+        w = re.sub(r"^(?:\.{1,2}/)+", "", word.strip("'\""))
+        if w and set(w) & _GLOB_CHARS:
+            for alt in brace_expand(w):
+                segs = _segments(alt, last_only=False)
+                if below and (len(segs) < 2 or not segs[0][:1].isalpha()):
+                    continue
+                if segs and pattern_matches(segs[0], ("data",), dotfiles_need_explicit_dot=not windows):
+                    return True
+    return False
+
+
+def check_fomo_programs(command: str) -> Decision:
+    """G5, G6 and G8 of PHASE3_DESIGN s.24.29."""
+    if BOT_TOKEN_SET_RE.search(command) or BOT_TOKEN_SET_RE.search(re.sub(r"[\\'\"`^]", "", command)):
+        return ("deny", "Blocked: command sets the bot's Telegram token. Only the owner does, on their own PC.")
+    plain = slashed(re.sub(r"['\"]|`(?!\r?\n)|\^(?!\r?\n)", "", command))
+    owner = ("deny", "Blocked: setup, start, pair and reset-halt of fomo-bot are the owner's, typed by hand.")
+    if FOMO_LAUNCHER_RE.search(plain):
+        return owner
+    if NODE_RUN_RE.search(plain) and IMPORTED_PROGRAM_RE.search(plain):
+        return owner
+    for single in single_commands(plain):
+        run = NODE_RUN_RE.search(single)
+        if run is None:
+            continue
+        given = single[run.end() :]
+        if OWNER_PROGRAM_RE.search(given):
+            return owner
+        if PAPER_PROGRAM_RE.search(given) and not on_temp_folder(given):
+            return ("deny", "Blocked: start.ts and setup.ts only with --data and a folder written out below a temp folder.")
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -392,7 +581,8 @@ PROTECTED_PATH_RES = [
     re.compile(r"(?:^|/)fomo-bot/ops/go-live-checklist\.md$"),
 ]
 STATE_PATH_RE = re.compile(r"(?:^|/)state(?:/|$)")
-FOMO_DATA_PATH_RE = re.compile(r"(?:^|/)fomo-bot/data(?:/|$)")
+FOMO_DATA_PATH_RE = re.compile(r"(?:^|/)(?:fomo-bot/data|(?:appdata/local|%?localappdata%?)/fomo-bot)(?:/|$)")
+FOMO_ABOVE_DATA_RE = re.compile(r"(?:^|/)(?:appdata(?:/local)?|%?localappdata%?)$")
 PROC_ENVIRON_RE = re.compile(r"^/proc/.*/environ$")
 
 FILE_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "NotebookRead"}
@@ -438,8 +628,37 @@ def is_state_path(path: str) -> bool:
     return bool(STATE_PATH_RE.search(_norm(path)))
 
 
-def is_fomo_data_path(path: str) -> bool:
-    return bool(FOMO_DATA_PATH_RE.search(_norm(path)))
+def full_path(path: str, cwd: str) -> str:
+    """The path joined to ``cwd`` when it is not absolute, without ``..``."""
+    p = _norm(path)
+    absolute = p.startswith(("/", "~", "%", "$")) or bool(_DRIVE_RE.match(p.split("/", 1)[0]))
+    return resolve_dots(p if absolute or not cwd else _norm(f"{cwd}/{p}"))
+
+
+def is_fomo_data_path(path: str, cwd: str = "") -> bool:
+    return any(FOMO_DATA_PATH_RE.search(p) for p in (_norm(path), resolve_dots(_norm(path)), full_path(path, cwd)))
+
+
+def search_in_fomo_data(path: str, glob: str, cwd: str) -> bool:
+    """Could a Grep or Glob call look into fomo-bot's data folder?
+
+    `**` alone as a part does not count: ripgrep skips the ignored folder, Glob gives names only.
+    """
+    base = (full_path(path, cwd) if path else _norm(cwd)).rstrip("/")
+    if path and (FOMO_ABOVE_DATA_RE.search(base) or is_fomo_data_path(path, cwd)):
+        return True
+    if not glob:
+        return False
+    for whole in (glob, f"{base}/{glob}"):
+        for alt in brace_expand(resolve_dots(slashed(whole))):
+            p = _norm(alt)
+            segs = [s for s in p.split("/") if s and s != "**"]
+            if FOMO_DATA_PATH_RE.search(p) or FOMO_DATA_PATH_RE.search("/".join(segs)):
+                return True
+            for i in range(len(segs) - 1):
+                if segs[i] == "fomo-bot" and pattern_matches(segs[i + 1], ("data",), dotfiles_need_explicit_dot=False):
+                    return True
+    return False
 
 
 def secret_glob(pattern: str) -> bool:
@@ -470,7 +689,7 @@ def secret_glob(pattern: str) -> bool:
 Decision = tuple[str, str] | None  # ("deny"|"ask", reason) or None = no opinion
 
 
-def check_shell(command: str, tool: str = "Bash") -> Decision:
+def check_shell(command: str, tool: str = "Bash", cwd: str = "") -> Decision:
     windows = tool == "PowerShell" or bool(WINDOWS_SHELL_RE.search(command))
     # Variants: raw; quotes/escapes removed (catches L\IVE=true, "--li""ve", L`IVE);
     # quoted text blanked (so grep alternations like "a|env" aren't read as pipes).
@@ -482,7 +701,7 @@ def check_shell(command: str, tool: str = "Bash") -> Decision:
             if pat.search(cmd):
                 return ("deny", f"Blocked: command {why}. Only the owner starts live mode, by hand.")
         for pat, why in OWNER_ONLY_PATTERNS:
-            if pat.search(cmd):
+            if pat.search(without_reset_test(cmd)):
                 return ("deny", f"Blocked: command {why}. Only the owner does that, by hand at a terminal.")
         if ENV_FILE_RE.search(cmd):
             return ("deny", "Blocked: command touches a .env file. Claude never reads secrets.")
@@ -501,6 +720,9 @@ def check_shell(command: str, tool: str = "Bash") -> Decision:
         for pat, why in FUNDS_PATTERNS:
             if pat.search(cmd):
                 return ("deny", f"Blocked: command {why}. Only the owner moves funds or manages wallets.")
+    programs = check_fomo_programs(command)
+    if programs is not None:
+        return programs
     if CODE_EXEC_RE.search(command) and STATE_API_RE.search(command):
         return ("deny", "Blocked: code calling the risk-state API. Only the bot and the owner change risk state.")
     if glob_could_match(command, ENV_NAMES, dotfiles_need_explicit_dot=not windows, last_only=True):
@@ -529,12 +751,9 @@ def check_shell(command: str, tool: str = "Bash") -> Decision:
         or glob_could_match(command, STATE_NAMES, dotfiles_need_explicit_dot=not windows, last_only=False)
     ):
         return ("deny", "Blocked: command may modify bot state (halt/kill flags, ledger). Owner only.")
-    if writes and (
-        FOMO_DATA_IN_SHELL_RE.search(command)
-        or FOMO_DATA_IN_SHELL_RE.search(stripped)
-        or fomo_data_glob(command, dotfiles_need_explicit_dot=not windows)
-    ):
-        return ("deny", "Blocked: command may modify fomo-bot runtime data (KILL flag, database). Owner only.")
+    data = check_fomo_data(command, cwd, windows, bool(writes))
+    if data is not None:
+        return data
     for cmd in (command, stripped):
         if DISABLE_HOOKS_RE.search(cmd):
             return ("ask", "Command mentions disableAllHooks. Owner approval required.")
@@ -543,7 +762,7 @@ def check_shell(command: str, tool: str = "Bash") -> Decision:
     return None
 
 
-def check_file_tool(tool: str, tool_input: dict[str, Any]) -> Decision:
+def check_file_tool(tool: str, tool_input: dict[str, Any], cwd: str = "") -> Decision:
     path = str(
         tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or ""
     )
@@ -551,33 +770,38 @@ def check_file_tool(tool: str, tool_input: dict[str, Any]) -> Decision:
         return ("deny", "Blocked: .env, keypair, .key/.pem, secrets-folder and process-environment files are off-limits.")
     if tool in WRITE_TOOLS and path and is_state_path(path):
         return ("deny", "Blocked: bot runtime state (halt/kill flags, ledger) is written only by the bot.")
-    if tool in WRITE_TOOLS and path and is_fomo_data_path(path):
-        return ("deny", "Blocked: fomo-bot runtime data (KILL flag, database) is written only by the bot and the owner.")
+    if path and is_fomo_data_path(path, cwd):
+        return ("deny", "Blocked: fomo-bot runtime data (KILL flag, database) belongs to the bot and the owner, reads too.")
     if tool in WRITE_TOOLS and path and is_protected_path(path):
         return ("ask", f"Editing guardrail file {path} needs the owner's explicit approval.")
     return None
 
 
-def check_search_tool(path_like_values: list[Any]) -> Decision:
+def check_search_tool(path_like_values: list[Any], cwd: str = "") -> Decision:
     for val in path_like_values:
         if isinstance(val, str) and val and secret_glob(val):
             return ("deny", "Blocked: search could include .env, keypair, .key/.pem files or a secrets folder.")
+    path, glob = (v if isinstance(v, str) else "" for v in path_like_values)
+    if search_in_fomo_data(path, glob, cwd):
+        return ("deny", "Blocked: search could look into fomo-bot runtime data (KILL flag, database).")
     return None
 
 
 def decide(payload: dict[str, Any]) -> Decision:
     tool = str(payload.get("tool_name", ""))
     tool_input = payload.get("tool_input") or {}
+    cwd = payload.get("cwd")
+    cwd = cwd if isinstance(cwd, str) else ""
     if not isinstance(tool_input, dict):
         return ("deny", "Guard hook: unexpected tool_input shape; failing closed.")
     if tool in SHELL_TOOLS:
-        return check_shell(str(tool_input.get("command", "")), tool)
+        return check_shell(str(tool_input.get("command", "")), tool, cwd)
     if tool in FILE_TOOLS:
-        return check_file_tool(tool, tool_input)
+        return check_file_tool(tool, tool_input, cwd)
     if tool == "Grep":  # Grep's `pattern` is the regex, not a path
-        return check_search_tool([tool_input.get("path"), tool_input.get("glob")])
+        return check_search_tool([tool_input.get("path"), tool_input.get("glob")], cwd)
     if tool == "Glob":
-        return check_search_tool([tool_input.get("path"), tool_input.get("pattern")])
+        return check_search_tool([tool_input.get("path"), tool_input.get("pattern")], cwd)
     return None
 
 
