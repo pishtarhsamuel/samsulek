@@ -896,3 +896,4 @@ blocks; nothing can trade, and no key or account exists anywhere.
 - Dec 25: the guard on Claude is stricter (your OK): it can no longer read or change the bot's data folder, set your Telegram token, or start the real bot. New for you: `.\fomo check` tests your PC,
   and docs/RUNBOOK.md says step by step how to set up, start, stop and what to do when something halts. Next: you, at your PC.
 - Dec 25, the bot ran here for one hour: it started, kept its books right and stopped cleanly. But the live data feed kept dropping, so it could not have bought anything. Whether that is only this test machine or the free feed itself, your PC will show.
+- Dec 26: your first run on your PC. Pairing, pause, KILL and the restart all worked, and the bot ran 7 hours without a stop. But the free data feed breaks every minute or so, and one connection is not enough. Measured here: two connections together had no gap at all. That is the next step.
