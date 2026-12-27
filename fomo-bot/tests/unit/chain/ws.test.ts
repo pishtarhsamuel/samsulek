@@ -7,9 +7,13 @@
 // socket factory and hand timers drive it. Written before src/chain/ws.ts.
 // Step 3k-10 (PHASE3_DESIGN s.24.32, P292), before its code: after 10 s live the next wait is the fast one, 250 ms to
 // 1 s; every other failure counts on as before, from the last life that long.
+// Step 3k-11 (s.24.33, P300), before its code: a feed the peer ended after 10 s live asks `alone` once, 10 ms later:
+// exactly true starts it then; in every other case the whole wait is as long as before.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Timers } from '../../../src/core/clock.ts';
+import { base58Of } from '../../../src/core/encode.ts';
+import { address } from '../../../src/core/solana.ts';
 import type { ChainEvent } from '../../../src/chain/events.ts';
 import { PUBLIC_MAINNET } from '../../../src/chain/providers.ts';
 import { createStreamClient, STREAM_RULES, type SocketHandle, type SocketHandlers, type StreamClient } from '../../../src/chain/ws.ts';
@@ -38,6 +42,8 @@ interface World {
   charged: number[];
   now: number;
   jitter: number;
+  /** How often the jitter was asked. */
+  jitterAsked: number;
   overShare: boolean;
   factoryThrows: boolean;
   advance(ms: number): void;
@@ -46,9 +52,20 @@ interface World {
   pending(): number;
 }
 
+/** A synthetic address (D13), for the one test here that needs a logs subscription. */
+const LOGS_OF = address(base58Of(Uint8Array.from({ length: 32 }, (_v, i) => (i === 0 ? 9 : i))));
+
+interface WorldOptions {
+  readonly tighten?: { maxClientMessageBytes?: number };
+  readonly throwingSink?: boolean;
+  readonly logs?: boolean;
+  /** Whatever it answers: only exactly true may count (P300). */
+  readonly alone?: () => unknown;
+}
+
 /** Timers that fire only when the test advances the clock, in time order. */
-function world(o: { tighten?: { maxClientMessageBytes?: number }; throwingSink?: boolean } = {}): World {
-  const w = { sockets: [], events: [], reports: [], charged: [], now: 1_000_000, jitter: 0, overShare: false, factoryThrows: false } as unknown as World;
+function world(o: WorldOptions = {}): World {
+  const w = { sockets: [], events: [], reports: [], charged: [], now: 1_000_000, jitter: 0, jitterAsked: 0, overShare: false, factoryThrows: false } as unknown as World;
   let timers: { at: number; fn: () => void; live: boolean }[] = [];
   const t: Timers = {
     timeoutSignal: () => new AbortController().signal,
@@ -105,7 +122,10 @@ function world(o: { tighten?: { maxClientMessageBytes?: number }; throwingSink?:
     },
     timers: t,
     mono: { nowMs: () => w.now },
-    jitter: () => w.jitter,
+    jitter: () => {
+      w.jitterAsked += 1;
+      return w.jitter;
+    },
     slots: { report: (channel, slot) => w.reports.push([channel, slot]) },
     budget: {
       chargeStream: (bytes) => {
@@ -122,6 +142,8 @@ function world(o: { tighten?: { maxClientMessageBytes?: number }; throwingSink?:
       },
     },
     ...(o.tighten === undefined ? {} : { tighten: o.tighten }),
+    ...(o.logs === true ? { logs: [LOGS_OF] } : {}),
+    ...(o.alone === undefined ? {} : { alone: o.alone as () => boolean }),
   });
   w.last = () => w.sockets[w.sockets.length - 1] as FakeSocket;
   w.codes = () => w.events.map((e) => e.code);
@@ -367,8 +389,8 @@ describe('backoff, flapping and stop', () => {
     }
     return waited;
   };
-  /** The current socket opened, live for `ms` with a slot every second, then broken. */
-  const liveFor = (w: World, ms: number): void => {
+  /** The current socket opened and live for `ms` with a slot every second. */
+  const steady = (w: World, ms: number): void => {
     w.last().h.open();
     w.last().h.message(ack());
     for (let at = 0; at < ms; at += 1_000) {
@@ -376,9 +398,25 @@ describe('backoff, flapping and stop', () => {
       w.advance(Math.min(1_000, ms - at));
     }
     assert.equal(w.client.state(), 'live');
+  };
+  /** The same, then broken. */
+  const liveFor = (w: World, ms: number): void => {
+    steady(w, ms);
     w.last().h.error();
     assert.equal(w.client.state(), 'backoff');
   };
+  /** Started and live for `ms`; the jitter gives 0.5: the fast wait is 625 ms, the first long one 1,500 ms. */
+  const lived = (ms: number, o: WorldOptions = { alone: () => true }): World => {
+    const w = world(o);
+    w.jitter = 0.5;
+    w.client.start();
+    steady(w, ms);
+    return w;
+  };
+  const PEER_ENDS = [
+    ['closed', (w: World) => w.last().h.closed()],
+    ['error', (w: World) => w.last().h.error()],
+  ] as const;
 
   it('backoff waits 1 s to min(60 s, 2^n s) with jitter, growing with each failure; after a stable life the fast wait, then from the first step', () => {
     const w = world();
@@ -485,6 +523,230 @@ describe('backoff, flapping and stop', () => {
       assert.equal(w.client.state(), 'backoff', what);
       assert.equal(waitOf(w, 1), 250, what);
     }
+  });
+
+  it('P300: closed or error after 10 s live, and alone: the next start is 10 ms later; the jitter is asked at the end, as ever (P)', () => {
+    assert.equal(STREAM_RULES.aloneMs, 10);
+    for (const [what, end] of PEER_ENDS) {
+      const w = lived(10_000);
+      end(w);
+      assert.equal(w.client.state(), 'backoff', what);
+      assert.ok(w.last().terminated, what);
+      assert.equal(w.pending(), 1, `${what}: one timer`);
+      assert.equal(w.jitterAsked, 1, what);
+      w.advance(9);
+      assert.equal(w.sockets.length, 1, `${what}: nothing before the 10 ms`);
+      assert.equal(w.client.state(), 'backoff', what);
+      w.advance(1);
+      assert.equal(w.sockets.length, 2, what);
+      assert.equal(w.client.state(), 'connecting', what);
+      w.advance(1_000);
+      assert.equal(w.sockets.length, 2, `${what}: the rest of the wait opens no second one`);
+      assert.equal(w.jitterAsked, 1, what);
+    }
+  });
+
+  it('P300, the second condition: live 9,999 ms is the long wait though alone, 10,000 ms the 10 ms (P)', () => {
+    for (const [what, end] of PEER_ENDS) {
+      for (const [ms, wait] of [
+        [9_999, 1_500],
+        [10_000, 10],
+      ] as const) {
+        const w = lived(ms);
+        end(w);
+        assert.equal(waitOf(w, 1), wait, `${what} after ${ms} ms`);
+      }
+    }
+  });
+
+  it('P300, the third condition: an alone that is absent, throws, or answers anything but exactly true: the whole wait is as long as before (P)', () => {
+    const thrower = (): never => {
+      throw new Error('alone failed');
+    };
+    const cases: [string, WorldOptions][] = [
+      ['absent', {}],
+      ['throws', { alone: thrower }],
+      ['false', { alone: () => false }],
+      ['1', { alone: () => 1 }],
+      ["'true'", { alone: () => 'true' }],
+      ['undefined', { alone: () => undefined }],
+      ['null', { alone: () => null }],
+      ['an object', { alone: () => ({}) }],
+      ['a promise of true', { alone: () => Promise.resolve(true) }],
+    ];
+    for (const [what, o] of cases) {
+      for (const [jitter, wait] of [
+        [0, 250],
+        [0.123456789, 342],
+        [0.999, 999],
+        [Number.NaN, 1_000],
+      ] as const) {
+        for (const [how, end] of PEER_ENDS) {
+          const w = lived(10_000, o);
+          w.jitter = jitter;
+          end(w);
+          assert.equal(waitOf(w, 1), wait, `${what}, ${how}, jitter ${jitter}`);
+          assert.equal(w.jitterAsked, 1, 'asked for the one wait, not again for its rest');
+        }
+      }
+    }
+  });
+
+  it('P300: alone is asked once, 10 ms after the end, still in backoff; only that answer counts (P)', () => {
+    for (const [answers, wait] of [
+      [(ms: number) => ms === 10, 10], // true at that moment only
+      [(ms: number) => ms !== 10, 625], // true at any other
+    ] as const) {
+      let world10: World | null = null;
+      let cut = 0;
+      const asked: [number, string | undefined][] = [];
+      const w = lived(10_000, {
+        alone: () => {
+          const ms = (world10?.now ?? 0) - cut;
+          asked.push([ms, world10?.client.state()]);
+          return answers(ms);
+        },
+      });
+      world10 = w;
+      cut = w.now;
+      w.last().h.closed();
+      assert.equal(waitOf(w, 1), wait);
+      assert.deepEqual(asked, [[10, 'backoff']]);
+    }
+  });
+
+  it('P300, the first condition: each of our own endings after a stable life keeps the fast wait though alone, whatever that socket says later (P)', () => {
+    const ends: [string, string | null, (w: World) => void][] = [
+      ['stall', 'chain-ws-stall', (w) => w.advance(5_000)],
+      ['binary', null, (w) => w.last().h.message(new ArrayBuffer(1))],
+      ['recycle()', 'chain-ws-recycle', (w) => w.client.recycle()],
+      [
+        'a refused send', // over the share: the socket does not take the unsubscribe
+        'chain-ws-logs-shed',
+        (w) => {
+          w.last().sendResult = false;
+          w.overShare = true;
+          w.last().h.message(note(SLOT));
+          w.overShare = false;
+        },
+      ],
+      [
+        'the share recycle',
+        'chain-ws-share-recycle',
+        (w) => {
+          w.overShare = true;
+          for (let i = 0; i < 60; i += 1) {
+            w.last().h.message(note(SLOT));
+            w.advance(1_000);
+          }
+          assert.equal(w.client.state(), 'live');
+          w.last().h.message(note(SLOT));
+          w.overShare = false;
+        },
+      ],
+    ];
+    for (const [what, code, end] of ends) {
+      const logs = what === 'a refused send';
+      const w = lived(10_000, { alone: () => true, logs });
+      if (logs) {
+        w.last().h.message(ack(70, 2));
+      }
+      w.last().h.message(note(SLOT));
+      end(w);
+      assert.equal(w.client.state(), 'backoff', what);
+      assert.ok(code === null || w.codes().includes(code), what);
+      w.last().h.closed(); // the peer's word after ours: too late to count
+      w.last().h.error();
+      assert.equal(waitOf(w, 1), 625, what);
+    }
+  });
+
+  it('P300: a start after 10 ms that fails goes to the long backoff, however it fails, and grows from there (P)', () => {
+    const fails: [string, (w: World) => void][] = [
+      ['closed before it opened', (w) => w.last().h.closed()],
+      ['error before it opened', (w) => w.last().h.error()],
+      ['no open', (w) => w.advance(10_000)],
+      [
+        'closed before the ack',
+        (w) => {
+          w.last().h.open();
+          w.last().h.closed();
+        },
+      ],
+      [
+        'no ack',
+        (w) => {
+          w.last().h.open();
+          w.advance(5_000);
+        },
+      ],
+      [
+        'refused',
+        (w) => {
+          w.last().h.open();
+          w.last().h.message('{"jsonrpc":"2.0","error":{"code":-32603,"message":"Subscription refused. Node subscription limit reached"},"id":1}');
+        },
+      ],
+      [
+        'closed as soon as it was live',
+        (w) => {
+          w.last().h.open();
+          w.last().h.message(ack());
+          w.last().h.closed();
+        },
+      ],
+    ];
+    for (const [what, act] of fails) {
+      const w = lived(10_000);
+      w.last().h.closed();
+      assert.equal(waitOf(w, 1), 10, what);
+      act(w);
+      assert.equal(waitOf(w, 1), 1_500, `${what}: the first long wait`);
+      act(w);
+      assert.equal(waitOf(w, 1), 2_500, `${what}: the second`);
+    }
+    const thrown = lived(10_000); // the factory refuses it, as the cap of P298 does
+    thrown.last().h.closed();
+    thrown.factoryThrows = true;
+    thrown.advance(10);
+    assert.equal(thrown.client.state(), 'backoff');
+    thrown.factoryThrows = false;
+    assert.equal(waitOf(thrown, 1), 1_500);
+  });
+
+  it('P300: stop() before the question or in the rest of the wait opens nothing and leaves no timer; recycle() there changes nothing', () => {
+    for (const answer of [true, false]) {
+      for (const ms of answer ? [0, 9] : [0, 9, 10, 300]) {
+        const w = lived(10_000, { alone: () => answer });
+        w.last().h.closed();
+        w.advance(ms);
+        w.client.stop();
+        assert.equal(w.pending(), 0, `${ms} ms`);
+        w.advance(120_000);
+        assert.equal(w.sockets.length, 1);
+        assert.equal(w.client.state(), 'stopped');
+      }
+      const r = lived(10_000, { alone: () => answer });
+      r.last().h.closed();
+      r.client.recycle();
+      assert.equal(r.codes().includes('chain-ws-recycle'), false);
+      assert.equal(waitOf(r, 1), answer ? 10 : 625);
+    }
+  });
+
+  it('P300: a start after 10 ms counts as any reconnect: generation, reconnects, down and up, and flapping at the 7th (P)', () => {
+    const w = lived(10_000);
+    for (let i = 1; i <= 7; i += 1) {
+      const generation = w.client.stats().generation;
+      w.last().h.closed();
+      assert.equal(waitOf(w, 1), 10, `cut ${i}: one stable life after another`);
+      assert.equal(w.client.stats().reconnects, i);
+      assert.equal(w.client.stats().generation, generation + 2, 'the old one ended, the new one begun');
+      assert.equal(w.codes().filter((c) => c === 'chain-ws-flapping').length, i < 7 ? 0 : 1);
+      steady(w, 10_000);
+    }
+    assert.equal(w.codes().filter((c) => c === 'chain-ws-down').length, 7);
+    assert.equal(w.codes().filter((c) => c === 'chain-ws-up').length, 8);
   });
 
   it('refusals grow as before after a stable life, and one stable life after another is the fast wait each time (P292) (P)', () => {
@@ -644,6 +906,7 @@ describe('backoff, flapping and stop', () => {
       stableLiveMs: 10_000,
       fastMinMs: 250,
       fastMaxMs: 1_000,
+      aloneMs: 10,
       flappingCount: 6,
       flappingWindowMs: 600_000,
       maxLogs: 2,

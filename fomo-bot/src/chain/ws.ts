@@ -7,8 +7,8 @@
 //   or fires late, changes nothing. Request ids and the subscription id map belong to one generation.
 // - Timeouts: 10 s to open, 5 s for the ack, and our own watchdog (the node never pings): checked every
 //   second, 5 s without a slotNotification while live is a stall. Each ends the socket without waiting
-//   for its close, then backs off: 250 to 1,000 ms after a connection that was live for 10 s,
-//   else jitter in [1 s, min(60 s, 2^n s)], n the failures in a row since such a one (P292).
+//   for its close, then backs off: 250 to 1,000 ms after a connection that was live for 10 s (10 ms when
+//   the peer ended it and no feed of the group is left, P300), else jitter in [1 s, min(60 s, 2^n s)], n the failures in a row since such a one (P292).
 // - Incoming: every message's length is charged to the budget after receipt (its UTF-8 bytes; an
 //   oversize one at three bytes a character); over 65,536 characters it is dropped and counted; binary
 //   data ends the socket; anything but our ack, our refusal or a slotNotification of exactly the
@@ -63,6 +63,8 @@ export const STREAM_RULES = Object.freeze({
   stableLiveMs: 10_000,
   fastMinMs: 250,
   fastMaxMs: 1_000,
+  /** This long after the peer ended a healthy socket it asks `alone`: one cut has told every socket its end by then (P300). */
+  aloneMs: 10,
   /** More reconnects than this within the window is flapping. */
   flappingCount: 6,
   flappingWindowMs: 600_000,
@@ -182,6 +184,8 @@ export interface StreamClientOptions {
   readonly events: ChainEvents;
   /** The addresses to subscribe the logs of, at most 2, each once (one logsSubscribe each). */
   readonly logs?: readonly Address[];
+  /** True: the group has no feed and none on its way, so this one, healthy until the peer ended it, starts now (P300). Absent, throwing or anything else: the fast wait. */
+  readonly alone?: () => boolean;
   /** Only tighter than STREAM_RULES' own: a test reaches the size check, chain/ws-group.ts shares one queue's room among its feeds (P293). */
   readonly tighten?: { readonly maxClientMessageBytes?: number; readonly logsQueueMax?: number; readonly logsQueueMaxBytes?: number };
 }
@@ -377,8 +381,19 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     return low + Math.floor(f * (top - low));
   };
 
-  /** This generation's socket failed: end it, then back off (a late event of an older one does nothing). */
-  const fail = (g: number): void => {
+  const isAlone = (): boolean => {
+    try {
+      return o.alone?.() === true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * This generation's socket failed: end it, then back off (a late event of an older one does nothing). `byPeer`: the
+   * socket's own end, not our word that something is wrong with it: only then may the wait fall away (P300).
+   */
+  const fail = (g: number, byPeer = false): void => {
     if (g !== generation || state === 'backoff' || state === 'stopped' || state === 'idle') {
       return;
     }
@@ -392,7 +407,18 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     }
     attempt = wasLive && now - liveSinceMs >= R.stableLiveMs ? 0 : attempt + 1;
     state = 'backoff';
-    later(backoffMs(), () => connect(true));
+    const wait = backoffMs();
+    if (!byPeer || attempt > 0 || o.alone === undefined) {
+      later(wait, () => connect(true));
+      return;
+    }
+    later(R.aloneMs, () => {
+      if (isAlone()) {
+        connect(true);
+      } else {
+        later(wait - R.aloneMs, () => connect(true)); // the fast wait is 250 ms or more
+      }
+    });
   };
 
   const stopNow = (): void => {
@@ -711,8 +737,8 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       dropped.binary += 1; // the node sends text only: binary ends the socket
       fail(g);
     },
-    closed: () => fail(g),
-    error: () => fail(g),
+    closed: () => fail(g, true),
+    error: () => fail(g, true),
   });
 
   /** Called by start() when idle, and by the backoff timer (which stop() cancels). */

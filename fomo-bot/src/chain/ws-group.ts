@@ -9,6 +9,7 @@
 //   Else it is a break: `generation` goes up, and the gap ledger opens `new-generation` as for a single connection.
 // - Notes keep their order per feed and get the group's own numbers. The same transaction comes once per feed;
 //   ingest/notes.ts drops the copies by tag. No signature is kept here (D13).
+// - When no feed is left, the first healthy one starts again after 10 ms (P300): each feed asks the group by `alone`.
 // - More than 6 breaks in 10 minutes is flapping; a single feed's reconnects are normal and its own word of it is dropped.
 import type { MonoClock } from '../core/clock.ts';
 import type { ChainEvent } from './events.ts';
@@ -28,6 +29,8 @@ export const GROUP_RULES = Object.freeze({
 const R = GROUP_RULES;
 /** What the group shows while no feed is live, the furthest first. */
 const NOT_LIVE: readonly StreamState[] = Object.freeze(['subscribing', 'connecting', 'backoff', 'idle']);
+/** A feed that is neither live nor on its way. */
+const AWAY: ReadonlySet<StreamState> = new Set<StreamState>(['backoff', 'idle', 'stopped']);
 
 /** A feed live with all its logs, on one generation and one subscribe round, since the look that first saw it (Infinity: no clock then). */
 interface Cover {
@@ -60,6 +63,7 @@ export function createStreamGroup(o: StreamClientOptions, feeds: number = R.feed
         }
       },
     }),
+    alone: (): boolean => all.every((f) => AWAY.has(f.client.state())), // no look: that is the caller's to do
     tighten: Object.freeze({
       ...o.tighten,
       logsQueueMax: share(o.tighten?.logsQueueMax, STREAM_RULES.logsQueueMax),

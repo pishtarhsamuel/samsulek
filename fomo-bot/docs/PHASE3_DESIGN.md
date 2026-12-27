@@ -11140,3 +11140,33 @@ One feed far behind beside good ones is not renewed until the node ends it: its 
 - **What opens it now (evidence for C183):** in the 30-minute run all three sockets ended in the same tenth of a second, and the node's counters for our reads started afresh in the same moment: the one HTTP/2 connection that carries them all was cut. No feed was live for 0.7 s, and one look without a live feed is enough. That is most likely what happened twice in the 25-minute run too (its sockets were not recorded). About three times in 95 minutes here.
 - One `slot-unknown` (at 464 s of a 9.5-minute run) has no known cause. Looked at and not found: a flat answer (none in 1,038 and in 328 recorded polls), another server behind the address (always the same one), a pause of the chain (no slot without a block around it), a jump of the clock, a process that stood still. It did not come back in 40 recorded minutes.
 - C183 is still decided by the owner's hour (C179). If it is needed: a connection of its own for each feed, or no wait before the first reconnect when no feed is live. The rule itself stays as it is.
+
+### 24.33 Step 3k-11: no wait when the last live feed is cut (2026-12-27)
+
+The evidence is at the end of s.24.32: one cut ends all three feeds in one moment, and the fast wait of 250 to 1,000 ms (P292) is then most of the time without a live feed. The rule of `data-stale` (one look without a live feed opens it) stays as it is.
+
+- **P300: when no feed is left, the first healthy one starts again after 10 ms instead of the fast wait.** All of these must hold, else the wait is today's:
+  1. the socket's own `closed` or `error` ended it (the peer or the network). Not: a stall, a refused or late answer, a binary message, a refused send, the share recycle, `recycle()`. Those are our own word that something is wrong, and their wait stays;
+  2. it was live for `stableLiveMs` (10 s) or more: the case that takes the fast wait today (`attempt` 0);
+  3. `aloneMs` = 10 ms after its end, still in that same wait, it asks the option `alone` of ws.ts, once, and gets exactly `true`. ws-group.ts gives it to its feeds: true when every feed of the group is in `backoff`, `idle` or `stopped`; so a feed that is live, connecting or subscribing says no, and of three cut together only the first that asks goes. An `alone` that is absent, throws or answers anything else: the rest of today's wait, so that the whole is as long as before.
+- **Why asked 10 ms later and not at the end itself** (the first version, measured on 2026-12-27: 9 of 14 cuts gained, 5 did not). One cut tells the sockets their end oldest first, so the last one told is the youngest, often not live for 10 s yet, and the healthy ones before it had still seen it live. In the recorded cut the lives were 25.8, 14.0 and 9.3 s.
+- `error` includes Node's own refusals of a socket (a message over 128 MiB, a broken frame), so such an end may start early too; the 10 s of condition 2 still hold.
+- The jitter is asked at the end, as today. `stop()` cancels either wait. Nothing is opened inside a socket's own event.
+- A client without `alone` (a single feed made directly) never uses it. A group of one feed does: it is always alone.
+- **How often it can ask the node:** a feed must have been live for 10 s before each such start, and one that fails goes to the long backoff (`attempt` 1). So at most one start with the short wait per feed in 10 s, and one at a time in the group. If that first one is refused at once, the next healthy one may go early too.
+- Counters, `generation`, the gap ledger, flapping and the 8-socket cap (P298) are as they were: the break still counts, and the ledger still hears of it.
+- Expected: the time without a feed falls from about 0.4 to 1 s to the time of one connection, about 0.1 s. A look every 250 ms will still see some of the cuts. Measured before and after; see "as built".
+
+**As built (3k-11).** Tests first by the test-engineer: 8 in ws.test.ts, 11 in ws-group.test.ts (**R789**: the group's answer to `alone` is no look). Changed by design: the rules test (`aloneMs`), one group test and the data-plane test "all at once", which now holds that a tick between opens `data-stale`, that none leaves it closed, and that the gap ledger hears of the drop either way. Three more tests leaned on the old wait and keep what they check: the stop in a backoff (now in both waits), the two hours and the count of gaps (their cut now falls 10 ms before a tick). Planted bugs: 18 of 19 caught; the 19th (asking though there is no `alone`) changes nothing.
+
+Three feeds on the free node, all told their end in one moment, 12 s after the last such cut; the time without a live feed in ms:
+
+| Code | Cuts | Times | A look each 250 ms sees |
+|---|---|---|---|
+| before (P292) | 14 | 357 to 4,421, median 576 | 100% |
+| first version (asked at the end) | 14 | 84 to 1,195, median 114 | 63% |
+| P300 | 16 | 97 to 1,541, median 136 | 64% |
+
+So about a third of such cuts no longer opens `data-stale`; the three slow ones of P300 had no healthy feed left. The two versions are equal here, but in this test the feeds were told in the order of their opening, mostly healthy; in a cut as recorded (oldest first, the last one young) only P300 helps. The rest is C183's.
+
+The real bot with P300 for 25 minutes (19:11Z): `data-stale` closed at 361 s and was not open again to the end, 19 minutes; no 429 answer, no flat slot answer, `rpc-errors` closed from 600 s. One new connection of about 240 was refused at once, with two feeds live. The feeds ended 237 times, but never all in one moment, so **the early start was not used in that run**: what it does on a real cut rests on the measurement above.

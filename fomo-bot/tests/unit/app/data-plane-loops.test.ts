@@ -363,14 +363,19 @@ describe('stop()', () => {
   });
 
   it('stopped in its backoff, the stream opens no socket again; stop() before start(), and twice, is as final', async () => {
-    const w = await started(30_000);
-    w.drop();
-    await w.advance(100);
-    w.plane.stop();
-    w.plane.stop();
-    assert.equal(w.timers(), 0);
-    await w.advance(60_000);
-    assert.equal(w.sockets.length, FEEDS);
+    // in the 10 ms before the first feed starts again (P300), and once it has, the others in their longer wait
+    for (const [after, opened] of [[9, 0], [100, 1]] as const) {
+      const w = await started(30_000);
+      w.drop();
+      await w.advance(after);
+      assert.equal(w.sockets.length, FEEDS + opened);
+      w.plane.stop();
+      w.plane.stop();
+      assert.equal(w.timers(), 0);
+      await w.advance(60_000);
+      assert.equal(w.sockets.length, FEEDS + opened, `stopped after ${String(after)} ms`);
+      assert.equal(w.running().length, 0);
+    }
 
     const never = planeWorld(planeFile);
     never.plane.stop();

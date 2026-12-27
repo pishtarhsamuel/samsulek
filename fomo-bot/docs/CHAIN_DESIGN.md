@@ -335,7 +335,7 @@ sequenceDiagram
   end
   alt no slotNotification for 5 s, ack timeout, error, close, binary data
     S->>W: terminate() (do not wait for close; late events of g are ignored)
-    S->>S: backoff: 250 to 1,000 ms after 10 s live, else jitter in [1 s, min(60 s, 2^n s)], then a new generation, resubscribe all
+    S->>S: backoff: 250 to 1,000 ms after 10 s live (10 ms when no feed is left, P300), else jitter in [1 s, min(60 s, 2^n s)], then a new generation, resubscribe all
   end
 ```
 
@@ -456,7 +456,7 @@ Clock (contract 8, security 5, security W1 note 4):
 | Slot not recorded or skipped | -32004/-32007/-32009/... | `not-readable`; never a default; permanent ones not retried |
 | Our request is wrong; new transaction version | -32600/-32601/-32602/-32700, 400/405/413/415, size checks; -32015 | `our-bug`, bug event, never retried; -32015 also "upgrade needed" (DECODE breaker, app) |
 | apiVersion changes | `context.apiVersion` | info event; strict decoders catch real shape changes |
-| WebSocket drops, never fires close, or flaps | error/close, watchdog 5 s, ack timeout; over 6 reconnects in 10 min | terminate, backoff 0.25-60 s with jitter, resubscribe; the other two connections go on; none live: DATA_STALE entries off (app); exits on HTTP; flapping: an alert |
+| WebSocket drops, never fires close, or flaps | error/close, watchdog 5 s, ack timeout; over 6 reconnects in 10 min | terminate, backoff 0.25-60 s with jitter (10 ms for the first healthy one when no feed is left, P300), resubscribe; the other two connections go on; none live: DATA_STALE entries off (app); exits on HTTP; flapping: an alert |
 | WebSocket flood, unknown subscription | length over 65,536, queue over 5,000 (7h), per-generation id map | dropped and counted after receipt; breaker (app) |
 | A huge WebSocket frame | none before receipt: the built-in WebSocket buffers a whole frame first | a crash, not a drop: memory can run out and the process dies, exits stopping until the restart and boot; the ops memory limit is the guard, unless 7f reads frames by hand (review X, security 3; s.17) |
 | Clock wrong, or block time missing | TimeGuard verdict; getBlockTime null or error | skew: halt (contract 8); no or stale reading (after 10 min): entries off; exits continue |

@@ -2143,6 +2143,11 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    Done in the fix round of review R8 (s.24.28), readings R730 to R733: a paste in several parts at the hidden question, Ctrl+C and the end of the input in its wait; no program is imported by another file; the words of a refused start;
    each start and stop told on the phone, nothing old told later, why a run died told by the next one; a KILL that could not be marked as new. Planted bugs: 25, all caught.
 
+   Done in step 3k-11 (s.24.33), reading R789:
+   - ws: the short pause only after the peer's own end, 10 s live and `alone` exactly true; our own endings keep their wait; stop() and recycle() in either wait.
+   - ws-group: three cut in every order, the recorded lives, ends 9 and 11 ms apart, a feed on its way; a property against a small model. data-plane-feeds: a cut between two ticks and one across a tick.
+   - Not tested: two ends exactly 10 ms apart (timer order decides), a real cut of the shared connection on purpose.
+
    Done in step 3k-10 (s.24.32), readings R734 to R744 and R780 to R788:
    - ws, ws-logs: the two waits, a stable life of 10 s, tighter queues. ws-socket: at most 8 sockets not yet closed, against a peer that never answers our close.
    - ws-group (unit and property): one, two and three feeds over fake sockets: cover, takeover, breaks, numbers and labels, flapping; every note some feed could deliver is counted or lies in a gap, joined through the real ledger and reader.

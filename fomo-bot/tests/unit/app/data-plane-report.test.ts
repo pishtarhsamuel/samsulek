@@ -82,7 +82,7 @@ describe('two hours (s.21.12)', () => {
     await w.until(601_100);
     assert.deepEqual(w.plane.breakers.breakers().map((b) => [b.name, b.until]), [['FOMO_SIGNAL', null]], 's.21.5: the first moment any entry could pass');
     assert.equal(w.plane.crowd(mintAt(0))?.evidence.baselineReady, false);
-    await w.until(30 * MINUTE);
+    await w.until(30 * MINUTE + 240); // 10 ms before a tick: the first feed is back 35 ms on (P300), so that tick sees none
     w.drop();
     await w.until(HOUR);
     const p = w.plane.safety.vet(v.request);
@@ -229,10 +229,10 @@ describe('the report (s.21.2)', () => {
   it('gaps: the sum of the counts; one that opened counts then, and not again when it closes (P: twice; a gap of three as one)', async () => {
     const w = await started(30_000);
     w.trade();
-    await w.advance(500);
+    await w.advance(740);
     const quiet = w.report().gaps;
     assert.deepEqual([quiet['stream-down'], quiet['new-generation'], sum(quiet)], [1, 0, 1], 'the start, closed since');
-    w.drop();
+    w.drop(); // 10 ms before a tick: the first feed is back 35 ms on (P300), so that tick sees none
     await w.advance(300);
     const down = w.report().gaps;
     assert.deepEqual([down['stream-down'], down['new-generation']], [2, 1], 'both are open');

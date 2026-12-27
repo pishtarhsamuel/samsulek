@@ -11,8 +11,12 @@
 // else that feed's own end would show in no gap. R738 a look with a bad clock is not a 'last look that saw the anchor'.
 // R739 a note of a feed that is live but does not cover (a refused logs subscription, shed) is labelled one less.
 // R740 a refused `max` is no look either. R741 a break exactly 10 minutes old is left open (ws.ts: aged out).
+// Step 3k-11 (s.24.33, P300), before its code: with no feed left, the first healthy one the peer cut starts again after
+// 10 ms. R789 the group's answer to a feed's `alone` is no look: breaks are found, and told, when the group itself is
+// asked, as before.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fc from 'fast-check';
 import type { Timers } from '../../../src/core/clock.ts';
 import { base58Of } from '../../../src/core/encode.ts';
 import { address, type Address } from '../../../src/core/solana.ts';
@@ -45,6 +49,8 @@ const badLogsNote = (sub = 70): string => `{"jsonrpc":"2.0","method":"logsNotifi
 interface FakeSocket {
   readonly url: string;
   readonly h: SocketHandlers;
+  /** When it was asked for. */
+  readonly at: number;
   readonly sent: string[];
   terminated: boolean;
   /** Its slotSubscribe was answered: `run` sends it slots. */
@@ -71,13 +77,15 @@ class World {
   /** What the injected clock gives: the hand clock unless a test spoils it. */
   clock: () => unknown = () => this.now;
   sinkThrows = false;
+  /** What the feeds' waits ask. */
+  jitter: () => number = () => 0;
   timers: Timer[] = [];
   readonly client: StreamClient;
   readonly #logs: readonly Address[];
   #over = false;
 
   /** `feeds` null: the plain client of ws.ts over the same world. */
-  constructor(feeds: unknown = undefined, o: { readonly logs?: readonly Address[] | undefined; readonly tighten?: StreamClientOptions['tighten'] } = { logs: [A, B] }) {
+  constructor(feeds: unknown = undefined, o: { readonly logs?: readonly Address[] | undefined; readonly tighten?: StreamClientOptions['tighten']; readonly alone?: () => boolean } = { logs: [A, B] }) {
     this.#logs = [...(o.logs ?? [])];
     const timers: Timers = {
       timeoutSignal: () => new AbortController().signal,
@@ -96,7 +104,7 @@ class World {
     const options: StreamClientOptions = {
       endpoint: PUBLIC_MAINNET,
       socket: (url, h): SocketHandle => {
-        const s: FakeSocket = { url, h, sent: [], terminated: false, fed: false, over: false, read: 0 };
+        const s: FakeSocket = { url, h, at: this.now, sent: [], terminated: false, fed: false, over: false, read: 0 };
         this.sockets.push(s);
         return {
           send: (text) => {
@@ -110,7 +118,7 @@ class World {
       },
       timers,
       mono: { nowMs: () => this.clock() as number },
-      jitter: () => 0,
+      jitter: () => this.jitter(),
       slots: { report: (channel, slot) => this.reports.push([channel, slot]) },
       budget: {
         chargeStream: (bytes) => {
@@ -128,6 +136,7 @@ class World {
       },
       ...(o.logs === undefined ? {} : { logs: o.logs }),
       ...(o.tighten === undefined ? {} : { tighten: o.tighten }),
+      ...(o.alone === undefined ? {} : { alone: o.alone }),
     };
     this.client = feeds === null ? createStreamClient(options) : feeds === undefined ? createStreamGroup(options) : createStreamGroup(options, feeds as number);
   }
@@ -559,7 +568,8 @@ describe('the group: cover, take-over and break (P294)', () => {
     assert.equal(w.generation(), 2);
     w.run(200);
     assert.equal(w.generation(), 2, 'one break for one end, however often asked');
-    const second = w.up(w.next());
+    assert.equal(w.sockets.length, 2, 'the only feed started again after 10 ms (P300)');
+    const second = w.up(w.sock(1));
     second.h.closed(); // up and gone between two looks: never a cover
     assert.equal(w.generation(), 2);
     const third = w.up(w.next());
@@ -1325,5 +1335,338 @@ describe('the group: recycle and stop', () => {
       w.advance(120_000);
       assert.equal(w.sockets.length, 3, 'and none comes back');
     }
+  });
+});
+
+describe('the group: with no feed left, the first healthy one starts again after 10 ms (P300)', () => {
+  /** A started group of `n` feeds, all covering for 10 s: healthy. */
+  const stable = (n: number, o?: ConstructorParameters<typeof World>[1]): World => {
+    const w = o === undefined ? new World(n) : new World(n, o);
+    w.client.start();
+    w.sockets.forEach((s) => w.up(s));
+    w.client.state();
+    w.run(10_000);
+    assert.ok(w.sockets.length === n && w.sockets.every((s) => !s.terminated));
+    return w;
+  };
+  /** `ms` pass; when every socket after the first `had` was asked for, in ms since `cut`. */
+  const opened = (w: World, had: number, cut: number, ms: number): readonly number[] => {
+    w.run(ms);
+    return w.sockets.slice(had).map((s) => s.at - cut);
+  };
+  /** The jitters of the next waits, in the order they are asked for. */
+  const jitters = (w: World, list: readonly number[]): (() => number) => {
+    let asked = 0;
+    w.jitter = () => {
+      asked += 1;
+      return list[asked - 1] ?? 0;
+    };
+    return () => asked;
+  };
+  const ORDERS = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ] as const;
+
+  it('three healthy feeds cut in one moment, in any order: exactly the first told goes after 10 ms, the other two after their jittered wait (P)', () => {
+    for (const order of ORDERS) {
+      for (const how of ['closed', 'error'] as const) {
+        const w = stable(3);
+        const asked = jitters(w, [0.5, 0.999, 0.25]);
+        for (const i of order) {
+          w.sock(i).h[how]();
+        }
+        assert.equal(asked(), 3, 'each asks the jitter at its end');
+        assert.equal(w.sockets.length, 3, 'nothing is opened inside the events');
+        assert.deepEqual(opened(w, 3, w.now, 1_000), [10, 437, 999], `${how}, ${order.join()}: not the first one's 625`);
+        assert.equal(asked(), 3);
+      }
+    }
+  });
+
+  it('the recorded cut: lives of 25.8, 14.0 and 9.3 s, oldest told first: the oldest goes after 10 ms; in any order the first healthy one told does (P)', () => {
+    for (const order of ORDERS) {
+      const w = new World(3);
+      w.client.start();
+      const cutAt = w.now + 25_800;
+      const old = w.up(w.sock(0));
+      w.run(11_800); // the other two were not opened within 10 s: their second connections, 1 s later
+      assert.equal(w.sockets.length, 5);
+      const middle = w.up(w.sock(3));
+      w.run(4_700);
+      const young = w.up(w.sock(4));
+      w.run(9_300);
+      assert.equal(w.now, cutAt);
+      const feeds = [old, middle, young];
+      const jitter = [0.5, 0.999, 0.25] as const;
+      jitters(w, jitter);
+      const first = order.find((i) => i !== 2);
+      const want = order.map((i, told) => {
+        const j = jitter[told] as number;
+        // the young one failed once before it was live: its second failure in a row, 1 to 4 s
+        return i === 2 ? 1_000 + Math.floor(j * 3_000) : i === first ? 10 : 250 + Math.floor(j * 750);
+      });
+      for (const i of order) {
+        (feeds[i] as FakeSocket).h.closed();
+      }
+      assert.deepEqual(
+        opened(w, 5, cutAt, 4_000),
+        [...want].sort((a, b) => a - b),
+        `told in the order ${order.join()}`,
+      );
+    }
+  });
+
+  it('two ends 9 ms apart: the first goes; 11 ms apart: it still saw the other live, and the second goes (P)', () => {
+    for (const [apart, want] of [
+      [9, [10, 9 + 250]],
+      [11, [11 + 10, 250]],
+    ] as const) {
+      for (const first of [0, 1]) {
+        const w = stable(2);
+        const cut = w.now;
+        w.sock(first).h.closed();
+        w.advance(apart);
+        assert.equal(w.sockets.length, 2);
+        w.sock(1 - first).h.closed();
+        assert.deepEqual(opened(w, 2, cut, 500), want, `${apart} ms apart, feed ${first} first`);
+      }
+    }
+  });
+
+  it('two cut while one lives: nobody goes early; the third, cut while they wait, does (P)', () => {
+    for (const lives of [0, 1, 2]) {
+      const w = stable(3);
+      const cut = w.now;
+      for (const i of [0, 1, 2].filter((x) => x !== lives)) {
+        w.sock(i).h.closed();
+      }
+      w.advance(100);
+      assert.equal(w.sockets.length, 3);
+      w.sock(lives).h.closed();
+      assert.deepEqual(opened(w, 3, cut, 500), [110, 250, 250], `feed ${lives} last`);
+    }
+  });
+
+  it('another feed that is connecting, subscribing or live (its logs still waiting) says no; one in backoff does not (P)', () => {
+    for (const [other, want] of [
+      ['connecting', [250]],
+      ['subscribing', [250]],
+      ['live', [250]],
+      ['backoff', [10]],
+    ] as const) {
+      const w = stable(2);
+      w.sock(1).h.closed();
+      const s = w.next();
+      if (other === 'subscribing') {
+        s.h.open();
+      } else if (other === 'live') {
+        w.slotsUp(s);
+      } else if (other === 'backoff') {
+        s.h.closed(); // for 1 s
+      }
+      const cut = w.now;
+      w.sock(0).h.closed();
+      assert.deepEqual(opened(w, 3, cut, 500), want, other);
+    }
+  });
+
+  it('a group of one feed is always alone: 10 ms after every stable life, the long wait after a short one (P)', () => {
+    const w = stable(1);
+    for (const [life, wait] of [
+      [10_000, 10],
+      [10_000, 10],
+      [9_999, 1_000],
+    ] as const) {
+      const had = w.sockets.length;
+      w.sock(-1).h.closed();
+      assert.deepEqual(opened(w, had, w.now, 10), [10]);
+      w.up(w.sock(-1));
+      w.run(life);
+      if (wait !== 10) {
+        const cut = w.now;
+        w.sock(-1).h.closed();
+        assert.deepEqual(opened(w, had + 1, cut, 1_500), [wait]);
+      }
+    }
+  });
+
+  it('an alone in the group\'s own options is never asked: the group answers for its feeds (P)', () => {
+    for (const answer of [true, false]) {
+      let asked = 0;
+      const alone = (): boolean => {
+        asked += 1;
+        return answer;
+      };
+      const one = stable(2, { logs: [A, B], alone });
+      one.sock(0).h.closed();
+      assert.deepEqual(opened(one, 2, one.now, 500), [250], `the option says ${answer}, the other feed lives`);
+      const both = stable(2, { logs: [A, B], alone });
+      both.sockets.slice().forEach((s) => s.h.closed());
+      assert.deepEqual(opened(both, 2, both.now, 500), [10, 250], `the option says ${answer}, no feed lives`);
+      assert.equal(asked, 0);
+    }
+  });
+
+  it('a cut and a start 10 ms later between two looks is still a break; flapping at the 7th, told when the group is asked (R789) (P)', () => {
+    const w = stable(1);
+    for (let i = 1; i <= 7; i += 1) {
+      w.sock(-1).h.closed();
+      w.advance(10);
+      assert.equal(w.sockets.length, 1 + i);
+      w.up(w.sock(-1)); // it covers again before anyone looked
+      assert.equal(w.count('chain-ws-flapping'), 0, 'the question is no look');
+      assert.equal(w.generation(), i + 1, `cut ${i}`);
+      assert.equal(w.client.stats().reconnects, i);
+      assert.equal(w.count('chain-ws-flapping'), i < 7 ? 0 : 1);
+      w.run(10_000);
+    }
+    const three = stable(3);
+    three.sockets.slice().forEach((s) => s.h.closed());
+    assert.equal(three.client.state(), 'backoff');
+    three.advance(10);
+    assert.equal(three.sockets.length, 4);
+    three.up(three.sock(3));
+    assert.equal(three.client.state(), 'live');
+    three.advance(240);
+    three.sockets.slice(4).forEach((s) => three.up(s));
+    assert.equal(three.client.stats().reconnects, 3);
+    assert.equal(three.generation(), 2, 'three feeds cut together are one break');
+  });
+
+  it('our own endings of every feed: nobody goes early, by recycle() with all live, or all silent for 5 s (P)', () => {
+    const ends: [string, (w: World) => void][] = [
+      ['chain-ws-recycle', (w) => w.client.recycle()],
+      ['chain-ws-stall', (w) => w.advance(5_000)],
+    ];
+    for (const n of COUNTS) {
+      for (const [code, end] of ends) {
+        const w = stable(n);
+        end(w);
+        assert.equal(w.count(code), n);
+        assert.equal(w.client.state(), 'backoff');
+        assert.deepEqual(opened(w, n, w.now, 500), new Array(n).fill(250), `${code}, ${n} feeds`);
+      }
+    }
+  });
+
+  it('stop() between the cut and any of the starts opens nothing more', () => {
+    for (const n of COUNTS) {
+      for (const ms of [0, 9, 10, 100]) {
+        const w = stable(n);
+        w.sockets.slice().forEach((s) => s.h.closed());
+        w.advance(ms);
+        const had = w.sockets.length;
+        assert.equal(had, ms < 10 ? n : n + 1);
+        w.client.stop();
+        assert.equal(w.pending().length, 0);
+        w.advance(120_000);
+        assert.equal(w.sockets.length, had);
+      }
+    }
+  });
+
+  it('whatever the node does, every connection is asked for at the moment a small model of P292 and P300 says (property) (P)', () => {
+    interface Sock {
+      readonly at: number;
+      liveAt: number | null;
+      gone: boolean;
+    }
+    let early = 0;
+    const step = fc.record({
+      socket: fc.nat(2),
+      act: fc.constantFrom('up', 'up all', 'up all', 'up all', 'cut', 'cut', 'cut all', 'wait', 'wait', 'wait', 'wait', 'recycle'),
+      ms: fc.constantFrom(1, 5, 9, 11, 260, 3_000, 9_999, 10_000, 12_000, 12_000),
+    });
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 3 }), fc.array(step, { minLength: 5, maxLength: 40, size: 'max' }), (n, steps) => {
+        const w = new World(n); // jitter 0: 250 ms or 1 s, whatever the number of failures
+        w.client.start();
+        let now = w.now;
+        let events: { readonly at: number; readonly go: () => void }[] = [];
+        const socks: Sock[] = [];
+        const open = (): void => {
+          const s: Sock = { at: now, liveAt: null, gone: false };
+          socks.push(s);
+          events.push({
+            at: now + 10_000,
+            go: () => {
+              if (!s.gone && s.liveAt === null) {
+                end(s, false);
+              }
+            },
+          });
+        };
+        const end = (s: Sock, byPeer: boolean): void => {
+          const healthy = s.liveAt !== null && now - s.liveAt >= 10_000;
+          s.gone = true;
+          if (!healthy || !byPeer) {
+            events.push({ at: now + (healthy ? 250 : 1_000), go: open });
+            return;
+          }
+          events.push({
+            at: now + 10,
+            go: () => {
+              if (socks.every((x) => x.gone)) {
+                early += 1;
+                open();
+              } else {
+                events.push({ at: now + 240, go: open });
+              }
+            },
+          });
+        };
+        const pass = (ms: number): void => {
+          const until = now + ms;
+          for (;;) {
+            const due = events.filter((e) => e.at <= until).sort((a, b) => a.at - b.at)[0];
+            if (due === undefined) {
+              break;
+            }
+            events = events.filter((e) => e !== due);
+            now = due.at;
+            due.go();
+          }
+          now = until;
+        };
+        for (let i = 0; i < n; i += 1) {
+          open();
+        }
+        for (const { socket, act, ms } of steps) {
+          const there = socks.flatMap((s, i) => (s.gone ? [] : [i]));
+          const i = there[socket % Math.max(1, there.length)];
+          if (act === 'wait') {
+            w.run(ms);
+            pass(ms);
+          } else if (act === 'recycle') {
+            w.client.recycle();
+            there.forEach((k) => end(socks[k] as Sock, false));
+          } else if (act === 'cut all') {
+            for (const k of there) {
+              w.sock(k).h.closed();
+              end(socks[k] as Sock, true);
+            }
+          } else if (act === 'cut' && i !== undefined) {
+            w.sock(i).h.error();
+            end(socks[i] as Sock, true);
+          } else if (act !== 'cut') {
+            for (const k of act === 'up all' ? there : there.filter((x) => x === i)) {
+              const s = socks[k] as Sock;
+              if (s.liveAt === null) {
+                w.up(w.sock(k));
+                s.liveAt = now;
+              }
+            }
+          }
+          assert.deepEqual(w.sockets.map((s) => [s.at, s.terminated]), socks.map((s) => [s.at, s.gone]));
+        }
+      }),
+      { numRuns: 200, seed: 2_433 },
+    );
+    assert.ok(early > 20, `the case itself came up ${early} times`);
   });
 });

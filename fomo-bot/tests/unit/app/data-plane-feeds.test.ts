@@ -263,16 +263,30 @@ describe('no feed is left (s.21.5, as before)', () => {
     assert.deepEqual([w.report().gaps['stream-down'], w.report().gaps['new-generation']], [2, 1]);
   });
 
-  it('all at once, and back within 300 ms: the one tick between saw it, so the 60 s are due (R785; P: a drop too short to be seen)', async () => {
-    const w = await started(CALM + 10);
-    w.drop();
-    await w.advance(300);
-    assert.ok(w.running().length === FEEDS && w.carries(), 'back already');
-    assert.equal(stale(w), 'open');
-    await w.advance(59_000);
-    assert.equal(stale(w), 'open');
-    await w.advance(3_000);
-    assert.equal(typeof stale(w), 'number');
+  it('all at once, and the first one back after 35 ms (P300): a tick that falls between opens it for the 60 s due (R785), else it stays closed; the ledger hears of the drop either way (P: a drop too short to be seen; a drop nobody is told of)', async () => {
+    const seen: ('closed' | 'open')[] = [];
+    for (let phase = 0; phase < 250; phase += 25) {
+      const w = await started(CALM + phase);
+      const gaps = (): number => w.report().gaps['stream-down'] + w.report().gaps['new-generation'];
+      const before = gaps();
+      w.drop();
+      await w.advance(35); // no look of ours in between: 10 ms, 20 ms to open, 5 ms to the ack
+      assert.equal(w.running().filter((s) => s.slotSub !== null).length, 1, 'one is back, at once; the others keep their wait');
+      await w.advance(265);
+      const s = stale(w);
+      assert.ok(s === 'open' || s === 'closed');
+      seen.push(s);
+      assert.ok(gaps() > before, `the ledger heard of it, ${s}`);
+      if (s === 'open') {
+        await w.advance(59_000);
+        assert.equal(stale(w), 'open');
+        await w.advance(3_000);
+        assert.equal(typeof stale(w), 'number');
+      }
+    }
+    // the drops cover every place in the 250 ms between two ticks: one or two of the ten hold a tick
+    const hits = seen.filter((s) => s === 'open').length;
+    assert.ok(hits >= 1 && hits <= 2, `${String(hits)} of ${String(seen.length)} seen`);
   });
 });
 
