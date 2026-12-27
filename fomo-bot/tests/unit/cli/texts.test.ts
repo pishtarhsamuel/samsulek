@@ -21,15 +21,18 @@ describe('fomo.cmd', () => {
     assert.ok(lines.length > 5 && lines.every((l) => /^[\x20-\x7e]*$/.test(l)));
   });
 
-  it('11: the node lines: exactly the flags the bot allows (P), the program of that name, the data folder, two more words; `check` has its own (s.24.30)', () => {
+  it('11: the node lines: exactly the flags the bot allows (P), the program of that name, the data folder, two more words; `check` and `report` have their own (s.24.30, s.24.34)', () => {
     const node = lines.filter((l) => /\bnode\b/i.test(l));
     const data = '--data "%LOCALAPPDATA%\\fomo-bot\\data"';
     const flags = ALLOWED_EXEC_ARGV.join(' ');
-    assert.deepEqual(node, [`node ${flags} "%~dp0tests\\tools\\pc-check.ts" ${data}`, `node ${flags} "%~dp0src\\cli\\%~1.ts" ${data} %2 %3`]);
-    const own = lines.indexOf(node[0] ?? '');
-    assert.deepEqual([lines[own - 1], lines[own + 1]], [':check', 'exit /b %ERRORLEVEL%']);
-    assert.ok(lines.indexOf('if "%~1"=="check" goto check') < own && readdirSync(path.join(ROOT, 'tests/tools')).includes('pc-check.ts'));
-    const at = lines.indexOf(node[1] ?? '');
+    assert.deepEqual(node, [`node ${flags} "%~dp0tests\\tools\\pc-check.ts" ${data}`, `node ${flags} "%~dp0tests\\tools\\pc-report.ts" ${data}`, `node ${flags} "%~dp0src\\cli\\%~1.ts" ${data} %2 %3`]);
+    for (const [i, word] of ['check', 'report'].entries()) {
+      const own = lines.indexOf(node[i] ?? '');
+      assert.deepEqual([lines[own - 1], lines[own + 1]], [`:${word}`, 'exit /b %ERRORLEVEL%']);
+      const asked = lines.indexOf(`if "%~1"=="${word}" goto ${word}`);
+      assert.ok(asked > 0 && asked < lines.indexOf(':check') && readdirSync(path.join(ROOT, 'tests/tools')).includes(`pc-${word}.ts`));
+    }
+    const at = lines.indexOf(node[2] ?? '');
     assert.deepEqual([lines[at - 1], lines.slice(at + 1)], [':run', ['exit /b %ERRORLEVEL%', '']], 'its exit code is handed on');
   });
 
@@ -45,7 +48,7 @@ describe('fomo.cmd', () => {
     assert.equal(before.at(-1), 'exit /b 2');
     assert.ok(before.includes('if "%LOCALAPPDATA%"=="" ('));
     const use = before.find((l) => l.startsWith('echo Use:')) ?? '';
-    assert.ok(names.every((n) => new RegExp(`\\b${n}\\b`).test(use)), use);
+    assert.ok([...names, 'check', 'report'].every((n) => new RegExp(`\\b${n}\\b`).test(use)), use);
     assert.equal(lines[0], '@echo off');
   });
 });

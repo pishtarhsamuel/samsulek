@@ -116,7 +116,7 @@ Tick each line. If one does something else, stop with Ctrl+C and tell Claude whi
 | 6 | Ctrl+C | "The bot is stopping. No position is open." here and on the phone |
 | 7 | `.\fomo start` again, `/status` | KILL is still on |
 | 8 | Ctrl+C, then `.\fomo reset-halt --clear-kill` | only KILL in the list, no halt; after the code: "Lifted..." |
-| 9 | `.\fomo start`, `/resume pause` and Confirm, leave it for one hour, `/status` at the start and the end | it still runs; send Claude both answers (no token in them) |
+| 9 | `.\fomo start`, `/resume pause` and Confirm, leave it for one hour. Then in a second window: `.\fomo report` | it still runs; send Claude the report and one `/status` (no token in them) |
 | 10 | Put the PC to sleep for 5 minutes, wake it, wait 2 minutes | "The bot stood still for more than a minute (did the PC sleep?)" |
 | 11 | Leave it on for a night, sleep switched off | it still runs in the morning |
 | 12 | At the end: is the free space `.\fomo check` named the same as in Explorer? | yes |

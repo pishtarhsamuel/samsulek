@@ -11170,3 +11170,16 @@ Three feeds on the free node, all told their end in one moment, 12 s after the l
 So about a third of such cuts no longer opens `data-stale`; the three slow ones of P300 had no healthy feed left. The two versions are equal here, but in this test the feeds were told in the order of their opening, mostly healthy; in a cut as recorded (oldest first, the last one young) only P300 helps. The rest is C183's.
 
 The real bot with P300 for 25 minutes (19:11Z): `data-stale` closed at 361 s and was not open again to the end, 19 minutes; no 429 answer, no flat slot answer, `rpc-errors` closed from 600 s. One new connection of about 240 was refused at once, with two feeds live. The feeds ended 237 times, but never all in one moment, so **the early start was not used in that run**: what it does on a real cut rests on the measurement above.
+
+### 24.34 Step 3k-12: `.\fomo report` (2026-12-27)
+
+Why: after the owner's night of 2026-12-26 the log lines had to be cut out and pasted by hand, and `/status` shows only the moment. C163, C178, C179 and C183 need the whole hour.
+
+- `tests/tools/pc-report.ts` reads the day files of the decision log, from the newest back to the one the last run began in, and prints; `tests/tools/report.ts` holds the sums, pure. Tools beside the bot, as `pc-check.ts` is; nothing in `src/` changed. fomo.cmd has a line for it.
+- It reads only: no lock, no database, no network, no write. So it may run beside the bot, in a second window.
+- It prints times, counts and the bot's own codes (each held to lower case letters, digits and `-`); never a `ref`, a mint or a text from outside. A line it cannot read is counted, never shown.
+- For each block: on or off now; the minutes until it was first off; how much of the time since it was off; how often it came on again; its minutes on. **The quiet minutes before a block closes count as on, because buys wait in them.** Below that the last 20 openings, with their length and reasons.
+- The end of the run: the bot's own `stopped` line; else "running" while the last line is under 6 minutes old (the reconciler writes one every 5), else cut off at the last line. After a sleep of the PC it may say "cut off?" for up to 5 minutes.
+- **It does not show the 429 answers (C163):** they are not in the decision log. An `rpc-errors` opening shows only a bad spell of them.
+
+Reviews: no money, order, key, setting, network or guard is touched, so none was asked for.

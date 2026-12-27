@@ -901,3 +901,4 @@ blocks; nothing can trade, and no key or account exists anywhere.
   lose track of the chain for a moment, and that alone blocked buying. Both are fixed; the safety rule is as strict as before. In a 25-minute run here buying was free of this block for all of the last 18 minutes. Next: one hour on your PC.
 - Dec 27, later: more runs here showed that the good result above was partly luck: the block on old data came back now and then (it was off 77% of the time). The cause: all three feeds share one internet connection, and when that is cut they all drop together.
   The bot now reconnects almost at once when that happens. That should save about a third of these blocks, not all. Your one-hour test decides if more is needed. Helius' free plan is no good backup: its terms forbid personal use.
+- Dec 27, evening: a new command, `.\fomo report`. It sums up the bot's last run in a few lines: what blocked buying, how long, and why. You paste that instead of long log lines.
