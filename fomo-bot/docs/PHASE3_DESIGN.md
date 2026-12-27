@@ -11129,6 +11129,9 @@ One feed far behind beside good ones is not renewed until the node ends it: its 
 | one feed (s.24.30) | 60 | never closed for good |
 | three feeds | 14 | closed at 397 s, open again at 407 s, until 832 s (the full test suite ran beside it) |
 | three feeds, a quiet machine | 18 | closed at 554 s, open again at 577 s, and not closed again |
-| three feeds and P299 | 25 | closed at 390 s and **never opened again**: 18.5 minutes, clock tries included |
+| three feeds and P299 | 25 | closed at 390 s and never opened again: 18.5 minutes, clock tries included |
+| the same code, 2026-12-27 | 25 | closed at 361 s; open again at 388 s and at 540 s, both `stream-down`; closed from 915 s |
+| the same code | 9.5 | closed at 361 s; open again at 464 s, `slot-unknown` |
+| the same code | 9.5 | closed at 361 s and stayed closed |
 
 - Not solved: in the last run `rpc-errors` was open from 409 to 1,276 s, with two 429 answers to getSlot (28 s and 673 s). `chain-ws-flapping` was told once: more than 6 breaks in 10 minutes, so crowd-flow windows still have many gaps. **C163** and C179 look at both on the owner's PC.
