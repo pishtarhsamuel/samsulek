@@ -60,6 +60,7 @@ import { LATCH_REASONS } from '../../../src/app/faults.ts';
 import { ANCHOR_FILE } from '../../../src/app/run-files.ts';
 import { rentFormula } from '../../../src/chain/decode.ts';
 import type { ChainTimeReading } from '../../../src/chain/time.ts';
+import { GROUP_RULES } from '../../../src/chain/ws-group.ts';
 import { nextVersion, type ConfigVersion } from '../../../src/config/changes.ts';
 import { decodeTunables, type TunablePath, type Tunables } from '../../../src/config/tunables.ts';
 import { slot } from '../../../src/core/solana.ts';
@@ -194,7 +195,7 @@ describe('the data plane of the engine: made, not started (s.21.2, s.21.5)', { s
       assert.deepEqual(said(o), ['error', 'error:rent-unknown'], 'and nothing is bought by an engine whose plane never ran');
       e.data.start();
       await w.net.advance(5_000);
-      assert.deepEqual([w.net.sent[0]?.method, w.net.sockets.length], ['getGenesisHash', 1]);
+      assert.deepEqual([w.net.sent[0]?.method, w.net.sockets.length], ['getGenesisHash', GROUP_RULES.feeds]);
     });
   });
 
@@ -304,12 +305,12 @@ describe('the data plane of the engine: made, not started (s.21.2, s.21.5)', { s
   });
 
   it("and what health tells of it: one channel left is told only while a position is held (C52), and a database that broke under a running plane is 'some may be held'", async () => {
-    // the slot polls get no answer: the stream is the one channel, and no alert for nobody's position
+    // no getSlot gets an answer, a clock try's neither (P299): the stream is the one channel, and no alert for nobody's position
     const run = async (prepare: (e: PaperEngine) => void): Promise<readonly string[]> => {
       let codes: readonly string[] = [];
       await engineOf(async (w, e) => {
         prepare(e);
-        w.net.knobs.answer = (s) => (isPoll(s) ? TIMEOUT : undefined);
+        w.net.knobs.answer = (s) => (s.method === 'getSlot' ? TIMEOUT : undefined);
         e.data.start();
         await w.net.until(45_000);
         codes = w.alerts.seen.filter((a) => a.code === 'slot-one-channel').map((a) => a.severity);

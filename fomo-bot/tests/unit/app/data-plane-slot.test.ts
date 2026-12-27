@@ -13,14 +13,20 @@
 // - R637: `why` never throws: a slot feed that throws knows no slot, so 'slot'. Before start() no check was good: 'cluster'.
 // - R664: the plane's minute between two renewals (P280) is its own: the read client's rule for a stream that lagged from the
 //   start (AHEAD_RULES) has another, so 'none within 60 s' is pinned where only the plane's can speak: no slot is known.
+// - R782: "the stream" here is the whole group (s.24.32): `cut` ends every connection, a stream that lags is every connection
+//   that lags, and a renewal ends every one of them at the same moment (P297). One that lags alone is in data-plane-feeds.test.ts.
+//   The lag watch keeps the best word for its 2,000 ms, so the polls of the first seconds of a lag do not count yet: which poll is
+//   the third in a row is asked of a run, not counted from the lag's start.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as planeFile from '../../../src/app/data-plane.ts';
+import { GROUP_RULES } from '../../../src/chain/ws-group.ts';
 import { slot, type Slot } from '../../../src/core/solana.ts';
 import { world as vetWorld } from '../safety/vet-fixtures.ts';
 import { M0, MINUTE, TIMEOUT, heard, isClock, isPoll, nodeError, planeWorld, result, slotAt, spiedPlane, status, type Knobs, type PlaneWorld, type Sent } from './data-plane-world.ts';
 
 const LATENCY = 50;
+const FEEDS = GROUP_RULES.feeds;
 /** By then every breaker of the start but FOMO_SIGNAL and RPC_ERRORS is over (s.21.5), and the next clock try is far. */
 const CALM = 370_000;
 const OTHER_CHAIN = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
@@ -31,7 +37,7 @@ async function started(ms: number, over: Partial<Knobs> = {}): Promise<PlaneWorl
   await w.until(ms);
   return w;
 }
-/** The stream breaks off, and no new connection is taken. */
+/** Every connection breaks off, and no new one is taken. */
 const cut = (w: PlaneWorld): void => {
   w.knobs.refuseSockets = true;
   w.drop();
@@ -75,6 +81,10 @@ const isFresh = (looks: readonly Look[]): void => {
     assert.ok(behind >= 0n && behind <= 6n, `${String(l.at)}: ${String(behind)} slots behind the chain`);
   }
 };
+/** No connection was ended or made since the start. */
+const notRenewed = (w: PlaneWorld): void => {
+  assert.deepEqual([w.sockets.length, w.running().length], [FEEDS, FEEDS]);
+};
 const startsOf = (w: PlaneWorld, is: (s: Sent) => boolean): readonly number[] => w.sent.filter(is).map((s) => s.at - M0);
 
 describe('what the slot feed says with the polls (s.24.24, the table)', () => {
@@ -94,7 +104,7 @@ describe('what the slot feed says with the polls (s.24.24, the table)', () => {
     w.plane.start();
     await w.until(MINUTE);
     const polls = reports.filter((r) => r.channel === 'http');
-    assert.equal(polls.length, startsOf(w, isPoll).filter((at) => at <= MINUTE - LATENCY).length);
+    assert.equal(polls.length, startsOf(w, (s) => isPoll(s) || isClock(s)).filter((at) => at <= MINUTE - LATENCY).length, 'each poll and each clock try (P299)');
     assert.ok(polls.length >= 30, String(polls.length));
     assert.deepEqual(polls.filter((r) => r.moved || r.slot !== slotAt(r.at)), []);
     // the stream says nothing more: 2,000 ms after its last word the slot is unknown, whatever the lower polls said meanwhile
@@ -137,7 +147,7 @@ describe('what the slot feed says with the polls (s.24.24, the table)', () => {
     assert.ok(looks.every((l) => l.at >= above + LATENCY || l.slot === null || l.slot === last), 'before it: the last word of the stream, or nothing');
   });
 
-  it('ten minutes with both and a position held say nothing; then the stream is cut for 16 minutes: the slot is known but for 2 s at each clock try, entries stay off, and slot-one-channel comes after 30 s and again after 10 minutes (P: no polls; the spacing from the end of a poll; a poll before a due clock)', async () => {
+  it('ten minutes with both and a position held say nothing; then the stream is cut for 16 minutes: the slot is known at every look, the clock tries too (P299), entries stay off, and slot-one-channel comes after 30 s and again after 10 minutes (P: no polls; the spacing from the end of a poll; a poll before a due clock)', async () => {
     const w = await started(600_000, { openPositions: 1 });
     assert.deepEqual(w.alertsOf('slot-one-channel'), []);
     cut(w);
@@ -147,9 +157,7 @@ describe('what the slot feed says with the polls (s.24.24, the table)', () => {
     isFresh(looks);
     const clocks = startsOf(w, isClock).filter((at) => at > 600_000);
     assert.ok(clocks.length >= 3 && clocks.length <= 4, `a try every 5 minutes, each with a reading: ${clocks.join(', ')}`);
-    for (const h of holes(looks)) {
-      assert.ok(h.to - h.from <= 2_000 && clocks.some((at) => h.from >= at && h.from <= at + 2_000), `unknown from ${String(h.from)} to ${String(h.to)}, the clock at ${clocks.join(', ')}`); // R636
-    }
+    assert.deepEqual(holes(looks), [], `the clock at ${clocks.join(', ')}`); // R636 is gone with P299
     const told = w.alertsOf('slot-one-channel');
     assert.deepEqual(told.map((a) => [a.severity, a.codes]), [['warn', ['http']], ['warn', ['http']]]);
     const [first = 0, second = 0] = told.map((a) => a.at);
@@ -166,24 +174,39 @@ describe('what the slot feed says with the polls (s.24.24, the table)', () => {
     isFresh(looks);
   });
 
+  it('every feed 14 slots behind the answers, as measured: eleven minutes with a clock try every 5: the slot is known at every look, each try is a reading, and DATA_STALE stays closed (P299) (P: the clock try takes a poll and tells nobody)', async () => {
+    const w = await started(CALM, { streamSlot: (m) => slotAt(m) - 14n });
+    assert.ok(!isStale(w));
+    const looks = await watch(w, CALM + 11 * MINUTE, () => {
+      assert.ok(!isStale(w), `entries off at ${String(w.now())}`);
+    });
+    assert.deepEqual(holes(looks), []);
+    isFresh(looks);
+    const tries = startsOf(w, isClock).filter((at) => at > CALM);
+    assert.ok(tries.length >= 2, tries.join(', '));
+    assert.equal(w.asked('getBlockTime').length, startsOf(w, isClock).length, 'each try reached its block time');
+    assert.equal(w.report().clockAheadOfFeed, 0);
+    notRenewed(w);
+  });
+
   it('a stream 100 slots behind: the polls carry the slot, slot-behind says so, and the stream is not renewed (P280; P: at any lag)', async () => {
     const w = await started(20_000, { streamSlot: (m) => slotAt(m) - 100n });
     const looks = await watch(w, 2 * MINUTE);
     assert.deepEqual(holes(looks), []);
     isFresh(looks);
     assert.ok(w.alertsOf('slot-behind').length >= 1);
-    assert.equal(w.sockets.length, 1);
+    notRenewed(w);
   });
 
   it('a stream 200 slots behind from the start: the polls are refused as too far ahead, and the third in 30 s renews the stream; the next node is good and the slot the chain\'s', async () => {
-    const w: PlaneWorld = planeWorld(planeFile, { latency: LATENCY, streamSlot: (m) => (w.sockets.length < 2 ? slotAt(m) - 200n : slotAt(m)) });
+    const w: PlaneWorld = planeWorld(planeFile, { latency: LATENCY, streamSlot: (m) => (w.sockets.length <= FEEDS ? slotAt(m) - 200n : slotAt(m)) });
     w.plane.start();
     const looks = await watch(w, 5_000);
     assert.ok(looks.every((l) => l.slot === null || l.slot < slotAt(M0 + l.at) - 150n), 'no poll moved it');
     await w.until(30_000);
     const third = startsOf(w, isPoll)[2] ?? assert.fail('a third poll');
-    assert.equal((w.sockets[0]?.terminatedAt ?? 0) - M0, third + LATENCY);
-    assert.equal(w.sockets.length, 2);
+    assert.deepEqual(w.sockets.slice(0, FEEDS).map((s) => (s.terminatedAt ?? 0) - M0), Array.from({ length: FEEDS }, () => third + LATENCY));
+    assert.equal(w.sockets.length, 2 * FEEDS);
     isFresh(await watch(w, 40_000));
     assert.ok(slotOf(w) !== null);
   });
@@ -198,7 +221,7 @@ describe('what the slot feed says with the polls (s.24.24, the table)', () => {
     await w.until(165_000);
     assert.ok((await watch(w, 300_000)).every((l) => l.slot === null));
     assert.equal(w.alertsOf('slot-unknown-positions').length, 1);
-    assert.equal(w.sockets.length, 1);
+    notRenewed(w);
     hung = null;
     await w.advance(2_000);
     const back = await watch(w, 315_000);
@@ -285,17 +308,23 @@ describe('what the slot feed says with the polls (s.24.24, the table)', () => {
 
 describe('a stream that was good and falls more than 150 slots behind (P280)', () => {
   const FROM = 100_000;
-  /** Good until FROM; from then on the first `bad` sockets speak 200 slots behind, or always of the slot of FROM. */
+  /** Good until FROM; from then on the first `bad` groups of sockets speak 200 slots behind, or always of the slot of FROM. */
   const falls = async (how: 'lags' | 'hangs', bad: number, plane: Parameters<typeof planeWorld>[0] = planeFile): Promise<PlaneWorld> => {
     const w: PlaneWorld = planeWorld(plane, {
       latency: LATENCY,
-      streamSlot: (m) => (m < M0 + FROM || w.sockets.length > bad ? slotAt(m) : how === 'lags' ? slotAt(m) - 200n : slotAt(M0 + FROM)),
+      streamSlot: (m) => (m < M0 + FROM || w.sockets.length > bad * FEEDS ? slotAt(m) : how === 'lags' ? slotAt(m) - 200n : slotAt(M0 + FROM)),
     });
     w.plane.start();
     await w.until(FROM);
     return w;
   };
-  const endsOf = (w: PlaneWorld): readonly number[] => w.sockets.flatMap((s) => (s.terminatedAt === null ? [] : [s.terminatedAt - M0]));
+  /** The renewals: each time every connection of the group ended together (P297). */
+  const endsOf = (w: PlaneWorld): readonly number[] => {
+    const ends = w.sockets.flatMap((s) => (s.terminatedAt === null ? [] : [s.terminatedAt - M0]));
+    const times = [...new Set(ends)];
+    assert.deepEqual(times.map((at) => ends.filter((x) => x === at).length), times.map(() => FEEDS), `all of them at once: ${ends.join(', ')}`);
+    return times;
+  };
 
   // `far`: from when on a poll is more than 150 slots above the stream's last word
   for (const [how, next, far] of [
@@ -306,7 +335,7 @@ describe('a stream that was good and falls more than 150 slots behind (P280)', (
     it(`it ${how}: the third poll in a row renews it, and beside a ${next} new stream the slot is known again within 15 s (P: 215 s)`, async () => {
       const w = await falls(how, 1);
       const looks = await watch(w, far + 30_000, () => {
-        w.knobs.slots = next === 'good' || w.sockets.length === 1;
+        w.knobs.slots = next === 'good' || w.sockets.length === FEEDS;
       });
       isFresh(looks);
       const [hole, ...more] = holes(looks);
@@ -348,23 +377,27 @@ describe('a stream that was good and falls more than 150 slots behind (P280)', (
     let asked = 0;
     const copy = await spiedPlane((maker, real, args) => {
       const out = real(...args) as object;
-      return maker === 'createStreamClient' ? heard(out as { recycle(): void }, { recycle: () => void (asked += 1) }) : out;
+      return maker === 'createStreamGroup' ? heard(out as { recycle(): void }, { recycle: () => void (asked += 1) }) : out;
     });
-    for (const stop of [false, true]) {
-      asked = 0;
-      const w = await falls('lags', 1, copy);
-      const third = startsOf(w, isPoll).length + 3;
-      while (startsOf(w, isPoll).length < third) {
-        assert.ok(w.now() < FROM + 10_000, 'three polls come');
-        await w.advance(10);
-      }
-      assert.equal(asked, 0);
-      if (stop) {
-        w.plane.stop();
-      }
-      await w.advance(1_000);
-      assert.equal(asked, stop ? 0 : 1);
+    // the run that goes on tells which poll it is; the same run again, stopped while that one is on the wire
+    const w = await falls('lags', 1, copy);
+    while (asked === 0) {
+      assert.ok(w.now() < FROM + 10_000, 'three polls come');
+      await w.advance(10);
     }
+    const third = startsOf(w, isPoll).at(-1) ?? 0;
+    assert.equal(third, w.now() - LATENCY, 'at its answer');
+    assert.ok(startsOf(w, isPoll).filter((at) => at >= FROM).length >= 3);
+    await w.advance(1_000);
+    assert.equal(asked, 1);
+
+    asked = 0;
+    const same = await falls('lags', 1, copy);
+    await same.until(third + 10);
+    assert.deepEqual([startsOf(same, isPoll).at(-1), asked], [third, 0]);
+    same.plane.stop();
+    await same.advance(1_000);
+    assert.equal(asked, 0);
   });
 });
 

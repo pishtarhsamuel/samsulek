@@ -914,6 +914,17 @@ Two things only GitHub reports say (LOW): cmd.exe asks "Terminate batch job (Y/N
 code may be lost; a click that selects text in a classic console window can hold back the program's output, and with it the
 whole process. To be tried on the owner's PC with docs/research/pc-check.mjs (temp folder only, no network, no secrets).
 
+## 21. The free node's WebSocket, several at once (measured 2026-12-26 from the build machine)
+
+| Fact | Value | Source | Date | Confidence |
+|---|---|---|---|---|
+| Node 26.13.0 puts all WebSockets of one origin on **one TCP connection** | HTTP/2 (`alpn h2`); 32 WebSockets over 9 minutes used 1 connection and, after one cut, a second. The cut ended all three feeds in the same instant | [node] diagnostics_channel `undici:client:connected` | 2026-12-26 | HIGH (Linux, through the proxy); on the owner's PC UNVERIFIED |
+| Three feeds in three processes, a TCP connection each, 24.8 minutes | 44 to 45 ends each; down 0.36 to 5 s (median 0.79 s). None live: pairs 5, 3 and 3 times (up to 2.9 s), all three **once, 0.93 s** | [live] | 2026-12-26 | MEDIUM (one window) |
+| How far a connection is behind when it ends | 130 lives: median 4.8 s, at most **8.9 s** behind the best of the three | [live] | 2026-12-26 | MEDIUM |
+| Slots of `getSlot` (confirmed) against the feeds' last word | 70 answers in 2 minutes: ahead by 14 slots at the median, 32 at the 90th percentile, never more than 1 behind | [live] | 2026-12-26 | MEDIUM |
+| `getSlot` confirmed, then at once finalized | 22 pairs: 0 or 1 apart (Alpenglow, s.9) | [live] | 2026-12-26 | HIGH |
+| Notes missing between a life's first and last note | **0** in 130 lives: what is lost is lost at the change of connection | [live] | 2026-12-26 | MEDIUM |
+
 ## Superseded assumptions
 
 | Earlier assumption | Where | Now |
@@ -925,7 +936,7 @@ whole process. To be tried on the owner's PC with docs/research/pc-check.mjs (te
 | Slot ~400 ms, blockhash valid 60-90 s | Solana docs | ~214 ms, ~32 s |
 | Public RPC refuses getProgramAccounts | research/data_notes.md (2026-10) | filtered queries now answer |
 | Copy delay 2-5 s | brief s.7.1 | still unmeasured (needs the paper engine) |
-| "pubsub-limit 5" might count subscriptions (designed as 3 subscriptions on 1 connection) | ARCHITECTURE.md s.6, s.13 | not moved by 1 vs 3 subscriptions: most likely 5 connections per IP (MEDIUM, 2026-11-24); the 1-connection design stays |
+| "pubsub-limit 5" might count subscriptions (designed as 3 subscriptions on 1 connection) | ARCHITECTURE.md s.6, s.13 | not moved by 1 vs 3 subscriptions: most likely 5 connections per IP (MEDIUM, 2026-11-24); the 1-connection design stayed until step 3k-10 (2026-12-26: three, s.21) |
 | getRecentPrioritizationFees with addresses = fees of transactions that lock all of them | solana-com docs (getrecentprioritizationfees.mdx) | agave: per slot, max(block minimum, each address's minimum write-lock price) (2026-11-24) |
 | The public RPC runs the agave version the docs link (v3.1.8) | solana-com docs "Source" links | nodes report apiVersion 4.4.0 (2026-11-24) |
 | The public RPC runs one agave version (4.4.0) | VERIFIED_FACTS s.9 | 4.4.2 (simulateTransaction) and 4.3.0-beta.2 (getProgramAccounts, a separate envoy-fronted pool) behind the same node name (s.10, 2026-11-29) |

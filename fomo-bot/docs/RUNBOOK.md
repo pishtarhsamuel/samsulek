@@ -68,6 +68,7 @@ it watches, answers you in Telegram and shows that starting and stopping work. Y
    It shows a line like `/pair ABCD...`. Send exactly that to your bot in Telegram within 10 minutes. The bot answers "Paired".
 
 Keep the bot's window open. Do not let the PC sleep while it runs. While the bot is off, nothing happens, and in this phase nothing can be lost by that.
+Run only **one** bot at a time on your internet connection: a second one (also on another PC at home) could make the free data server block both.
 
 ## 3. Stop
 

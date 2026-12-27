@@ -20,12 +20,15 @@
 // - R278: `minute(utcMs)` is any moment of the wall minute it counts (the book reads the hour only); its liveMs is what the
 //   ticks saw, with 1 s of slack at each end (R270).
 // - R279: a coin the flow book holds is in each sample once for each of the three windows, whatever its answer.
+// - R781: s.24.32 lists `reconnects` among the sums, so a drop of the whole group counts once per connection, while its gaps
+//   (new-generation, stream-down) count once: `drop()` here is the whole stream's.
 // - R280: after stop() `health.breakers` may count on (openMs is "up to the moment of the call", s.21.2); all else stands.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as planeFile from '../../../src/app/data-plane.ts';
 import type { DataPlaneReport } from '../../../src/app/data-plane.ts';
 import { rentFormula } from '../../../src/chain/decode.ts';
+import { GROUP_RULES } from '../../../src/chain/ws-group.ts';
 import { assertNoAddress, assertNoSecrets } from '../../../src/core/redact.ts';
 import { slot } from '../../../src/core/solana.ts';
 import { FOMO } from '../../../src/fomo/addresses.ts';
@@ -40,6 +43,7 @@ import { isDeepFrozen } from '../venues/layouts.ts';
 import { HOUR_UTC, M0, MINTS, MINUTE, TIMEOUT, USERS, heard, isClock, isPage, isPoll, nodeError, planeWorld, slotAt, spiedPlane, tagLike, traffic, type Knobs, type PlaneWorld } from './data-plane-world.ts';
 
 const HOUR = 3_600_000;
+const FEEDS = GROUP_RULES.feeds;
 const mintAt = (i: number) => addr(MINTS[i] as Uint8Array);
 const near = (got: number | null | undefined, from: number, to: number, what: string): void => {
   assert.ok(typeof got === 'number' && got >= from && got <= to, `${what}: ${String(got)} is not from ${String(from)} to ${String(to)}`);
@@ -115,7 +119,7 @@ describe('two hours (s.21.12)', () => {
       assert.ok(s.at - (pages[i]?.at ?? 0) >= 15_000, 'never two pages within 15 s');
     });
 
-    assert.equal(w.sockets.length, 2);
+    assert.equal(w.sockets.length, 2 * FEEDS, 'the start and the drop');
     for (const s of w.sockets) {
       assert.deepEqual(s.sent, ['{"jsonrpc":"2.0","id":1,"method":"slotSubscribe"}', `{"jsonrpc":"2.0","id":2,"method":"logsSubscribe","params":[{"mentions":["${FOMO.marker}"]},{"commitment":"confirmed"}]}`]);
     }
@@ -127,7 +131,7 @@ describe('two hours (s.21.12)', () => {
     assert.deepEqual([r.chain.read.failed, r.chain.background.failed, r.chain.simulations], [0, 0, 0]);
     assert.equal(r.chain.read.answered + r.chain.background.answered, w.sent.length);
     assert.deepEqual(w.open(), ['FOMO_SIGNAL']);
-    assert.deepEqual([r.stream.reconnects, r.gaps['new-generation'], r.gaps['stream-down']], [1, 1, 2], 'the start and the drop');
+    assert.deepEqual([r.stream.reconnects, r.gaps['new-generation'], r.gaps['stream-down']], [FEEDS, 1, 2], 'the start and the drop');
     near(w.listed.length - r.ingest.accepted, 0, 3, 'the trades of the moments with no connection');
     assert.deepEqual([r.ingest.legs.resolved, r.ingest.legs.unresolved, r.firstSeen], [1, 0, 5]);
     near(r.audits.done, 57, 60, 'an audit every 2 minutes');
@@ -249,7 +253,7 @@ describe('the report (s.21.2)', () => {
     assert.deepEqual([malformed, jump], [3, 3]);
   });
 
-  it('stream.bytes: the UTF-8 bytes of every message of every connection; reconnects beside it (P: one connection, or the notes alone)', async () => {
+  it('stream.bytes: the UTF-8 bytes of every message of every connection; reconnects beside it (P: one connection, one feed, or the notes alone)', async () => {
     const w = await started(10_000);
     traffic(w, { fromMs: 10_000, toMs: 40_000, everyMs: 700 });
     await w.until(20_100);
@@ -258,7 +262,7 @@ describe('the report (s.21.2)', () => {
     w.drop();
     await w.until(45_100);
     assert.ok(w.streamBytes() > before + 10_000);
-    assert.deepEqual({ ...w.report().stream }, { bytes: w.streamBytes(), reconnects: 1, shareRecycles: 0 });
+    assert.deepEqual({ ...w.report().stream }, { bytes: w.streamBytes(), reconnects: FEEDS, shareRecycles: 0 });
   });
 
   it('audits: done, lowest and median over the last 720 coverages, the lower of the middle two; a skipped one is none; a segment is held for 20 minutes (P: the upper one; every one kept, coverages or segments)', async () => {

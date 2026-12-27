@@ -10107,10 +10107,10 @@ why(): 'provider-blocked' | 'cluster' | 'slot' | null;
 
 | What happens | How it shows | What the bot does |
 |---|---|---|
-| both work, the stream a few slots ahead | a poll ('confirmed') is at or below the slot | nothing: a lower reading changes neither the slot nor its age; the stream carries both |
+| both work, the stream a few slots ahead (since 2026-12-26 seen the other way round: P299, s.24.32) | a poll ('confirmed') is at or below the slot | nothing: a lower reading changes neither the slot nor its age; the stream carries both |
 | the stream breaks off | no stream reading | the first poll that is above the last stream slot carries the slot on: the next one as a rule. If the stream was many slots ahead, unknown until the polls pass it. DATA_STALE keeps entries off as today: it looks at the stream alone, polls never open entries |
 | gone for over 15 s, or for hours | the same | the slot stays known, no cold start. Exits, marks and expiry of tokens go on |
-| gone, and a clock try is due (every 5 minutes; every 60 s after one without a reading) | its getSlot is 'finalized' and not reported to the feed | one poll is left out: the slot can be unknown for about 2 s, a sale asks again after 2 s. Accepted: closing this hole would need a seventh question |
+| gone, and a clock try is due (every 5 minutes; every 60 s after one without a reading) | its getSlot is 'finalized' and not reported to the feed | one poll is left out: the slot can be unknown for about 2 s, a sale asks again after 2 s. **Closed in step 3k-10 (P299, s.24.32):** the clock try's slot is reported too, so it is a poll itself |
 | a start without the stream | cold start | known at the answer of the second poll, about 3.5 s after the first cluster check that was good: the clock try goes first and sets the spacing (R635) |
 | the stream lags by up to 150 slots | polls are higher | the polls carry the slot; today only the odd read does |
 | the stream lags by more from the start | a poll is `ahead`: refused, reported, counted | three in 30 s renew the stream (at most once a minute), as today |
@@ -11058,3 +11058,77 @@ came is said (never its text); a shown line fails at once, and an unanswered y/n
 - **Next, step 3k-10 (design, tests first, both reviews):** two feeds of the same endpoint behind one slot feed and one note queue (each note once); `stream-down` only when neither is live; a short backoff after a connection that had been live, the long one only for refusals and failures to connect. The rules of `data-stale` (5 s, 60 s, 5 minutes) stay as they are.
   Limits looked at: 5 connections per address, 100 MB in 30 s; two need about 2 and under 1 MB. Then the owner's hour again (C178). If it still fails: Helius as the second feed (D21), the key on the owner's PC only.
 - Small, for the same step: `/status` says "Restarts in 30 min" but counts them once, at the start.
+
+### 24.32 Step 3k-10: several connections to the same feed, and a shorter backoff (C178)
+
+**The aim.** `data-stale` must close and stay closed most of the time on a node that ends every connection after 18 to 100 s. Its rule stays exactly as it is: one look that finds no live stream opens it, it closes after 60 s of good looks, and buys wait 5 minutes more.
+So one overlap of the drops costs about 6 minutes of buying, and the figure that counts is how often **none** is live.
+
+- **P291, how many.** With a drop every 47 s on each connection and d seconds until it is live again, all of n are down at once about every 47 s x (47/d)^(n-1) / n: with d = 2.2 s (the wait of 1 to 2 s, plus the opening) two overlap about every 8 minutes, three every 2 hours.
+  With d = 1.2 s two overlap every 15 minutes, three every 7 hours. Two are not enough for a rule that costs 6 minutes; **three** are. The node allows most likely 5 WebSockets per address (VERIFIED_FACTS s.10, MEDIUM) and 40 connections. Measured on 2026-12-26 from here, three feeds side by side for 40 minutes, each tried again after 250 to 1,000 ms:
+  55, 59 and 59 drops, half of the lives under 32 s, each down for 0.4 to 3.8 s (half under 1.1 s), no try refused. No feed live: of the three pairs **7, 9 and 5 times** (up to 2.4 s), of all three **once, for 106 ms**. Notes: 4,383 by any of the three, 4,136 by two, about 3,500 by one.
+  So with two `data-stale` would have been open most of those 40 minutes.
+  The formula takes the feeds as independent. They are not: they share one TCP connection (below), so "every 2 or 7 hours" is too good. Seen so far: all three down once in 40 minutes, once in 9, and once in 25 with a connection each. Each costs about 6 minutes of buying: 15 to 65% of the time, from three single events.
+- **P292, the backoff** (chain/ws.ts). `stableLiveMs` 60,000 becomes **10,000**. After a connection that was live that long the next wait is the **fast** one: `fastMinMs` 250 + floor(j x (`fastMaxMs` 1,000 - 250)). Every other failure (refused, never live, live under 10 s) counts on as today:
+  1,000 + floor(j x (min(60,000, 1,000 x 2^n) - 1,000)), n being the failures in a row since the last stable life, this one included. After a stable life n is 0 (the fast wait), and the first failure after it is n = 1. A node that refuses is asked as seldom as before by each feed, so three times as often in all (about 6 a minute, against 2): also while it blocks us (403). Holding the feeds back during a block is **C180** (Phase 7).
+- **P293, tighter queues** (chain/ws.ts). `tighten` also takes `logsQueueMax` and `logsQueueMaxBytes`: whole numbers from 1 to the rule's own, anything else is a TypeError. The group gives each feed `floor(rule / feeds)`, so all together never hold more than one did.
+
+**chain/ws-group.ts** (new, pure): `createStreamGroup(o: StreamClientOptions, feeds: number = GROUP_RULES.feeds): StreamClient`, `GROUP_RULES = { feeds: 3, maxFeeds: 3, coverMs: 15_000, flappingCount: 6, flappingWindowMs: 600_000 }`, frozen. `feeds` is a whole number from 1 to `maxFeeds`, else a TypeError.
+It makes that many `createStreamClient`s from the same options, all to the one checked endpoint; runtime imports: chain/ws.ts only. Its answer is the same `StreamClient`, so no reader changes. The group has no timer of its own: it looks at its feeds at every `state()`, `stats()` and `drainLogs()` (the tick asks every 250 ms).
+
+- **What each part hears.** Every feed reports its slots to the same `slots`, charges the same `budget` and tells the same `events`, but for `chain-ws-flapping`: a feed's own is dropped, the group's (P296) takes its place.
+- `start()` starts all; `stop()` stops all, one that throws not keeping the others from it (the first throw goes on after); after it `state()` is 'stopped'. `recycle()` recycles **all** (P297).
+- **`state`**: 'live' when any feed is live; else the first of 'subscribing', 'connecting', 'backoff', 'idle' that any feed shows; 'stopped' when all are.
+- **`lastSlotAtMs`**: the newest among the live feeds; with none live the newest of all; null when there is none. A dead feed's fresher word never speaks for a live one that has gone silent.
+- `shareRecycles`: the most of any feed: they share one budget, so one flood ends them all, and the alert (2 in 15 minutes) must not speak at the first.
+- **Sums**: `reconnects`, `overShare`, every `dropped`, and of `logs`: `queued`, `dropped`, `refused`, `rounds`, `sheds`, `malformed`, `late`. `logs.shedding`: any. `logs.live`: the most any live feed has (0 with none live). A loss seen by a counter of any feed stays a gap, though another may have brought the note: strict, and rare.
+- **P294, cover and `generation`.** A feed *covers* while it is live with every logs subscription asked for (`logs.live` = the number asked), on one generation and one subscribe round; a new generation or round is a new cover. `since` is the time of the first look that saw it.
+  The group's continuity rests on one covering feed, the *anchor*. Before a first cover there is none; whenever there is none, the first feed that covers becomes it (the longest covering first).
+  At a look where the anchor's cover is over: if another feed covers since at least `coverMs` before the last look that still saw the anchor cover, it takes over (the longest covering) and **nothing was lost, as long as no feed ends more than 15 s behind the others** (GAP_RULES.preCloseMs, a test holds the two equal). A connection falls behind and then ends; what it had not yet told is lost. Measured on 2026-12-26 (130 lives in 25 minutes): behind by 4.8 s at the median and **8.9 s at most**, and not one note missing between a life's first and its last.
+  Of 118 pairs of an ending feed and a stand-in that fits the 15 s rule none left a hole; by a 10 s rule 1 of 159, by 5 s 33 of 212 (the risk review's rougher count: 80 at 15 s, none). (The "at most 5 s" that stood here was wrong; the same 15 s carries the gap rule of one connection.)
+  Otherwise it is a *break*: `generation` goes up by one, and the gap ledger opens `new-generation` exactly as for one connection. `generation` = 1 + the breaks so far. A look without a clock (a throw, no finite number) can only break: nobody takes over at it, and a cover it begins has no known beginning, so that feed may be the anchor (its end is a break) but never take over in silence.
+- **P295, `drainLogs(max)`** looks first, then takes notes feed by feed, `max` in all, beginning with another feed each call so that none waits behind a busy one. Each note is handed on frozen, with:
+  - `seq`: the group's own count, from 1; it moves on by as much as the feed's own did (a jump stays a jump), and not at all if the feed's did not go up (the ledger then drops that note, as today);
+  - `generation` and `round`, both the same number: the group's `generation` when the note is of its feed's present cover (same generation and round), else one less. So a note from before a break never closes the gap that the break opened, and rounds add no gap of their own;
+  - everything else as it came. The same transaction may come once per feed: ingest/notes.ts drops copies by tag before it reads them, as today. No signature is kept here.
+  - A `max` that is not a whole number from 1 is a TypeError and changes nothing.
+- **P296, flapping**: more than 6 *breaks* within 10 minutes emits `chain-ws-flapping`, once until it falls to 6 or less and crosses again (judged at each break). Single drops are normal on this node and no news. After `stop()` nothing is emitted.
+- **P297, `recycle()`** has three callers: a feed behind the chain by the answers (chain/client.ts), by the slot polls (P280), and 60 s without any logs subscription. Each means that *every* live feed is bad, since the best of them speaks; so all end, as the one did.
+
+- **P298, sockets that do not end** (chain/ws-socket.ts; the security review). `terminate()` can only ask; a peer that ignores our close keeps the connection (still open after 75 s in the reviewer's trial). With three feeds and a fast retry such a node would collect 40 connections in minutes and block us, reads and so exits included.
+  So the factory counts every socket whose own `close` has not come, ended ones too, and refuses the ninth with a throw: a failed connection, the slow backoff. If they never close, the stream stays down (`data-stale`, exits go on over HTTP) until a restart.
+  Over HTTP/2 an ended socket is a stream of the shared connection and closes at once (32 opened, 29 ended, 29 closes in 9 minutes); the cap is for a node that speaks HTTP/1.1 or misbehaves. A failed or half-open handshake gives its place back.
+- **C181** (Phase 7): Node's WebSocket may buffer up to 128 MiB for one hostile message, now on three sockets at once; the memory limit of CHAIN_DESIGN s.14 was set for one.
+
+**app/data-plane.ts**: `createStreamGroup` in place of `createStreamClient`, same options. The lag watch's `streamSlot` keeps the best word: a reading replaces it when its slot is at least as high, or when the kept one is older than `LAG_RULES.freshMs`; so one feed far behind beside a good one renews nothing. The slot feed gets every reading as before: it takes the highest that fits by itself.
+**`/status`**: "Restarts in 30 min: n" becomes "Starts in the 30 min before this one: n", which is what is counted.
+**Unchanged**: health.ts, gaps.ts, notes.ts, every limit and every breaker.
+
+- **P299, a clock try is a slot poll too** (chain/client.ts; found in the bot's own runs of 2026-12-26). With three feeds alone `data-stale` still opened, always by `slot-unknown`. The slot is known for 2 s after it last *rose*. The polls' answers are **ahead** of the feeds (median 14 slots, 32 in one of ten), not behind as s.24.24 took it, so only the polls keep it fresh, one every 1.7 s.
+  A clock try took a poll's turn (P241) and told the feed nothing: 3.4 s without a rise, the slot unknown, `data-stale` open. The first tries came every 15 s and most failed as `ahead-of-feed`; later one comes every 5 minutes. Each costs 1 minute and then 5: **buying could never open for long, whatever the stream did**. Most likely the larger part of the owner's night (s.24.31).
+  The cause is old: "a finalized slot is no reading of the tip" was written for 32 slots behind. Since Alpenglow finalized equals confirmed (measured: 0 or 1 apart in 22 of 22).
+  Now: chainTime's finalized slot is judged, reported to the feed and marked exactly as every other read's, before it is compared with the feed. So a clock try refreshes the slot, and one the chain has just reached is a reading. A slot the feed does not take is `ahead-of-feed` as before. No limit, no spacing and no breaker changed; no new trust: a poll of the same node says the same.
+  The side effect: a clock try counts as word of the channel `http` (`slot-one-channel`).
+  **C184** (with C179): one poll that fails or comes more than 0.2 s late still loses the slot while the feeds are behind. If the owner's hour shows it, poll more often (the node allows 40 in 10 s, our cap is 6), but not before the cause of the 429 answers is known (C163): two runs here got one on getSlot, two did not, though we ask at most 6 in 10 s. This sandbox shares its address with others; the owner's PC does not.
+- **C182** (before C110 is met and before anything in Phase 4 trusts a crowd-flow window; the risk review). The takeover looks at how *long* a feed has covered, not at how far *behind* it is. With a stand-in 40 s behind that ends soon after, 11 notes were lost in no gap (the reviewer's trial; none at 8 s behind).
+Nothing can buy on it now (`drops-unmeasured`). The fix: the group keeps each feed's last slot, and a feed covers only within a few seconds of the best.
+
+**Written limits.** All feeds share **one TCP connection**: Node's WebSocket goes over HTTP/2, and one cut ends them all at once (seen once in 9 minutes, none live for about 1.8 s). Three processes with a connection each had it once in 25 minutes too (0.9 s), so it is not shown that separate ones are much better.
+Node offers no plain switch for it; the ways are its internal connection class (tried here for 10 s, works) or our own small frame reader, which would also settle C181. **C183** (a change here needs its own security review: TLS checks, the one checked URL; to check then: whether the HTTP reads share that connection too): decided by the owner's hour: if `data-stale` is open much of it, this comes before a second provider.
+A feed 200 slots behind beside a good one, with no slot answers over HTTP, keeps the slot feed from finishing a cold start (fails closed; with the 1.7 s polls it is known at once). Sockets that never close (P298) hold the stream down until a restart, and the owner hears only `stream-down`: a code of its own by Phase 7. Only one bot at a time on one internet address.
+One feed far behind beside good ones is not renewed until the node ends it: its notes come late and as copies. A feed whose logs are refused covers nothing and is not asked again until its next connection. Three feeds take three times the bytes: about 90 KB/s of notes, 2.7 MB in 30 s of our 50.
+**Tests** (test-engineer, from this section): ws.ts's new waits and tightenings; the group alone over fake sockets, one feed, two and three; a property over random drops: joined through the real ledger and reader, every note that some feed could deliver is either counted or lies inside a gap; the data plane's world with several sockets; `data-stale` stays closed while one feed at a time drops, and opens at the first look with none live.
+**Before the commit**: ten minutes and more of the real bot here. **C179** (with C178): on the owner's PC `data-stale` is closed most of the hour.
+
+**As built (3k-10).** Tests first by the test-engineer (readings R734 to R744 for the group, R780 to R788 for the plane), one of them changed by the main session (a cover first seen without a clock). P298 and P299 with their tests by the main session, the tests seen to fail on the old code.
+- Planted bugs: 53 of 54 in the group and ws.ts (g39 changes nothing: a round number belongs to one connection), 8 of 8 in the socket cap and the share count, 3 of 4 in P299 (t4 changes nothing: the mark is held to the feed again at every use).
+- Runs of the real bot here, a throw-away folder, no token, on the public node, the time `data-stale` was open after its first close or for good:
+
+| Run | Minutes | What `data-stale` did |
+|---|---|---|
+| one feed (s.24.30) | 60 | never closed for good |
+| three feeds | 14 | closed at 397 s, open again at 407 s, until 832 s (the full test suite ran beside it) |
+| three feeds, a quiet machine | 18 | closed at 554 s, open again at 577 s, and not closed again |
+| three feeds and P299 | 25 | closed at 390 s and **never opened again**: 18.5 minutes, clock tries included |
+
+- Not solved: in the last run `rpc-errors` was open from 409 to 1,276 s, with two 429 answers to getSlot (28 s and 673 s). `chain-ws-flapping` was told once: more than 6 breaks in 10 minutes, so crowd-flow windows still have many gaps. **C163** and C179 look at both on the owner's PC.

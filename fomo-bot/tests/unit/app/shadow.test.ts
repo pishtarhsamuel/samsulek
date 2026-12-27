@@ -44,6 +44,7 @@ import fc from 'fast-check';
 import type { DataPlane, DataPlaneOptions } from '../../../src/app/data-plane.ts';
 import { startReadOnlyShadow, type ShadowOptions, type ShadowRun } from '../../../src/app/engine.ts';
 import { SLOT_FEED_DEFAULTS } from '../../../src/app/slots.ts';
+import { GROUP_RULES } from '../../../src/chain/ws-group.ts';
 import { DEFAULT_TUNABLES } from '../../../src/config/tunables.ts';
 import { assertNoAddress, assertNoSecrets } from '../../../src/core/redact.ts';
 import type { Address } from '../../../src/core/solana.ts';
@@ -614,7 +615,7 @@ describe('the shadow on the real plane: it reads, it counts, it keeps nothing', 
     two.stop();
   });
 
-  it('stopped with a vet on the wire and two waiting: no timer, the socket closed, not one request more, and the answer that comes late changes no count (P12, P13)', async () => {
+  it('stopped with a vet on the wire and two waiting: no timer, every socket closed, not one request more, and the answer that comes late changes no count (P12, P13)', async () => {
     const { net, run, show3 } = real();
     show3(15_500);
     await net.until(14_000);
@@ -633,7 +634,7 @@ describe('the shadow on the real plane: it reads, it counts, it keeps nothing', 
     net.knobs.answer = () => undefined;
     net.release();
     await net.advance(900_000);
-    assert.deepEqual([net.sent.length, net.sockets.length, net.timers()], [sent, 1, 0]);
+    assert.deepEqual([net.sent.length, net.sockets.length, net.timers()], [sent, GROUP_RULES.feeds, 0]);
     assert.equal(counts(), before);
     run.stop();
     assert.equal(counts(), before);

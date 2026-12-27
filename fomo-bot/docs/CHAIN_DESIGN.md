@@ -289,7 +289,7 @@ their tighter rules (plans: 25 slots, `HARD_CAPS.planFreshSlots`).
 - Sliding-window logs (R2): each bucket keeps the grant times of its last window, at most `cap` of
   them, so no window of any alignment holds more than `cap`. Buckets: per method and total (10 s); data
   (30 s, our cap 50 MB of the documented 100 MB, P0 reserve 10 MB); connections (at most 6 HTTP
-  requests in flight, P0 reserve 2, plus the one WebSocket, against the limit of 40; R13).
+  requests in flight, P0 reserve 2, plus the WebSockets, three since step 3k-10 (PHASE3_DESIGN s.24.32), against the limit of 40; R13).
 - `acquire(m, p)`, in this order. `REFUSED_METHODS`, or a priority more urgent than `mostUrgent`,
   gives `refused-method`. Provider blocked gives `blocked`. The method's Retry-After still running gives
   `retry-after`. `p` shed at the current level gives `shed`. Then the method, total, data and
@@ -335,10 +335,12 @@ sequenceDiagram
   end
   alt no slotNotification for 5 s, ack timeout, error, close, binary data
     S->>W: terminate() (do not wait for close; late events of g are ignored)
-    S->>S: backoff: jitter in [1 s, min(60 s, 2^n s)], then a new generation, resubscribe all
+    S->>S: backoff: 250 to 1,000 ms after 10 s live, else jitter in [1 s, min(60 s, 2^n s)], then a new generation, resubscribe all
   end
 ```
 
+- Since step 3k-10 three such connections run side by side as one stream (chain/ws-group.ts, PHASE3_DESIGN s.24.32):
+  the free node ends each after 18 to 100 s. What follows is one of them.
 - One connection carries every subscription (pubsub-limit most likely counts connections). A client
   message of 4,000 UTF-8 bytes or more is `our-bug` and is never sent (the node drops the connection
   at 4,096).
@@ -347,7 +349,8 @@ sequenceDiagram
   so an unknown one is dropped and counted (`chain-ws-unknown-sub`).
 - The watchdog is ours (the node never pings): checked every 1 s, 5 s without a slotNotification
   while live (the most seen was 495 ms) is `chain-ws-stall`. More than 6 reconnects in 10 min is
-  `chain-ws-flapping` (entries stay off, ARCHITECTURE s.12); the backoff resets after 60 s live.
+  `chain-ws-flapping` (an alert only: entries are held by `data-stale`); the backoff resets after 10 s live (60 s
+  until 3k-10); the group counts its own breaks as flapping, not a single connection's reconnects.
 - Incoming: `binaryType = 'arraybuffer'`; binary terminates. Every length goes to `chargeStream`.
   Then `parseLossless` and an exact decoder for `slotNotification` (`{result: {slot, parent, root},
   subscription}`, all u64, `parent < slot`, `root <= slot`); anything else is dropped and counted.
@@ -453,7 +456,7 @@ Clock (contract 8, security 5, security W1 note 4):
 | Slot not recorded or skipped | -32004/-32007/-32009/... | `not-readable`; never a default; permanent ones not retried |
 | Our request is wrong; new transaction version | -32600/-32601/-32602/-32700, 400/405/413/415, size checks; -32015 | `our-bug`, bug event, never retried; -32015 also "upgrade needed" (DECODE breaker, app) |
 | apiVersion changes | `context.apiVersion` | info event; strict decoders catch real shape changes |
-| WebSocket drops, never fires close, or flaps | error/close, watchdog 5 s, ack timeout; over 6 reconnects in 10 min | terminate, backoff 1-60 s with jitter, resubscribe; DATA_STALE entries off (app); exits on HTTP; flapping: entries stay off |
+| WebSocket drops, never fires close, or flaps | error/close, watchdog 5 s, ack timeout; over 6 reconnects in 10 min | terminate, backoff 0.25-60 s with jitter, resubscribe; the other two connections go on; none live: DATA_STALE entries off (app); exits on HTTP; flapping: an alert |
 | WebSocket flood, unknown subscription | length over 65,536, queue over 5,000 (7h), per-generation id map | dropped and counted after receipt; breaker (app) |
 | A huge WebSocket frame | none before receipt: the built-in WebSocket buffers a whole frame first | a crash, not a drop: memory can run out and the process dies, exits stopping until the restart and boot; the ops memory limit is the guard, unless 7f reads frames by hand (review X, security 3; s.17) |
 | Clock wrong, or block time missing | TimeGuard verdict; getBlockTime null or error | skew: halt (contract 8); no or stale reading (after 10 min): entries off; exits continue |
@@ -555,7 +558,7 @@ Each is recommended as written.
   This changes slots.ts's option type and day-tx.ts's DayDeps (7g, reviewed).
 - R12. The data bucket reserves the method's byte cap first and settles to the actual bytes, so
   concurrent calls cannot overshoot. WebSocket bytes are charged after receipt.
-- R13. Connections are capped by our own in-flight limit (6 + 1 WebSocket). No pool setting of the
+- R13. Connections are capped by our own in-flight limit (6 + 1 WebSocket; + 3 since step 3k-10). No pool setting of the
   built-in fetch is recorded in VERIFIED_FACTS, and this limit needs none.
 - R14. Jitter needs randomness, and chain/ cannot import core/rng.ts. Add an export `unitInterval()`
   (from randomBytes) to core/rng.ts, handed in by cli/: a small change to a reviewed file, in 7f.
@@ -963,7 +966,7 @@ Built, tests first: 7f-1 (48dcb51), the conditions of s.21 and s.23 on the clien
 - Our bug (a client message of 4,000 UTF-8 bytes or more) stops the stream (`stopped`, `chain-our-bug`):
   reconnecting would only send it again. No 7f message comes near (slotSubscribe is 50 bytes); a test
   reaches it through the test-only `tighten`, at the edge (50 refused, 51 sent).
-- Backoff: n counts the failures since the last 60 s live; the wait is 1 s + jitter x (min(60 s, 2^n s) -
+- Backoff (changed in step 3k-10, PHASE3_DESIGN P292): n counts the failures since the last 60 s live; the wait is 1 s + jitter x (min(60 s, 2^n s) -
   1 s); a jitter outside [0, 1) is read as 1, the longest wait. Flapping: one event when the reconnects of
   the last 10 minutes first exceed 6, and another only after the count has dropped back and crossed again.
 - `stop()` is final (a later `start()` does nothing) and sends no `chain-ws-down`; each time the stream
@@ -1023,7 +1026,8 @@ Conditions, each due by the sub-step or phase named:
   - Risk 5: shed the logs subscriptions when `chargeStream` says the shared part is over its share, with
     a test (review Y risk 1's second half).
 - Before Phase 7's soak (or with 7h): security 2, sockets terminated but still open (undici has no close
-  timeout) are counted through an internal close listener; above a few, an event and the stream stops.
+  timeout) are counted through an internal close listener; above a few, an event and the stream stops. Done in
+  step 3k-10 (PHASE3_DESIGN P298: at most 8, a ninth is refused), but for the event.
 - Phase 3:
   - Risk 2: a result says whether the feed knew the slot; the exit loop treats such an age as unknown and
     refuses a context slot lower than the last one used for that account.
@@ -1032,7 +1036,7 @@ Conditions, each due by the sub-step or phase named:
   - Security 4: `chain-ws-oversize` and `chain-ws-unknown-sub` fire once per message; the alert rate
     limit absorbs it, or they fire once per generation.
 - Phase 7: a cgroup memory limit (systemd `MemoryMax`; ArrayBuffers live outside V8's heap) of the steady
-  memory plus about 640 MiB, about 1 GiB; `Restart=on-failure`, a start limit and an alert on every
+  memory plus about 640 MiB, about 1 GiB (for one hostile message on one socket; there are three since step 3k-10: C181); `Restart=on-failure`, a start limit and an alert on every
   restart (security, on review X note 3). Revisit the built-in WebSocket before Phase 8.
 - With review Y security 3 (before a second keyed provider): security 3, one shared URL check, comparing
   normalised URLs (a URL without its trailing slash is refused on every connect today; fails closed).
@@ -1058,7 +1062,8 @@ Differences from s.3 and s.8:
 - The finalized getSlot sends no minContextSlot (the mark is a confirmed slot, above the finalized one, so
   a node would answer -32016). Its slot is judged against the feed like any other (stale, ahead) and never
   moves the mark; it is reported only on the 'ahead' branch, as every read's is (it is not a reading of the
-  tip). getBlockTime has no context, and finalizedBlockHeight no slot, so nothing else is judged. After
+  tip). **Changed in step 3k-10 (PHASE3_DESIGN P299):** since Alpenglow finalized is as fresh as confirmed, so chainTime's
+  slot is reported and marked like every other. getBlockTime has no context, and finalizedBlockHeight no slot, so nothing else is judged. After
   review AB, chainTime also reads only next to a feed that knows the slot, within 75 slots of it (s.27).
 - `createReadClient` takes `wall` (the clock chainTime reads on receipt: the same systemWall the engine
   guards, cli/'s wiring in Phase 7) and `stream` (the stream client, for the recycle below).
@@ -1268,7 +1273,7 @@ Conditions, each due by the step named:
     server that stays behind (its stream and its finalized slot both behind) can still halt the bot after
     two readings, about 10 minutes.
   - Security 3 (LOW) and risk 3 (NOTE): a suspicion keeps its first slot, which can be up to 150 above the
-    feed (chainTime accepts a finalized slot up to the 'ahead' limit), so a real halt can wait for the
+    feed (chainTime accepts a finalized slot up to the 'ahead' limit; so again since P299, when the feed takes it), so a real halt can wait for the
     honest finalized slot to pass it (about 2 minutes; with a feed wrongly anchored far ahead at a cold
     start, until the 30 minutes end and a new suspicion starts). Preferred fix with security 4: chainTime
     treats a finalized slot above the feed as no reading.

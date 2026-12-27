@@ -18,7 +18,8 @@ import type { HttpTransport } from '../chain/http.ts';
 import type { ProviderEndpoint } from '../chain/providers.ts';
 import type { ChainFailure } from '../chain/rpc.ts';
 import type { ChainTimeReading } from '../chain/time.ts';
-import { createStreamClient, type SocketFactory } from '../chain/ws.ts';
+import { createStreamGroup } from '../chain/ws-group.ts';
+import type { SocketFactory } from '../chain/ws.ts';
 import { HARD_CAPS } from '../config/caps.ts';
 import type { Tunables } from '../config/tunables.ts';
 import type { MonoClock, Timers, WallClock } from '../core/clock.ts';
@@ -51,7 +52,7 @@ import { METAPLEX_RULES } from '../venues/metaplex.ts';
 import { PROGRAM_DATA_RULES } from '../venues/program-data.ts';
 import type { BreakerSource, RentSource } from './approve-tx.ts';
 import type { ChainCounts } from './chain-health.ts';
-import { createLagWatch, createP0Plan, createP3Plan, createRentBook, type P0Job, type P0Result, type P3Job } from './data-jobs.ts';
+import { LAG_RULES, createLagWatch, createP0Plan, createP3Plan, createRentBook, type P0Job, type P0Result, type P3Job } from './data-jobs.ts';
 import type { AccountRent, EntryCost, SafetyVerdict } from './entry-step.ts';
 import type { AlertSink, EntryLatch } from './faults.ts';
 import { createAlertLimiter } from './health-alerts.ts';
@@ -504,7 +505,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   const p0 = createP0Plan();
   const p3 = createP3Plan();
   const lag = createLagWatch();
-  /** The stream's last slot, for the lag watch alone. */
+  /** The stream's best last slot, for the lag watch alone: one feed far behind beside a good one renews nothing (s.24.32). */
   let streamSlot: { readonly slot: bigint; readonly at: number } | null = null;
   const events: ChainEvents = Object.freeze({
     event: (e: ChainEvent): void => {
@@ -553,12 +554,15 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     report: (channel: 'stream' | 'http' | 'http-2', slot: unknown): void => {
       health.reported(channel);
       if (channel === 'stream' && typeof slot === 'bigint') {
-        streamSlot = { slot, at: monoNow() };
+        const at = monoNow();
+        if (streamSlot === null || slot >= streamSlot.slot || !(at - streamSlot.at <= LAG_RULES.freshMs)) {
+          streamSlot = { slot, at };
+        }
       }
       slotFeed.report(channel, slot);
     },
   });
-  const stream = createStreamClient({
+  const stream = createStreamGroup({
     endpoint,
     socket,
     timers,

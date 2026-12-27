@@ -31,6 +31,9 @@
 // - R276: s.21.2 has the client in one const: every use of that name is the probe's field or a call of one of its reads.
 // - R282: a missing part is one that is undefined, null or without the members its type names: for the slot feed both of its
 //   methods. The endpoint is only looked at for being there.
+// - R780: since step 3k-10 (s.24.32) `drop()` ends every connection of the group at once, so each test that lost "the
+//   connection" loses the whole stream as before; one connection alone is data-plane-feeds.test.ts's. A trade comes once per
+//   connection: `ingest.accepted` counts it once, `ingest.notes` each copy.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -40,6 +43,7 @@ import type { DataPlaneOptions } from '../../../src/app/data-plane.ts';
 import type { HealthSources } from '../../../src/app/health.ts';
 import type { Loop, LoopName, LoopOptions } from '../../../src/app/loops.ts';
 import { rentFormula } from '../../../src/chain/decode.ts';
+import { GROUP_RULES } from '../../../src/chain/ws-group.ts';
 import { DEFAULT_TUNABLES } from '../../../src/config/tunables.ts';
 import { slot } from '../../../src/core/solana.ts';
 import { FOMO } from '../../../src/fomo/addresses.ts';
@@ -54,6 +58,7 @@ import {
 } from './data-plane-world.ts';
 
 const { PLANE_RULES, createDataPlane } = planeFile;
+const FEEDS = GROUP_RULES.feeds;
 const SIGNATURES = 'getSignaturesForAddress';
 const RENT = 'getMinimumBalanceForRentExemption';
 const ACCOUNTS = 'getMultipleAccounts';
@@ -139,7 +144,7 @@ describe('PLANE_RULES and construction', () => {
     assert.ok(Object.isFrozen(w.plane));
   });
 
-  it('a second start() does nothing: one socket, one of each loop (P: two sets of loops)', async () => {
+  it('a second start() does nothing: one group of sockets, one of each loop (P: two sets of loops)', async () => {
     const w = planeWorld(planeFile);
     w.plane.start();
     const timers = w.timers();
@@ -148,7 +153,7 @@ describe('PLANE_RULES and construction', () => {
     await w.until(5_000);
     w.plane.start();
     await w.until(10_100);
-    assert.equal(w.sockets.length, 1);
+    assert.equal(w.sockets.length, FEEDS);
     const { tick, health, p0, p3 } = w.report().loops;
     assert.deepEqual([tick.steps, health.steps], [41, 11]);
     near(p0.steps, 95, 101, 'p0'); // every 100 ms, from the end of each step
@@ -199,7 +204,7 @@ describe('one of each part, wired together (s.21.2)', () => {
 
   it('each is made once, in the order of s.21.2, with one governor, one limiter, one book and the raw wall clock (P: a second governor for the stream or none, the guarded clock for the client)', async () => {
     const { w, made, charged, of } = await told();
-    const order = ['createBudgetGovernor', 'createAlertLimiter', 'createHealth', 'createStreamClient', 'createReadClient', 'createIngest', 'createRentBook', 'createSafetyService', 'createVetTally', 'createPoolReader', 'createLoop'];
+    const order = ['createBudgetGovernor', 'createAlertLimiter', 'createHealth', 'createStreamGroup', 'createReadClient', 'createIngest', 'createRentBook', 'createSafetyService', 'createVetTally', 'createPoolReader', 'createLoop'];
     const at = order.map((m) => made.findIndex((x) => x.maker === m));
     assert.deepEqual(at, [...at].sort((a, b) => a - b), order.map((m, i) => `${m} ${String(at[i])}`).join(', '));
     for (const m of [...order.slice(0, -1), 'createFlowBook', 'createBaselines', 'createFomoSignal', 'createP0Plan', 'createP3Plan']) {
@@ -211,7 +216,7 @@ describe('one of each part, wired together (s.21.2)', () => {
 
     const governor = of('createBudgetGovernor').out;
     const client = of('createReadClient');
-    const stream = of('createStreamClient');
+    const stream = of('createStreamGroup');
     assert.equal(dep(client, 'budget'), governor);
     assert.equal(dep(client, 'wall'), w.options.rawWall);
     assert.equal(dep(client, 'mono'), w.options.mono);
@@ -225,7 +230,7 @@ describe('one of each part, wired together (s.21.2)', () => {
     await w.until(5_000);
     assert.equal(charged.reduce((a, b) => a + b, 0), w.streamBytes(), "the stream's bytes are charged to the governor of the reads");
     assert.ok(w.streamBytes() > 0);
-    assert.equal(made.filter((m) => /Governor|Limiter|Client/.test(m.maker)).length, 4, 'and none is made later');
+    assert.equal(made.filter((m) => /Governor|Limiter|Client|Group/.test(m.maker)).length, 4, 'and none is made later');
   });
 
   it('only the probe gets the whole client: the vet, the deploy watch and the pool reader get objects of their own without simulate and transaction, and no run reads those names (C106, P74; P: the client itself handed on)', async () => {
@@ -322,7 +327,7 @@ describe('one of each part, wired together (s.21.2)', () => {
 });
 
 describe('stop()', () => {
-  it('stop() is final: no timer left, the socket closed, and the late answers and messages change no count and feed no breaker (P: the loops alone stopped)', async () => {
+  it('stop() is final: no timer left, every socket closed, and the late answers and messages change no count and feed no breaker (P: the loops alone stopped)', async () => {
     const w = await started(118_000);
     w.trade();
     await w.until(119_000);
@@ -332,16 +337,17 @@ describe('stop()', () => {
     assert.equal(w.hanging(), 2, w.sent.slice(-2).map((s) => s.method).join(', '));
     w.plane.stop();
     assert.equal(w.timers(), 0);
-    const socket = w.sockets[0];
-    assert.equal(socket?.terminatedAt, w.clock.mono);
+    assert.deepEqual(w.sockets.map((s) => s.terminatedAt), Array.from({ length: FEEDS }, () => w.clock.mono));
     const before = w.report();
     const [sent, alerts, changes] = [w.sent.length, w.alerts.length, w.changes.length];
 
     w.release(status(403)); // to a running plane: the provider is blocked
     await w.advance(0);
-    socket.h.message(`{"jsonrpc":"2.0","method":"slotNotification","params":{"result":{"parent":1,"root":0,"slot":2},"subscription":${String(socket.slotSub)}}}`);
-    socket.h.closed();
-    socket.h.error();
+    for (const socket of w.sockets) {
+      socket.h.message(`{"jsonrpc":"2.0","method":"slotNotification","params":{"result":{"parent":1,"root":0,"slot":2},"subscription":${String(socket.slotSub)}}}`);
+      socket.h.closed();
+      socket.h.error();
+    }
     await w.advance(0);
     assert.deepEqual(w.report(), before);
     assert.equal(before.health.events['chain-blocked'], 0);
@@ -349,7 +355,7 @@ describe('stop()', () => {
 
     w.plane.start();
     await w.advance(900_000);
-    assert.deepEqual([w.sent.length, w.sockets.length, w.timers(), w.alerts.length], [sent, 1, 0, alerts]);
+    assert.deepEqual([w.sent.length, w.sockets.length, w.timers(), w.alerts.length], [sent, FEEDS, 0, alerts]);
     const after = w.report();
     assert.equal(after.runMs, before.runMs);
     assert.deepEqual([after.chain, after.health.events, after.ingest, after.gaps, after.stream, after.audits, after.loops], [before.chain, before.health.events, before.ingest, before.gaps, before.stream, before.audits, before.loops]);
@@ -364,7 +370,7 @@ describe('stop()', () => {
     w.plane.stop();
     assert.equal(w.timers(), 0);
     await w.advance(60_000);
-    assert.equal(w.sockets.length, 1);
+    assert.equal(w.sockets.length, FEEDS);
 
     const never = planeWorld(planeFile);
     never.plane.stop();
@@ -391,7 +397,7 @@ describe('the ticks', () => {
     assert.ok(w.open().includes('DATA_STALE'));
     await w.until(50_000);
     const { ingest } = w.report();
-    assert.deepEqual([ingest.notes, ingest.accepted, ingest.stale], [10, 10, 0]);
+    assert.deepEqual([ingest.notes, ingest.accepted, ingest.duplicates, ingest.stale], [10 * FEEDS, 10, 10 * (FEEDS - 1), 0]);
     await w.advance(10_250);
     for (let i = 0; i < 10; i += 1) {
       assert.equal(w.plane.crowd(mintAt(i))?.windows[0]?.legs, 1, 'none looks older than that drain');
@@ -408,7 +414,7 @@ describe('the ticks', () => {
     assert.equal(w.report().ingest.notes, 0, 'the note waits');
     assert.ok(w.open().includes('DATA_STALE'));
     await w.advance(240);
-    assert.equal(w.report().ingest.notes, 1);
+    assert.equal(w.report().ingest.accepted, 1);
     await w.advance(59_700);
     assert.ok(w.open().includes('DATA_STALE'));
     await w.advance(1_100);
@@ -427,27 +433,33 @@ describe('the ticks', () => {
     now = w.now;
     w.plane.start();
     await w.until(10_100);
+    w.knobs.refuseSockets = true; // or the group is back before a second tick
     w.drop();
+    await w.until(11_000);
+    w.knobs.refuseSockets = false;
     await w.until(15_000);
-    const back = w.sockets[1]?.logSub;
-    assert.ok(back !== undefined && back !== null, 'connected again');
+    assert.ok(w.carries(), 'connected again');
     const between = (from: number, to: number) => new Set(ticks.filter((t) => t.at > from && t.at < to).map((t) => t.live));
-    assert.deepEqual([between(1_000, 10_100), between(10_100, 11_100), between(12_000, 15_000)], [new Set([true]), new Set([false]), new Set([true])]);
+    assert.deepEqual([between(1_000, 10_100), between(10_100, 11_100), between(13_000, 15_000)], [new Set([true]), new Set([false]), new Set([true])]);
   });
 
-  it('at most 100 notes a tick (P147), the rest at the next ones', async () => {
-    const w = await started(20_000, { hide: (m) => m - M0 >= 20_000 && m - M0 < 21_000 });
-    w.at(20_100, () => {
-      for (let i = 0; i < 250; i += 1) {
-        w.trade({ user: USERS[i % USERS.length] as Uint8Array });
+  it('at most 100 notes a tick (P147), of all the connections together, the rest at the next ones (P: 100 of each)', async () => {
+    for (const trades of [250, 60]) {
+      const w = await started(20_000, { hide: (m) => m - M0 >= 20_000 && m - M0 < 21_000 });
+      w.at(20_100, () => {
+        for (let i = 0; i < trades; i += 1) {
+          w.trade({ user: USERS[i % USERS.length] as Uint8Array });
+        }
+      });
+      await w.until(20_990);
+      assert.equal(w.report().ingest.notes, 0);
+      // every connection brought every trade
+      for (let k = 1; 100 * (k - 1) < trades * FEEDS; k += 1) {
+        await w.until(21_000 + (k - 1) * 250);
+        assert.equal(w.report().ingest.notes, Math.min(100 * k, trades * FEEDS), `${String(trades)} trades, tick ${String(k)}`);
       }
-    });
-    const taken: number[] = [];
-    for (const at of [20_990, 21_000, 21_250, 21_500]) {
-      await w.until(at);
-      taken.push(w.report().ingest.notes);
+      assert.equal(w.report().ingest.accepted, trades);
     }
-    assert.deepEqual(taken, [0, 100, 200, 250]);
   });
 
   it("a tick that throws: DATA_STALE, the 'bug' alert, and the next tick runs", async () => {
@@ -459,7 +471,7 @@ describe('the ticks', () => {
     assert.deepEqual(w.alertsOf('health-loop-bug:tick').map((a) => a.severity), ['bug']);
     assert.ok(w.open().includes('DATA_STALE'));
     await w.advance(240);
-    assert.equal(w.report().ingest.notes, 1);
+    assert.equal(w.report().ingest.accepted, 1);
     assert.equal(w.report().loops.tick.throws, 1);
   });
 
@@ -663,15 +675,24 @@ describe('the reads (s.21.6)', () => {
 
   it('a finalized slot ahead of the feed: one quick try after 3 s, then as ever; counted, no block time asked', async () => {
     let wild = 2;
-    const w = await started(60_000, {
-      answer: (s) => {
-        if (isClock(s) && wild > 0) {
-          wild -= 1;
-          return result(s, slotAt(s.at) + 6n);
-        }
-        return undefined;
+    let refused: unknown = null;
+    const w = planeWorld(
+      planeFile,
+      {
+        answer: (s) => {
+          if (isClock(s) && wild > 0) {
+            wild -= 1;
+            refused = slotAt(s.at) + 60n;
+            return result(s, refused as bigint);
+          }
+          return undefined;
+        },
       },
-    });
+      // a feed that does not take the two wild ones (P299: one it takes is a reading)
+      (o) => ({ ...o, slotFeed: { ...o.slotFeed, report: (c, s) => (s === refused ? undefined : o.slotFeed.report(c, s)) } }),
+    );
+    w.plane.start();
+    await w.until(60_000);
     const at = timesOf(w.sent.filter(isClock));
     assert.equal(at.length, 3);
     near((at[1] ?? 0) - (at[0] ?? 0), 3_000, 5_100, 'the quick one');
@@ -983,7 +1004,7 @@ describe('what it hands out', () => {
   });
 
   it('with a position open and one channel left, the owner hears of it; an entry refused for its token or its money check too (C52, C24; P: the reports not told to health)', async () => {
-    const w = await started(45_000, { openPositions: 1, answer: (s) => (isPoll(s) ? TIMEOUT : undefined) }); // the stream alone
+    const w = await started(45_000, { openPositions: 1, answer: (s) => (s.method === 'getSlot' ? TIMEOUT : undefined) }); // the stream alone: a clock try speaks for http too (P299)
     assert.deepEqual(w.alertsOf('slot-one-channel').map((a) => a.severity), ['warn']);
     w.plane.entryRefusal('token-expired');
     w.plane.entryRefusal('money-check-stale');

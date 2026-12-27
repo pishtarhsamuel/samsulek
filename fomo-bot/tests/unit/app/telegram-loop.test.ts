@@ -959,7 +959,7 @@ describe('TELEGRAM_DOWN (D4 7; review AJ, risk 1): 30 minutes without a good pol
         return { breakers: ['resources'], chainSeen: false, cannotSell: [], records: null, restarts };
       },
     });
-    for (const want of [/Buys stopped by: resources\n[^]*Restarts in 30 min: 2$/, /Restarts in 30 min: 3$/, /Buys stopped by: unknown\n[^]*Restarts in 30 min: unknown$/]) {
+    for (const want of [/Buys stopped by: resources\n[^]*Starts in the 30 min before this one: 2$/, /Starts in the 30 min before this one: 3$/, /Buys stopped by: unknown\n[^]*Starts in the 30 min before this one: unknown$/]) {
       w.transport.polls.push(batch(message(OWNER, '/status')));
       await w.loop.pollOnce();
       assert.match(outbox(w.db).filter((r) => r.code === 'status').at(-1)!.text, want);

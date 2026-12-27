@@ -2143,6 +2143,13 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    Done in the fix round of review R8 (s.24.28), readings R730 to R733: a paste in several parts at the hidden question, Ctrl+C and the end of the input in its wait; no program is imported by another file; the words of a refused start;
    each start and stop told on the phone, nothing old told later, why a run died told by the next one; a KILL that could not be marked as new. Planted bugs: 25, all caught.
 
+   Done in step 3k-10 (s.24.32), readings R734 to R744 and R780 to R788:
+   - ws, ws-logs: the two waits, a stable life of 10 s, tighter queues. ws-socket: at most 8 sockets not yet closed, against a peer that never answers our close.
+   - ws-group (unit and property): one, two and three feeds over fake sockets: cover, takeover, breaks, numbers and labels, flapping; every note some feed could deliver is counted or lies in a gap, joined through the real ledger and reader.
+   - data-plane-feeds: one feed at a time goes for ten minutes and `data-stale` stays closed; none live opens it at the first look.
+   - client, data-plane-slot: a clock try refreshes the slot; feeds 14 slots behind the answers for eleven minutes: the slot known at every look. The fake node's finalized slot is now the confirmed one, as on mainnet.
+   - Planted bugs: s.24.32, as built. Not tested: the real node cutting all three at once (seen live only), Windows.
+
    Done in step 3k-9 (s.24.29, s.24.30): 46 new tests of the guard hook (rules G1 to G9, about 430 commands, both ways), planted mistakes caught; every tool call of the build so far replayed through the old and the new hook;
    `.\fomo check` (tests/tools/pc-check.ts) run here on a pseudo-terminal; first planted bugs on the reset program; the bot one hour on a throw-away folder without a token (result in s.24.30). Not tested: a KILL file the system refuses to look at (r02), which root cannot produce here.
 

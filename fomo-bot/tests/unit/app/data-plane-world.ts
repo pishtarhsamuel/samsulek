@@ -4,8 +4,10 @@
 //   Every moment is followed by a macrotask: whatever an async step does with an answer is done before the clock moves.
 // - The transport answers each JSON-RPC method the plane may ask (chain/decode.ts's exact shapes) after `latency` ms. A
 //   method it must never see is an answer too, and is kept in `sent`: the tests judge it.
-// - The socket speaks slotSubscribe and logsSubscribe as the node does (acks with a new id each, slotNotification once a
-//   second, logsNotification per trade) and keeps every message sent to it.
+// - Each socket speaks slotSubscribe and logsSubscribe as the node does (acks with a new id each, slotNotification once a
+//   second, logsNotification per trade) and keeps every message sent to it. The plane holds a group of connections (step
+//   3k-10, s.24.32): every open one is spoken to, so a trade comes once on each that has its logs. A socket has a place among
+//   those that run, from 0, the lowest free one: a feed that comes back alone has its old place again.
 // - getSlot is answered by its commitment: 'finalized' is FINALIZED_BEHIND under 'confirmed'.
 // - The chain: one slot every 400 ms from BASE. The block time of a slot is the wall time it began, in seconds. Everything
 //   traded is also on the marker's page, whether the stream carried it or not.
@@ -48,7 +50,7 @@ export const BASE = 387_000_000n;
 const SLOT_MS = 400;
 /** The chain's newest confirmed slot at a time, and how far the finalized one is behind it. */
 export const slotAt = (mono: number): Slot => slot(BASE + BigInt(Math.floor((mono - M0) / SLOT_MS)));
-const FINALIZED_BEHIND = 32n;
+const FINALIZED_BEHIND = 0n; // since Alpenglow (VERIFIED_FACTS s.9, s.21)
 
 export interface Sent {
   /** When it was asked. */
@@ -61,6 +63,8 @@ export interface Sent {
 export type Answer = HttpOutcome | 'hang';
 
 export interface FakeSocket {
+  /** Its place among the sockets that run (the header). */
+  readonly feed: number;
   readonly url: string;
   readonly h: SocketHandlers;
   /** What the plane sent, in order. */
@@ -107,8 +111,10 @@ export interface Knobs {
   refuseLogs: boolean;
   /** No slotNotification while false. */
   slots: boolean;
-  /** What the stream tells, and the newest confirmed slot of the node behind HTTP: the chain's own, unless a test bends one. */
-  streamSlot: (mono: number) => bigint;
+  /** No slotNotification on the socket in that place. */
+  silent: (feed: number) => boolean;
+  /** What the stream tells on the socket in that place, and the newest confirmed slot of the node behind HTTP: the chain's own, unless a test bends one. */
+  streamSlot: (mono: number, feed: number) => bigint;
   httpSlot: (mono: number) => bigint;
   /** The monotonic clock throws. */
   monoFails: boolean;
@@ -165,7 +171,7 @@ export interface PlaneWorld {
   /** Everything of the world that may show up in no report, alert or change. */
   readonly secrets: Secret[];
   readonly tags: Set<string>;
-  /** The UTF-8 bytes of every message the running socket was handed. */
+  /** The UTF-8 bytes of every message the running sockets were handed. */
   streamBytes: () => number;
   /** The plane's timers that would still fire. */
   timers(): number;
@@ -181,10 +187,16 @@ export interface PlaneWorld {
   /** The hanging posts end so, in the order they came; a post after it hangs no more. */
   release(o?: HttpOutcome): void;
   hanging(): number;
-  /** One trade on the chain now: carried by the stream unless it is down or `lost`. */
+  /** One trade on the chain now: carried by every running socket with its logs, unless it is `lost` or names its places. */
   trade(t?: TradeShape): Listed;
-  /** The socket goes away; the plane's own backoff brings the next one. */
+  /** The sockets the plane has not ended, oldest first. */
+  running(): readonly FakeSocket[];
+  /** Whether a trade of now would reach the plane: some running socket has its logs (one of the places it names, if it names any). */
+  carries(t?: Pick<TradeShape, 'on' | 'lost'>): boolean;
+  /** Every running socket goes away at once; the plane's own backoff brings the next ones. */
   drop(): void;
+  /** The running socket in this place goes away, the others stay. */
+  dropOne(feed: number): void;
   alertsOf(code: string): readonly (Alert & { readonly at: number })[];
   asked(method: string): readonly Sent[];
   report(): DataPlaneReport;
@@ -200,6 +212,8 @@ export interface TradeShape {
   readonly pool?: number;
   /** On the chain, never on the stream. */
   readonly lost?: boolean;
+  /** Only the sockets in these places carry it; by default all. */
+  readonly on?: readonly number[];
   /** The same transaction again. */
   readonly again?: Listed;
 }
@@ -265,6 +279,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     refuseSockets: false,
     refuseLogs: false,
     slots: true,
+    silent: () => false,
     streamSlot: slotAt,
     httpSlot: slotAt,
     monoFails: false,
@@ -359,10 +374,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
 
   // ---------------------------------------------------------------- the node over the socket
 
-  const running = (): FakeSocket | null => {
-    const last = sockets.at(-1);
-    return last !== undefined && last.terminatedAt === null ? last : null;
-  };
+  const running = (): readonly FakeSocket[] => sockets.filter((s) => s.terminatedAt === null);
   const tell = (s: FakeSocket, text: string): void => {
     if (s.terminatedAt === null) {
       bytes += ENCODER.encode(text).byteLength;
@@ -373,8 +385,8 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     if (s.terminatedAt !== null) {
       return;
     }
-    if (knobs.slots) {
-      const top = knobs.streamSlot(clock.mono);
+    if (knobs.slots && !knobs.silent(s.feed)) {
+      const top = knobs.streamSlot(clock.mono, s.feed);
       tell(s, `{"jsonrpc":"2.0","method":"slotNotification","params":{"result":{"parent":${String(top - 1n)},"root":${String(top - FINALIZED_BEHIND)},"slot":${String(top)}},"subscription":${String(s.slotSub)}}}`);
     }
     put('world', clock.mono + 1_000, () => {
@@ -382,7 +394,12 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     });
   };
   const socket = (url: string, h: SocketHandlers): { send(text: string): boolean; terminate(): void } => {
-    const s: FakeSocket = { url, h, sent: [], terminatedAt: null, slotSub: null, logSub: null };
+    const taken = new Set(running().map((x) => x.feed));
+    let feed = 0;
+    while (taken.has(feed)) {
+      feed += 1;
+    }
+    const s: FakeSocket = { feed, url, h, sent: [], terminatedAt: null, slotSub: null, logSub: null };
     sockets.push(s);
     put('world', clock.mono + 20, () => {
       if (s.terminatedAt === null) {
@@ -423,6 +440,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     };
   };
 
+  const carriersOf = (t: Pick<TradeShape, 'on' | 'lost'>): readonly FakeSocket[] => (t.lost === true ? [] : running().filter((s) => s.logSub !== null && (t.on?.includes(s.feed) ?? true)));
   const trade = (t: TradeShape = {}): Listed => {
     let it = t.again;
     if (it === undefined) {
@@ -445,8 +463,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
       known.add(mint);
       secrets.push({ what: 'mint', bytes: mint }, ...(t.pool === undefined ? [] : [{ what: 'pool' as const, bytes: poolKey(t.pool) }]));
     }
-    const s = running();
-    if (s !== null && s.logSub !== null && t.lost !== true) {
+    for (const s of carriersOf(t)) {
       tell(
         s,
         `{"jsonrpc":"2.0","method":"logsNotification","params":{"result":{"context":{"slot":${String(it.slot)}},"value":{"signature":"${it.signature}","err":null,"logs":${linesJson(t)}}},"subscription":${String(s.logSub)}}}`,
@@ -588,9 +605,17 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     },
     hanging: () => held.length,
     trade,
+    running,
+    carries: (t = {}) => carriersOf(t).length > 0,
     drop: () => {
-      const s = running();
-      assert.ok(s !== null, 'a socket that runs');
+      const all = running();
+      assert.ok(all.length > 0, 'a socket that runs');
+      for (const s of all) {
+        s.h.closed();
+      }
+    },
+    dropOne: (feed) => {
+      const s = running().find((x) => x.feed === feed) ?? assert.fail(`no socket runs in place ${String(feed)}`);
       s.h.closed();
     },
     alertsOf: (code) => alerts.filter((a) => a.code === code),
@@ -643,7 +668,7 @@ const MAKERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'chain/budget.ts': ['createBudgetGovernor'],
   'app/health-alerts.ts': ['createAlertLimiter'],
   'app/health.ts': ['createHealth'],
-  'chain/ws.ts': ['createStreamClient'],
+  'chain/ws-group.ts': ['createStreamGroup'],
   'chain/client.ts': ['createReadClient'],
   'fomo/flow.ts': ['createFlowBook'],
   'ingest/notes.ts': ['createIngest'],

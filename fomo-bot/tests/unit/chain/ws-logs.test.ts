@@ -6,6 +6,7 @@
 // minutes under it, late notifications of those ids dropped silently; a new generation subscribes again. Log
 // lines are untrusted text. A fake socket factory and hand timers drive it; synthetic addresses and signatures
 // (the fixture scan). Written before the logs code of src/chain/ws.ts.
+// Step 3k-10 (PHASE3_DESIGN s.24.32, P293), before its code: `tighten` also takes the queue's two bounds.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
@@ -75,7 +76,7 @@ interface World {
 
 interface WorldOpts {
   readonly logs?: unknown;
-  readonly tighten?: { readonly maxClientMessageBytes?: number };
+  readonly tighten?: { readonly maxClientMessageBytes?: number; readonly logsQueueMax?: number; readonly logsQueueMaxBytes?: number };
 }
 
 function world(o: WorldOpts = { logs: [A, B] }): World {
@@ -154,8 +155,8 @@ function slotLive(o?: WorldOpts): World {
 }
 
 /** Live, with A's logs subscription mapped as 70 and B's as 71. */
-function logsLive(): World {
-  const w = slotLive();
+function logsLive(tighten?: WorldOpts['tighten']): World {
+  const w = slotLive(tighten === undefined ? undefined : { logs: [A, B], tighten });
   w.last().h.message(ack(70, 2));
   w.last().h.message(ack(71, 3));
   assert.equal(w.client.stats().logs.live, 2);
@@ -586,6 +587,73 @@ describe('logs notifications: exact, queued, never the feed or the watchdog', ()
     // about 93 bytes a kept empty line (measured), so ~120 MB; without the line charge 5,000 of them were ~950 MB
     assert.ok(grew < STREAM_RULES.logsQueueMaxBytes, `the heap grew ${Math.round(grew / 1_048_576)} MiB`);
     assert.equal(w.client.drainLogs(fit).length, fit);
+  });
+
+  it('a queue tightened to 3 notes really stops there: the 4th is dropped and counted, its number taken; room again after a drain (P293) (P)', () => {
+    const w = logsLive({ logsQueueMax: 3 });
+    for (let i = 0; i < 4; i += 1) {
+      w.last().h.message(logsNote(70 + (i % 2), { slot: SLOT + BigInt(i) })); // both subscriptions share the one queue
+    }
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [3, 1]);
+    assert.deepEqual(w.client.drainLogs(1).map((n) => n.slot), [SLOT]);
+    w.last().h.message(logsNote(70, { slot: SLOT + 9n }));
+    assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [3, 1]);
+    assert.deepEqual(w.client.drainLogs(5).map((n) => [n.slot, n.seq]), [[SLOT + 1n, 2], [SLOT + 2n, 3], [SLOT + 9n, 5]]);
+    const one = logsLive({ logsQueueMax: 1 });
+    one.last().h.message(logsNote(70));
+    one.last().h.message(logsNote(70));
+    assert.deepEqual([one.client.stats().logs.queued, one.client.stats().logs.dropped], [1, 1], 'the tightest, 1');
+  });
+
+  it('a queue tightened to so many bytes really stops there, up to the bound inclusive (P293) (P)', () => {
+    const text = logsNote(70);
+    const cost = 2 * text.length + 96 * 2 + 512;
+    for (const [bytes, fit] of [
+      [3 * cost, 3],
+      [3 * cost - 1, 2],
+      [cost, 1],
+      [cost - 1, 0],
+      [1, 0],
+    ] as const) {
+      const w = logsLive({ logsQueueMaxBytes: bytes });
+      for (let i = 0; i < 4; i += 1) {
+        w.last().h.message(text);
+      }
+      assert.deepEqual([w.client.stats().logs.queued, w.client.stats().logs.dropped], [fit, 4 - fit], `${bytes} bytes`);
+      if (fit > 0) {
+        w.client.drainLogs(1);
+        w.last().h.message(text);
+        assert.equal(w.client.stats().logs.queued, fit, 'the drained note gave its room back');
+      }
+    }
+  });
+
+  it('each bound may only be tightened: a whole number from 1 to its rule, anything else a TypeError when the client is made (P293) (P)', () => {
+    for (const [name, most] of [
+      ['logsQueueMax', STREAM_RULES.logsQueueMax],
+      ['logsQueueMaxBytes', STREAM_RULES.logsQueueMaxBytes],
+    ] as const) {
+      for (const bad of [0, -1, 1.5, most + 1, most - 0.5, Number.NaN, Number.POSITIVE_INFINITY, '3', 3n, true, {}]) {
+        assert.throws(() => world({ tighten: { [name]: bad as number } }), TypeError, `${name} ${String(bad)}`);
+      }
+      for (const good of [1, most - 1, most]) {
+        assert.equal(world({ tighten: { [name]: good } }).client.state(), 'idle', `${name} ${good}`);
+      }
+    }
+  });
+
+  it('one bound tightened leaves the other at its rule, and the client message cap too (P293)', () => {
+    const notes = logsLive({ logsQueueMaxBytes: STREAM_RULES.logsQueueMaxBytes });
+    for (let i = 0; i < 5_001; i += 1) {
+      notes.last().h.message(logsNote(70, { logs: [] }));
+    }
+    assert.deepEqual([notes.client.stats().logs.queued, notes.client.stats().logs.dropped], [5_000, 1]);
+    const both = logsLive({ logsQueueMax: 2, logsQueueMaxBytes: 1_000_000, maxClientMessageBytes: 4_000 });
+    for (let i = 0; i < 3; i += 1) {
+      both.last().h.message(logsNote(70));
+    }
+    assert.deepEqual([both.client.stats().logs.queued, both.client.stats().logs.dropped], [2, 1], 'the tighter of the two holds');
+    assert.equal(both.last().sent.length, 3);
   });
 
   it('drainLogs takes a whole number from 1: anything else is a TypeError', () => {

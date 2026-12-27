@@ -16,9 +16,9 @@
 // three of them within 30 s recycle the stream: a stream on a lagging node cannot hold the feed, and
 // with it every read, behind the chain (review AA, risk 1).
 // The clock and expiry reads (7g) are the two finalized ones: chainTime (the finalized slot, then its
-// block time) and finalizedBlockHeight (no slot at all). chainTime's slot is judged like any other's
-// and never moves the mark; it is reported only when it is ahead of the feed, as every read's is (a
-// finalized slot is not a reading of the tip). chainTime reads only next to a feed that knows the slot,
+// block time) and finalizedBlockHeight (no slot at all). chainTime's slot is judged, reported and marked
+// like any other's (PHASE3_DESIGN P299): since Alpenglow a finalized slot is as fresh as a confirmed one,
+// so a clock try is also a slot poll. chainTime reads only next to a feed that knows the slot,
 // and takes a finalized slot only within 75 slots of it, so a lagging node gives no reading, never a
 // false 60 s skew, which would be a halt only the owner lifts (review AB, risk 1 and security 1).
 // The 7h reads (s.30.3, step 7h-3): simulate and programAccounts carry a context and are judged and
@@ -378,10 +378,9 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
 
   /**
    * One request: the size check, the budget, the post, the settle, the envelope, the decoder, the slot
-   * checks. `tip` is false for the finalized reads: their slot is judged, but not reported or marked.
-   * `settled` hears the decoded bytes once the budget has them.
+   * checks. `settled` hears the decoded bytes once the budget has them.
    */
-  const attempt = async <T>(call: RpcCall, opts: CallOpts, check: (result: Json) => Refusal | Checked<T>, minSent: Slot | null, tip: boolean, settled: (bytes: number) => void): Promise<ChainResult<T>> => {
+  const attempt = async <T>(call: RpcCall, opts: CallOpts, check: (result: Json) => Refusal | Checked<T>, minSent: Slot | null, settled: (bytes: number) => void): Promise<ChainResult<T>> => {
     const method = call.method;
     const rule = METHOD_TABLE[method];
     const id = nextId;
@@ -439,9 +438,6 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
         noteAhead();
         return fail({ kind: 'bad-response', code: 'ahead' });
       }
-      if (!tip) {
-        return Object.freeze({ ok: true, value: checked.value, contextSlot: null, latencyMs, judged: feed !== null }); // a bare slot: no apiVersion
-      }
       o.slots.report('http', s);
       // the mark rises only as far as the feed has accepted (review X, risk 1)
       const accepted = o.slots.currentSlot();
@@ -466,11 +462,11 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
     check: (result: Json) => Refusal | Checked<T>,
     minSent: Slot | null,
     judge: (r: ChainResult<T>) => ChainResult<U>,
-    how: { readonly tip?: boolean; readonly skips?: boolean } = {},
+    how: { readonly skips?: boolean } = {},
   ): Promise<ChainResult<U>> => {
     const asked: CallOpts = { priority: opts.priority, feature: opts.feature };
     let bytes = 0;
-    const r = await attempt(call, asked, check, minSent, how.tip ?? true, (n) => {
+    const r = await attempt(call, asked, check, minSent, (n) => {
       bytes = n;
     });
     return told(call.method, asked, judge(r), bytes, how.skips);
@@ -614,7 +610,7 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
       if (o.slots.currentSlot() === null) {
         return timeNone('unjudged'); // nothing to judge an answer against: nothing is asked
       }
-      const s = await run(calls.finalizedSlot(), opts, slotOf, null, asIs, { tip: false, skips: true });
+      const s = await run(calls.finalizedSlot(), opts, slotOf, null, asIs, { skips: true });
       if (!s.ok) {
         return noReading(s.failure);
       }
@@ -626,7 +622,7 @@ export function createReadClient(o: ReadClientOptions): ReadClient {
         return timeNone('lagging');
       }
       if (s.value > feed) {
-        return timeNone('ahead-of-feed'); // a finalized slot above the confirmed feed is no reading (step 3a, C16)
+        return timeNone('ahead-of-feed'); // the feed heard this slot and did not take it: no reading (step 3a, C16; P299)
       }
       const t = await run(calls.blockTime(s.value), opts, (x) => bare(decodeBlockTime(x)), null, asIs, { skips: true });
       const wallAtMs = readWall(); // on receipt

@@ -229,7 +229,7 @@ function factLines(f: StatusFacts | null): string[] {
     `Chain seen: ${seen === null ? 'unknown' : seen ? 'yes' : 'no'}`,
     list('Cannot be sold now:', f?.cannotSell, (id) => idSlot('position', id), 160),
     `Records: ${r === null ? 'unknown' : `paused ${num(r.paused)}, slow ${num(r.slow)}, impossible ${num(r.impossible)}, late ${num(r.notLater)}`}`,
-    `Restarts in 30 min: ${restarts === null ? 'unknown' : num(restarts)}`,
+    `Starts in the 30 min before this one: ${restarts === null ? 'unknown' : num(restarts)}`,
   ];
 }
 

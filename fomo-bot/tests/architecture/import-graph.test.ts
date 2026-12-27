@@ -259,6 +259,10 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // so no other file can send a request or open a socket of its own choosing, past the client's budget and checks
   'chain/http.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the process entry wires the transport; by name since step 3k-8c, s.24.27, C42)' },
   'chain/ws-socket.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the process entry wires the socket; by name since step 3k-8c, s.24.27, C42)' },
+  // step 3k-10 (PHASE3_DESIGN s.24.32): the data plane holds one group of connections, and one connection is made by the group
+  // alone: a stream beside it would take a place of the node's few and more of its bytes
+  'chain/ws-group.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (one group of connections per process, s.24.32)' },
+  'chain/ws.ts': { allows: (rel) => rel === 'chain/ws-group.ts', who: 'chain/ws-group.ts (which makes every connection, s.24.32)' },
   // the Telegram door (step 8g, ENGINE_DESIGN s.1.2): the transport gets the bot token, so only the process entry
   // makes it and hands it to the loop; the decoder and the owner check (the only maker of an OwnerUpdate) only from
   // the loop; the loop itself only from the process entry
@@ -587,7 +591,7 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
       'node:crypto',
       'chain/budget.ts',
       'chain/client.ts',
-      'chain/ws.ts',
+      'chain/ws-group.ts',
       'config/caps.ts',
       'core/encode.ts',
       'core/units.ts',
@@ -620,6 +624,12 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
       'app/vet-tally.ts',
     ],
     why: 'no storage, authority or run file enters the read-only shadow through it: 3i hands its storage in as an option (s.21.21, P155)',
+  },
+  // step 3k-10 (PHASE3_DESIGN s.24.32): the group is pure and makes its connections, nothing else: what they are handed (the
+  // socket, the timers, the clock, the budget) goes through it from the data plane (types are free)
+  'chain/ws-group.ts': {
+    files: ['chain/ws.ts'],
+    why: 'the group looks at the connections it makes and reaches nothing else: no client, no governor, no gap ledger (s.24.32)',
   },
   // step 3h-3 (PHASE3_DESIGN s.21.12, A12): the limiter is handed its clock, its sink and its latch, the tally its clock
   // and the vet it wraps; both import nothing at run time (types are free)
@@ -1132,9 +1142,9 @@ function clockProblem(node: ts.Identifier): string | null {
 const A15_RULE = 'storage/ never names core/tags.ts, fomo/ or ingest/, types included: a row type that holds a tag cannot be written down (PHASE3_DESIGN s.20.1, A15)';
 
 /** A16 (step 3h-5): what reads the chain is made once, where the one budget is. */
-const CHAIN_MAKERS: ReadonlySet<string> = new Set(['createReadClient', 'createStreamClient', 'createBudgetGovernor']);
+const CHAIN_MAKERS: ReadonlySet<string> = new Set(['createReadClient', 'createStreamClient', 'createStreamGroup', 'createBudgetGovernor']);
 const CHAIN_MAKER_FILE = 'app/data-plane.ts';
-const A16_RULE = 'outside chain/ only app/data-plane.ts names it, in a plain import and in calls: one client, one stream and one budget per process (PHASE3_DESIGN s.21.12, A16)';
+const A16_RULE = 'outside chain/ only app/data-plane.ts names it, in a plain import and in calls: one client, one group of streams and one budget per process (PHASE3_DESIGN s.21.12 and s.24.32, A16)';
 
 export function checkSource(rel: string, text: string): string[] {
   const problems: string[] = [];
@@ -8838,7 +8848,7 @@ describe('architecture: step 3h-2 (PHASE3_DESIGN s.21.2 and s.21.12: the loops, 
 describe('architecture: step 3h-5 (PHASE3_DESIGN s.21.12: one client, one stream and one budget per process)', () => {
   it('CANARY: A16, outside chain/ the makers of the read client, the stream and the budget are named only in app/data-plane.ts, imported by their own names and only called', () => {
     const rule = 'outside chain/ only app/data-plane.ts names it';
-    const from: Readonly<Record<string, string>> = { createReadClient: 'client', createStreamClient: 'ws', createBudgetGovernor: 'budget' };
+    const from: Readonly<Record<string, string>> = { createReadClient: 'client', createStreamGroup: 'ws-group', createStreamClient: 'ws', createBudgetGovernor: 'budget' };
     for (const [name, file] of Object.entries(from)) {
       const at = `../chain/${file}.ts`;
       for (const rel of ['app/engine.ts', 'app/health.ts', 'app/x.ts', 'cli/x.ts', 'ingest/x.ts', 'app/Data-plane.ts']) {
@@ -8858,14 +8868,57 @@ describe('architecture: step 3h-5 (PHASE3_DESIGN s.21.12: one client, one stream
         ['app/data-plane.ts', `import * as m from '${at}';\nexport const f = (o: never) => m.${name}(o);`, rule],
         ['app/data-plane.ts', `export { ${name} } from '${at}';`, rule],
       ]);
-      const [inside = '', type = ''] = file === 'client' ? ['chain/x.ts', 'ReadClient'] : file === 'ws' ? ['chain/x.ts', 'StreamClient'] : ['chain/x.ts', 'BudgetGovernor'];
-      for (const [rel, text] of [
-        ['app/data-plane.ts', `import { ${name} } from '${at}';\nexport const f = (o: never): unknown => ${name}(o);`],
-        [inside, `import { ${name} } from './${file}.ts';\nexport const f = (o: never): unknown => ${name}(o);`],
-        ['app/x.ts', `import type { ${type} } from '${at}';\nexport type T = ${type};`],
-      ] as const) {
+      const inData = ['app/data-plane.ts', `import { ${name} } from '${at}';\nexport const f = (o: never): unknown => ${name}(o);`] as const;
+      const inside = (rel: string) => [rel, `import { ${name} } from './${file}.ts';\nexport const f = (o: never): unknown => ${name}(o);`] as const;
+      const typed = (type: string) => ['app/x.ts', `import type { ${type} } from '${at}';\nexport type T = ${type};`] as const;
+      const good = { client: [inData, inside('chain/x.ts'), typed('ReadClient')], 'ws-group': [inData], ws: [inside('chain/ws-group.ts'), typed('StreamClient')], budget: [inData, inside('chain/x.ts'), typed('BudgetGovernor')] }[file] ?? assert.fail(file);
+      for (const [rel, text] of good) {
         assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
       }
+    }
+  });
+
+  it('CANARY: a connection is made by chain/ws-group.ts alone, the group by app/data-plane.ts alone; the group imports chain/ws.ts and nothing else at run time (step 3k-10, s.24.32)', () => {
+    const one = 'chain/ws.ts may be imported at runtime only by chain/ws-group.ts';
+    const group = 'chain/ws-group.ts may be imported at runtime only by app/data-plane.ts';
+    const runs = 'may import at runtime only chain/ws.ts';
+    const client = (at: string): string => `import { createStreamClient } from '${at}';\nexport const f = (o: never): unknown => createStreamClient(o);`;
+    const all = (at: string): string => `import { createStreamGroup } from '${at}';\nexport const f = (o: never): unknown => createStreamGroup(o);`;
+    flaggedFor([
+      // a connection beside the group's
+      ['app/data-plane.ts', client('../chain/ws.ts'), one],
+      ['app/data-plane.ts', client('../chain/ws.ts'), 'may import at runtime only node:crypto, chain/budget.ts, chain/client.ts, chain/ws-group.ts'],
+      ['app/engine.ts', "import { STREAM_RULES } from '../chain/ws.ts';\nexport const f = STREAM_RULES;", one],
+      ['cli/start.ts', client('../chain/ws.ts'), one],
+      ['chain/client.ts', client('./ws.ts'), one],
+      ['chain/Ws-group.ts', client('./ws.ts'), one], // a look-alike name
+      ['chain/ws-group.ts', "export { createStreamClient } from './ws.ts';", one], // handed on
+      ['chain/ws-group.ts', "export const load = async (): Promise<unknown> => import('./ws.ts');", one],
+      // a second group
+      ['app/engine.ts', all('../chain/ws-group.ts'), group],
+      ['cli/start.ts', all('../chain/ws-group.ts'), group],
+      ['chain/client.ts', all('./ws-group.ts'), group],
+      ['app/health.ts', "import { GROUP_RULES } from '../chain/ws-group.ts';\nexport const f = GROUP_RULES;", group],
+      ['app/data-plane.ts', "export * from '../chain/ws-group.ts';", group],
+      // what the group may not reach
+      ['chain/ws-group.ts', "import { createBudgetGovernor } from './budget.ts';\nexport const f = createBudgetGovernor;", runs],
+      ['chain/ws-group.ts', "import { createReadClient } from './client.ts';\nexport const f = createReadClient;", runs],
+      ['chain/ws-group.ts', "import { GAP_RULES } from '../ingest/gaps.ts';\nexport const f = GAP_RULES;", runs], // coverMs is its own number, a test holds the two equal
+      ['chain/ws-group.ts', "import { createWebSocketFactory } from './ws-socket.ts';\nexport const f = createWebSocketFactory;", runs],
+      ['chain/ws-group.ts', "import { parseLossless } from '../core/json.ts';\nexport const f = parseLossless;", runs],
+      ['chain/Ws-group.ts', "import { parseLossless } from '../core/json.ts';\nexport const f = parseLossless;", runs],
+      // pure like the rest of chain/: no timer, no clock and no socket of its own
+      ['chain/ws-group.ts', 'export const t = (): void => { setTimeout(() => undefined, 1); };', 'setTimeout is not allowed in chain/ (pure code)'],
+      ['chain/ws-group.ts', "export const w = (): unknown => new WebSocket('wss://x');", 'WebSocket is not allowed in chain/ (pure code)'],
+      ['chain/ws-group.ts', 'export const n = Date.now();', 'Date may only be new Date(x), Date.UTC or Date.parse'],
+    ]);
+    assert.deepEqual(RUNTIME_IMPORTS_ONLY['chain/ws-group.ts']?.files, ['chain/ws.ts'], 's.24.32: chain/ws.ts only');
+    for (const [rel, text] of [
+      ['chain/ws-group.ts', "import { STREAM_RULES, createStreamClient, type StreamClient } from './ws.ts';\nimport type { ChainEvent } from './events.ts';\nexport const f = (o: never): [StreamClient, number, ChainEvent | null] => [createStreamClient(o), STREAM_RULES.logsQueueMax, null];"],
+      ['app/data-plane.ts', "import { createStreamGroup } from '../chain/ws-group.ts';\nimport type { SocketFactory } from '../chain/ws.ts';\nexport const f = (o: never, s: SocketFactory): unknown => [createStreamGroup(o), s];"],
+      ['app/health.ts', "import type { StreamClient } from '../chain/ws.ts';\nexport type S = StreamClient;"],
+    ] as const) {
+      assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
     }
   });
 });
@@ -8882,7 +8935,7 @@ describe('architecture: the data plane\'s own imports (review R4 part 2; PHASE3_
       'node:crypto',
       'chain/budget.ts',
       'chain/client.ts',
-      'chain/ws.ts',
+      'chain/ws-group.ts',
       'config/caps.ts',
       'core/encode.ts',
       'core/units.ts',

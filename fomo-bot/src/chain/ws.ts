@@ -7,7 +7,8 @@
 //   or fires late, changes nothing. Request ids and the subscription id map belong to one generation.
 // - Timeouts: 10 s to open, 5 s for the ack, and our own watchdog (the node never pings): checked every
 //   second, 5 s without a slotNotification while live is a stall. Each ends the socket without waiting
-//   for its close, then backs off: jitter in [1 s, min(60 s, 2^n s)], n the failures since 60 s live.
+//   for its close, then backs off: 250 to 1,000 ms after a connection that was live for 10 s,
+//   else jitter in [1 s, min(60 s, 2^n s)], n the failures in a row since such a one (P292).
 // - Incoming: every message's length is charged to the budget after receipt (its UTF-8 bytes; an
 //   oversize one at three bytes a character); over 65,536 characters it is dropped and counted; binary
 //   data ends the socket; anything but our ack, our refusal or a slotNotification of exactly the
@@ -58,8 +59,10 @@ export const STREAM_RULES = Object.freeze({
   maxClientMessageBytes: 4_000,
   backoffMinMs: 1_000,
   backoffMaxMs: 60_000,
-  /** Live this long, and the backoff starts again from its first step. */
-  stableLiveMs: 60_000,
+  /** Live this long, and the backoff starts again: the next wait is the fast one (P292: the free node ends good connections too). */
+  stableLiveMs: 10_000,
+  fastMinMs: 250,
+  fastMaxMs: 1_000,
   /** More reconnects than this within the window is flapping. */
   flappingCount: 6,
   flappingWindowMs: 600_000,
@@ -179,8 +182,8 @@ export interface StreamClientOptions {
   readonly events: ChainEvents;
   /** The addresses to subscribe the logs of, at most 2, each once (one logsSubscribe each). */
   readonly logs?: readonly Address[];
-  /** Only tighter than STREAM_RULES.maxClientMessageBytes (a test reaches the size check with it). */
-  readonly tighten?: { readonly maxClientMessageBytes?: number };
+  /** Only tighter than STREAM_RULES' own: a test reaches the size check, chain/ws-group.ts shares one queue's room among its feeds (P293). */
+  readonly tighten?: { readonly maxClientMessageBytes?: number; readonly logsQueueMax?: number; readonly logsQueueMaxBytes?: number };
 }
 
 const R = STREAM_RULES;
@@ -278,10 +281,16 @@ function checkedLogs(v: unknown): readonly Address[] {
 }
 
 export function createStreamClient(o: StreamClientOptions): StreamClient {
-  const maxClient = o.tighten?.maxClientMessageBytes ?? R.maxClientMessageBytes;
-  if (!Number.isInteger(maxClient) || maxClient < 1 || maxClient > R.maxClientMessageBytes) {
-    throw new TypeError(`the client message cap may only be tightened: a whole number from 1 to ${R.maxClientMessageBytes}`);
-  }
+  const tightened = (name: 'maxClientMessageBytes' | 'logsQueueMax' | 'logsQueueMaxBytes'): number => {
+    const v = o.tighten?.[name] ?? R[name];
+    if (!Number.isInteger(v) || v < 1 || v > R[name]) {
+      throw new TypeError(`${name} may only be tightened: a whole number from 1 to ${R[name]}`);
+    }
+    return v;
+  };
+  const maxClient = tightened('maxClientMessageBytes');
+  const queueMax = tightened('logsQueueMax');
+  const queueMaxBytes = tightened('logsQueueMaxBytes');
   const logs = checkedLogs(o.logs);
   const provider = o.endpoint.id;
   let state: StreamState = 'idle';
@@ -295,6 +304,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   let nextId = FIRST_LOGS_ID;
   /** The live timers' cancels: each leaves when its timer fires, so an hour live holds one, not 3,600. */
   const cancels = new Set<() => void>();
+  /** Failures in a row since a connection was last live for stableLiveMs. */
   let attempt = 0;
   let liveSinceMs = 0;
   let lastSlotAtMs: number | null = null;
@@ -361,9 +371,10 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   const backoffMs = (): number => {
     const j = o.jitter();
     const f = typeof j === 'number' && j >= 0 && j < 1 ? j : 1; // a bad jitter waits the longest
-    const top = Math.min(R.backoffMaxMs, 1_000 * 2 ** Math.min(attempt, 30));
+    const low = attempt === 0 ? R.fastMinMs : R.backoffMinMs;
+    const top = attempt === 0 ? R.fastMaxMs : Math.min(R.backoffMaxMs, 1_000 * 2 ** Math.min(attempt, 30));
     // whole milliseconds: the real timers refuse anything else (review AA, security 1)
-    return R.backoffMinMs + Math.floor(f * (top - R.backoffMinMs));
+    return low + Math.floor(f * (top - low));
   };
 
   /** This generation's socket failed: end it, then back off (a late event of an older one does nothing). */
@@ -378,11 +389,8 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     generation += 1; // its handlers are dead from here
     if (wasLive) {
       emit('chain-ws-down');
-      if (now - liveSinceMs >= R.stableLiveMs) {
-        attempt = 0;
-      }
     }
-    attempt += 1;
+    attempt = wasLive && now - liveSinceMs >= R.stableLiveMs ? 0 : attempt + 1;
     state = 'backoff';
     later(backoffMs(), () => connect(true));
   };
@@ -590,7 +598,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     const v = d.value;
     // its lines cost the heap more than its characters (an empty one about 64 bytes; review AE, security 1)
     const bytes = R.logsBytesPerChar * chars + R.logsBytesPerLine * v.logs.length + R.logsBytesPerNote;
-    if (queue.length >= R.logsQueueMax || queuedBytes + bytes > R.logsQueueMaxBytes) {
+    if (queue.length >= queueMax || queuedBytes + bytes > queueMaxBytes) {
       logsDropped += 1;
       return;
     }

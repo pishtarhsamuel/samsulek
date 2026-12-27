@@ -215,7 +215,7 @@ describe('the read-only replies (s.7)', () => {
     it('none: no such line, and the text as it was before the step (P: the label with "none")', () => {
       assert.equal(
         sendable(statusText(STATUS)),
-        ['Status (paper)', 'KILL: off | Pause: off', 'Halts: none', 'Entries latched: none', 'Telegram down: no', 'Paper SOL: 0.55', 'Positions: 0 active | Entries today: 0 of 8', 'Config: version 1, 0 waiting', 'Outbox: 0 queued, 0 dropped, 0 rejected', 'Log stubs: none', 'Buys stopped by: none', 'Chain seen: yes', 'Cannot be sold now: none', 'Records: paused 0, slow 0, impossible 0, late 0', 'Restarts in 30 min: 0'].join('\n'),
+        ['Status (paper)', 'KILL: off | Pause: off', 'Halts: none', 'Entries latched: none', 'Telegram down: no', 'Paper SOL: 0.55', 'Positions: 0 active | Entries today: 0 of 8', 'Config: version 1, 0 waiting', 'Outbox: 0 queued, 0 dropped, 0 rejected', 'Log stubs: none', 'Buys stopped by: none', 'Chain seen: yes', 'Cannot be sold now: none', 'Records: paused 0, slow 0, impossible 0, late 0', 'Starts in the 30 min before this one: 0'].join('\n'),
       );
     });
 

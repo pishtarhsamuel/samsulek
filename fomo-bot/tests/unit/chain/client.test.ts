@@ -698,20 +698,20 @@ describe('chainTime and finalizedBlockHeight (s.8, step 7g)', () => {
     );
   });
 
-  it('the finalized slot is judged against the feed but never reported, and the mark does not move', async () => {
+  it('the finalized slot is judged against the feed, then reported, and the mark follows it, as for every read (P299: finalized is as fresh as confirmed)', async () => {
     const w = await verified();
     w.answer = withFinalized();
     assert.equal((await w.client.chainTime(CLOCK)).kind, 'time');
-    assert.deepEqual(w.reports, [], 'a finalized slot is behind the tip: it is not a reading of the tip');
+    assert.deepEqual(w.reports, [['http', FEED - 32n]]);
     await w.client.blockHeight(P0);
-    assert.ok(w.sent.at(-1)?.text.includes('"minContextSlot":0}'), 'the mark stayed where it was');
+    assert.ok(w.sent.at(-1)?.text.includes(`"minContextSlot":${FEED - 32n}}`), 'the mark rose to it');
     w.mono += 10_000;
     w.answer = withFinalized(FEED - 151n); // a node whose finalized slot is far behind the feed
     assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'stale', contextSlot: FEED - 151n } });
     w.mono += 10_000;
     w.answer = withFinalized(FEED + 151n); // or far ahead of it
     assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'failed', failure: { kind: 'bad-response', code: 'ahead' } });
-    assert.deepEqual(w.reports, [['http', FEED + 151n]], 'an ahead slot is reported, as for every read (review AA, risk 1)');
+    assert.deepEqual(w.reports, [['http', FEED - 32n], ['http', FEED + 151n]], 'a stale one is not; an ahead one is, as for every read (review AA, risk 1)');
     assert.equal(w.sent.filter((s) => s.method === 'getBlockTime').length, 1, 'no block time asked for a slot that was refused');
   });
 
@@ -1018,7 +1018,25 @@ describe('step 3a: judged and ahead-of-feed (PHASE3_DESIGN s.3, C2, C16)', () =>
     assert.ok(s.ok && s.judged === true, 'a confirmed slot is its own context');
   });
 
-  it(`chainTime: a finalized slot above the feed's is no reading ('ahead-of-feed'); at the feed's slot it is one (P)`, async () => {
+  it('chainTime: the feed hears the finalized slot first, so one the chain has reached since the last word is a reading (P299) (P)', async () => {
+    let feed = FEED;
+    const heard: bigint[] = [];
+    const slots = {
+      report: (_c: unknown, s: unknown) => {
+        heard.push(s as bigint);
+        feed = (s as bigint) > feed ? (s as bigint) : feed;
+      },
+      currentSlot: () => feed,
+    };
+    const w = await verified({ slots: slots as never });
+    heard.length = 0;
+    w.answer = withFinalized(FEED + 8n);
+    const r = await w.client.chainTime(CLOCK);
+    assert.ok(r.kind === 'time' && r.slot === FEED + 8n);
+    assert.deepEqual([heard, feed], [[FEED + 8n], FEED + 8n]);
+  });
+
+  it(`chainTime: a finalized slot above the feed's, when the feed does not take it, is no reading ('ahead-of-feed'); at the feed's slot it is one (P)`, async () => {
     const w = await verified();
     w.answer = withFinalized(FEED + 1n);
     const before = w.events.length;
@@ -1031,5 +1049,7 @@ describe('step 3a: judged and ahead-of-feed (PHASE3_DESIGN s.3, C2, C16)', () =>
     w.mono += 10_000;
     w.answer = withFinalized(FEED + 150n); // within the client's ahead margin: once a reading, now refused
     assert.deepEqual(await w.client.chainTime(CLOCK), { kind: 'none', why: 'ahead-of-feed' });
+    await w.client.blockHeight(P0);
+    assert.ok(w.sent.at(-1)?.text.includes(`"minContextSlot":${FEED}}`), 'the mark never passes what the feed took');
   });
 });

@@ -12,7 +12,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { PUBLIC_MAINNET, type ProviderEndpoint } from '../../../src/chain/providers.ts';
 import { createStreamClient, type SocketHandlers } from '../../../src/chain/ws.ts';
-import { createWebSocketFactory } from '../../../src/chain/ws-socket.ts';
+import { MAX_OPEN_SOCKETS, createWebSocketFactory } from '../../../src/chain/ws-socket.ts';
 import { systemMono, systemTimers } from '../../../src/core/clock.ts';
 import { assertNoSecrets } from '../../../src/core/redact.ts';
 
@@ -166,6 +166,64 @@ describe('the real WebSocket factory against an in-process server', () => {
     assert.equal(s.calls.length, before, `no handler after terminate: ${s.calls.slice(before).join(',')}`);
     assert.equal(handle.send('x'), false, 'and nothing is sent');
     handle.terminate(); // twice is harmless
+  });
+
+  it('at most 8 sockets whose own close has not come, ended ones too; each that closes makes room for one (P298)', async () => {
+    assert.equal(MAX_OPEN_SOCKETS, 8);
+    peers = [];
+    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, open: local });
+    const first = Array.from({ length: 8 }, () => seen());
+    const handles = first.map((s) => factory(PUBLIC_MAINNET.wsUrl, s.h));
+    // each client's own open, not the server's word: one ended while it still connects closes at once
+    await until('8 open sockets', () => first.every((s) => s.calls.includes('open')));
+    const refused = (): void => {
+      assert.throws(() => factory(PUBLIC_MAINNET.wsUrl, seen().h), /too many sockets/);
+    };
+    refused();
+    handles.forEach((h) => {
+      h.terminate(); // these peers read our close and never answer it
+    });
+    await pause(100);
+    refused();
+    assert.equal(peers.length, 8, 'nothing more was opened');
+    (peers[3] as Peer).socket.destroy();
+    (peers[5] as Peer).socket.destroy();
+    await pause(100);
+    const two = [seen(), seen()];
+    const more = two.map((s) => factory(PUBLIC_MAINNET.wsUrl, s.h));
+    refused();
+    await until('the two new sockets', () => two.every((s) => s.calls.includes('open')));
+    assert.equal(peers.length, 10);
+    for (const p of peers) {
+      p.socket.destroy();
+    }
+    await pause(100);
+    more.forEach((h) => {
+      h.terminate();
+      h.terminate(); // twice, and its close: counted once
+    });
+    await pause(100);
+    const again = Array.from({ length: 8 }, () => factory(PUBLIC_MAINNET.wsUrl, seen().h));
+    refused();
+    again.forEach((h) => {
+      h.terminate();
+    });
+  });
+
+  it('connections that fail count no longer: a hundred refused ones leave room (P298)', async () => {
+    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, open: () => new WebSocket('ws://127.0.0.1:1/') });
+    for (let i = 0; i < 25; i += 1) {
+      const four = Array.from({ length: 4 }, () => {
+        const s = seen();
+        const handle = factory(PUBLIC_MAINNET.wsUrl, s.h);
+        return { s, handle };
+      });
+      await until('four failures', () => four.every(({ s }) => s.calls.length > 0));
+      four.forEach(({ handle }) => {
+        handle.terminate();
+      });
+      await pause(1);
+    }
   });
 
   it('a refused connection reaches the error or closed handler, and send is false before open', async () => {

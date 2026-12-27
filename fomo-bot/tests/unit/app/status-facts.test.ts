@@ -40,9 +40,9 @@ const LINES = [
   'Chain seen: yes',
   `Cannot be sold now: ${POSITION(1)}`,
   'Records: paused 1, slow 2, impossible 3, late 4',
-  'Restarts in 30 min: 5',
+  'Starts in the 30 min before this one: 5',
 ];
-const UNKNOWN = ['Buys stopped by: unknown', 'Chain seen: unknown', 'Cannot be sold now: unknown', 'Records: unknown', 'Restarts in 30 min: unknown'];
+const UNKNOWN = ['Buys stopped by: unknown', 'Chain seen: unknown', 'Cannot be sold now: unknown', 'Records: unknown', 'Starts in the 30 min before this one: unknown'];
 const VIEW: StatusView = {
   kill: false, paused: false, orders: [], halts: [], latched: [], telegramDown: false, paperSol: 1n, positions: 0, entriesToday: 0, entriesPerDay: 8, configVersion: 1, pending: 0,
   outbox: { queued: 0, overflow: 0, rejected: 0 }, stubs: {}, facts: FACTS,
@@ -82,7 +82,7 @@ describe('/status with the facts (telegram/format.ts)', () => {
     assert.deepEqual(tail(text), LINES);
     assert.equal(text.split('\n').at(-6), 'Log stubs: none', "today's lines stay first");
     assert.deepEqual(tail(statusText({ ...VIEW, facts: { breakers: [], chainSeen: false, cannotSell: [], records: { paused: 0, slow: 0, impossible: 0, notLater: 0 }, restarts: 0 } })), [
-      'Buys stopped by: none', 'Chain seen: no', 'Cannot be sold now: none', 'Records: paused 0, slow 0, impossible 0, late 0', 'Restarts in 30 min: 0',
+      'Buys stopped by: none', 'Chain seen: no', 'Cannot be sold now: none', 'Records: paused 0, slow 0, impossible 0, late 0', 'Starts in the 30 min before this one: 0',
     ]);
   });
 

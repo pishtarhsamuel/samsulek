@@ -5,6 +5,8 @@
 // binary data ending the socket, every length charged to the budget, a client message of 4,000 bytes or
 // more never sent, backoff from 1 s to at most 60 s with jitter, flapping counted, and stop(). A fake
 // socket factory and hand timers drive it. Written before src/chain/ws.ts.
+// Step 3k-10 (PHASE3_DESIGN s.24.32, P292), before its code: after 10 s live the next wait is the fast one, 250 ms to
+// 1 s; every other failure counts on as before, from the last life that long.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Timers } from '../../../src/core/clock.ts';
@@ -354,18 +356,33 @@ describe('live: slots, the watchdog and the messages', () => {
 });
 
 describe('backoff, flapping and stop', () => {
-  it('backoff waits 1 s to min(60 s, 2^n s) with jitter, growing with each failure and reset after 60 s live', () => {
+  /** Until the next socket, in steps of `step` ms: the wait, rounded up to one. */
+  const waitOf = (w: World, step = 100): number => {
+    const before = w.sockets.length;
+    let waited = 0;
+    while (w.sockets.length === before) {
+      w.advance(step);
+      waited += step;
+      assert.ok(waited <= 60_000, 'never more than 60 s');
+    }
+    return waited;
+  };
+  /** The current socket opened, live for `ms` with a slot every second, then broken. */
+  const liveFor = (w: World, ms: number): void => {
+    w.last().h.open();
+    w.last().h.message(ack());
+    for (let at = 0; at < ms; at += 1_000) {
+      w.last().h.message(note(SLOT + BigInt(at)));
+      w.advance(Math.min(1_000, ms - at));
+    }
+    assert.equal(w.client.state(), 'live');
+    w.last().h.error();
+    assert.equal(w.client.state(), 'backoff');
+  };
+
+  it('backoff waits 1 s to min(60 s, 2^n s) with jitter, growing with each failure; after a stable life the fast wait, then from the first step', () => {
     const w = world();
-    const waitFor = (): number => {
-      const before = w.sockets.length;
-      let waited = 0;
-      while (w.sockets.length === before) {
-        w.advance(100);
-        waited += 100;
-        assert.ok(waited <= 60_000, 'never more than 60 s');
-      }
-      return waited;
-    };
+    const waitFor = (): number => waitOf(w);
     w.jitter = 0.999;
     w.client.start();
     const waits: number[] = [];
@@ -379,13 +396,9 @@ describe('backoff, flapping and stop', () => {
     w.last().h.error();
     assert.equal(waitFor(), 1_000, 'jitter 0: the shortest, 1 s');
     w.jitter = 0.999;
-    w.last().h.open();
-    w.last().h.message(ack());
-    for (let i = 0; i < 60; i += 1) {
-      w.last().h.message(note(SLOT + BigInt(i)));
-      w.advance(1_000);
-    }
-    w.last().h.error(); // after 60 s live: the backoff starts again from the first step
+    liveFor(w, 60_000);
+    assert.equal(waitFor(), 1_000, 'after a stable life: the fast wait, at most 1 s (P292)');
+    w.last().h.error(); // and then from the first step
     assert.equal(waitFor(), 2_000);
     const frac = world(); // a fractional jitter, as unitInterval gives almost every time
     frac.jitter = 0.123456789;
@@ -407,39 +420,96 @@ describe('backoff, flapping and stop', () => {
     }
   });
 
-  it('the backoff starts again only after 60 s live, not after any live moment (review AA, risk 3)', () => {
+  it('live 9.999 s is not stable and counts on; 10 s is, and the fast wait follows (P292; review AA, risk 3) (P)', () => {
     const w = world();
-    const waitFor = (): number => {
-      const before = w.sockets.length;
-      let waited = 0;
-      while (w.sockets.length === before) {
-        w.advance(100);
-        waited += 100;
-      }
-      return waited;
-    };
     w.jitter = 0.999;
     w.client.start();
     w.last().h.error();
-    assert.equal(waitFor(), 2_000);
+    assert.equal(waitOf(w), 2_000);
     w.last().h.error();
-    assert.equal(waitFor(), 4_000);
-    w.last().h.open(); // live for 59 s: not long enough
+    assert.equal(waitOf(w), 4_000);
+    liveFor(w, 9_999); // not long enough
+    assert.equal(waitOf(w), 8_000, 'the third failure in a row, though it was live in between');
+    liveFor(w, 10_000); // long enough
+    assert.equal(waitOf(w, 1), 999, '250 + floor(0.999 x 750)');
+    liveFor(w, 9_999); // the first failure since the stable life
+    assert.equal(waitOf(w), 2_000);
+  });
+
+  it('a life is counted from the ack, not from the socket: 10 s of connecting and 5 s live is not stable (P292)', () => {
+    const w = world();
+    w.client.start();
+    w.advance(9_000);
+    w.last().h.open();
+    w.advance(4_000);
     w.last().h.message(ack());
-    for (let i = 0; i < 59; i += 1) {
-      w.last().h.message(note(SLOT + BigInt(i)));
-      w.advance(1_000);
-    }
+    w.advance(4_000);
     w.last().h.error();
-    assert.equal(waitFor(), 8_000, 'the third failure in a row, though it was live in between');
-    w.last().h.open(); // live for exactly 60 s: the backoff starts again
-    w.last().h.message(ack());
-    for (let i = 0; i < 60; i += 1) {
-      w.last().h.message(note(SLOT + BigInt(i)));
-      w.advance(1_000);
+    assert.equal(waitOf(w, 1), 1_000);
+  });
+
+  it('the fast wait is 250 ms + floor(jitter x 750 ms), whole milliseconds; a bad jitter waits the longest, 1 s (P292) (P)', () => {
+    for (const [jitter, wait] of [
+      [0, 250],
+      [0.123456789, 342],
+      [0.5, 625],
+      [0.999, 999],
+      [Number.NaN, 1_000],
+      [-0.5, 1_000],
+      [1, 1_000],
+      [7, 1_000],
+    ] as const) {
+      const w = world();
+      w.jitter = jitter;
+      w.client.start();
+      liveFor(w, 10_000);
+      assert.equal(waitOf(w, 1), wait, `jitter ${jitter}`);
     }
-    w.last().h.error();
-    assert.equal(waitFor(), 2_000);
+  });
+
+  it('however a stable life ends, the fast wait follows: a close, an error, a stall, binary data, a recycle', () => {
+    const ends: [string, (w: World) => void][] = [
+      ['closed', (w) => w.last().h.closed()],
+      ['error', (w) => w.last().h.error()],
+      ['binary', (w) => w.last().h.message(new ArrayBuffer(1))],
+      ['recycle', (w) => w.client.recycle()],
+      ['stall', (w) => w.advance(5_000)],
+    ];
+    for (const [what, end] of ends) {
+      const w = live();
+      for (let i = 0; i < 10; i += 1) {
+        w.advance(1_000);
+        w.last().h.message(note(SLOT + BigInt(i)));
+      }
+      end(w);
+      assert.equal(w.client.state(), 'backoff', what);
+      assert.equal(waitOf(w, 1), 250, what);
+    }
+  });
+
+  it('refusals grow as before after a stable life, and one stable life after another is the fast wait each time (P292) (P)', () => {
+    const w = world();
+    w.jitter = 0.999;
+    w.client.start();
+    for (let i = 0; i < 4; i += 1) {
+      w.last().h.error();
+      waitOf(w);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      liveFor(w, 18_000); // the node's usual life, again and again: the waits do not grow
+      assert.equal(waitOf(w, 1), 999);
+    }
+    const waits: number[] = [];
+    for (let i = 0; i < 7; i += 1) {
+      if (i % 2 === 0) {
+        w.last().h.closed(); // never opened
+      } else {
+        w.last().h.open();
+        w.last().h.message('{"jsonrpc":"2.0","error":{"code":-32603,"message":"Subscription refused. Node subscription limit reached"},"id":1}');
+      }
+      waits.push(waitOf(w));
+    }
+    assert.deepEqual(waits, [2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000], 'the stable life itself is no failure of the row');
   });
 
   it('recycle ends the current socket and reconnects after the backoff, as a failure (review AA, risk 1); it does nothing when there is no socket', () => {
@@ -571,7 +641,9 @@ describe('backoff, flapping and stop', () => {
       maxClientMessageBytes: 4_000,
       backoffMinMs: 1_000,
       backoffMaxMs: 60_000,
-      stableLiveMs: 60_000,
+      stableLiveMs: 10_000,
+      fastMinMs: 250,
+      fastMaxMs: 1_000,
       flappingCount: 6,
       flappingWindowMs: 600_000,
       maxLogs: 2,
