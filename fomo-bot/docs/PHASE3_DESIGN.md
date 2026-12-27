@@ -11133,5 +11133,10 @@ One feed far behind beside good ones is not renewed until the node ends it: its 
 | the same code, 2026-12-27 | 25 | closed at 361 s; open again at 388 s and at 540 s, both `stream-down`; closed from 915 s |
 | the same code | 9.5 | closed at 361 s; open again at 464 s, `slot-unknown` |
 | the same code | 9.5 | closed at 361 s and stayed closed |
+| the same code | 30 | closed at 361 s; open again at 1,491 s, `stream-down`; not closed again by the end |
 
 - Not solved: in the last run `rpc-errors` was open from 409 to 1,276 s, with two 429 answers to getSlot (28 s and 673 s). `chain-ws-flapping` was told once: more than 6 breaks in 10 minutes, so crowd-flow windows still have many gaps. **C163** and C179 look at both on the owner's PC.
+- The five runs with P299 together: after its first close `data-stale` was closed for about 3,160 of 4,110 s, 77% of the time. Each opening costs 6 minutes.
+- **What opens it now (evidence for C183):** in the 30-minute run all three sockets ended in the same tenth of a second, and the node's counters for our reads started afresh in the same moment: the one HTTP/2 connection that carries them all was cut. No feed was live for 0.7 s, and one look without a live feed is enough. That is most likely what happened twice in the 25-minute run too (its sockets were not recorded). About three times in 95 minutes here.
+- One `slot-unknown` (at 464 s of a 9.5-minute run) has no known cause. Looked at and not found: a flat answer (none in 1,038 and in 328 recorded polls), another server behind the address (always the same one), a pause of the chain (no slot without a block around it), a jump of the clock, a process that stood still. It did not come back in 40 recorded minutes.
+- C183 is still decided by the owner's hour (C179). If it is needed: a connection of its own for each feed, or no wait before the first reconnect when no feed is live. The rule itself stays as it is.
