@@ -234,7 +234,7 @@ class World {
   }
 }
 
-const COUNTS = [1, 2, 3] as const;
+const COUNTS = [1, 2, 3, 4] as const;
 /** A started group of `n` feeds; the first covers and a look saw it, so it is the anchor. */
 function anchored(n: number, o?: ConstructorParameters<typeof World>[1]): { readonly w: World; readonly a: FakeSocket } {
   const w = o === undefined ? new World(n) : new World(n, o);
@@ -252,17 +252,18 @@ const LOOKS: readonly (readonly [string, (w: World) => void])[] = [
 
 describe('the group: what it is made of', () => {
   it('the rules are as designed; a cover is as long as the gap ledger looks back before an end (P)', () => {
-    assert.deepEqual(GROUP_RULES, { feeds: 3, maxFeeds: 3, coverMs: 15_000, flappingCount: 6, flappingWindowMs: 600_000 });
+    assert.deepEqual(GROUP_RULES, { feeds: 4, maxFeeds: 4, coverMs: 15_000, flappingCount: 6, flappingWindowMs: 600_000 });
     assert.ok(Object.isFrozen(GROUP_RULES));
     assert.equal(GAP_RULES.preCloseMs, GROUP_RULES.coverMs, 'the notes lost before an end: one number in both');
   });
 
-  it('three feeds unless told otherwise, each its own socket to the one endpoint, at start and not before; a second start changes nothing', () => {
+  it('four feeds unless told otherwise, each its own socket to the one endpoint, at start and not before; a second start changes nothing', () => {
     for (const [feeds, n] of [
-      [undefined, 3],
+      [undefined, 4],
       [1, 1],
       [2, 2],
       [3, 3],
+      [4, 4],
     ] as const) {
       const w = new World(feeds);
       assert.equal(w.sockets.length, 0);
@@ -279,8 +280,8 @@ describe('the group: what it is made of', () => {
     }
   });
 
-  it('feeds is a whole number from 1 to 3, else a TypeError, and nothing is opened', () => {
-    for (const bad of [0, 4, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', null, 2n, {}]) {
+  it('feeds is a whole number from 1 to 4, else a TypeError, and nothing is opened', () => {
+    for (const bad of [0, 5, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', null, 2n, {}]) {
       let w: World | null = null;
       assert.throws(() => {
         w = new World(bad === null ? Object.create(null) : bad);
@@ -1583,7 +1584,7 @@ describe('the group: with no feed left, the first healthy one starts again after
       ms: fc.constantFrom(1, 5, 9, 11, 260, 3_000, 9_999, 10_000, 12_000, 12_000),
     });
     fc.assert(
-      fc.property(fc.integer({ min: 1, max: 3 }), fc.array(step, { minLength: 5, maxLength: 40, size: 'max' }), (n, steps) => {
+      fc.property(fc.integer({ min: 1, max: 4 }), fc.array(step, { minLength: 5, maxLength: 40, size: 'max' }), (n, steps) => {
         const w = new World(n); // jitter 0: 250 ms or 1 s, whatever the number of failures
         w.client.start();
         let now = w.now;

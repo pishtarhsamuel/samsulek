@@ -83,12 +83,12 @@ function trades(w: PlaneWorld, fromMs: number, toMs: number, everyMs: number, on
 }
 
 describe('the connections of one plane (s.24.32, P291)', () => {
-  it('start() opens three, all to the one endpoint, each with the slots and the marker alone; stop() ends every one, whatever each was doing, and none comes back (P: one of them stopped)', async () => {
+  it('start() opens four, all to the one endpoint, each with the slots and the marker alone; stop() ends every one, whatever each was doing, and none comes back (P: one of them stopped)', async () => {
     const w = planeWorld(planeFile, { latency: LATENCY });
     w.plane.start();
-    assert.equal(w.sockets.length, 3);
+    assert.equal(w.sockets.length, 4);
     await w.until(20_000);
-    assert.deepEqual([w.sockets.length, w.running().length, FEEDS], [3, 3, 3]);
+    assert.deepEqual([w.sockets.length, w.running().length, FEEDS], [4, 4, 4]);
     for (const s of w.sockets) {
       assert.equal(s.url, PUBLIC_MAINNET.wsUrl);
       assert.deepEqual(s.sent, ['{"jsonrpc":"2.0","id":1,"method":"slotSubscribe"}', `{"jsonrpc":"2.0","id":2,"method":"logsSubscribe","params":[{"mentions":["${FOMO.marker}"]},{"commitment":"confirmed"}]}`]);
@@ -111,7 +111,7 @@ describe('the connections of one plane (s.24.32, P291)', () => {
     w.plane.stop();
     assert.deepEqual([w.timers(), w.running().length], [0, 0]);
     await w.advance(2 * MINUTE);
-    assert.equal(w.sockets.length, 3);
+    assert.equal(w.sockets.length, 4);
   });
 });
 

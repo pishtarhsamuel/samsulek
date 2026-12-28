@@ -334,8 +334,8 @@ describe('the stream group and the gap ledger under random drops', () => {
     let [lost, silent] = [0, 0];
     fc.assert(
       fc.property(
-        fc.integer({ min: 1, max: 3 }),
-        fc.array(lifeArb, { minLength: 3, maxLength: 12 }),
+        fc.integer({ min: 1, max: 4 }),
+        fc.array(lifeArb, { minLength: 4, maxLength: 12 }),
         fc.array(stepArb, { minLength: 10, maxLength: 60 }),
         writeArb,
         (feeds, lives, steps, rhythm) => {
@@ -374,12 +374,12 @@ describe('the stream group and the gap ledger under random drops', () => {
 
   it('while one feed at a time drops and the others cover well over 15 s: no gap at all, no note lost, generation 1', () => {
     // a look late at both ends: the first that saw the others, and the last before the drop
-    const dropArb = fc.record({ feed: fc.nat({ max: 2 }), waitMs: fc.integer({ min: GROUP_RULES.coverMs + 2 * POLL_MAX + 1, max: 45_000 }) });
+    const dropArb = fc.record({ feed: fc.nat({ max: 3 }), waitMs: fc.integer({ min: GROUP_RULES.coverMs + 2 * POLL_MAX + 1, max: 45_000 }) });
     const steadyArb = lifeArb.map((l): Life => ({ ...l, kind: 'full', lifeMs: Number.POSITIVE_INFINITY }));
     fc.assert(
       fc.property(
-        fc.integer({ min: 2, max: 3 }),
-        fc.array(steadyArb, { minLength: 3, maxLength: 9 }),
+        fc.integer({ min: 2, max: 4 }),
+        fc.array(steadyArb, { minLength: 4, maxLength: 9 }),
         fc.array(dropArb, { minLength: 1, maxLength: 5 }),
         fc.array(stepArb, { minLength: 10, maxLength: 60 }),
         writeArb,

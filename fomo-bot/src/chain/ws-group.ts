@@ -1,4 +1,4 @@
-// Several feeds of the same endpoint as one StreamClient (PHASE3_DESIGN s.24.32, P291 to P297). The free node ends every
+// Several feeds of the same endpoint as one StreamClient (PHASE3_DESIGN s.24.32, s.24.36, P291 to P297, P301). The free node ends every
 // connection after 18 to 100 s; one alone kept DATA_STALE open for a whole night (C178). Pure; runtime import: chain/ws.ts.
 // - Every feed reports its slots, charges its bytes and tells its events by itself. The group answers for all: live while
 //   any is, the newest slot time of the live ones, the counters summed (but for the share recycles). It has no timer:
@@ -16,9 +16,10 @@ import type { ChainEvent } from './events.ts';
 import { STREAM_RULES, createStreamClient, type LogsNote, type StreamClient, type StreamClientOptions, type StreamState, type StreamStats } from './ws.ts';
 
 export const GROUP_RULES = Object.freeze({
-  feeds: 3,
-  /** The node allows most likely 5 WebSockets per address (VERIFIED_FACTS s.10); an ended one may still count for a while. */
-  maxFeeds: 3,
+  /** Four (P301): any three had none live about 3 times an hour, four 0.6 times (measured, s.24.36). */
+  feeds: 4,
+  /** The node allows 5 WebSockets per address (VERIFIED_FACTS s.10): one place stays for an ended one or for `fomo check`. */
+  maxFeeds: 4,
   /** How long a feed must have covered before the anchor was last seen well: ingest/gaps.ts GAP_RULES.preCloseMs (a test holds the two equal). */
   coverMs: 15_000,
   /** More breaks than this within the window is flapping. */

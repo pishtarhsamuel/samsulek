@@ -2143,6 +2143,9 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    Done in the fix round of review R8 (s.24.28), readings R730 to R733: a paste in several parts at the hidden question, Ctrl+C and the end of the input in its wait; no program is imported by another file; the words of a refused start;
    each start and stop told on the phone, nothing old told later, why a run died told by the next one; a KILL that could not be marked as new. Planted bugs: 25, all caught.
 
+   Done in step 3k-13 (s.24.36): the group's unit and property tests with four feeds too (the rules, one to four and never five, the queue shares, the model); data-plane-feeds: the start opens four. The other plane tests follow the rule's number.
+   - Not tested: the node's limit of five sockets (seen live only: a refused feed comes back).
+
    Done in step 3k-12 (s.24.34): `.\fomo report`, 12 tests (the sums over written lines; the program over
    a throw-away folder, which it leaves unchanged); 14 planted bugs, all caught
    (three only after the tests were made stricter).
@@ -2153,7 +2156,7 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
 
    Done in step 3k-10 (s.24.32), readings R734 to R744 and R780 to R788:
    - ws, ws-logs: the two waits, a stable life of 10 s, tighter queues. ws-socket: at most 8 sockets not yet closed, against a peer that never answers our close.
-   - ws-group (unit and property): one, two and three feeds over fake sockets: cover, takeover, breaks, numbers and labels, flapping; every note some feed could deliver is counted or lies in a gap, joined through the real ledger and reader.
+   - ws-group (unit and property): one to three feeds (four since 3k-13) over fake sockets: cover, takeover, breaks, numbers and labels, flapping; every note some feed could deliver is counted or lies in a gap, joined through the real ledger and reader.
    - data-plane-feeds: one feed at a time goes for ten minutes and `data-stale` stays closed; none live opens it at the first look.
    - client, data-plane-slot: a clock try refreshes the slot; feeds 14 slots behind the answers for eleven minutes: the slot known at every look. The fake node's finalized slot is now the confirmed one, as on mainnet.
    - Planted bugs: s.24.32, as built. Not tested: the real node cutting all three at once (seen live only), Windows.
