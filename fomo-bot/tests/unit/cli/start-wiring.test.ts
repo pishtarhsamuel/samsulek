@@ -63,6 +63,30 @@ describe('cli/start.ts: the connections between its parts', () => {
     });
   });
 
+  it('a block that comes on again is told on the phone, and its end too; a second one within 10 minutes later', async () => {
+    await started(async (s) => {
+      let engine: PaperEngine | null = null;
+      await s.begin({
+        spy: (maker, real, args) => {
+          const part = real(...args);
+          engine = maker === 'startPaperEngine' ? (part as PaperEngine) : engine;
+          return part;
+        },
+      });
+      const stale = (): boolean => (engine as unknown as PaperEngine).deps.breakers.breakers().some((b) => b.name === 'DATA_STALE');
+      const told = (code: string): number => s.bot.sent.filter((m) => m.text.includes(code)).length;
+      await s.until(() => !stale(), 900_000, 'the first end of DATA_STALE');
+      assert.deepEqual([told('breaker-open:data-stale'), told('breaker-clear:data-stale')], [0, 0], 'the start is no news');
+      for (const n of [1, 2]) {
+        s.p.net.drop();
+        await s.until(stale, 60_000, 'DATA_STALE');
+        await s.until(() => told('breaker-open:data-stale') === n, 700_000, `message ${String(n)}`);
+        await s.until(() => !stale(), 900_000, 'its end');
+        await s.until(() => told('breaker-clear:data-stale') === n, 700_000, `its end's message ${String(n)}`);
+      }
+    });
+  });
+
   it('what the Telegram loop tells the console does not come back into its own queue', async () => {
     await started(async (s) => {
       let also: AlertSink | undefined;

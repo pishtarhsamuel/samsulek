@@ -11183,3 +11183,10 @@ Why: after the owner's night of 2026-12-26 the log lines had to be cut out and p
 - **It does not show the 429 answers (C163):** they are not in the decision log. An `rpc-errors` opening shows only a bad spell of them.
 
 Reviews: no money, order, key, setting, network or guard is touched, so none was asked for.
+
+### 24.35 The owner's run of 2026-12-27/28 with P299 and P300 (`.\fomo report`)
+
+- 695 minutes without a stop, from 22:47Z; 139 looks at the books, no problem; no halt. `clock`, `cluster`, `resources`, `rpc-errors` and `telegram-down` closed within 10 minutes and stayed closed. No 429 trouble big enough for `rpc-errors` (the count itself is not known: C163 stays open).
+- `data-stale` was first closed after 12.6 minutes, and then 70.2% of the time (never in the night of 2026-12-26). It opened **21 times**, always `stream-down`, once with `slot-unknown` after it (38 minutes). That is 2.6 times for each hour it was closed. Of the 20 shown, 10 lasted 6.0 minutes, the shortest possible: one short moment without a feed each.
+- **C179 is met only by the letter ("most of the hour"); C183 applies ("open much of it").** Before it is built: shared against own connections, side by side for 100 minutes, because the earlier 25 minutes did not show that own ones are much better (s.24.32).
+- The owner's paste held no `breaker-open:data-stale` message, though 21 were due. The real start program against a fake Bot API sends them (new test in start-wiring.test.ts), so the paste was most likely a part only. Not confirmed by the owner.
