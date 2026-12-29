@@ -27,6 +27,7 @@ import { createHttpTransport, type FetchLike as ChainFetch } from '../chain/http
 import { PUBLIC_MAINNET } from '../chain/providers.ts';
 import { createWebSocketFactory, type WebSocketOpener } from '../chain/ws-socket.ts';
 import { systemMono, systemTimers, systemWall, type MonoClock, type Timers, type WallClock } from '../core/clock.ts';
+import { createConnections } from '../core/connections.ts';
 import { addressLike, secretKinds } from '../core/redact.ts';
 import { systemRng, unitInterval, type Rng } from '../core/rng.ts';
 import { takeRunLock, type RunLock } from '../storage/run-lock.ts';
@@ -228,11 +229,12 @@ export async function runStart(p: StartParts, args: readonly string[]): Promise<
 
   try {
     const restarts = countStart(runDir, wall.now());
-    const transport = createHttpTransport({ endpoint: PUBLIC_MAINNET, timers, shutdown: shutdown.signal, ...(net === undefined ? {} : { fetchImpl: net.chain }) });
-    const socket = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, ...(net === undefined ? {} : { open: net.open }) });
+    const connections = createConnections();
+    const transport = createHttpTransport({ endpoint: PUBLIC_MAINNET, connections, timers, shutdown: shutdown.signal, ...(net === undefined ? {} : { fetchImpl: net.chain }) });
+    const socket = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections, ...(net === undefined ? {} : { open: net.open }) });
     let bot: BotTransport | null = null;
     if (token !== null) {
-      bot = createBotTransport({ token, timers, shutdown: shutdown.signal, ...(net === undefined ? {} : { fetchImpl: net.bot }) });
+      bot = createBotTransport({ token, connections, timers, shutdown: shutdown.signal, ...(net === undefined ? {} : { fetchImpl: net.bot }) });
       token = null; // only the transport has it now
     }
     const lateLog = lateHealthLog();

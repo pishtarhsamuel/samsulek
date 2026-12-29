@@ -12,8 +12,10 @@
 // - an abort is `shutdown` when the bot stopped, else `timeout`; any other failure is `transport`. The
 //   error object is dropped unread: fetch's messages can name the URL, and with it a key.
 // It never rejects for what the network does; a call that cannot be right is a TypeError at once.
-// Production passes no fetchImpl (the global fetch); the tests point it at a local server.
+// Every request goes over the bot's own connections (core/connections.ts: never the one Node shares, which can go silent for
+// good; PHASE3_DESIGN P302). Production passes no fetchImpl (the global fetch); the tests point it at a local server.
 import type { Timers } from '../core/clock.ts';
+import type { Connections } from '../core/connections.ts';
 import { registerOwnSecret } from '../core/redact.ts';
 import type { RateHeaders } from './budget.ts';
 import { MAX_REQUEST_BYTES } from './limits.ts';
@@ -95,7 +97,7 @@ async function discard(res: Response): Promise<void> {
   }
 }
 
-export function createHttpTransport(o: { readonly endpoint: ProviderEndpoint; readonly timers: Timers; readonly shutdown: AbortSignal; readonly fetchImpl?: FetchLike }): HttpTransport {
+export function createHttpTransport(o: { readonly endpoint: ProviderEndpoint; readonly connections: Connections; readonly timers: Timers; readonly shutdown: AbortSignal; readonly fetchImpl?: FetchLike }): HttpTransport {
   const url = checkedUrl(o.endpoint);
   const send: FetchLike = o.fetchImpl ?? ((u, init) => fetch(u, init));
 
@@ -117,6 +119,7 @@ export function createHttpTransport(o: { readonly endpoint: ProviderEndpoint; re
         redirect: 'error',
         credentials: 'omit',
         signal: AbortSignal.any([timeout, o.shutdown]),
+        dispatcher: o.connections.requests,
         headers: { 'content-type': 'application/json', accept: 'application/json' },
       });
     } catch {

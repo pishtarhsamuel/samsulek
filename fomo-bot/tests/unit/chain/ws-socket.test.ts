@@ -12,9 +12,10 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { PUBLIC_MAINNET, type ProviderEndpoint } from '../../../src/chain/providers.ts';
 import { createStreamClient, type SocketHandlers } from '../../../src/chain/ws.ts';
-import { MAX_OPEN_SOCKETS, createWebSocketFactory } from '../../../src/chain/ws-socket.ts';
+import { MAX_OPEN_SOCKETS, createWebSocketFactory, type WebSocketOpener } from '../../../src/chain/ws-socket.ts';
 import { systemMono, systemTimers } from '../../../src/core/clock.ts';
 import { assertNoSecrets } from '../../../src/core/redact.ts';
+import { createConnections, type Connections } from '../../../src/core/connections.ts';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const SUBSCRIBE = '{"jsonrpc":"2.0","id":1,"method":"slotSubscribe"}';
@@ -75,9 +76,12 @@ before(async () => {
         peer.received.push({ opcode: f.opcode, text: f.payload.toString('utf8') });
       }
     });
-    socket.on('close', () => {
-      peer.closed = true;
-    });
+    // the client's end: this server keeps its own half, so `close` would not come
+    for (const ev of ['end', 'close']) {
+      socket.on(ev, () => {
+        peer.closed = true;
+      });
+    }
     socket.on('error', () => undefined);
     allSockets.add(socket);
     peers.push(peer);
@@ -104,7 +108,10 @@ const until = async (what: string, ok: () => boolean, ms = 2_000): Promise<void>
   }
 };
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const local = (): WebSocket => new WebSocket(`ws://127.0.0.1:${port}/`);
+const connections = createConnections();
+const local: WebSocketOpener = (_url, init) => new WebSocket(`ws://127.0.0.1:${port}/`, init);
+/** Connections that cannot be ended: the cap of P298 on its own. */
+const uncut: Connections = { ...connections, socket: () => ({ dispatcher: connections.socket().dispatcher, cut: () => undefined }) };
 
 interface Seen {
   readonly calls: string[];
@@ -132,7 +139,7 @@ const seen = (): Seen => {
 describe('the real WebSocket factory against an in-process server', () => {
   it('connects, sends a message intact, and hands text as strings and binary as ArrayBuffers', async () => {
     peers = [];
-    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, open: local });
+    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections, open: local });
     const s = seen();
     const handle = factory(PUBLIC_MAINNET.wsUrl, s.h);
     await until('open', () => s.calls.includes('open'));
@@ -151,7 +158,7 @@ describe('the real WebSocket factory against an in-process server', () => {
 
   it('after terminate() no handler runs: a close frame without the TCP close, then the server hangs up', async () => {
     peers = [];
-    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, open: local });
+    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections, open: local });
     const s = seen();
     const handle = factory(PUBLIC_MAINNET.wsUrl, s.h);
     await until('open', () => s.calls.includes('open'));
@@ -168,10 +175,36 @@ describe('the real WebSocket factory against an in-process server', () => {
     handle.terminate(); // twice is harmless
   });
 
+  it('terminate() ends the connection of a peer that went silent, so its place is free at once, and touches no other (P303)', async () => {
+    peers = [];
+    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections, open: local });
+    const stays = seen();
+    const other = factory(PUBLIC_MAINNET.wsUrl, stays.h);
+    await until('the one that stays', () => stays.calls.includes('open'));
+    for (let round = 0; round < 3; round += 1) {
+      const seven = Array.from({ length: 7 }, () => seen());
+      const handles = seven.map((s) => factory(PUBLIC_MAINNET.wsUrl, s.h));
+      await until('seven more', () => seven.every((s) => s.calls.includes('open')));
+      assert.throws(() => factory(PUBLIC_MAINNET.wsUrl, seen().h), /too many sockets/);
+      handles.forEach((h) => {
+        h.terminate(); // these peers read our close and never answer it
+        assert.equal(h.send(SUBSCRIBE), false, 'nothing is sent from that moment on, not only once the end is told');
+      });
+      const mine = peers.slice(-7);
+      await until('their ends', () => mine.every((p) => p.closed));
+      await pause(20);
+      assert.ok(seven.every((s) => s.calls.join() === 'open'), 'and the stream hears nothing of it');
+    }
+    assert.equal(peers.length, 22);
+    assert.equal(peers[0]?.closed, false);
+    assert.equal(other.send(SUBSCRIBE), true);
+    other.terminate();
+  });
+
   it('at most 8 sockets whose own close has not come, ended ones too; each that closes makes room for one (P298)', async () => {
     assert.equal(MAX_OPEN_SOCKETS, 8);
     peers = [];
-    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, open: local });
+    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections: uncut, open: local });
     const first = Array.from({ length: 8 }, () => seen());
     const handles = first.map((s) => factory(PUBLIC_MAINNET.wsUrl, s.h));
     // each client's own open, not the server's word: one ended while it still connects closes at once
@@ -211,7 +244,7 @@ describe('the real WebSocket factory against an in-process server', () => {
   });
 
   it('connections that fail count no longer: a hundred refused ones leave room (P298)', async () => {
-    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, open: () => new WebSocket('ws://127.0.0.1:1/') });
+    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections, open: () => new WebSocket('ws://127.0.0.1:1/') });
     for (let i = 0; i < 25; i += 1) {
       const four = Array.from({ length: 4 }, () => {
         const s = seen();
@@ -227,7 +260,7 @@ describe('the real WebSocket factory against an in-process server', () => {
   });
 
   it('a refused connection reaches the error or closed handler, and send is false before open', async () => {
-    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, open: () => new WebSocket('ws://127.0.0.1:1/') });
+    const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections, open: () => new WebSocket('ws://127.0.0.1:1/') });
     const s = seen();
     const handle = factory(PUBLIC_MAINNET.wsUrl, s.h);
     assert.equal(handle.send('x'), false);
@@ -238,7 +271,7 @@ describe('the real WebSocket factory against an in-process server', () => {
   it('without an opener it uses the real WebSocket (here at a closed local wss port: a failure, no network)', async () => {
     const endpoint: ProviderEndpoint = { ...PUBLIC_MAINNET, wsUrl: 'wss://127.0.0.1:1/' };
     const s = seen();
-    const handle = createWebSocketFactory({ endpoint })(endpoint.wsUrl, s.h);
+    const handle = createWebSocketFactory({ endpoint, connections })(endpoint.wsUrl, s.h);
     await until('a failure', () => s.calls.includes('error') || s.calls.includes('closed'));
     assert.ok(!s.calls.includes('open'));
     handle.terminate();
@@ -257,7 +290,7 @@ describe('the real WebSocket factory against an in-process server', () => {
     const reports: [string, unknown][] = [];
     const stream = createStreamClient({
       endpoint: PUBLIC_MAINNET,
-      socket: createWebSocketFactory({ endpoint: PUBLIC_MAINNET, open: local }),
+      socket: createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections, open: local }),
       timers: systemTimers,
       mono: systemMono,
       jitter: () => 0.123456789, // fractional, as unitInterval gives: the real timers must get whole milliseconds
@@ -275,7 +308,7 @@ describe('the real WebSocket factory against an in-process server', () => {
     assert.ok(stream.stats().generation >= 2);
     stream.stop();
     onPeer = () => undefined;
-    await until('the server sees the socket end', () => (peers[1] as Peer).closed || (peers[1] as Peer).received.some((r) => r.opcode === 8));
+    await until('the server sees the socket end', () => (peers[1] as Peer).closed);
   });
 });
 
@@ -284,11 +317,11 @@ describe('the provider URL (s.9)', () => {
 
   it('the public endpoint is wss with no key; another scheme, a user, a fragment or an unlisted query value is refused without naming the URL', () => {
     assert.equal(PUBLIC_MAINNET.wsUrl, 'wss://api.mainnet-beta.solana.com/');
-    createWebSocketFactory({ endpoint: PUBLIC_MAINNET });
+    createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections });
     for (const bad of ['ws://api.mainnet-beta.solana.com/', 'https://api.mainnet-beta.solana.com/', 'wss://user@example.com/', 'wss://u:p@example.com/', 'wss://example.com/#frag', 'wss://example.com/?api-key=QUERYVALUE0123456789', 'not a url']) {
       let message = '';
       try {
-        createWebSocketFactory({ endpoint: at(bad) });
+        createWebSocketFactory({ endpoint: at(bad), connections });
       } catch (e) {
         assert.ok(e instanceof TypeError, bad);
         message = e.message;
@@ -301,9 +334,9 @@ describe('the provider URL (s.9)', () => {
   it("a key in the query is registered as the bot's own secret; the factory opens only its checked URL", () => {
     const key = 'WSKEY-4f9d2c7a1b3e5d6f8a9b';
     const endpoint = at(`wss://rpc.example.com/?api-key=${key}`, [key]);
-    const factory = createWebSocketFactory({ endpoint, open: () => assert.fail('no socket for another URL') });
+    const factory = createWebSocketFactory({ endpoint, connections, open: () => assert.fail('no socket for another URL') });
     assert.throws(() => assertNoSecrets(`the stream url had ${key}`, 'a test line'), 'the key is refused wherever it could leak');
     assert.throws(() => factory('wss://other.example.com/', seen().h), TypeError);
-    assert.throws(() => createWebSocketFactory({ endpoint: at('wss://rpc.example.com/?k=short', ['short']) }), TypeError, 'a part too short to register');
+    assert.throws(() => createWebSocketFactory({ endpoint: at('wss://rpc.example.com/?k=short', ['short']), connections }), TypeError, 'a part too short to register');
   });
 });

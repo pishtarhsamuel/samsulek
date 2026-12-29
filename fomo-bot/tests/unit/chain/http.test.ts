@@ -16,6 +16,7 @@ import { MAINNET_GENESIS_HASH, PUBLIC_MAINNET, type ProviderEndpoint } from '../
 import type { Timers } from '../../../src/core/clock.ts';
 import { assertNoSecrets } from '../../../src/core/redact.ts';
 import { address } from '../../../src/core/solana.ts';
+import { createConnections } from '../../../src/core/connections.ts';
 
 type Handler = (req: IncomingMessage, body: string, res: ServerResponse) => void;
 let handler: Handler = (_req, _body, res) => res.end();
@@ -39,6 +40,8 @@ after(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
+const connections = createConnections();
+
 /** Timers whose timeout signals fire only when the test says so. */
 function handTimers(): Timers & { fire(): void } {
   const controllers: AbortController[] = [];
@@ -57,6 +60,7 @@ function transport(o: { endpoint?: ProviderEndpoint; timers?: Timers; shutdown?:
   const timers = o.timers ?? handTimers();
   return createHttpTransport({
     endpoint: o.endpoint ?? PUBLIC_MAINNET,
+    connections,
     timers,
     shutdown: o.shutdown ?? new AbortController().signal,
     fetchImpl: (_url, init) => fetch(`http://127.0.0.1:${port}${o.path ?? '/'}`, init),
@@ -218,7 +222,7 @@ describe('the fetch transport refuses what it must not read', () => {
         }),
         { status: 200, headers: { 'content-type': type } },
       );
-    const via = (fetchImpl: FetchLike) => createHttpTransport({ endpoint: PUBLIC_MAINNET, timers: handTimers(), shutdown: new AbortController().signal, fetchImpl });
+    const via = (fetchImpl: FetchLike) => createHttpTransport({ endpoint: PUBLIC_MAINNET, connections, timers: handTimers(), shutdown: new AbortController().signal, fetchImpl });
     assert.deepEqual(await via(broken('text/html')).post({ bodyText: BODY, timeoutMs: 5_000, maxBytes: 1_024 }), { kind: 'content-type', bytes: 0 }, 'released before reading');
     assert.deepEqual(await via(broken('application/json')).post({ bodyText: BODY, timeoutMs: 5_000, maxBytes: 1_024 }), { kind: 'too-large', bytes: 2_048 }, 'released by the reader past the cap');
   });
@@ -290,6 +294,7 @@ describe('the fetch transport ends what hangs', () => {
     assert.deepEqual(await pending, { kind: 'timeout', bytes: 0 });
     const closed = createHttpTransport({
       endpoint: PUBLIC_MAINNET,
+      connections,
       timers: handTimers(),
       shutdown: new AbortController().signal,
       fetchImpl: (_url, init) => fetch('http://127.0.0.1:1/', init), // nothing listens on port 1
@@ -297,8 +302,42 @@ describe('the fetch transport ends what hangs', () => {
     assert.deepEqual(await closed.post({ bodyText: BODY, timeoutMs: 5_000, maxBytes: 1024 }), { kind: 'transport', bytes: 0 });
   });
 
+  it("every request goes over the bot's own connections (P302): one that went silent ends at its timeout, and the next request gets an answer", { timeout: 10_000 }, async () => {
+    const asked: unknown[] = [];
+    const over = createHttpTransport({
+      endpoint: PUBLIC_MAINNET,
+      connections,
+      timers: handTimers(),
+      shutdown: new AbortController().signal,
+      fetchImpl: (_url, init) => {
+        asked.push(init.dispatcher);
+        return Promise.reject(new Error('not sent'));
+      },
+    });
+    await post(over);
+    assert.deepEqual(asked, [connections.requests]);
+    assert.equal(asked[0], connections.requests);
+    const sockets = new Set<unknown>();
+    let ended = 0;
+    handler = (req) => {
+      sockets.add(req.socket);
+      req.socket.on('close', () => (ended += 1));
+    };
+    const timers = handTimers();
+    const pending = post(transport({ timers }));
+    await new Promise((r) => setTimeout(r, 50));
+    timers.fire();
+    assert.deepEqual(await pending, { kind: 'timeout', bytes: 0 });
+    handler = (req, _body, res) => {
+      sockets.add(req.socket);
+      json(res, 200, '{}');
+    };
+    assert.equal((await post(transport())).kind, 'response');
+    assert.deepEqual([sockets.size, ended], [2, 1], 'the silent connection is gone, and the answer came over another');
+  });
+
   it('without a fetchImpl it uses the real fetch (here at a closed local https port: a transport failure, no network)', async () => {
-    const real = createHttpTransport({ endpoint: { ...PUBLIC_MAINNET, httpUrl: 'https://127.0.0.1:1/' }, timers: handTimers(), shutdown: new AbortController().signal });
+    const real = createHttpTransport({ endpoint: { ...PUBLIC_MAINNET, httpUrl: 'https://127.0.0.1:1/' }, connections, timers: handTimers(), shutdown: new AbortController().signal });
     assert.deepEqual(await real.post({ bodyText: BODY, timeoutMs: 5_000, maxBytes: 1024 }), { kind: 'transport', bytes: 0 });
   });
 

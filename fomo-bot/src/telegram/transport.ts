@@ -21,8 +21,10 @@
 // - An abort is `shutdown` when the bot stopped, else `timeout`; any other failure is `transport`. The error
 //   object is dropped unread: fetch's messages can name the URL, and with it the token.
 // It never rejects for what the network does; a call that cannot be right is a TypeError at once.
-// Production passes no fetchImpl (the global fetch); the tests point it at a local server.
+// Every call goes over the bot's own connections (core/connections.ts, PHASE3_DESIGN P302): a silent one never makes the bot
+// deaf to /panic. Production passes no fetchImpl (the global fetch); the tests point it at a local server.
 import type { Timers } from '../core/clock.ts';
+import type { Connections } from '../core/connections.ts';
 import { isOwnId } from '../core/ids.ts';
 import { parseLossless, type Json } from '../core/json.ts';
 import { registerOwnSecret } from '../core/redact.ts';
@@ -158,7 +160,7 @@ function checkedSend(r: SendRequest): string {
   return JSON.stringify(body);
 }
 
-export function createBotTransport(o: { readonly token: string; readonly timers: Timers; readonly shutdown: AbortSignal; readonly fetchImpl?: FetchLike }): BotTransport {
+export function createBotTransport(o: { readonly token: string; readonly connections: Connections; readonly timers: Timers; readonly shutdown: AbortSignal; readonly fetchImpl?: FetchLike }): BotTransport {
   const token = o.token;
   if (!botTokenShapeOk(token)) {
     throw new TypeError('the bot token is not of the shape BotFather gives (an id, a colon, 30 to 80 token characters)');
@@ -182,6 +184,7 @@ export function createBotTransport(o: { readonly token: string; readonly timers:
         redirect: 'error',
         credentials: 'omit',
         signal: AbortSignal.any([timeout, o.shutdown]),
+        dispatcher: o.connections.requests,
         headers: { 'content-type': 'application/json', accept: 'application/json' },
       });
     } catch {

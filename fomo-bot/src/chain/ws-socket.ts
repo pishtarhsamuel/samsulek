@@ -6,11 +6,13 @@
 // - the factory opens only that checked URL, with binaryType 'arraybuffer' (binary ends the socket in
 //   chain/ws.ts);
 // - the error event is dropped unread (its message can name the URL, and with it a key);
-// - terminate() detaches every handler first, then closes: after it nothing reaches the stream, even when
-//   the server sent a close frame and never closed the TCP connection (then `close` never fires);
+// - every socket has a connection of its own (core/connections.ts, PHASE3_DESIGN P303), so one that goes silent takes no
+//   other with it, and a new one never waits on it;
+// - terminate() detaches every handler first, then closes, then ends the connection itself: after it nothing reaches the
+//   stream, and a peer that went silent cannot keep the socket (a close alone waits for its answer for ever);
 // - at most MAX_OPEN_SOCKETS whose own `close` has not come, the ended ones too: a node that ignores our close would
-//   else collect them, up to its limit and a block (PHASE3_DESIGN P298). One more is refused with a throw, which
-//   chain/ws.ts takes as a failed connection (the slow backoff). If they never close, only a restart helps.
+//   else collect them, up to its limit and a block (PHASE3_DESIGN P298; a second guard since terminate() ends the
+//   connection). One more is refused with a throw, which chain/ws.ts takes as a failed connection (the slow backoff).
 // Built on Node's own WebSocket (review X, security 3, decided in 7f): it buffers a whole message before
 // chain/ws.ts can look at its size. Its bundled undici caps one message at 128 MiB (closing with 1009
 // past it; review AA, VERIFIED_FACTS s.9), so a hostile message costs at most about 128 MiB, plus its
@@ -18,12 +20,13 @@
 // that (C181), and the restart guards the rest. A
 // hand-written frame reader would need its own network file and review; revisit before Phase 8.
 // Production passes no `open`; the tests point it at a local server.
+import type { Connections, Dispatcher } from '../core/connections.ts';
 import { registerOwnSecret } from '../core/redact.ts';
 import type { ProviderEndpoint } from './providers.ts';
 import type { SocketFactory, SocketHandle } from './ws.ts';
 
 /** Opens a socket for the checked URL; the tests open a local one instead. */
-export type WebSocketOpener = (url: string) => WebSocket;
+export type WebSocketOpener = (url: string, init: { readonly dispatcher: Dispatcher }) => WebSocket;
 
 /** Four feeds, and room for those that are just ending. */
 export const MAX_OPEN_SOCKETS = 8;
@@ -53,9 +56,9 @@ function checkedWsUrl(e: ProviderEndpoint): string {
   return u.href;
 }
 
-export function createWebSocketFactory(o: { readonly endpoint: ProviderEndpoint; readonly open?: WebSocketOpener }): SocketFactory {
+export function createWebSocketFactory(o: { readonly endpoint: ProviderEndpoint; readonly connections: Connections; readonly open?: WebSocketOpener }): SocketFactory {
   const url = checkedWsUrl(o.endpoint);
-  const open: WebSocketOpener = o.open ?? ((u) => new WebSocket(u));
+  const open: WebSocketOpener = o.open ?? ((u, init) => new WebSocket(u, init));
   /** Sockets opened whose own `close` has not come. */
   let notClosed = 0;
   const factory: SocketFactory = (asked, h) => {
@@ -65,7 +68,8 @@ export function createWebSocketFactory(o: { readonly endpoint: ProviderEndpoint;
     if (notClosed >= MAX_OPEN_SOCKETS) {
       throw new Error('too many sockets are still open');
     }
-    const ws = open(url);
+    const own = o.connections.socket();
+    const ws = open(url, { dispatcher: own.dispatcher });
     notClosed += 1;
     let isClosed = false;
     ws.binaryType = 'arraybuffer';
@@ -106,6 +110,7 @@ export function createWebSocketFactory(o: { readonly endpoint: ProviderEndpoint;
       terminate: () => {
         attached = false;
         ws.close();
+        own.cut();
       },
     };
     return Object.freeze(handle);

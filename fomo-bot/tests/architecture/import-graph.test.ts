@@ -279,6 +279,9 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // the real clocks and timers: only the process entry holds them and hands them in, so every other
   // file takes the interfaces and its tests stay deterministic (step 7, CHAIN_DESIGN s.10 rule 5)
   'core/clock.ts': { allows: (rel) => rel.startsWith('cli/'), who: 'cli/ (the process entry hands the clocks in)' },
+  // step 3k-14 (PHASE3_DESIGN s.24.37, P304): the bot's own connections are made once, by the process entry; the network files
+  // are handed them
+  'core/connections.ts': { allows: (rel) => rel === 'cli/start.ts', who: 'cli/start.ts (the process entry makes the connections and hands them in, s.24.37)' },
   // Phase 3 (PHASE3_DESIGN s.10, A4): the per-boot tagger (it holds the boot key), the data plane and the pool reader
   // are made once, by the engine or the process entry; the probe's transaction builder only from the probe; FOMO's
   // addresses only where FOMO's activity is read (fomo/, ingest/) and wired (app/)
@@ -870,7 +873,19 @@ const NETWORK_FILES: Readonly<Record<string, ReadonlySet<string>>> = {
   'chain/ws-socket.ts': new Set(['WebSocket', 'URL']),
   // step 8g (ENGINE_DESIGN s.1.2): the Bot API's one door; it builds its URL as text, so not even URL or Headers
   'telegram/transport.ts': new Set(['fetch', 'AbortSignal']),
+  // step 3k-14 (PHASE3_DESIGN s.24.37, P304): makes the connections those three go over; it opens nothing itself
+  'core/connections.ts': new Set(['AbortController', 'Headers']),
 };
+/**
+ * The three statements of core/connections.ts that no rule here would allow, by their exact text (step 3k-14, P304): the one read
+ * of the global object, the one `constructor`, and what is built from it (every option by its name, so none can join them
+ * unseen, one that loosens TLS among them; a signal is all that comes from outside). In that file only, as a whole statement only, and nothing near them.
+ */
+const CONNECTIONS_STATEMENTS: ReadonlySet<string> = new Set([
+  "const made: unknown = Reflect.get(globalThis, Symbol.for('undici.globalDispatcher.2'));",
+  'const kind: unknown = made.constructor;',
+  "const one: unknown = typeof kind === 'function' ? Reflect.construct(kind, [signal === undefined ? { allowH2: false } : { allowH2: false, connect: { signal } }]) : null;",
+]);
 /** Globals that open a connection: named, in every folder, only by the network file allowed it. */
 const NETWORK_GLOBALS = new Set(['fetch', 'WebSocket', 'WebSocketStream', 'EventSource', 'XMLHttpRequest']);
 /** Modules that open connections, run code elsewhere or watch the network, with or without "node:". */
@@ -1304,6 +1319,10 @@ export function checkSource(rel: string, text: string): string[] {
     `${rel}: takes only ${names.join(', ')} from ${fileOf(spec) ?? spec}, by a static named import, and hands none of it on (s.20.1, A12; types are fine)`;
 
   const visit = (node: ts.Node): void => {
+    // step 3k-14: the exact statements of the file that makes the connections; every other line of it is held to every rule
+    if (rel === 'core/connections.ts' && ts.isVariableStatement(node) && CONNECTIONS_STATEMENTS.has(node.getText(source))) {
+      return;
+    }
     // every form that names a module: import, export ... from, import() as a call and import('...') as a type
     const moduleNamed = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier : ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) ? node.argument.literal : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
     if (namesTags(moduleNamed)) {
@@ -3580,6 +3599,57 @@ describe('architecture: imports and determinism', () => {
     assert.ok(files.length > 0, 'found the source files');
     const problems = files.flatMap((rel) => checkSource(rel, readFileSync(path.join(SRC, rel), 'utf8')));
     assert.deepEqual(problems, []);
+  });
+
+  it('CANARY: core/connections.ts reads the global object and one constructor by exact statements, and nothing else anywhere may (step 3k-14, P304)', () => {
+    const read = "const made: unknown = Reflect.get(globalThis, Symbol.for('undici.globalDispatcher.2'));";
+    const kind = 'const kind: unknown = made.constructor;';
+    const one = "const one: unknown = typeof kind === 'function' ? Reflect.construct(kind, [signal === undefined ? { allowH2: false } : { allowH2: false, connect: { signal } }]) : null;";
+    const at = 'core/connections.ts';
+    assert.deepEqual(checkSource(at, `export const f = (kind: unknown, signal?: object): unknown => {\n  ${one}\n  return one;\n};\n`), []);
+    assert.deepEqual(checkSource(at, `export const f = (): unknown => {\n  ${read}\n  return made;\n};\n`), []);
+    assert.deepEqual(checkSource(at, `export const f = (made: object): unknown => {\n  ${kind}\n  return kind;\n};\n`), []);
+    const bare = 'a bare globalThis';
+    const built = '"constructor" is not allowed';
+    const pure = 'is not allowed in core/ (pure code';
+    flaggedFor([
+      // the same text in any other file, its look-alikes included
+      ['core/x.ts', read, bare],
+      ['core/Connections.ts', read, bare],
+      ['app/x.ts', read, bare],
+      ['cli/start.ts', read, bare],
+      ['chain/http.ts', read, bare],
+      ['app/x.ts', `export const f = (made: object): unknown => {\n  ${kind}\n  return kind;\n};`, built],
+      // near them in the file itself: another key, a write, the object handed on, exported, two in one statement
+      [at, "const made: unknown = Reflect.get(globalThis, Symbol.for('undici.globalDispatcher.1'));", bare],
+      [at, "const made: unknown = Reflect.get(globalThis, 'Date');", bare],
+      [at, `${read}\nReflect.set(globalThis, Symbol.for('undici.globalDispatcher.2'), made);`, bare],
+      [at, `${read}\nexport const g = globalThis;`, bare],
+      [at, `export ${read}`, bare],
+      [at, "let made: unknown = Reflect.get(globalThis, Symbol.for('undici.globalDispatcher.2'));", bare],
+      [at, `${read.slice(0, -1)}, g = globalThis;`, bare],
+      [at, `${kind}\nexport const x = kind.constructor;`, built],
+      [at, "export const x = (made: object): unknown => made['constructor'];", built],
+      // what is built is only this: no other option, no other class
+      [at, one.replaceAll('allowH2: false', 'allowH2: true'), `Reflect ${pure}`],
+      [at, one.replace('connect: { signal }', 'connect: { signal, rejectUnauthorized: false }'), `Reflect ${pure}`],
+      [at, one.replace('connect: { signal }', 'connect'), `Reflect ${pure}`], // the options handed in from outside (review of 3k-14, security 1)
+      [at, one.replace('connect: { signal }', 'connect: { ...signal }'), `Reflect ${pure}`],
+      [at, one.replace('Reflect.construct(kind,', 'Reflect.construct(Date,'), `Reflect ${pure}`],
+      ['core/x.ts', one, `Reflect ${pure}`],
+      // it makes connections and opens none; it holds no clock and no timer
+      [at, "export const f = (): Promise<unknown> => fetch('https://x');", `fetch ${pure}`],
+      [at, "export const w = (): unknown => new WebSocket('wss://x');", `WebSocket ${pure}`],
+      [at, 'export const s = (): unknown => AbortSignal.timeout(5);', pure],
+      [at, 'export const t = (): void => { setTimeout(() => undefined, 1); };', `setTimeout ${pure}`],
+      // made once, by the process entry; every other file takes the types
+      ['chain/http.ts', "import { createConnections } from '../core/connections.ts';\nexport const c = createConnections;", 'core/connections.ts may be imported at runtime only by cli/start.ts'],
+      ['app/engine.ts', "import { createConnections } from '../core/connections.ts';\nexport const c = createConnections;", 'core/connections.ts may be imported at runtime only by cli/start.ts'],
+      ['cli/pair.ts', "import { connectionsFrom } from '../core/connections.ts';\nexport const c = connectionsFrom;", 'core/connections.ts may be imported at runtime only by cli/start.ts'],
+    ]);
+    for (const rel of ['chain/http.ts', 'chain/ws-socket.ts', 'telegram/transport.ts']) {
+      assert.deepEqual(checkSource(rel, "import type { Connections } from '../core/connections.ts';\nexport type C = Connections;"), []);
+    }
   });
 
   it('CANARY: only risk/ and app/ may import anything in risk/ at runtime (so the token issuer cannot be laundered); everyone else gets types', () => {

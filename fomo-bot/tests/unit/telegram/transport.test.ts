@@ -14,6 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import type { Timers } from '../../../src/core/clock.ts';
 import { secretKinds } from '../../../src/core/redact.ts';
+import { createConnections } from '../../../src/core/connections.ts';
 import {
   ALLOWED_UPDATES,
   BOT_API_BASE,
@@ -72,6 +73,8 @@ function handTimers(): Timers & { fire(): void; asked: number[] } {
   };
 }
 
+const connections = createConnections();
+
 /** The real fetch, with Telegram's origin swapped for the local server's (the path is kept as built). */
 const local: FetchLike = (url, init) => {
   assert.ok(url.startsWith(`${BOT_API_BASE}/`), 'every URL starts at the one constant base');
@@ -81,6 +84,7 @@ const local: FetchLike = (url, init) => {
 function transport(o: { timers?: Timers; shutdown?: AbortSignal; fetchImpl?: FetchLike; token?: string } = {}): BotTransport {
   return createBotTransport({
     token: o.token ?? TOKEN,
+    connections,
     timers: o.timers ?? handTimers(),
     shutdown: o.shutdown ?? new AbortController().signal,
     fetchImpl: o.fetchImpl ?? local,
@@ -249,7 +253,7 @@ describe('the token (s.29 item 8; C21)', () => {
       assert.deepEqual(secretKinds(`[${token}]`).filter((k) => k === 'own-secret'), [], `nothing of ${JSON.stringify(token)} was registered`);
     }
     for (const notText of [undefined, null, 7_012_345_678, { toString: () => TOKEN }]) {
-      assert.throws(() => createBotTransport({ token: notText as unknown as string, timers: handTimers(), shutdown: new AbortController().signal }), TypeError);
+      assert.throws(() => createBotTransport({ token: notText as unknown as string, connections, timers: handTimers(), shutdown: new AbortController().signal }), TypeError);
     }
     assert.equal(calls, before);
   });
@@ -493,8 +497,23 @@ describe('what hangs, what fails, and what is never sent', () => {
     assert.deepEqual(await rejecting.answerCallbackQuery({ queryId: '1' }), { kind: 'transport', method: 'answerCallbackQuery', bytes: 0 });
     // without a fetchImpl the real fetch goes to api.telegram.org: here it cannot (no network to that host in
     // tests), so this only checks the default is wired and fails as a transport failure, not a throw
-    const real = createBotTransport({ token: TOKEN, timers: { timeoutSignal: () => AbortSignal.abort(), after: () => () => undefined }, shutdown: new AbortController().signal });
+    const real = createBotTransport({ token: TOKEN, connections, timers: { timeoutSignal: () => AbortSignal.abort(), after: () => () => undefined }, shutdown: new AbortController().signal });
     assert.deepEqual(await poll(real), { kind: 'timeout', method: 'getUpdates', bytes: 0 }, 'the timeout signal was already aborted');
+  });
+
+  it("every call goes over the bot's own connections (PHASE3_DESIGN P302)", async () => {
+    const asked: unknown[] = [];
+    const over = transport({
+      fetchImpl: (_url, init) => {
+        asked.push(init.dispatcher);
+        return Promise.reject(new Error('not sent'));
+      },
+    });
+    await over.sendMessage({ chatId: 1n, text: 'hi' });
+    await over.answerCallbackQuery({ queryId: '1' });
+    await poll(over);
+    assert.equal(asked.length, 3);
+    assert.ok(asked.every((d) => d === connections.requests));
   });
 
   it('a body whose release fails is still let go, with no throw', async () => {

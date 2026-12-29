@@ -2143,6 +2143,12 @@ RISK_POLICY.md section 15. Failure modes refer to ARCHITECTURE.md section 12.
    Done in the fix round of review R8 (s.24.28), readings R730 to R733: a paste in several parts at the hidden question, Ctrl+C and the end of the input in its wait; no program is imported by another file; the words of a refused start;
    each start and stop told on the phone, nothing old told later, why a run died told by the next one; a KILL that could not be marked as new. Planted bugs: 25, all caught.
 
+   Done in step 3k-14 (s.24.37), against servers on 127.0.0.1:
+   - connections: a silent connection costs its own requests only; HTTP/1.1 alone is offered to a TLS server; `cut` ends a socket whose peer never answers, one on its way at 40 moments (ws and wss), and one not yet opened, and no other; Node's own dispatcher is neither replaced nor handed out; a Node without it is refused.
+   - http, transport: every request over the bot's own connections; the one that timed out is ended. ws-socket: three rounds of seven silent peers under the cap of eight. The architecture test: the three exact statements, and what stands near them is refused. 24 planted bugs: 23 caught, one of them only after a check was added (nothing is sent right after `terminate()`); the one left changes no answer (a second look refuses the same).
+   - runtime-check (where openssl is installed): an unsigned certificate and one for another name are refused, for reads and sockets; an open wss connection is ended.
+   - Live only (scratch scripts, not in the repository): the real bot with its connections frozen, before and after.
+
    Done in step 3k-13 (s.24.36): the group's unit and property tests with four feeds too (the rules, one to four and never five, the queue shares, the model); data-plane-feeds: the start opens four. The other plane tests follow the rule's number.
    - Not tested: the node's limit of five sockets (seen live only: a refused feed comes back).
 

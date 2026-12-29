@@ -14,6 +14,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
@@ -181,7 +182,7 @@ describe('runtimeRefusals: what refuses a start', () => {
  * A throwaway self-signed certificate for 127.0.0.1 (openssl, one day) and an HTTPS server with it, or null when
  * openssl is not on the machine. Its key lives in a temp folder for the test only and is deleted with it.
  */
-async function selfSigned(): Promise<{ readonly port: number; readonly cert: string; requests(): number; close(): Promise<void> } | null> {
+async function selfSigned(): Promise<{ readonly port: number; readonly cert: string; requests(): number; sockets(): { readonly opened: number; readonly ended: number }; close(): Promise<void> } | null> {
   const where = mkdtempSync(path.join(tmpdir(), 'fomo-tls-'));
   const cert = path.join(where, 'cert.pem');
   const keyFile = path.join(where, 'k.pem');
@@ -196,6 +197,8 @@ async function selfSigned(): Promise<{ readonly port: number; readonly cert: str
     return null;
   }
   let n = 0;
+  let ended = 0;
+  const upgraded: { destroy(): unknown }[] = [];
   let https: ReturnType<typeof createHttpsServer>;
   try {
     https = createHttpsServer({ cert: readFileSync(cert), key: readFileSync(keyFile) }, (req, res) => {
@@ -205,6 +208,15 @@ async function selfSigned(): Promise<{ readonly port: number; readonly cert: str
       res.end('{"ok":true,"result":[]}');
     });
     const server = https;
+    // a WebSocket's peer that says yes and then nothing more, not even to a close
+    server.on('upgrade', (req, socket) => {
+      const accept = createHash('sha1').update(`${String(req.headers['sec-websocket-key'])}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+      upgraded.push(socket);
+      socket.on('error', () => undefined);
+      socket.on('end', () => (ended += 1));
+      socket.resume();
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    });
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', resolve);
@@ -218,8 +230,10 @@ async function selfSigned(): Promise<{ readonly port: number; readonly cert: str
     port: (https.address() as AddressInfo).port,
     cert,
     requests: () => n,
+    sockets: () => ({ opened: upgraded.length, ended }),
     close: async () => {
       https.closeAllConnections();
+      upgraded.forEach((s) => s.destroy());
       await new Promise<void>((resolve) => https.close(() => resolve()));
       rmSync(where, { recursive: true, force: true });
     },
@@ -260,9 +274,10 @@ describe('the canary: real processes, a canary token, a local server (research s
         '  process.exit(REFUSAL_EXIT_CODE);',
         '}',
         `const { createBotTransport } = await import('${url('telegram/transport.ts')}');`,
+        `const { createConnections } = await import('${url('core/connections.ts')}');`,
         'const timers = { timeoutSignal: (ms) => AbortSignal.timeout(ms), after: () => () => undefined };',
         `const fetchImpl = (u, init) => fetch(u.replace('https://api.telegram.org', 'http://127.0.0.1:${port}'), init);`,
-        `const t = createBotTransport({ token: process.argv[2], timers, shutdown: new AbortController().signal, fetchImpl });`,
+        `const t = createBotTransport({ token: process.argv[2], connections: createConnections(), timers, shutdown: new AbortController().signal, fetchImpl });`,
         'const o = await t.getUpdates({ offset: null, limit: 1 });',
         "process.stdout.write(o.kind + '\\n');",
       ].join('\n'),
@@ -398,6 +413,47 @@ describe('the canary: real processes, a canary token, a local server (research s
       assert.equal((await run('tls.mjs', { NODE_TLS_REJECT_UNAUTHORIZED: '0' })).out, 'reached', 'with =0 anyone in the middle reads the token in the path');
       assert.equal((await run('tls.mjs', { NODE_EXTRA_CA_CERTS: tls.cert })).out, 'reached', 'an extra CA is trusted for the token too');
       assert.equal(tls.requests(), before + 2);
+    } finally {
+      await tls.close();
+    }
+  });
+
+  it("the bot's own connections check TLS as Node's do (PHASE3_DESIGN P304; if openssl is here): a certificate nobody signed is refused, and a known one for another name, for reads and for sockets; and an open wss connection is ended by cut()", { timeout: 30_000 }, async (t) => {
+    const tls = await selfSigned();
+    if (tls === null) {
+      t.skip('no openssl on this machine');
+      return;
+    }
+    try {
+      writeFileSync(
+        path.join(dir, 'own.mjs'),
+        [
+          `const { createConnections } = await import('${pathToFileURL(path.join(SRC, 'core/connections.ts')).href}');`,
+          'const c = createConnections();',
+          "const why = (e) => e?.cause?.code ?? e?.code ?? 'no code';",
+          `const read = (host) => fetch('https://' + host + ':${tls.port}/', { method: 'POST', body: '{}', dispatcher: c.requests }).then(() => 'reached', why);`,
+          'const socket = (host) => new Promise((resolve) => {',
+          '  const own = c.socket();',
+          `  const w = new WebSocket('wss://' + host + ':${tls.port}/', { dispatcher: own.dispatcher });`,
+          "  let said = 'refused';",
+          '  w.onopen = () => {',
+          '    w.close();',
+          '    setTimeout(() => {',
+          "      said = w.readyState === WebSocket.CLOSED ? 'closed by itself' : 'cut';",
+          '      own.cut();',
+          '    }, 200);',
+          '  };',
+          '  w.onerror = () => undefined;',
+          '  w.onclose = () => resolve(said);',
+          '});',
+          "const out = [await read('127.0.0.1'), await read('localhost'), await socket('127.0.0.1'), await socket('localhost')];",
+          "process.stdout.write(out.join(' '));",
+        ].join('\n'),
+      );
+      assert.equal((await run('own.mjs', {}, REQUIRED_EXEC_ARGV)).out, 'DEPTH_ZERO_SELF_SIGNED_CERT DEPTH_ZERO_SELF_SIGNED_CERT refused refused');
+      assert.deepEqual([tls.requests(), tls.sockets()], [0, { opened: 0, ended: 0 }], 'nothing of a request reached it');
+      assert.equal((await run('own.mjs', { NODE_EXTRA_CA_CERTS: tls.cert }, REQUIRED_EXEC_ARGV)).out, 'reached ERR_TLS_CERT_ALTNAME_INVALID cut refused');
+      assert.deepEqual([tls.requests(), tls.sockets()], [1, { opened: 1, ended: 1 }]);
     } finally {
       await tls.close();
     }

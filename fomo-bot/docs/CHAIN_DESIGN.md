@@ -33,7 +33,7 @@ payer). The window behind the header limits is UNVERIFIED and assumed to be 10 s
 | chain/budget.ts, chain/rpc.ts, chain/decode.ts | the governor; request encoding, envelope and error classification; one strict decoder per method | pure; injected `MonoClock` |
 | chain/client.ts, chain/ws.ts | the paper `ReadClient` (given an `HttpTransport`); the stream state machine (given a `SocketFactory`) | pure |
 | chain/time.ts, chain/expiry.ts | `toChainTime` (contract 8's reading, used by `chainTime`); `provablyExpired` | pure |
-| chain/http.ts, chain/ws-socket.ts | the only file naming `fetch`; the only file naming `WebSocket` | network files |
+| chain/http.ts, chain/ws-socket.ts | the only file naming `fetch`; the only file naming `WebSocket`; both over the bot's own connections (core/connections.ts, PHASE3_DESIGN P302, P303) | network files |
 | app/time-guard.ts | the production `TimeGuard` and the `GuardedClock` | app/ |
 
 "Pure" means the existing PURE rules of `tests/architecture/import-graph.test.ts`: no timers, no
@@ -420,7 +420,9 @@ Clock (contract 8, security 5, security W1 note 4):
 1. `PURE.chain = []`, except `NETWORK_FILES`: `chain/http.ts` may name `fetch`, `AbortSignal`,
    `URL`, `Headers`; `chain/ws-socket.ts` may name `WebSocket`, `URL`. Canaries: `setTimeout` in
    chain/budget.ts, `process.env` in chain/client.ts, `fetch` in chain/client.ts, `WebSocket` in
-   chain/ws.ts.
+   chain/ws.ts. Since step 3k-14 core/connections.ts makes the connections these files go over (PHASE3_DESIGN
+   s.24.37, P304): it may name `AbortController` and `Headers`, opens nothing itself, and is the one exception to
+   the bare-`globalThis` rule below, by the exact text of its three statements.
 2. Network door, in every folder: the globals `fetch`, `WebSocket`, `WebSocketStream`, `EventSource`,
    `XMLHttpRequest`, also as `globalThis.x` or `global.x`, and imports (static, `import type` excepted,
    or dynamic with a literal) of `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`,
@@ -1027,7 +1029,8 @@ Conditions, each due by the sub-step or phase named:
     a test (review Y risk 1's second half).
 - Before Phase 7's soak (or with 7h): security 2, sockets terminated but still open (undici has no close
   timeout) are counted through an internal close listener; above a few, an event and the stream stops. Done in
-  step 3k-10 (PHASE3_DESIGN P298: at most 8, a ninth is refused), but for the event.
+  step 3k-10 (PHASE3_DESIGN P298: at most 8, a ninth is refused), but for the event. Since step 3k-14 `terminate()`
+  ends the connection itself (P303), so a silent peer no longer keeps one.
 - Phase 3:
   - Risk 2: a result says whether the feed knew the slot; the exit loop treats such an age as unknown and
     refuses a context slot lower than the last one used for that account.
