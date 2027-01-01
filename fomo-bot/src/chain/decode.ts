@@ -21,12 +21,14 @@
 // simulateTransaction (its 14 value keys required, `accounts` and `innerInstructions` null since we ask
 // for neither, and `executed` false when the run proves nothing: no fee, or no units and no logs).
 // Step 7h-4 (s.30.5): a logsNotification's result, exactly `{context: {slot}, value: {signature, err, logs}}`,
-// its log lines untrusted text.
+// its log lines untrusted text. Step 3k-15 (PHASE3_DESIGN s.24.39): a blockNotification's result, one such reading for
+// each of its transactions, the signature taken from the bytes.
 // What a refusal means for the caller (a 'chain-shape' event, nothing used) is the client's (7e). Pure.
 import type { Json } from '../core/json.ts';
 import { base58Exact, base58Upto, base64Strict } from '../core/encode.ts';
 import { address, blockHeight, signature, slot, type Address, type BlockHeight, type Signature, type Slot } from '../core/solana.ts';
 import { lamports, microLamportsPerCu, tokenUnits, U64_MAX, type Lamports, type MicroLamportsPerCu, type TokenUnits } from '../core/units.ts';
+import { readWire, versionHolds } from './tx-wire.ts';
 import { checkProgramQuery, MAX_ACCOUNT_BYTES, MAX_KEYS, MAX_SIGNATURES, MAX_SIM_TX_BYTES, type DataSlice, type ProgramQuery, type SignaturesQuery } from './rpc.ts';
 
 /** getRecentPrioritizationFees gives one entry per cached slot, at most 150 (MAX_NUM_RECENT_BLOCKS). */
@@ -80,7 +82,6 @@ const txName = (n: string): string => (TX_ERROR_NAMES.includes(n) ? n : UNKNOWN)
 const ixName = (n: string): string => (IX_ERROR_NAMES.includes(n) ? n : UNKNOWN);
 /** A version 1 transaction's limit (solana_message::v1::MAX_TRANSACTION_SIZE, VERIFIED_FACTS s.10). */
 const MAX_TX_BYTES = 4_096;
-const V0_PREFIX = 0x80;
 /** Account keys, balances and token balances per transaction, at most (an index is a u8). */
 const MAX_TX_ACCOUNTS = 256;
 /** A program's return data, at most (MAX_RETURN_DATA). */
@@ -813,22 +814,6 @@ function readMeta(v: Json | undefined): TxMeta | 'lines' | null {
 }
 
 /**
- * Whether the first bytes say this version: a signature count of 1 to 127, then the message's prefix,
- * legacy (below 0x80) or 0 (exactly 0x80). A version 1 transaction (0x81 first) never gets here (U18).
- */
-function versionHolds(bytes: Uint8Array, version: 'legacy' | 0): boolean {
-  const first = Number(bytes[0]); // the caller checked at least 1 byte
-  if (!(first >= 1 && first < V0_PREFIX)) {
-    return false;
-  }
-  const prefix = bytes[1 + first * 64];
-  if (prefix === undefined) {
-    return false;
-  }
-  return prefix === V0_PREFIX ? version === 0 : prefix < V0_PREFIX && version === 'legacy';
-}
-
-/**
  * getTransaction (version 1, base64) for the signature asked with: null is `{found: false}`, an answer.
  * The transaction must be that one: a legacy or v0 transaction (at most 1,232 bytes) whose first signature
  * is `asked`. A version 1 transaction is `shape` until its signature layout is recorded (U18): nothing ties
@@ -964,4 +949,61 @@ export function decodeLogsResult(r: Json): Decoded<LogsResult> {
     return SHAPE;
   }
   return ok(Object.freeze({ slot: slot(s), signature: signature(sig), err, logs }));
+}
+
+// ---- step 3k-15: the block subscription's notification (chain/ws.ts reads the envelope around it)
+
+/** The most trades of one note that are read; the most seen in one slot is 33 (PHASE3_DESIGN s.24.39). */
+export const MAX_BLOCK_TRADES = 256;
+
+/** One transaction of a block note, or null when it is not in the recorded shape or does not hold the marker. */
+function readBlockTrade(v: Json, at: Slot, marker: Address, markerBytes: Uint8Array): LogsResult | null {
+  const t = exact(v, ['transaction', 'meta', 'version']);
+  const wire = t === null ? null : t['transaction'];
+  const meta = t === null ? null : withKeys(t['meta'], ['err', 'logMessages', 'loadedAddresses']);
+  if (t === null || meta === null || !isList(wire) || wire.length !== 2 || wire[1] !== 'base64' || typeof wire[0] !== 'string') {
+    return null;
+  }
+  const told = t['version'];
+  const version = told === 'legacy' ? 'legacy' : told === 0n ? 0 : told === 1n ? 1 : null;
+  const bytes = version === null ? null : base64Strict(wire[0], version === 1 ? MAX_TX_BYTES : MAX_SIM_TX_BYTES);
+  const tx = version === null || bytes === null ? null : readWire(bytes, version, markerBytes);
+  const err = readErr(meta['err'] as Json);
+  const logs = listOf(meta['logMessages'], MAX_LOG_LINES, readLogLine);
+  const loaded = readLoaded(meta['loadedAddresses']);
+  if (tx === null || err === undefined || logs === null || loaded === null) {
+    return null;
+  }
+  // a node that ignored our filter; a key out of a lookup table counts, or anybody could make gaps with one
+  if (!tx.names && !loaded.writable.includes(marker) && !loaded.readonly.includes(marker)) {
+    return null;
+  }
+  return Object.freeze({ slot: at, signature: tx.signature, err, logs });
+}
+
+/**
+ * A blockNotification's `params.result`: exactly `{context: {slot}, value: {slot, block, err}}` (VERIFIED_FACTS s.2), err
+ * null, of the block its `transactions` only, at most MAX_BLOCK_TRADES. Each that reads is a LogsResult, and each that
+ * does not is null in its place, so the caller can count it as lost and keep the others. Nothing else of a transaction
+ * leaves this file (D13). No context is returned: a trade's slot is no reading of the tip.
+ */
+export function decodeBlockResult(r: Json, marker: Address): Decoded<readonly (LogsResult | null)[]> {
+  const markerBytes = typeof marker === 'string' ? base58Exact(marker, 32) : null;
+  if (markerBytes === null) {
+    throw new TypeError('decodeBlockResult takes the address it was asked with');
+  }
+  const top = exact(r, ['context', 'value']);
+  const context = top === null ? null : exact(top['context'], ['slot']);
+  const value = top === null ? null : exact(top['value'], ['slot', 'block', 'err']);
+  const block = value === null ? null : withKeys(value['block'], ['transactions']);
+  if (context === null || value === null || block === null || value['err'] !== null) {
+    return SHAPE;
+  }
+  const s = value['slot'];
+  const transactions = block['transactions'];
+  if (!isU63(context['slot']) || !isU63(s) || !isList(transactions) || transactions.length > MAX_BLOCK_TRADES) {
+    return SHAPE;
+  }
+  const at = slot(s);
+  return ok(Object.freeze(transactions.map((t) => readBlockTrade(t, at, marker, markerBytes))));
 }

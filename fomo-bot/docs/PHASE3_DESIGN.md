@@ -11496,3 +11496,10 @@ Nothing but the `LogsNote` leaves the decoder: other people's keys and balances 
 - **Q2 (owner, for Phase 7): is a memory limit of 1 GiB on the server all right?** With less, a hostile node can force a restart.
 - **Q3 (risk-guardian): may a second source that is stuck far behind hold up exits?** Kept as today: when two sources contradict each other, the bot believes neither.
 - **Q4 (main session): does P311 take the cut notes too?** Without that, no window over cut notes completes and no baseline is learned. Whether getTransaction at either node gives uncut logs is not verified.
+
+**As built (3k-15b: steps 2 and 3; nothing uses them yet).** `chain/tx-wire.ts`, `decodeBlockResult` and the mode `block` of `chain/ws.ts`, tests first. What differs from the design above:
+- **P318: the marker may also be loaded through a lookup table.** The reader looks in the transaction's own keys first, then in the note's `meta.loadedAddresses` (both lists checked). The node sends the note because the marker is there, so a marker in neither is a broken note. So nobody can make gaps just by naming the marker through a table; a trade of no venue is not FOMO's either way, and the venue frames decide as today.
+- `readWire(bytes, version, wanted)` gives `{ signature, names }` and no list of keys: no other person's key leaves the reader (D13). `versionHolds` moved there from `decode.ts`. Its config mask takes the 5 bits of SIMD-0385 only, the price with both of its bits or none.
+- `longestChars` is not built: the cap is 8 times the longest note of 29 minutes, and `dropped.oversize` says when one is over it.
+- The architecture test holds `tx-wire.ts` to `chain/decode.ts` and its imports to `core/encode.ts` and `core/solana.ts`.
+- Planted bugs: 47, all caught, one of them after one more test (the top bytes of the mask).

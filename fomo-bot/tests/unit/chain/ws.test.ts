@@ -920,6 +920,7 @@ describe('backoff, flapping and stop', () => {
       stallMs: 5_000,
       watchdogEveryMs: 1_000,
       maxMessageChars: 65_536,
+      maxBlockMessageChars: 1_048_576, // P316
       maxClientMessageBytes: 4_000,
       backoffMinMs: 1_000,
       backoffMaxMs: 60_000,

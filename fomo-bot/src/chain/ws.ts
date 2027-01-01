@@ -39,12 +39,16 @@
 // subscription whose end the node never confirmed, review AF). It does not stop a node that floods every socket: such
 // a node keeps the stream over its share almost all the time, recycle or not (R1 security 6). That fails closed: P0
 // keeps its room, P1 to P4 starve and every vet is refused; 3h alerts on 2 or more share recycles in 15 minutes (C56).
+// Step 3k-15 (PHASE3_DESIGN s.24.39, P313): `mode` 'block' asks with blockSubscribe instead (PublicNode's logs feed loses
+// whole slots, its block feed fewer). One message then holds every trade of a slot: each becomes a note with the next
+// `seq`, one that does not read takes its number and is counted, and a message may be 1,048,576 characters long. The rest
+// is the same, so what this file calls logs is the trades' subscription in both modes.
 import type { MonoClock, Timers } from '../core/clock.ts';
 import { parseLossless, type Json } from '../core/json.ts';
 import { address, type Address, type Signature, type Slot } from '../core/solana.ts';
 import type { BudgetGovernor } from './budget.ts';
 import type { SlotReporter } from './client.ts';
-import { decodeLogsResult, type LogsResult, type TxError, type UntrustedText } from './decode.ts';
+import { decodeBlockResult, decodeLogsResult, type LogsResult, type TxError, type UntrustedText } from './decode.ts';
 import type { ChainEvent, ChainEventCode, ChainEvents } from './events.ts';
 import type { ProviderEndpoint } from './providers.ts';
 
@@ -55,6 +59,8 @@ export const STREAM_RULES = Object.freeze({
   stallMs: 5_000,
   watchdogEveryMs: 1_000,
   maxMessageChars: 65_536,
+  /** The block mode's: 8 times the longest seen (133 KB), and at about 27 KB a trade some 38 trades of one slot (P316). */
+  maxBlockMessageChars: 1_048_576,
   /** The node ends the connection at 4,096 bytes; ours stop short of it. */
   maxClientMessageBytes: 4_000,
   backoffMinMs: 1_000,
@@ -144,15 +150,15 @@ export interface StreamStats {
   readonly logs: LogsStats;
 }
 
-/** One logsNotification of a subscription of ours: in memory for its consumer only (D13, review AD security 6). */
+/** One transaction told by a subscription of ours: in memory for its consumer only (D13, review AD security 6). */
 export interface LogsNote {
   /** The index, in the `logs` option, of the address this subscription mentions. */
   readonly sub: number;
   /** The subscribe round of its subscription: a new round means the notes between may be missing. */
   readonly round: number;
   /**
-   * Every notification of a mapped subscription gets the next number, kept or lost (a full queue, a
-   * malformed result): a jump between two notes is a gap (review AE, risk 1).
+   * Every notification of a mapped subscription gets the next number, and in the block mode every trade of it, kept
+   * or lost (a full queue, a malformed one): a jump between two notes is a gap (review AE, risk 1).
    */
   readonly seq: number;
   readonly generation: number;
@@ -174,6 +180,9 @@ export interface StreamClient {
   drainLogs(max: number): readonly LogsNote[];
 }
 
+/** How the trades are asked for: logsSubscribe (one message a trade) or blockSubscribe (one message a slot). */
+export type FeedMode = 'logs' | 'block';
+
 export interface StreamClientOptions {
   readonly endpoint: ProviderEndpoint;
   readonly socket: SocketFactory;
@@ -186,6 +195,8 @@ export interface StreamClientOptions {
   readonly events: ChainEvents;
   /** The addresses to subscribe the logs of, at most 2, each once (one logsSubscribe each). */
   readonly logs?: readonly Address[];
+  /** Absent: 'logs'. */
+  readonly mode?: FeedMode;
   /** True: the group has no feed and none on its way, so this one, healthy until the peer ended it, starts now (P300). Absent, throwing or anything else: the fast wait. */
   readonly alone?: () => boolean;
   /** Only tighter than STREAM_RULES' own: a test reaches the size check, chain/ws-group.ts shares one queue's room among its feeds (P293). */
@@ -201,6 +212,41 @@ const SUBSCRIBE = '{"jsonrpc":"2.0","id":1,"method":"slotSubscribe"}';
 const FIRST_LOGS_ID = 2n;
 /** As every HTTP read (s.5, R6); the move to 'finalized' is its own reviewed step (s.30.4a). */
 const LOGS_COMMITMENT = 'confirmed';
+
+/** What the two modes do differently (P313). */
+interface Mode {
+  readonly subscribe: string;
+  readonly unsubscribe: string;
+  readonly note: string;
+  readonly maxChars: number;
+  params(a: Address): string;
+  /** The trades of a note's result, null for one that does not read; null: the whole note does not. */
+  read(result: Json, a: Address): readonly (LogsResult | null)[] | null;
+}
+const MODES: Readonly<Record<FeedMode, Mode>> = Object.freeze({
+  logs: Object.freeze({
+    subscribe: 'logsSubscribe',
+    unsubscribe: 'logsUnsubscribe',
+    note: 'logsNotification',
+    maxChars: R.maxMessageChars,
+    params: (a: Address) => `[{"mentions":["${a}"]},{"commitment":"${LOGS_COMMITMENT}"}]`,
+    read: (result: Json) => {
+      const d = decodeLogsResult(result);
+      return d.ok ? [d.value] : null;
+    },
+  }),
+  block: Object.freeze({
+    subscribe: 'blockSubscribe',
+    unsubscribe: 'blockUnsubscribe',
+    note: 'blockNotification',
+    maxChars: R.maxBlockMessageChars,
+    params: (a: Address) => `[{"mentionsAccountOrProgram":"${a}"},{"commitment":"${LOGS_COMMITMENT}","encoding":"base64","transactionDetails":"full","maxSupportedTransactionVersion":1,"showRewards":false}]`,
+    read: (result: Json, a: Address) => {
+      const d = decodeBlockResult(result, a);
+      return d.ok ? d.value : null;
+    },
+  }),
+});
 
 type Obj = Readonly<Record<string, Json>>;
 
@@ -251,7 +297,7 @@ function readNotification(o: Obj): { readonly slot: bigint; readonly subscriptio
   return { slot, subscription: params['subscription'] };
 }
 
-/** A logsNotification's subscription and its result still unread, or null when the envelope is not exact. */
+/** A note's subscription and its result still unread, or null when the envelope is not exact. */
 function readLogsEnvelope(o: Obj): { readonly subscription: bigint; readonly result: Json } | null {
   const top = exact(o, ['jsonrpc', 'method', 'params']);
   const params = top === null ? null : exact(top['params'], ['result', 'subscription']);
@@ -298,6 +344,11 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   const queueMax = tightened('logsQueueMax');
   const queueMaxBytes = tightened('logsQueueMaxBytes');
   const logs = checkedLogs(o.logs);
+  const named = o.mode ?? 'logs';
+  if (!Object.hasOwn(MODES, named)) {
+    throw new TypeError('mode: logs or block');
+  }
+  const mode = MODES[named];
   const provider = o.endpoint.id;
   let state: StreamState = 'idle';
   let generation = 0;
@@ -467,7 +518,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     for (const [index, a] of logs.entries()) {
       const id = nextId;
       nextId += 1n;
-      const r = put(`{"jsonrpc":"2.0","id":${id},"method":"logsSubscribe","params":[{"mentions":["${a}"]},{"commitment":"${LOGS_COMMITMENT}"}]}`);
+      const r = put(`{"jsonrpc":"2.0","id":${id},"method":"${mode.subscribe}","params":${mode.params(a)}}`);
       if (r === 'too-large') {
         refused(); // only this one is off: slotSubscribe and the stream stay (review AA, risk 4)
         continue;
@@ -487,7 +538,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     const id = nextId;
     nextId += 1n;
     requests.set(id, { kind: 'unsub', ending });
-    if (put(`{"jsonrpc":"2.0","id":${id},"method":"logsUnsubscribe","params":[${sub}]}`) !== 'sent') {
+    if (put(`{"jsonrpc":"2.0","id":${id},"method":"${mode.unsubscribe}","params":[${sub}]}`) !== 'sent') {
       fail(g); // the logs must stop: a new socket subscribes none while they are shed
       return false;
     }
@@ -599,7 +650,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     }
   };
 
-  /** A logsNotification: queued when it is ours; never the watchdog's beat, never the slot feed. */
+  /** A note of the trades: each trade queued when it is ours; never the watchdog's beat, never the slot feed. */
   const onLogs = (g: number, msg: Obj, chars: number): void => {
     const env = readLogsEnvelope(msg);
     if (env === null) {
@@ -617,24 +668,26 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       }
       return;
     }
-    logsSeq += 1; // ours: its number is taken whether it is kept or lost, so a gap shows
-    const seq = logsSeq;
-    const d = decodeLogsResult(env.result);
-    if (!d.ok) {
-      dropped.malformed += 1;
-      logsMalformed += 1;
-      return;
+    const trades = mode.read(env.result, logs[index] as Address) ?? [null]; // a note that does not read: one number, lost
+    const kept = trades.reduce((n, v) => n + Number(v !== null), 0);
+    for (const v of trades) {
+      logsSeq += 1; // ours: its number is taken whether it is kept or lost, so a gap shows
+      if (v === null) {
+        dropped.malformed += 1;
+        logsMalformed += 1;
+        continue;
+      }
+      // its lines cost the heap more than its characters (an empty one about 64 bytes; review AE, security 1); the text of
+      // the message may live as long as any line of it, so the trades kept of it are charged the whole of it between them
+      const bytes = Math.ceil((R.logsBytesPerChar * chars) / kept) + R.logsBytesPerLine * v.logs.length + R.logsBytesPerNote;
+      if (queue.length >= queueMax || queuedBytes + bytes > queueMaxBytes) {
+        logsDropped += 1;
+        continue;
+      }
+      queue.push(Object.freeze({ sub: index, round: logsRound, seq: logsSeq, generation: g, slot: v.slot, signature: v.signature, err: v.err, logs: v.logs }));
+      queueBytes.push(bytes);
+      queuedBytes += bytes;
     }
-    const v = d.value;
-    // its lines cost the heap more than its characters (an empty one about 64 bytes; review AE, security 1)
-    const bytes = R.logsBytesPerChar * chars + R.logsBytesPerLine * v.logs.length + R.logsBytesPerNote;
-    if (queue.length >= queueMax || queuedBytes + bytes > queueMaxBytes) {
-      logsDropped += 1;
-      return;
-    }
-    queue.push(Object.freeze({ sub: index, round: logsRound, seq, generation: g, slot: v.slot, signature: v.signature, err: v.err, logs: v.logs }));
-    queueBytes.push(bytes);
-    queuedBytes += bytes;
   };
 
   /**
@@ -659,12 +712,12 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   };
 
   const onText = (g: number, text: string): void => {
-    const bytes = text.length > R.maxMessageChars ? text.length * 3 : ENCODER.encode(text).byteLength;
+    const bytes = text.length > mode.maxChars ? text.length * 3 : ENCODER.encode(text).byteLength;
     share(g, o.budget.chargeStream(bytes));
     if (g !== generation) {
       return; // shedding or the logs' return ended this socket
     }
-    if (text.length > R.maxMessageChars) {
+    if (text.length > mode.maxChars) {
       dropped.oversize += 1;
       emit('chain-ws-oversize');
       return;
@@ -682,7 +735,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
       return;
     }
     if (Object.hasOwn(msg, 'method')) {
-      if (msg['method'] === 'logsNotification') {
+      if (msg['method'] === mode.note) {
         onLogs(g, msg, text.length);
       } else {
         onSlot(msg);

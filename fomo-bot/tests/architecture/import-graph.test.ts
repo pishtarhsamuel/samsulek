@@ -263,6 +263,8 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
   // alone: a stream beside it would take a place of the node's few and more of its bytes
   'chain/ws-group.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (one group of connections per process, s.24.32)' },
   'chain/ws.ts': { allows: (rel) => rel === 'chain/ws-group.ts', who: 'chain/ws-group.ts (which makes every connection, s.24.32)' },
+  // step 3k-15 (PHASE3_DESIGN s.24.39): a transaction's bytes are read where an answer of a node is decoded, nowhere else
+  'chain/tx-wire.ts': { allows: (rel) => rel === 'chain/decode.ts', who: 'chain/decode.ts (a node\'s answers are decoded in one file, s.24.39)' },
   // the Telegram door (step 8g, ENGINE_DESIGN s.1.2): the transport gets the bot token, so only the process entry
   // makes it and hands it to the loop; the decoder and the owner check (the only maker of an OwnerUpdate) only from
   // the loop; the loop itself only from the process entry
@@ -633,6 +635,11 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
   'chain/ws-group.ts': {
     files: ['chain/ws.ts'],
     why: 'the group looks at the connections it makes and reaches nothing else: no client, no governor, no gap ledger (s.24.32)',
+  },
+  // step 3k-15 (PHASE3_DESIGN s.24.39): the reader of a transaction's bytes is arithmetic over them
+  'chain/tx-wire.ts': {
+    files: ['core/encode.ts', 'core/solana.ts'],
+    why: 'the reader of a transaction\'s bytes reaches nothing else: no decoder, no request, no client (s.24.39)',
   },
   // step 3h-3 (PHASE3_DESIGN s.21.12, A12): the limiter is handed its clock, its sink and its latch, the tally its clock
   // and the vet it wraps; both import nothing at run time (types are free)
@@ -8990,6 +8997,22 @@ describe('architecture: step 3h-5 (PHASE3_DESIGN s.21.12: one client, one stream
     ] as const) {
       assert.deepEqual(checkSource(rel, text), [], `should allow ${rel}: ${text}`);
     }
+  });
+});
+
+describe('architecture: a transaction\'s bytes (step 3k-15; PHASE3_DESIGN s.24.39)', () => {
+  it('CANARY: chain/tx-wire.ts is used by chain/decode.ts alone and imports core/encode.ts and core/solana.ts only', () => {
+    const one = 'chain/tx-wire.ts may be imported at runtime only by chain/decode.ts';
+    const runs = 'may import at runtime only core/encode.ts, core/solana.ts';
+    flaggedFor([
+      ['chain/ws.ts', "import { readWire } from './tx-wire.ts';\nexport const f = readWire;", one],
+      ['ingest/notes.ts', "import { readWire } from '../chain/tx-wire.ts';\nexport const f = readWire;", one],
+      ['app/data-plane.ts', "export * from '../chain/tx-wire.ts';", one],
+      ['chain/tx-wire.ts', "import { calls } from './rpc.ts';\nexport const f = calls;", runs],
+      ['chain/tx-wire.ts', "import { parseLossless } from '../core/json.ts';\nexport const f = parseLossless;", runs],
+      ['chain/tx-wire.ts', "export const f = (b: Uint8Array): unknown => Buffer.from(b);", 'Buffer'],
+    ]);
+    assert.deepEqual(checkSource('chain/decode.ts', "import { readWire } from './tx-wire.ts';\nexport const f = (b: Uint8Array): unknown => readWire(b, 1, b);"), []);
   });
 });
 
