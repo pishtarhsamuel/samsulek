@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { createHttpTransport, MAX_RESPONSE_BYTES, type FetchLike, type HttpOutcome } from '../../../src/chain/http.ts';
 import { MAX_REQUEST_BYTES, METHOD_TABLE } from '../../../src/chain/limits.ts';
-import { MAINNET_GENESIS_HASH, PUBLIC_MAINNET, type ProviderEndpoint } from '../../../src/chain/providers.ts';
+import { MAINNET_GENESIS_HASH, PUBLICNODE, PUBLIC_MAINNET, type ProviderEndpoint } from '../../../src/chain/providers.ts';
 import type { Timers } from '../../../src/core/clock.ts';
 import { assertNoSecrets } from '../../../src/core/redact.ts';
 import { address } from '../../../src/core/solana.ts';
@@ -383,6 +383,10 @@ describe('the provider URL (s.9)', () => {
   it('the public endpoint is https with no key; another scheme, a user, a fragment or a query value that is not a registered secret is refused', () => {
     assert.deepEqual(PUBLIC_MAINNET, { id: 'public-mainnet', httpUrl: 'https://api.mainnet-beta.solana.com', wsUrl: 'wss://api.mainnet-beta.solana.com/', secretParts: [] });
     assert.ok(Object.isFrozen(PUBLIC_MAINNET) && Object.isFrozen(PUBLIC_MAINNET.secretParts));
+    // the live feed's, without a key as well (PHASE3_DESIGN s.24.39, P305; VERIFIED_FACTS s.2)
+    assert.deepEqual(PUBLICNODE, { id: 'publicnode', httpUrl: 'https://solana-rpc.publicnode.com', wsUrl: 'wss://solana-rpc.publicnode.com/', secretParts: [] });
+    assert.ok(Object.isFrozen(PUBLICNODE) && Object.isFrozen(PUBLICNODE.secretParts));
+    transport({ endpoint: PUBLICNODE });
     // the mainnet-beta genesis hash (VERIFIED_FACTS s.9, two sources), a canonical 32-byte value
     assert.equal(MAINNET_GENESIS_HASH, '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d');
     assert.equal(address(MAINNET_GENESIS_HASH), MAINNET_GENESIS_HASH);

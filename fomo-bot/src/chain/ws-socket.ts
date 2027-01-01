@@ -16,8 +16,8 @@
 // Built on Node's own WebSocket (review X, security 3, decided in 7f): it buffers a whole message before
 // chain/ws.ts can look at its size. Its bundled undici caps one message at 128 MiB (closing with 1009
 // past it; review AA, VERIFIED_FACTS s.9), so a hostile message costs at most about 128 MiB, plus its
-// string and a copy, and since step 3k-13 on four sockets at once: Phase 7's memory limit must be set for
-// that (C181), and the restart guards the rest. A
+// string and a copy (about 870 MiB for the whole process, s.24.39 section 3): Phase 7's memory limit must be set for
+// that (C181, C190), and the restart guards the rest. A
 // hand-written frame reader would need its own network file and review; revisit before Phase 8.
 // Production passes no `open`; the tests point it at a local server.
 import type { Connections, Dispatcher } from '../core/connections.ts';
@@ -28,8 +28,8 @@ import type { SocketFactory, SocketHandle } from './ws.ts';
 /** Opens a socket for the checked URL; the tests open a local one instead. */
 export type WebSocketOpener = (url: string, init: { readonly dispatcher: Dispatcher }) => WebSocket;
 
-/** Four feeds, and room for those that are just ending. */
-export const MAX_OPEN_SOCKETS = 8;
+/** One feed, and room for two that are just ending (P316). */
+export const MAX_OPEN_SOCKETS = 3;
 
 /** The provider's WebSocket URL, checked; the refusals never echo the URL (it may hold a key). */
 function checkedWsUrl(e: ProviderEndpoint): string {

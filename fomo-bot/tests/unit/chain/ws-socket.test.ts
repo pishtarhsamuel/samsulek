@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import { PUBLIC_MAINNET, type ProviderEndpoint } from '../../../src/chain/providers.ts';
+import { PUBLICNODE, PUBLIC_MAINNET, type ProviderEndpoint } from '../../../src/chain/providers.ts';
 import { createStreamClient, type SocketHandlers } from '../../../src/chain/ws.ts';
 import { MAX_OPEN_SOCKETS, createWebSocketFactory, type WebSocketOpener } from '../../../src/chain/ws-socket.ts';
 import { systemMono, systemTimers } from '../../../src/core/clock.ts';
@@ -182,33 +182,33 @@ describe('the real WebSocket factory against an in-process server', () => {
     const other = factory(PUBLIC_MAINNET.wsUrl, stays.h);
     await until('the one that stays', () => stays.calls.includes('open'));
     for (let round = 0; round < 3; round += 1) {
-      const seven = Array.from({ length: 7 }, () => seen());
-      const handles = seven.map((s) => factory(PUBLIC_MAINNET.wsUrl, s.h));
-      await until('seven more', () => seven.every((s) => s.calls.includes('open')));
+      const two = Array.from({ length: 2 }, () => seen());
+      const handles = two.map((s) => factory(PUBLIC_MAINNET.wsUrl, s.h));
+      await until('two more', () => two.every((s) => s.calls.includes('open')));
       assert.throws(() => factory(PUBLIC_MAINNET.wsUrl, seen().h), /too many sockets/);
       handles.forEach((h) => {
         h.terminate(); // these peers read our close and never answer it
         assert.equal(h.send(SUBSCRIBE), false, 'nothing is sent from that moment on, not only once the end is told');
       });
-      const mine = peers.slice(-7);
+      const mine = peers.slice(-2);
       await until('their ends', () => mine.every((p) => p.closed));
       await pause(20);
-      assert.ok(seven.every((s) => s.calls.join() === 'open'), 'and the stream hears nothing of it');
+      assert.ok(two.every((s) => s.calls.join() === 'open'), 'and the stream hears nothing of it');
     }
-    assert.equal(peers.length, 22);
+    assert.equal(peers.length, 7);
     assert.equal(peers[0]?.closed, false);
     assert.equal(other.send(SUBSCRIBE), true);
     other.terminate();
   });
 
-  it('at most 8 sockets whose own close has not come, ended ones too; each that closes makes room for one (P298)', async () => {
-    assert.equal(MAX_OPEN_SOCKETS, 8);
+  it('at most 3 sockets whose own close has not come, ended ones too; each that closes makes room for one (P298)', async () => {
+    assert.equal(MAX_OPEN_SOCKETS, 3);
     peers = [];
     const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections: uncut, open: local });
-    const first = Array.from({ length: 8 }, () => seen());
+    const first = Array.from({ length: 3 }, () => seen());
     const handles = first.map((s) => factory(PUBLIC_MAINNET.wsUrl, s.h));
     // each client's own open, not the server's word: one ended while it still connects closes at once
-    await until('8 open sockets', () => first.every((s) => s.calls.includes('open')));
+    await until('3 open sockets', () => first.every((s) => s.calls.includes('open')));
     const refused = (): void => {
       assert.throws(() => factory(PUBLIC_MAINNET.wsUrl, seen().h), /too many sockets/);
     };
@@ -218,15 +218,15 @@ describe('the real WebSocket factory against an in-process server', () => {
     });
     await pause(100);
     refused();
-    assert.equal(peers.length, 8, 'nothing more was opened');
-    (peers[3] as Peer).socket.destroy();
-    (peers[5] as Peer).socket.destroy();
+    assert.equal(peers.length, 3, 'nothing more was opened');
+    (peers[0] as Peer).socket.destroy();
+    (peers[2] as Peer).socket.destroy();
     await pause(100);
     const two = [seen(), seen()];
     const more = two.map((s) => factory(PUBLIC_MAINNET.wsUrl, s.h));
     refused();
     await until('the two new sockets', () => two.every((s) => s.calls.includes('open')));
-    assert.equal(peers.length, 10);
+    assert.equal(peers.length, 5);
     for (const p of peers) {
       p.socket.destroy();
     }
@@ -236,7 +236,7 @@ describe('the real WebSocket factory against an in-process server', () => {
       h.terminate(); // twice, and its close: counted once
     });
     await pause(100);
-    const again = Array.from({ length: 8 }, () => factory(PUBLIC_MAINNET.wsUrl, seen().h));
+    const again = Array.from({ length: 3 }, () => factory(PUBLIC_MAINNET.wsUrl, seen().h));
     refused();
     again.forEach((h) => {
       h.terminate();
@@ -245,14 +245,14 @@ describe('the real WebSocket factory against an in-process server', () => {
 
   it('connections that fail count no longer: a hundred refused ones leave room (P298)', async () => {
     const factory = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections, open: () => new WebSocket('ws://127.0.0.1:1/') });
-    for (let i = 0; i < 25; i += 1) {
-      const four = Array.from({ length: 4 }, () => {
+    for (let i = 0; i < 34; i += 1) {
+      const three = Array.from({ length: 3 }, () => {
         const s = seen();
         const handle = factory(PUBLIC_MAINNET.wsUrl, s.h);
         return { s, handle };
       });
-      await until('four failures', () => four.every(({ s }) => s.calls.length > 0));
-      four.forEach(({ handle }) => {
+      await until('three failures', () => three.every(({ s }) => s.calls.length > 0));
+      three.forEach(({ handle }) => {
         handle.terminate();
       });
       await pause(1);
@@ -318,6 +318,7 @@ describe('the provider URL (s.9)', () => {
   it('the public endpoint is wss with no key; another scheme, a user, a fragment or an unlisted query value is refused without naming the URL', () => {
     assert.equal(PUBLIC_MAINNET.wsUrl, 'wss://api.mainnet-beta.solana.com/');
     createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections });
+    createWebSocketFactory({ endpoint: PUBLICNODE, connections }); // its address stands as `new URL` writes it, or it would be refused
     for (const bad of ['ws://api.mainnet-beta.solana.com/', 'https://api.mainnet-beta.solana.com/', 'wss://user@example.com/', 'wss://u:p@example.com/', 'wss://example.com/#frag', 'wss://example.com/?api-key=QUERYVALUE0123456789', 'not a url']) {
       let message = '';
       try {

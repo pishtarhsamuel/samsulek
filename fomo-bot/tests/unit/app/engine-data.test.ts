@@ -38,13 +38,14 @@
 //   answered, with no P0 denial in the report.
 // - R320 After close() the plane sends nothing by itself and holds no timer. A read the caller began before may still end; that is the
 //   caller's (nothing of it touches the closed database).
-// - R321 The entry and the exit step compare the pool's slot with the feed's slot of before the read. The stream tells of a slot
-//   (processed) before an HTTP read answers at it (confirmed), so `paper` reports the chain's next slot before either step.
+// - R321 The entry and the exit step compare the pool's slot with the feed's slot of before the read. The other provider may tell
+//   of a slot before the read's node answers at it, so `paper` reports the chain's next slot before either step.
 // - R322 (gone with P156, PHASE3_DESIGN s.21.21) The paper executor counted the inputs' age in its read floor and never waited it, so
 //   on a chain with real slots an order whose inputs were 200 ms old or more never landed (C121). `paper` stamped its inputs at
 //   the decision for that reason; now it takes any age, and the tests at "P156" below hold that every age lands.
-// - R397 The node behind HTTP trails the chain by 0, 4 to 6, 9 or 23 slots there, 23 being the most an entry or exit quote may trail
-//   the feed. The provider's stream tells one slot a second, a real slotSubscribe every one: `everySlot` gives the feed those.
+// - R397 The node of the reads trails the chain by 0, 4 to 6, 9 or 23 slots there, 23 being the most an entry or exit quote may trail
+//   the feed. The other provider never trails: its polls tell a slot every 1.7 s, and `everySlot` gives the slot feed every one.
+//   Without it S1 is not above S0 whenever no poll ended in the settle, and such an attempt is 'read-failed' (C191).
 // - R398 The real pool reader answers a state below the floor with null and counts it as 'below-min', so over the plane such an
 //   attempt is stored as 'read-failed', not 'read-early'. (For C123: the two names do not tell the two causes apart.)
 // - R402 "The feed is read three times": the executor asks it at those moments and at no other, so an order of n attempts asks 1 + 2 n
@@ -392,7 +393,7 @@ describe('a start that fails at the plane (item 3)', { skip: !POSIX }, () => {
 
   it('a part of `data` that is missing or wrong, or no log: a TypeError before the boot; no key drawn, no alert, no file touched (item 1; R315; P: found out by the plane, after the boot)', async () => {
     const good = engineWorld();
-    const { endpoint, transport, socket, timers } = good.data;
+    const { endpoint, transport, feed, timers } = good.data;
     const { after, timeoutSignal } = timers;
     const data = (over: Record<string, unknown>): Record<string, unknown> => ({ data: { ...good.data, ...over } });
     const without = (key: string): Record<string, unknown> => ({ data: Object.fromEntries(Object.entries(good.data).filter(([k]) => k !== key)) });
@@ -401,13 +402,17 @@ describe('a start that fails at the plane (item 3)', { skip: !POSIX }, () => {
       ['data null', { data: null }],
       ['data a text', { data: 'mainnet' }],
       ['data empty', { data: {} }],
-      ...['endpoint', 'transport', 'socket', 'timers'].flatMap((k) => [[`no ${k}`, without(k)], [`${k} null`, data({ [k]: null })], [`${k} a text`, data({ [k]: 'x' })]] as const),
+      ...['endpoint', 'transport', 'feed', 'timers'].flatMap((k) => [[`no ${k}`, without(k)], [`${k} null`, data({ [k]: null })], [`${k} a text`, data({ [k]: 'x' })]] as const),
       ['an endpoint without its texts', data({ endpoint: {} })],
       ['an endpoint without an id', data({ endpoint: { ...endpoint, id: undefined } })],
       ['an endpoint without its web address', data({ endpoint: { ...endpoint, httpUrl: 7 } })],
       ['an endpoint without its stream address', data({ endpoint: { ...endpoint, wsUrl: '' } })],
       ['a transport without post', data({ transport: { get: transport.post } })],
-      ['a socket that is an object', data({ socket: { socket } })],
+      ...['endpoint', 'transport', 'socket'].flatMap((k) => [[`a feed without its ${k}`, data({ feed: { ...feed, [k]: undefined } })], [`a feed whose ${k} is null`, data({ feed: { ...feed, [k]: null } })]] as const),
+      ['a feed of the same provider', data({ feed: { ...feed, endpoint } })],
+      ['a feed without its stream address', data({ feed: { ...feed, endpoint: { ...feed.endpoint, wsUrl: '' } } })],
+      ['a feed whose transport has no post', data({ feed: { ...feed, transport: { get: feed.transport.post } } })],
+      ['a feed whose socket is an object', data({ feed: { ...feed, socket: { socket: feed.socket } } })],
       ['timers without after', data({ timers: { timeoutSignal } })],
       ['timers without timeoutSignal', data({ timers: { after } })],
       ['no log', { log: undefined }],
@@ -770,10 +775,11 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
   });
 
   it('400 ms a slot: a buy decided as a slot begins does not fill, with a node at the tip and whatever the age of its inputs; it pays its three attempts (P: the slots since the start left out, or counted at 400 ms)', async () => {
-    // A is told as the slot N begins, a slot ahead as a stream does: N + 1. The run begins 250 ms later and attempt n's read ends 2,000 n +
+    // A is told as the slot N begins, a slot ahead as another node may be: N + 1. The run begins 250 ms later and attempt n's read ends 2,000 n +
     // 1,040 ms after that: 3,290, 5,290 and 7,290 ms, 8, 13 and 18 slots on. The node answers N + 8, + 13 and + 18 where A + 8 n is
     // N + 9, + 17 and + 25. (Later in a slot attempt 1 can just make it.) The sale on such a chain is case B in paper-exec.test.ts.
     await onHealthy(async (w, e) => {
+      everySlot(w, e);
       for (const [i, age] of [0, 1_000, null].entries()) {
         const p = paper(w, e, LANDS, e.deps, { index: i + 1 });
         await intoSlot(w, 0);
@@ -815,7 +821,7 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
     );
   });
 
-  it('214 ms a slot, a node 4, 5 or 6 slots behind a feed that is told every one: priced, by turns, and never, as the 1,040 ms from S0 to the end of the read are 4 or 5 slots (P: a floor a slot too low or too high)', async () => {
+  it('214 ms a slot, a node 4, 5 or 6 slots behind a slot feed that is told every one: priced, by turns, and never, as the 1,040 ms from S0 to the end of the read are 4 or 5 slots (P: a floor a slot too low or too high)', async () => {
     // F is S0 here, the slot that runs at w. With f the ms it had run by then, the read ends 1,040 ms later, 5 slots on when f >= 5 x 214 -
     // 1,040 = 30, else 4. The three waits begin 2,000 ms apart, 74 ms further into a slot each time (2,000 = 9 x 214 + 74). The
     // run starts 150 ms into a slot: f is 224 - 214 = 10, then 84, then 158. So the node answers at S0 + 4, + 5, + 5 less its lag.
@@ -848,7 +854,7 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
     }
   });
 
-  it('214 ms a slot, a node 9 slots behind, and a stream that falls silent 300 ms after a sale began while the slot polls get no answer: refused, silent for good or back with one old slot; the position is kept, and sells once both are well (P: the floor of S0 alone, which filled it 1.3 s too early)', async () => {
+  it('214 ms a slot, a node 9 slots behind, and both providers\' slots silent from 300 ms after a sale began: refused, silent for good or back with one old slot; the position is kept, and sells once both are well (P: the floor of S0 alone, which filled it 1.3 s too early)', async () => {
     // A was told 250 ms before the run (the exit step's own time), S0 is the slot told at 300 ms: 550 ms later, A + 2 or A + 3. Silent for
     // good, it is 2,700 ms old by S1's moment and so unknown (the feed keeps a slot for 2,000 ms): no read; and attempt 2 has no slot
     // at its window. With one old slot at 2,500 ms S1 is S0 + 1 and the read goes, at A + 8: it ends 3,290 ms after A was told, 15 or
@@ -865,17 +871,17 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
           w.chain.behind = 9n;
           await w.net.advance(6_000);
           const order = await p.sell(id);
-          w.net.knobs.slots = false;
-          w.net.knobs.answer = (s) => (isPoll(s) ? TIMEOUT : undefined); // else the slot polls would carry the slot on
+          w.net.knobs.answer = (s) => (isPoll(s) ? TIMEOUT : undefined);
+          w.net.knobs.tipAnswer = () => TIMEOUT;
           const start = w.net.now();
           let last = 0n;
           w.net.at(start + 300, () => {
             last = w.chain.top();
-            e.slotFeed.report('stream', last);
+            e.slotFeed.report('http-2', last);
           });
           if (back) {
             w.net.at(start + 2_500, () => {
-              e.slotFeed.report('stream', last + 1n);
+              e.slotFeed.report('http-2', last + 1n);
             });
           }
           const out = await p.run(order);
@@ -891,8 +897,8 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
           const lost = ['read-failed', true] as const;
           assert.deepEqual(attemptsOf(e.deps.db, out.orderId).map((a) => [a.outcome, a.baseFee > 0n]), [lost, ...(back ? [lost] : []), ['window-passed', false]]);
           assert.deepEqual([out.fill, out.status, readPosition(e.deps.db, id).tokenUnits], ['expired', 'open', held]);
-          w.net.knobs.slots = true;
           w.net.knobs.answer = () => undefined;
+          w.net.knobs.tipAnswer = () => undefined;
           w.chain.behind = 0n;
           await w.net.advance(30_000);
           assert.deepEqual([(await p.run(await p.sell(id))).status, readPosition(e.deps.db, id).tokenUnits], ['closed', 0n]);
@@ -905,6 +911,7 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
   it('214 ms a slot, a node 23 slots behind: no buy and no sell lands, whatever the age of their inputs; each pays its three attempts; the position is kept, and sells once the node has caught up (P: C121, a fill with a state of before the decision)', async () => {
     await onHealthy(
       async (w, e) => {
+        everySlot(w, e);
         const trail = async (slots: bigint): Promise<void> => {
           w.chain.behind = slots;
           await w.net.advance(6_000); // 23 slots are 4,922 ms: the node is past what it told before
@@ -942,7 +949,7 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
     );
   });
 
-  it('the provider goes away as a sell begins to wait: no slot when the wait has ended, so no read and no fill; the position is kept, and sells after it is back (P: the read sent all the same)', async () => {
+  it('both providers go away as a sell begins to wait: no slot when the wait has ended, so no read and no fill; the position is kept, and sells after they are back (P: the read sent all the same)', async () => {
     await onHealthy(
       async (w, e) => {
         const p = paper(w, e, LANDS);
@@ -950,12 +957,14 @@ describe('P156: a paper order over the plane, on a chain with real slots (s.21.2
         assert.equal((await p.run(bought)).status, 'open');
         const order = await p.sell(positionOf(bought));
         w.net.knobs.answer = () => TIMEOUT;
+        w.net.knobs.tipAnswer = () => TIMEOUT;
         w.net.knobs.refuseSockets = true;
         w.net.drop();
         const out = await p.run(order);
         assert.deepEqual([out.fill, out.status, p.asked().reads], ['expired', 'open', []]);
         assert.deepEqual(attemptsOf(e.deps.db, out.orderId).map((a) => [a.outcome, a.baseFee > 0n]), [['read-failed', true], ['window-passed', false]]);
         w.net.knobs.answer = () => undefined;
+        w.net.knobs.tipAnswer = () => undefined;
         w.net.knobs.refuseSockets = false;
         await w.net.advance(120_000);
         assert.equal((await p.run(await p.sell(positionOf(bought)))).status, 'closed');
@@ -1118,10 +1127,11 @@ describe("the caller's breakers beside the plane's (item 2)", { skip: !POSIX }, 
 // ---------------------------------------------------------------- the trouble a run meets
 
 describe('outages, repeats and restarts', { skip: !POSIX }, () => {
-  it('the provider goes away under a healthy engine (HTTP and stream): no buy passes from the next slot that is missing on, a held position still sells, and ten minutes after it is back a buy passes again', async () => {
+  it('both providers go away under a healthy engine (HTTP and stream): no buy passes from the next slot that is missing on, a held position still sells, and ten minutes after they are back a buy passes again', async () => {
     await onHealthy(async (w, e) => {
       boughtPosition(e.deps.db, 'ps_held', 'MintH');
       w.net.knobs.answer = () => TIMEOUT;
+      w.net.knobs.tipAnswer = () => TIMEOUT;
       w.net.knobs.refuseSockets = true;
       w.net.drop();
       await w.net.advance(3_000);
@@ -1140,6 +1150,7 @@ describe('outages, repeats and restarts', { skip: !POSIX }, () => {
       }
       gone(e, 'ps_held'); // it has no mark here, so the equity would be unknown
       w.net.knobs.answer = () => undefined;
+      w.net.knobs.tipAnswer = () => undefined;
       w.net.knobs.refuseSockets = false;
       await w.net.advance(1_500_000);
       moneyCheck(e);

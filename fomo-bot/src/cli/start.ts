@@ -9,6 +9,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { startPaperEngine, type PaperEngine } from '../app/engine.ts';
 import { createExitLoop, type ExitLoop } from '../app/exit-loop.ts';
+import type { LiveFeed } from '../app/data-plane.ts';
 import type { ExitStepDeps } from '../app/exit-step.ts';
 import type { Alert, AlertSink } from '../app/faults.ts';
 import { lateAlerts, lateHealthLog } from '../app/late.ts';
@@ -23,8 +24,8 @@ import { createShadowRunner, type ShadowRunner } from '../app/shadow-step.ts';
 import { SLOT_FEED_DEFAULTS } from '../app/slots.ts';
 import { statusFacts } from '../app/status-facts.ts';
 import { createTelegramLoop, type TelegramLoop } from '../app/telegram-loop.ts';
-import { createHttpTransport, type FetchLike as ChainFetch } from '../chain/http.ts';
-import { PUBLIC_MAINNET } from '../chain/providers.ts';
+import { createHttpTransport, type FetchLike as ChainFetch, type HttpTransport } from '../chain/http.ts';
+import { PUBLICNODE, PUBLIC_MAINNET, type ProviderEndpoint } from '../chain/providers.ts';
 import { createWebSocketFactory, type WebSocketOpener } from '../chain/ws-socket.ts';
 import { systemMono, systemTimers, systemWall, type MonoClock, type Timers, type WallClock } from '../core/clock.ts';
 import { createConnections } from '../core/connections.ts';
@@ -230,8 +231,15 @@ export async function runStart(p: StartParts, args: readonly string[]): Promise<
   try {
     const restarts = countStart(runDir, wall.now());
     const connections = createConnections();
-    const transport = createHttpTransport({ endpoint: PUBLIC_MAINNET, connections, timers, shutdown: shutdown.signal, ...(net === undefined ? {} : { fetchImpl: net.chain }) });
-    const socket = createWebSocketFactory({ endpoint: PUBLIC_MAINNET, connections, ...(net === undefined ? {} : { open: net.open }) });
+    const transportTo = (endpoint: ProviderEndpoint): HttpTransport => createHttpTransport({ endpoint, connections, timers, shutdown: shutdown.signal, ...(net === undefined ? {} : { fetchImpl: net.chain }) });
+    const transport = transportTo(PUBLIC_MAINNET);
+    // the live feed comes from another provider (s.24.39): the free Solana node ends every connection after a minute or so
+    const feed: LiveFeed = {
+      endpoint: PUBLICNODE,
+      transport: transportTo(PUBLICNODE),
+      socket: createWebSocketFactory({ endpoint: PUBLICNODE, connections, ...(net === undefined ? {} : { open: net.open }) }),
+      mode: 'block',
+    };
     let bot: BotTransport | null = null;
     if (token !== null) {
       bot = createBotTransport({ token, connections, timers, shutdown: shutdown.signal, ...(net === undefined ? {} : { fetchImpl: net.bot }) });
@@ -248,7 +256,7 @@ export async function runStart(p: StartParts, args: readonly string[]): Promise<
       rng,
       alerts,
       marks,
-      data: { endpoint: PUBLIC_MAINNET, transport, socket, timers },
+      data: { endpoint: PUBLIC_MAINNET, transport, feed, timers },
       log: lateLog,
       breakers,
       // placeholders: paper has no wallet

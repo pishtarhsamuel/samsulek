@@ -20,7 +20,7 @@ import type { GapCode, GapEvent, SlotRing } from '../ingest/gaps.ts';
 export const AUDIT_RULES = Object.freeze({
   /** The marker page 3h asks for (P97). */
   markerLimit: 1_000,
-  tailSlots: 10,
+  tailSlots: 160,
   /** Under it an audit names no coverage. */
   minExpected: 50,
   /** How long a segment may excuse a gap. */

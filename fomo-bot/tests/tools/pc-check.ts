@@ -1,6 +1,6 @@
 // `.\fomo check`: does this PC do what the bot counts on (PHASE3_DESIGN s.24.30; U50, U51, U53 to U55, C139, C167, C170,
 // C173)? Run by the owner before the first `.\fomo setup`. It writes only into a new temp folder, which it deletes at the
-// end, looks at the place of the real data folder without touching it, asks two public addresses, and needs no secret.
+// end, looks at the place of the real data folder without touching it, asks three public addresses, and needs no secret.
 // It is a tool beside the bot, not a part of it: it may start other processes, which src/ may not.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync } from 'node:fs';
@@ -10,7 +10,7 @@ import process from 'node:process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { askKill, clearKillFile, countStart, createAnchorFile, createKillSentinel, freeBytes, lookKill, nodeFsProbe } from '../../src/app/run-files.ts';
-import { PUBLIC_MAINNET } from '../../src/chain/providers.ts';
+import { PUBLICNODE, PUBLIC_MAINNET } from '../../src/chain/providers.ts';
 import { plannedProbe } from '../../src/cli/setup.ts';
 import { PLACES, TOKEN_NAME, pathProblem, realHost, realTerminal, takeToken, type Terminal } from '../../src/cli/terminal.ts';
 import { runtimeRefusals } from '../../src/core/runtime-check.ts';
@@ -201,18 +201,20 @@ async function machine(dataDir: string, dir: string): Promise<void> {
 }
 
 async function network(): Promise<void> {
-  await check('the public Solana node answers', async () => {
-    const r = await fetch(PUBLIC_MAINNET.httpUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot' }),
-      signal: AbortSignal.timeout(NET_MS),
+  for (const [name, at] of [['the public Solana node answers', PUBLIC_MAINNET], ['the second node, PublicNode, answers', PUBLICNODE]] as const) {
+    await check(name, async () => {
+      const r = await fetch(at.httpUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot' }),
+        signal: AbortSignal.timeout(NET_MS),
+      });
+      const body = (await r.json()) as { readonly result?: unknown };
+      return typeof body.result === 'number' ? null : `status ${r.status}`;
     });
-    const body = (await r.json()) as { readonly result?: unknown };
-    return typeof body.result === 'number' ? null : `status ${r.status}`;
-  });
-  await check('its live stream', async () => {
-    const ws = new WebSocket(PUBLIC_MAINNET.wsUrl);
+  }
+  await check("PublicNode's live stream", async () => {
+    const ws = new WebSocket(PUBLICNODE.wsUrl);
     try {
       return await Promise.race([
         new Promise<string | null>((r) => {

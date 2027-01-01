@@ -4,7 +4,7 @@
 // the second half. Stats come from stream-fixtures.ts; one test drives the real stream client (chain/ws.ts).
 //
 // Planted bugs (s.20.19, "P:"), each named in the test that catches it: a delta read as the total; the interval as
-// [this, this]; binary not counted with oversize; no 15 s margin; the close's drain used instead of the last live one;
+// [this, this]; binary not counted with oversize; no 50 s margin; the close's drain used instead of the last live one;
 // a new-generation gap never closed; a state's gap closed one drain late; a seq jump of 3 counted 3; the next drain's tip
 // read; no pad; the tip before the drain used (P103); the last known tip kept at an unknown one; a lost note's own slot
 // not held (P104); a second drop opening a second gap or moving the start; an old generation's queued note closing the
@@ -200,8 +200,8 @@ describe('ingest/gaps.ts: the module (s.20.1)', () => {
     assert.equal(TYPES_PINNED.length, 3);
   });
 
-  it('GAP_RULES is exactly 15,000 ms before the close, 20 minutes and 6,000 drains of ring, 150 slots of pad, frozen', () => {
-    assert.deepEqual({ ...GAP_RULES }, { preCloseMs: 15_000, ringMs: 1_200_000, ringMax: 6_000, padSlots: 150 });
+  it('GAP_RULES is exactly 50,000 ms before the close, 20 minutes and 6,000 drains of ring, 150 slots of pad, frozen', () => {
+    assert.deepEqual({ ...GAP_RULES }, { preCloseMs: 50_000, ringMs: 1_200_000, ringMax: 6_000, padSlots: 150 });
     assert.ok(Object.isFrozen(GAP_RULES));
   });
 
@@ -429,11 +429,14 @@ describe('stream-down and logs-missing: open from the first drain that shows the
 
 // ---------------------------------------------------------------- new-generation
 
-describe('new-generation: from 15 s before the last live drain to the first note of the new connection (s.20.3, P107)', () => {
-  const L = T0 + 30_000; // the last live drain
-  const START = L - 15_000;
+/** GAP_RULES.preCloseMs, as a number of its own (P316). */
+const BACK = 50_000;
 
-  it('opens at the first drain after the close, from the last live drain less exactly 15,000 ms (P: no margin; the close\'s drain used), and closes at the first note, with its drain (P: never closed)', () => {
+describe('new-generation: from 50 s before the last live drain to the first note of the new connection (s.20.3, P107)', () => {
+  const L = T0 + 80_000; // the last live drain
+  const START = L - BACK;
+
+  it('opens at the first drain after the close, from the last live drain less exactly 50,000 ms (P: no margin; the close\'s drain used), and closes at the first note, with its drain (P: never closed)', () => {
     const r = liveRig(L, 3);
     const open = gap('new-generation', START, null);
     same(r.drain(L + 1_000, closed(2)), [open, gap('stream-down', L + 1_000, null)]);
@@ -458,9 +461,9 @@ describe('new-generation: from 15 s before the last live drain to the first note
     assert.deepEqual([n.keep, n.events], [true, [gap('new-generation', START, L + 1_000)]]);
   });
 
-  it('a last live drain in the first 15 s: the start is still 15,000 ms before it, before the ring, so its slot is unknown', () => {
+  it('a last live drain in the first 50 s: the start is still 50,000 ms before it, before the ring, so its slot is unknown', () => {
     const r = liveRig(T0 + 4_000, 1);
-    const at0 = T0 + 4_000 - 15_000;
+    const at0 = T0 + 4_000 - BACK;
     same(of(r.drain(T0 + 5_000, closed(2)), 'new-generation'), [gap('new-generation', at0, null, 1, { from: null })]);
     r.drain(T0 + 6_000, up(3, 2));
     same(r.note(2, { round: 2 }).events, [gap('new-generation', at0, T0 + 6_000, 1, { from: null })]);
@@ -508,7 +511,7 @@ describe('new-generation: from 15 s before the last live drain to the first note
     r.drain(L + 1_000, up(3, 2));
     r.note(2, { round: 2 });
     r.quiet(L + 2_000, L + 60_000);
-    same(of(r.drain(L + 61_000, closed(4)), 'new-generation'), [gap('new-generation', L + 45_000, null)]);
+    same(of(r.drain(L + 61_000, closed(4)), 'new-generation'), [gap('new-generation', L + 60_000 - BACK, null)]);
   });
 
   it('R48: a connection that came and went between two drains was never seen live: from the last drain that saw any generation live', () => {
@@ -549,10 +552,10 @@ describe('new-generation: from 15 s before the last live drain to the first note
     assert.equal(n.keep, true);
     // the last live drain is this one: the stats still showed the old generation live
     const [last, first] = [n.events.at(-1), n.events.length > 1 ? n.events[0] : undefined];
-    assert.deepEqual(last, gap('new-generation', L + 1_000 - 15_000, L + 1_000));
+    assert.deepEqual(last, gap('new-generation', L + 1_000 - BACK, L + 1_000));
     assert.ok(n.events.length <= 2);
     if (first !== undefined) {
-      assert.deepEqual(first, gap('new-generation', L + 1_000 - 15_000, null), 'the open form, before the close');
+      assert.deepEqual(first, gap('new-generation', L + 1_000 - BACK, null), 'the open form, before the close');
     }
     assert.deepEqual(r.open(), []);
     assert.deepEqual(r.drain(L + 2_000, up(3, 2)), []);
@@ -560,7 +563,7 @@ describe('new-generation: from 15 s before the last live drain to the first note
 });
 
 describe('a generation that goes back: one malformed and a new connection (P107)', () => {
-  const L = T0 + 30_000;
+  const L = T0 + 80_000;
 
   it('its seq and round start again: its notes are kept from seq 1, none of them a jump or a new round (P: the old seq kept, so every later note dropped)', () => {
     const r = new Rig();
@@ -570,14 +573,14 @@ describe('a generation that goes back: one malformed and a new connection (P107)
       r.note(seq, { round: 4 });
     }
     const got = r.drain(L + 1_000, { generation: 1, 'logs.rounds': 1 });
-    same(got, [gap('malformed', L, L + 1_000), gap('new-generation', L - 15_000, null)], 'R46: a new connection, so the notes of the old one\'s end may be lost');
+    same(got, [gap('malformed', L, L + 1_000), gap('new-generation', L - BACK, null)], 'R46: a new connection, so the notes of the old one\'s end may be lost');
     const first = r.note(1);
-    assert.deepEqual([first.keep, first.events], [true, [gap('new-generation', L - 15_000, L + 1_000)]]);
+    assert.deepEqual([first.keep, first.events], [true, [gap('new-generation', L - BACK, L + 1_000)]]);
     assert.deepEqual(r.note(2), { keep: true, events: [] });
     assert.deepEqual(r.drain(L + 2_000), [], 'the lower generation is the base now');
     assert.deepEqual(r.note(3), { keep: true, events: [] });
     same(r.note(3).events, [gap('seq-jump', L + 1_000, L + 2_000)], 'and the seq rules run on');
-    same(of(r.drain(L + 3_000, closed(2)), 'new-generation'), [gap('new-generation', L + 2_000 - 15_000, null)], 'its own next drop is seen');
+    same(of(r.drain(L + 3_000, closed(2)), 'new-generation'), [gap('new-generation', L + 2_000 - BACK, null)], 'its own next drop is seen');
   });
 
   it('a whole new client (every counter back at 0): one malformed event, and its notes are kept', () => {
@@ -587,7 +590,7 @@ describe('a generation that goes back: one malformed and a new connection (P107)
     r.note(1, { round: 4 });
     const got = r.drain(L + 1_000, { ...LIVE_STATS });
     assert.equal(of(got, 'malformed').length, 1);
-    same(of(got, 'new-generation'), [gap('new-generation', L - 15_000, null)]);
+    same(of(got, 'new-generation'), [gap('new-generation', L - BACK, null)]);
     assert.equal(r.note(1).keep, true);
     assert.deepEqual(r.note(2), { keep: true, events: [] });
     assert.deepEqual(r.open(), []);
@@ -598,8 +601,8 @@ describe('a generation that goes back: one malformed and a new connection (P107)
     r.drain(L + 1_000, closed(8));
     same(r.drain(L + 2_000, connecting(1)), [gap('malformed', L + 1_000, L + 2_000)]);
     r.drain(L + 3_000, up(1, 1));
-    same(r.open(), [gap('new-generation', L - 15_000, null)]);
-    same(r.note(1).events, [gap('new-generation', L - 15_000, L + 3_000)]);
+    same(r.open(), [gap('new-generation', L - BACK, null)]);
+    same(r.note(1).events, [gap('new-generation', L - BACK, L + 3_000)]);
   });
 });
 
@@ -676,18 +679,18 @@ describe('note: seq and round (s.20.3)', () => {
     same(r.note(14, { round: 2 }).events, [gap('seq-jump', B, C, 3), gap('new-round', A, C)]);
     const g = tenThen();
     g.drain(T0 + 4_000, up(3, 2));
-    same(g.note(12, { round: 2 }).events, [gap('seq-jump', C, T0 + 4_000, 1), gap('new-generation', C - 15_000, T0 + 4_000, 1, { from: null })]);
+    same(g.note(12, { round: 2 }).events, [gap('seq-jump', C, T0 + 4_000, 1), gap('new-generation', C - BACK, T0 + 4_000, 1, { from: null })]);
   });
 
   it('R44: a dropped note counts for nothing: its round and generation are not recorded, its drain is not the last note\'s, and it closes no gap', () => {
     const r = tenThen();
     assert.equal(r.note(10, { round: 3 }).keep, false);
     same(r.note(11, { round: 2 }).events, [gap('new-round', A, C)], 'round 2 is new after round 1, from the last kept note');
-    const g = liveRig(T0 + 30_000, 10);
-    g.drain(T0 + 31_000, up(3, 2));
-    assert.deepEqual(g.note(10, { round: 2 }), { keep: false, events: [gap('seq-jump', T0 + 30_000, T0 + 31_000, 1)] });
-    same(g.open(), [gap('new-generation', T0 + 15_000, null)]);
-    same(g.note(11, { round: 2 }).events, [gap('new-generation', T0 + 15_000, T0 + 31_000)]);
+    const g = liveRig(T0 + 80_000, 10);
+    g.drain(T0 + 81_000, up(3, 2));
+    assert.deepEqual(g.note(10, { round: 2 }), { keep: false, events: [gap('seq-jump', T0 + 80_000, T0 + 81_000, 1)] });
+    same(g.open(), [gap('new-generation', T0 + 30_000, null)]);
+    same(g.note(11, { round: 2 }).events, [gap('new-generation', T0 + 30_000, T0 + 81_000)]);
   });
 });
 
@@ -1076,7 +1079,7 @@ describe('over the real stream client (chain/ws.ts): what it raises, and when', 
     s.close();
     assert.equal(s.client.stats().generation, 2, 'raised at the close itself');
     const down = last + 250;
-    same(tick(250), [gap('stream-down', down, null), gap('new-generation', last - 15_000, null, 1, { from: r.at(last - 15_000) === null ? null : (r.at(last - 15_000) ?? 0n) - 150n })], 'its queued note is read and closes nothing');
+    same(tick(250), [gap('stream-down', down, null), gap('new-generation', last - BACK, null, 1, { from: r.at(last - BACK) === null ? null : (r.at(last - BACK) ?? 0n) - 150n })], 'its queued note is read and closes nothing');
     assert.deepEqual(tick(750), []);
     assert.deepEqual([s.client.state(), s.client.stats().generation], ['connecting', 3], 'raised again at the new connection');
     s.up();
@@ -1085,7 +1088,7 @@ describe('over the real stream client (chain/ws.ts): what it raises, and when', 
     s.slot(chain);
     send();
     const back = tick(250);
-    assert.deepEqual(back.map((e) => [e.code, e.fromMono, e.toMono]), [['new-generation', last - 15_000, down + 1_250]]);
+    assert.deepEqual(back.map((e) => [e.code, e.fromMono, e.toMono]), [['new-generation', last - BACK, down + 1_250]]);
 
     const before = s.now();
     s.share(true);
@@ -1185,7 +1188,7 @@ describe('P120 and P121: what a drain\'s notes name, and a tip that goes down', 
   });
 
   it('every maker of a gap reads it: a counter, a note\'s jump and new round, the close of stream-down and of new-generation, and point', () => {
-    const r = liveRig(T0 + 30_000, 1);
+    const r = liveRig(T0 + 80_000, 1);
     const L = r.m;
     const from = (m: number): bigint => (r.at(m) ?? 0n) - 150n;
     const n1 = { tip: tipAt(L + 1_000), named: 390_000_000n };
@@ -1193,9 +1196,9 @@ describe('P120 and P121: what a drain\'s notes name, and a tip that goes down', 
     same(r.note(4, { round: 2 }).events, [gap('seq-jump', L, L + 1_000, 2, { to: 390_000_150n }), gap('new-round', L, L + 1_000, 1, { to: 390_000_150n })]);
     assert.deepEqual(checked(r.ledger.point('ahead-note', 1, L, L + 1_000, slot(389_000_000n))), gap('ahead-note', L, L + 1_000, 1, { to: 390_000_150n }));
     const down = drain(r, L + 2_000, { tip: tipAt(L + 2_000), named: 391_000_000n }, closed(2));
-    same(down, [gap('stream-down', L + 2_000, null), gap('new-generation', L + 1_000 - 15_000, null)], 'an open gap has no end, and its start is the tip\'s');
+    same(down, [gap('stream-down', L + 2_000, null), gap('new-generation', L + 1_000 - BACK, null)], 'an open gap has no end, and its start is the tip\'s');
     same(drain(r, L + 3_000, { tip: tipAt(L + 3_000), named: 392_000_000n }, up(3, 3)), [gap('stream-down', L + 2_000, L + 3_000, 1, { from: from(L + 2_000), to: 392_000_150n })]);
-    same(r.note(5, { round: 3 }).events, [gap('new-generation', L + 1_000 - 15_000, L + 3_000, 1, { to: 392_000_150n })]);
+    same(r.note(5, { round: 3 }).events, [gap('new-generation', L + 1_000 - BACK, L + 3_000, 1, { to: 392_000_150n })]);
   });
 
   it('R133: a gap that ends between two drains takes the tip and what was named at the last one', () => {
@@ -1255,11 +1258,11 @@ describe('P120 and P121: what a drain\'s notes name, and a tip that goes down', 
 
 // Added by the main session after the first planted-bug run on the real code (a mutant that forgot the time lived on).
 describe('R48, over two drops: the last live drain is remembered after a new connection', () => {
-  it('a second new connection with no live drain between still opens 15 s before the last live one (P: from the first drain)', () => {
-    const r = liveRig(); // live up to L, 30 s after the first drain
+  it('a second new connection with no live drain between still opens 50 s before the last live one (P: from the first drain)', () => {
+    const r = liveRig(T0 + 80_000); // live up to L
     const L = r.m;
-    same(r.note(1, { generation: 2 }).events.filter((e) => e.toMono !== null), [gap('new-generation', L - 15_000, L)], 'the first drop, seen at a note and closed by it');
+    same(r.note(1, { generation: 2 }).events.filter((e) => e.toMono !== null), [gap('new-generation', L - BACK, L)], 'the first drop, seen at a note and closed by it');
     same(r.drain(L + 1_000, connecting(2)), [gap('stream-down', L + 1_000, null)]);
-    same(r.drain(L + 2_000, connecting(3)), [gap('new-generation', L - 15_000, null)]);
+    same(r.drain(L + 2_000, connecting(3)), [gap('new-generation', L - BACK, null)]);
   });
 });

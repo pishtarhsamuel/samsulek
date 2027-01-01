@@ -1166,7 +1166,7 @@ const A15_RULE = 'storage/ never names core/tags.ts, fomo/ or ingest/, types inc
 /** A16 (step 3h-5): what reads the chain is made once, where the one budget is. */
 const CHAIN_MAKERS: ReadonlySet<string> = new Set(['createReadClient', 'createStreamClient', 'createStreamGroup', 'createBudgetGovernor']);
 const CHAIN_MAKER_FILE = 'app/data-plane.ts';
-const A16_RULE = 'outside chain/ only app/data-plane.ts names it, in a plain import and in calls: one client, one group of streams and one budget per process (PHASE3_DESIGN s.21.12 and s.24.32, A16)';
+const A16_RULE = 'outside chain/ only app/data-plane.ts names it, in a plain import and in calls: one client and one budget per provider, one group of streams per process (PHASE3_DESIGN s.21.12, s.24.32 and s.24.39, A16)';
 
 export function checkSource(rel: string, text: string): string[] {
   const problems: string[] = [];
@@ -8922,7 +8922,27 @@ describe('architecture: step 3h-2 (PHASE3_DESIGN s.21.2 and s.21.12: the loops, 
   });
 });
 
-describe('architecture: step 3h-5 (PHASE3_DESIGN s.21.12: one client, one stream and one budget per process)', () => {
+describe('architecture: step 3h-5 (PHASE3_DESIGN s.21.12 and s.24.39: one client and one budget per provider, one stream)', () => {
+  /** How often `text` calls each of A16's makers. */
+  const makersCalled = (text: string): Readonly<Record<string, number>> => {
+    const out: Record<string, number> = {};
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && CHAIN_MAKERS.has(node.expression.text)) {
+        out[node.expression.text] = (out[node.expression.text] ?? 0) + 1;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile(CHAIN_MAKER_FILE, text, ts.ScriptTarget.Latest, true));
+    return out;
+  };
+
+  it('A16: two providers, so two clients and two budgets, and one group of streams; CANARY: a third budget is counted', () => {
+    const text = readFileSync(path.join(SRC, CHAIN_MAKER_FILE), 'utf8');
+    const want = { createReadClient: 2, createBudgetGovernor: 2, createStreamGroup: 1 };
+    assert.deepEqual(makersCalled(text), want);
+    assert.deepEqual(makersCalled(`${text}\nexport const third = createBudgetGovernor({} as never);`), { ...want, createBudgetGovernor: 3 });
+  });
+
   it('CANARY: A16, outside chain/ the makers of the read client, the stream and the budget are named only in app/data-plane.ts, imported by their own names and only called', () => {
     const rule = 'outside chain/ only app/data-plane.ts names it';
     const from: Readonly<Record<string, string>> = { createReadClient: 'client', createStreamGroup: 'ws-group', createStreamClient: 'ws', createBudgetGovernor: 'budget' };
@@ -9294,7 +9314,7 @@ describe('step 3k-5a: what /status reads of the orders, and who may have a loop 
   });
 });
 
-describe('step 3k-6a: one asker of getSlot (PHASE3_DESIGN s.24.24, P241)', () => {
+describe('step 3k-6a: one asker of getSlot for each provider (PHASE3_DESIGN s.24.24 and s.24.39, P241)', () => {
   const ASKER = 'app/data-plane.ts';
   /** The calls of a member named `slot` or `chainTime`, and each `feature: 'slot'`; chain/ has its own. */
   const slotAsks = (rel: string, text: string): string[] => {
@@ -9317,12 +9337,12 @@ describe('step 3k-6a: one asker of getSlot (PHASE3_DESIGN s.24.24, P241)', () =>
   };
   const elsewhere = (rel: string, text: string): string[] => (rel.startsWith('chain/') || rel === ASKER ? [] : slotAsks(rel, text).map((x) => `${rel}: ${x} stands in ${ASKER} only`));
 
-  it("outside chain/ a call of `slot` or `chainTime` and `feature: 'slot'` stand in app/data-plane.ts only; there one place asks for the poll", () => {
+  it("outside chain/ a call of `slot` or `chainTime` and `feature: 'slot'` stand in app/data-plane.ts only; there one place asks for the poll of each of the two providers", () => {
     const files = sourceFiles().map((rel) => [rel, readFileSync(path.join(SRC, rel), 'utf8')] as const);
     assert.ok(files.some(([rel]) => rel === ASKER));
     assert.deepEqual(files.flatMap(([rel, text]) => elsewhere(rel, text)), []);
     const asks = slotAsks(ASKER, readFileSync(path.join(SRC, ASKER), 'utf8'));
-    assert.equal(asks.filter((x) => x === "feature: 'slot'").length, 1);
+    assert.equal(asks.filter((x) => x === "feature: 'slot'").length, 2);
     assert.ok(asks.includes('.slot(') && asks.includes('.chainTime('));
   });
 

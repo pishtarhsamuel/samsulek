@@ -382,7 +382,8 @@ provider blocked (all entries off).
 
 | Other source | Published | Our cap | Uses (priority) |
 |---|---|---|---|
-| Public WebSocket | pubsub-limit 5 (meaning UNVERIFIED) | 1 connection, 3 subscriptions | logs mentioning the marker (P3), slotSubscribe liveness (P0), logs mentioning the pump mint-authority PDA for launches (P2, if the soak shows room) |
+| PublicNode's WebSocket (since step 3k-15, PHASE3_DESIGN s.24.39; before it the public Solana node's) | no number published | 1 connection, 2 subscriptions | blockSubscribe with the marker (P3), slotSubscribe: is the feed alive, and how late (P0) |
+| PublicNode over HTTP | no number published | getSlot every 1.7 s, getGenesisHash once an hour; a budget of its own | a second word on the newest slot (P0); no account, price or exit read |
 | Jupiter Price v3 keyless (bucket shared with Tokens, Swap) | 0.5 req/s | 0.35 req/s | open-position cross-check every 10 s, 50 mints/call (P0); candidates (P1); toptrending 1/min (P4) |
 | GeckoTerminal | ~10/min, cached 30-60 s | 6/min | new_pools (P2), trending_pools (P4), price fallback (P0); treated as 60 s old |
 | DexScreener | 300/min | 60/min | candidate enrichment (P4, P1); stays on the box: never in prompts or git |
@@ -521,11 +522,12 @@ providers, hard caps, the paper model or code.
 
 | What fails | Detected by | What the bot does |
 |---|---|---|
-| WebSocket drops | close or error event | crowdflow and launch entries off; reconnect with jitter 1-60 s; gap logged; 15 min crowdflow warm-up; exits on HTTP |
+| WebSocket drops | close or error event | all entries off (DATA_STALE: 60 s of good looks, then 5 quiet minutes); reconnect after 10 ms, later with jitter up to 60 s; gap logged; exits and the newest slot on HTTP |
 | WebSocket silent stall | no slot notification for 5 s | reconnect; DATA_STALE (all entries off); over 6 reconnects in 10 min: alert, stay off |
 | WS silently loses messages | 2-min audit: marker signatures over HTTP vs seen on WS | coverage under 95% degraded; under 80% FOMO_SIGNAL breaker |
 | WS flood or malformed message | queue over 5,000, message over 64 KB, parse error | drop and count, incomplete-data breaker; never guess fields |
 | 429 storm | status 429, Retry-After, header limits | close bucket, shed a level; P0 denied: all entries off, alert |
+| PublicNode refuses, limits or hangs over HTTP | its own budget, client and loop | its slot is missing (`slot-one-channel` while a position is open), nothing else; another chain there: all entries off until a restart, exits go on |
 | 403 (IP blocked) | status 403 | provider blocked 15 min, entries off, alert; paper marks via Jupiter (stale flag); live needs a second provider (decision 3) |
 | Timeouts, bad shapes, lagging node | per-call timeout (5 s; 15 s getProgramAccounts); zod failure; contextSlot over 150 behind the highest seen | an error, never a default; data rejected as stale; errors over 20% in 2 min: RPC_ERRORS breaker, entries off |
 | Stale price, open position | no fresh reserves for 30 s | entries off; 60 s: protective exit at the next fresh quote; 5 min: valued 0 for stops |

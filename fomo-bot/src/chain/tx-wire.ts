@@ -2,7 +2,7 @@
 // carries the whole transaction and no signature beside it. Version 1 (SIMD-0385; VERIFIED_FACTS s.11, U18) has its
 // signatures at the end with no count before them, so the message is walked and must end exactly where they begin:
 // nothing else shows that they were taken from the right place. Legacy and version 0 have them first.
-// No signature is verified here: a node can lie, and the audit against another node is the check (D24). Pure.
+// No signature is verified here: a node can lie. The audit (D24) finds only what it kept back, not what it made up (C192). Pure.
 import { base58Of } from '../core/encode.ts';
 import { signature, type Signature } from '../core/solana.ts';
 

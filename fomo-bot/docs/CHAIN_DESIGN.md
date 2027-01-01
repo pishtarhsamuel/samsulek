@@ -289,7 +289,8 @@ their tighter rules (plans: 25 slots, `HARD_CAPS.planFreshSlots`).
 - Sliding-window logs (R2): each bucket keeps the grant times of its last window, at most `cap` of
   them, so no window of any alignment holds more than `cap`. Buckets: per method and total (10 s); data
   (30 s, our cap 50 MB of the documented 100 MB, P0 reserve 10 MB); connections (at most 6 HTTP
-  requests in flight, P0 reserve 2, plus the WebSockets, four since step 3k-13 (PHASE3_DESIGN s.24.36), against the limit of 40; R13).
+  requests in flight, P0 reserve 2, plus the WebSocket, one since step 3k-15 and at PublicNode (PHASE3_DESIGN s.24.39), against the limit of 40; R13).
+  Each provider has a governor of its own: what one refuses or counts never touches the other (s.24.39, P314).
 - `acquire(m, p)`, in this order. `REFUSED_METHODS`, or a priority more urgent than `mostUrgent`,
   gives `refused-method`. Provider blocked gives `blocked`. The method's Retry-After still running gives
   `retry-after`. `p` shed at the current level gives `shed`. Then the method, total, data and
@@ -317,6 +318,8 @@ their tighter rules (plans: 25 slots, `HARD_CAPS.planFreshSlots`).
   so a test drives time by hand.
 
 ## 7. The WebSocket client (chain/ws.ts and chain/ws-socket.ts)
+
+Since step 3k-15 the bot runs it in the mode `block`, at PublicNode (PHASE3_DESIGN s.24.39); this section describes the mode `logs`.
 
 ```mermaid
 sequenceDiagram
@@ -459,7 +462,7 @@ Clock (contract 8, security 5, security W1 note 4):
 | Our request is wrong; new transaction version | -32600/-32601/-32602/-32700, 400/405/413/415, size checks; -32015 | `our-bug`, bug event, never retried; -32015 also "upgrade needed" (DECODE breaker, app) |
 | apiVersion changes | `context.apiVersion` | info event; strict decoders catch real shape changes |
 | WebSocket drops, never fires close, or flaps | error/close, watchdog 5 s, ack timeout; over 6 reconnects in 10 min | terminate, backoff 0.25-60 s with jitter (10 ms for the first healthy one when no feed is left, P300), resubscribe; the other connections go on; none live: DATA_STALE entries off (app); exits on HTTP; flapping: an alert |
-| WebSocket flood, unknown subscription | length over 65,536, queue over 5,000 (7h), per-generation id map | dropped and counted after receipt; breaker (app) |
+| WebSocket flood, unknown subscription | length over 1,048,576 (the block feed; 65,536 for logs), queue over 5,000 (7h), per-generation id map | dropped and counted after receipt; breaker (app) |
 | A huge WebSocket frame | none before receipt: the built-in WebSocket buffers a whole frame first | a crash, not a drop: memory can run out and the process dies, exits stopping until the restart and boot; the ops memory limit is the guard, unless 7f reads frames by hand (review X, security 3; s.17) |
 | Clock wrong, or block time missing | TimeGuard verdict; getBlockTime null or error | skew: halt (contract 8); no or stale reading (after 10 min): entries off; exits continue |
 | A key in a URL or header (later) | `registerOwnSecret` at construction | refused everywhere it could leak; codes only in events |
@@ -479,7 +482,7 @@ Clock (contract 8, security 5, security W1 note 4):
 | U8 | Keep-alive reuse and the idle timeout of Node's fetch against the public RPC | count new connections over 100 calls (diagnostics_channel `undici:client:connected`, in the scratch script only) | the 6-in-flight cap bounds connections |
 | U9 | `Uint8Array.fromBase64` and its `lastChunkHandling: 'strict'` on Node 26.13.0 | scratch run with padded, unpadded and non-canonical inputs | core/encode.ts hand-writes a strict decoder |
 | U10 | The public WebSocket over 24/7 (idle drops, proxy pings, a 6th connection) | Phase 7 soak | the watchdog plus reconnect |
-| U11 | `api.mainnet.solana.com` from the VPS, and whether it is a separate pool | getGenesisHash and headers from the VPS | not used; 'http-2' stays unfed |
+| U11 | `api.mainnet.solana.com` from the VPS, and whether it is a separate pool | getGenesisHash and headers from the VPS | not used; 'http-2' is PublicNode's getSlot since step 3k-15 |
 | U12 | Whether WebSocket bytes count toward the 100 MB/30 s | not testable cheaply | counted anyway (`chargeStream`) |
 | U13 | The order of getRecentPrioritizationFees entries | from the recorded live answer, or one call | sorted locally, duplicates refused |
 | U14 | Whether Node 26.13.0's fetch follows `HTTPS_PROXY` without `NODE_USE_ENV_PROXY` (review X, security 1) | a local proxy on 127.0.0.1: fetch with each variable set and unset, counting what reaches the proxy | the start refuses every proxy variable either way |
@@ -560,7 +563,7 @@ Each is recommended as written.
   This changes slots.ts's option type and day-tx.ts's DayDeps (7g, reviewed).
 - R12. The data bucket reserves the method's byte cap first and settles to the actual bytes, so
   concurrent calls cannot overshoot. WebSocket bytes are charged after receipt.
-- R13. Connections are capped by our own in-flight limit (6 + 1 WebSocket; + 4 since step 3k-13). No pool setting of the
+- R13. Connections are capped by our own in-flight limit (6 + 1 WebSocket). No pool setting of the
   built-in fetch is recorded in VERIFIED_FACTS, and this limit needs none.
 - R14. Jitter needs randomness, and chain/ cannot import core/rng.ts. Add an export `unitInterval()`
   (from randomBytes) to core/rng.ts, handed in by cli/: a small change to a reviewed file, in 7f.

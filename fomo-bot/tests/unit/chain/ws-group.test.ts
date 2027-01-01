@@ -252,14 +252,14 @@ const LOOKS: readonly (readonly [string, (w: World) => void])[] = [
 
 describe('the group: what it is made of', () => {
   it('the rules are as designed; a cover is as long as the gap ledger looks back before an end (P)', () => {
-    assert.deepEqual(GROUP_RULES, { feeds: 4, maxFeeds: 4, coverMs: 15_000, flappingCount: 6, flappingWindowMs: 600_000 });
+    assert.deepEqual(GROUP_RULES, { feeds: 1, maxFeeds: 4, coverMs: 50_000, flappingCount: 6, flappingWindowMs: 600_000 });
     assert.ok(Object.isFrozen(GROUP_RULES));
     assert.equal(GAP_RULES.preCloseMs, GROUP_RULES.coverMs, 'the notes lost before an end: one number in both');
   });
 
-  it('four feeds unless told otherwise, each its own socket to the one endpoint, at start and not before; a second start changes nothing', () => {
+  it('one feed unless told otherwise (P313), each its own socket to the one endpoint, at start and not before; a second start changes nothing', () => {
     for (const [feeds, n] of [
-      [undefined, 4],
+      [undefined, 1],
       [1, 1],
       [2, 2],
       [3, 3],
@@ -524,12 +524,12 @@ describe('the group: state, the newest slot and the sums', () => {
 });
 
 describe('the group: cover, take-over and break (P294)', () => {
-  it('another feed that covers since exactly 15,000 ms before the last look that saw the anchor takes over in silence; since 14,999 is a break (P)', () => {
+  it('another feed that covers since exactly 50,000 ms before the last look that saw the anchor takes over in silence; since 49,999 is a break (P)', () => {
     for (const n of [2, 3] as const) {
       for (const [name, look] of LOOKS) {
         for (const [ms, generation] of [
-          [15_000, 1],
-          [14_999, 2],
+          [50_000, 1],
+          [49_999, 2],
         ] as const) {
           const { w, a } = anchored(n);
           w.run(1_000);
@@ -552,7 +552,7 @@ describe('the group: cover, take-over and break (P294)', () => {
     w.up(w.sock(1));
     w.run(1_000); // covers, and nobody looked
     w.client.state();
-    w.run(14_999);
+    w.run(49_999);
     w.client.state();
     a.h.closed();
     assert.equal(w.generation(), 2);
@@ -562,7 +562,7 @@ describe('the group: cover, take-over and break (P294)', () => {
     const { w, a } = anchored(2);
     w.up(w.sock(1));
     w.client.state();
-    w.run(14_000);
+    w.run(49_000);
     w.client.state(); // the anchor may have ended right after this
     w.run(5_000);
     a.h.closed();
@@ -588,7 +588,7 @@ describe('the group: cover, take-over and break (P294)', () => {
 
   it('an anchor that ended and covers again by the next look is a new cover: a break (P)', () => {
     const { w, a } = anchored(1);
-    w.run(20_000);
+    w.run(55_000);
     w.client.state();
     a.h.closed();
     w.up(w.next()); // nobody looked meanwhile
@@ -604,12 +604,12 @@ describe('the group: cover, take-over and break (P294)', () => {
         w.up(w.sock(2));
       }
       w.client.state();
-      w.run(9_000);
+      w.run(30_000);
       if (third === 'young') {
         w.up(w.sock(2));
       }
       w.client.state();
-      w.run(9_000);
+      w.run(30_000);
       w.client.state();
       a.h.closed();
       b.h.closed();
@@ -621,7 +621,7 @@ describe('the group: cover, take-over and break (P294)', () => {
     const { w, a } = anchored(2);
     const b = w.up(w.sock(1));
     w.client.state();
-    w.run(20_000);
+    w.run(55_000);
     w.client.state();
     b.h.closed();
     w.up(w.next());
@@ -632,13 +632,13 @@ describe('the group: cover, take-over and break (P294)', () => {
 
   it('the feed that took over is the anchor now: its own end is judged the same way (P)', () => {
     for (const [ms, generation] of [
-      [15_000, 1],
-      [14_999, 2],
+      [50_000, 1],
+      [49_999, 2],
     ] as const) {
       const { w, a } = anchored(2);
       const b = w.up(w.sock(1));
       w.client.state();
-      w.run(20_000);
+      w.run(55_000);
       w.client.state();
       a.h.closed();
       assert.equal(w.generation(), 1);
@@ -669,14 +669,14 @@ describe('the group: cover, take-over and break (P294)', () => {
     w.client.start();
     w.slotsUp(w.sock(0)); // live, its logs never answered
     w.client.state();
-    w.run(20_000);
+    w.run(55_000);
     w.sock(0).h.closed();
     assert.equal(w.generation(), 1);
     const half = w.next();
     w.slotsUp(half);
     w.say(half, ack(70, 2), REFUSED(3)); // one of two
     assert.equal(w.client.stats().logs.live, 1);
-    w.run(20_000);
+    w.run(55_000);
     half.h.closed();
     assert.equal(w.generation(), 1);
   });
@@ -687,7 +687,7 @@ describe('the group: cover, take-over and break (P294)', () => {
     w.slotsUp(b);
     w.say(b, ack(70, 2), REFUSED(3));
     w.client.state();
-    w.run(20_000);
+    w.run(55_000);
     w.client.state();
     a.h.closed();
     assert.equal(w.generation(), 2);
@@ -727,12 +727,12 @@ describe('the group: cover, take-over and break (P294)', () => {
     }
   });
 
-  it('two feeds that drop in turn every 20 s: twenty drops and not one break', () => {
+  it('two feeds that drop in turn every 55 s: twenty drops and not one break', () => {
     const w = new World(2);
     w.client.start();
     let [next, now] = [w.up(w.sock(0)), w.up(w.sock(1))];
     for (let i = 0; i < 20; i += 1) {
-      for (let k = 0; k < 20; k += 1) {
+      for (let k = 0; k < 55; k += 1) {
         w.client.state();
         w.run(1_000);
       }
@@ -747,7 +747,7 @@ describe('the group: cover, take-over and break (P294)', () => {
 
   it('a shed anchor covers no more, live as it is: a break, or a take-over (P)', () => {
     const one = anchored(1);
-    one.w.run(20_000);
+    one.w.run(55_000);
     one.w.client.state();
     one.w.shed(one.a);
     assert.equal(one.w.client.state(), 'live');
@@ -755,7 +755,7 @@ describe('the group: cover, take-over and break (P294)', () => {
     const two = anchored(2);
     two.w.up(two.w.sock(1));
     two.w.client.state();
-    two.w.run(20_000);
+    two.w.run(55_000);
     two.w.client.state();
     two.w.shed(two.a);
     assert.equal(two.w.generation(), 1);
@@ -790,7 +790,7 @@ describe('the group: cover, take-over and break (P294)', () => {
       const { w, a } = anchored(2, { logs });
       const b = w.up(w.sock(1));
       w.client.state();
-      w.run(15_000);
+      w.run(50_000);
       w.client.state();
       a.h.closed();
       assert.equal(w.generation(), 1);
@@ -798,7 +798,7 @@ describe('the group: cover, take-over and break (P294)', () => {
       assert.equal(w.generation(), 2);
       // no logs, no rounds: only the feed's own generation tells a new cover from the old one
       const one = anchored(1, { logs });
-      one.w.run(20_000);
+      one.w.run(55_000);
       one.w.client.state();
       one.a.h.closed();
       one.w.up(one.w.next());
@@ -858,19 +858,19 @@ describe('the group: a clock that throws or gives no number (P294)', () => {
       badLook(two.w, clock);
       two.w.run(1_000);
       two.w.client.state();
-      two.w.run(20_000);
+      two.w.run(55_000);
       two.w.client.state();
       two.a.h.closed();
       assert.equal(two.w.generation(), 2, `${what}: nobody knows since when`);
     }
   });
 
-  it('it gives none away: with a stand-in of 20 s the anchor\'s end is still a break; the stand-in is the anchor then (R737) (P)', () => {
+  it('it gives none away: with a stand-in of 55 s the anchor\'s end is still a break; the stand-in is the anchor then (R737) (P)', () => {
     for (const [what, clock] of BAD) {
       const { w, a } = anchored(2);
       const b = w.up(w.sock(1));
       w.client.state();
-      w.run(20_000);
+      w.run(55_000);
       w.client.state();
       a.h.closed();
       badLook(w, clock);
@@ -883,8 +883,8 @@ describe('the group: a clock that throws or gives no number (P294)', () => {
   it('it ends no cover that goes on, and it is no look that saw the anchor (R738) (P)', () => {
     for (const [what, clock] of BAD) {
       for (const [ms, generation] of [
-        [15_000, 1],
-        [14_000, 2],
+        [50_000, 1],
+        [49_000, 2],
       ] as const) {
         const { w, a } = anchored(2);
         w.up(w.sock(1));
@@ -1051,7 +1051,7 @@ describe('the group: drainLogs (P295)', () => {
     const { w, a } = anchored(2);
     const b = w.up(w.sock(1));
     w.client.state();
-    w.run(16_000);
+    w.run(51_000);
     w.client.state();
     w.say(a, logsNote(SLOT + 1n));
     w.say(b, logsNote(SLOT + 2n));

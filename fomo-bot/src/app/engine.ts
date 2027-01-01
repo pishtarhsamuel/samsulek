@@ -52,7 +52,7 @@ export interface PaperEngineOptions {
   readonly alerts: AlertSink;
   readonly marks: MarkReader;
   /** What the data plane reads and hears with, from cli/: the engine makes the plane itself (P138). */
-  readonly data: Pick<DataPlaneOptions, 'endpoint' | 'transport' | 'socket' | 'timers'>;
+  readonly data: Pick<DataPlaneOptions, 'endpoint' | 'transport' | 'feed' | 'timers'>;
   /** Every change of a breaker, with its reason. */
   readonly log: HealthLog;
   /** Breakers the plane does not know (Telegram, resources): joined to the plane's, never instead of them. */
@@ -92,9 +92,19 @@ const hasFns = (v: unknown, ...members: readonly string[]): boolean =>
 const isText = (v: unknown): boolean => typeof v === 'string' && v.length > 0;
 /** createDataPlane checks them again, but only after the boot: a missing part must not cost a boot. */
 const isDataParts = (v: unknown): boolean => {
-  const { endpoint, transport, socket, timers } = (typeof v === 'object' && v !== null ? v : {}) as Partial<Record<'endpoint' | 'transport' | 'socket' | 'timers', unknown>>;
-  const { id, httpUrl, wsUrl } = (typeof endpoint === 'object' && endpoint !== null ? endpoint : {}) as Partial<Record<'id' | 'httpUrl' | 'wsUrl', unknown>>;
-  return isText(id) && isText(httpUrl) && isText(wsUrl) && hasFns(transport, 'post') && typeof socket === 'function' && hasFns(timers, 'after', 'timeoutSignal');
+  const partsOf = (x: unknown): Readonly<Record<string, unknown>> => (typeof x === 'object' && x !== null ? (x as Readonly<Record<string, unknown>>) : {});
+  const isEndpoint = (x: unknown): boolean => ['id', 'httpUrl', 'wsUrl'].every((k) => isText(partsOf(x)[k]));
+  const { endpoint, transport, feed, timers } = partsOf(v);
+  const live = partsOf(feed);
+  return (
+    isEndpoint(endpoint) &&
+    hasFns(transport, 'post') &&
+    isEndpoint(live['endpoint']) &&
+    partsOf(live['endpoint'])['id'] !== partsOf(endpoint)['id'] &&
+    hasFns(live['transport'], 'post') &&
+    typeof live['socket'] === 'function' &&
+    hasFns(timers, 'after', 'timeoutSignal')
+  );
 };
 
 /**
@@ -169,12 +179,12 @@ export function startPaperEngine(o: PaperEngineOptions): PaperEngine {
     const store: StoreDeps = Object.freeze({ db, clock, slots: slotFeed, latch, faults, alerts, anchors });
     const authority = createEngineAuthority({ db, clock, slots: slotFeed, rng, faults, latch, sentinel });
     assertPaperAuthority(authority);
-    const { endpoint, transport, socket, timers } = data;
+    const { endpoint, transport, feed, timers } = data;
     const records = createRecords({ db, clock, guard: guarded.guard, mono, faults, alerts });
     const plane = createDataPlane({
       endpoint,
       transport,
-      socket,
+      feed,
       timers,
       mono,
       rawWall: wall,
@@ -270,16 +280,17 @@ export function startReadOnlyShadow(o: ShadowOptions): ShadowRun {
       heard.set(a.code, (heard.get(a.code) ?? 0) + 1);
     },
   });
-  const { endpoint, transport, socket, timers } = data;
+  const { endpoint, transport, feed, timers } = data;
   /** A vet that still runs at stop() asks the chain nothing more: the plane does not end it. */
-  const untilStop: DataPlaneOptions['transport'] = Object.freeze({
-    post: (r: Parameters<DataPlaneOptions['transport']['post']>[0]): ReturnType<DataPlaneOptions['transport']['post']> =>
-      isOver ? Promise.resolve(Object.freeze({ kind: 'shutdown', bytes: 0 })) : transport.post(r),
-  });
+  const untilStop = (t: DataPlaneOptions['transport']): DataPlaneOptions['transport'] =>
+    Object.freeze({
+      post: (r: Parameters<DataPlaneOptions['transport']['post']>[0]): ReturnType<DataPlaneOptions['transport']['post']> =>
+        isOver ? Promise.resolve(Object.freeze({ kind: 'shutdown', bytes: 0 })) : t.post(r),
+    });
   const plane = createDataPlane({
     endpoint,
-    transport: untilStop,
-    socket,
+    transport: untilStop(transport),
+    feed: Object.freeze({ ...feed, transport: untilStop(feed.transport) }),
     timers,
     mono,
     rawWall: wall,

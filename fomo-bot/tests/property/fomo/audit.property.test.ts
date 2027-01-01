@@ -62,8 +62,8 @@ const statusArb = fc.constantFrom<Tx['status'][]>('counted', 'counted', 'counted
 const chainArb: fc.Arbitrary<readonly Tx[]> = fc
   .array(fc.oneof({ weight: 1, arbitrary: fc.constant([]) }, { weight: 3, arbitrary: fc.array(statusArb, { maxLength: 8, size: 'max' }) }), { minLength: 1, maxLength: 120, size: 'max' })
   .map((slots: readonly (readonly Tx['status'][])[]) => slots.flatMap((txs: readonly Tx['status'][], slot: number) => txs.map((status: Tx['status']) => ({ slot, status }))));
-/** An audit: the feed moves on by `step` slots, the node is `lag` behind it (or a little ahead), the page takes `limit`. */
-const auditArb = fc.record({ step: fc.integer({ min: 0, max: 40 }), lag: fc.integer({ min: -5, max: 25 }), limit: fc.constantFrom(1, 5, 30, 60, 100), skip: fc.constantFrom('no', 'no', 'no', 'no', 'no', 'unread', 'feed', 'down') });
+/** An audit: the feed moves on by `step` slots, the page ends `lag` slots behind it, on both sides of the audit's tail (160), and takes `limit`. */
+const auditArb = fc.record({ step: fc.integer({ min: 0, max: 40 }), lag: fc.integer({ min: -5, max: 25 }).map((n) => n + 150), limit: fc.constantFrom(1, 5, 30, 60, 100), skip: fc.constantFrom('no', 'no', 'no', 'no', 'no', 'unread', 'feed', 'down') });
 type AuditStep = { readonly step: number; readonly lag: number; readonly limit: number; readonly skip: string };
 
 /** The newest `limit` transactions at or below the node's slot, newest first. */
@@ -81,7 +81,7 @@ describe('auditOf: properties (s.20.10, P112)', () => {
     fc.assert(
       fc.property(chainArb, fc.array(auditArb, { minLength: 1, maxLength: 8 }), (chain: readonly Tx[], steps: readonly AuditStep[]) => {
         const delivered = (t: Tag): Tx['status'] => chain[Number(t.slice(4))]?.status ?? null;
-        let feed = 0;
+        let feed = 150;
         let previousUpper: Slot | null = null;
         steps.forEach((s: AuditStep, k: number) => {
           feed += s.step;
@@ -100,14 +100,14 @@ describe('auditOf: properties (s.20.10, P112)', () => {
               // nothing surely whole and new: the lowest slot it could start at is above the highest it could reach
               const newest = Number(page[0]?.slot ?? 0n);
               const oldest = Number(page.at(-1)?.slot ?? 0n);
-              assert.ok(Math.min(feed - 10, newest) < Math.max(oldest, previousUpper === null ? -1 : Number(previousUpper)) + 1);
+              assert.ok(Math.min(feed - 160, newest) < Math.max(oldest, previousUpper === null ? -1 : Number(previousUpper)) + 1);
             }
             return;
           }
           assert.equal(s.skip, 'no');
           const { lowerSlot, upperSlot } = segment;
           assert.ok(lowerSlot <= upperSlot);
-          assert.ok(upperSlot <= BigInt(feed) - 10n, 'nothing of the last 10 slots');
+          assert.ok(upperSlot <= BigInt(feed) - 160n, 'nothing of the last 160 slots');
           assert.ok(upperSlot <= (page[0]?.slot ?? -1n), 'nothing above what the node lists');
           assert.equal(segment.monoMs, k);
           // whole: the entries are the chain's own transactions of these slots, however the page was cut
@@ -120,7 +120,7 @@ describe('auditOf: properties (s.20.10, P112)', () => {
           assert.equal(segment.holeBefore, previousUpper === null || lowerSlot !== previousUpper + 1n);
           // no slot given away: one lower would be the page's oldest or already audited, one higher the tail or unlisted
           assert.ok(lowerSlot - 1n === page.at(-1)?.slot || lowerSlot - 1n === previousUpper);
-          assert.ok(upperSlot === BigInt(feed) - 10n || upperSlot === page[0]?.slot);
+          assert.ok(upperSlot === BigInt(feed) - 160n || upperSlot === page[0]?.slot);
           const seen = inside.filter((x: string) => x.endsWith('true')).length;
           const enough = inside.length >= 50;
           assert.deepEqual(audit, {

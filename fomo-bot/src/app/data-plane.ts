@@ -1,25 +1,27 @@
 // The data plane (PHASE3_DESIGN s.18.1, s.18.8, s.18.9, s.19.13, s.20.11, s.21): what watches the chain, and what says
 // whether the bot may trust what it sees. 3e-3 creates this file, 3f-4 wires the probe, 3g-7 the first-seen book, 3h-5
-// createDataPlane: the one governor, stream, read client, health, books and loops. RESTRICTED (A4): app/engine.ts and cli/ only.
+// createDataPlane: the stream, health, books and loops, and one governor and one read client for each of the two providers
+// (s.24.39: Solana's own node for every read, PublicNode for the live feed and a second word on the slot). RESTRICTED (A4): app/engine.ts and cli/ only.
 // createSafety fixes the paper pricer and COST_RULES' kept rent here and builds the probe itself on the wiring's
 // probeClient: no probe is handed in, so no caller can wire a pass probe into production (P57, C98). Its first-seen
 // source is a real FirstSeenBook or nothing is built (P91): a book stamps its own clock, so no caller can make a coin
 // look older. Every production vet still rejects before the probe (P74: at 'cost-rule', until C93).
-// Four loops, each on its own timer chain (loops.ts): tick (the stream's notes into ingest), health (the breakers, the
-// FOMO signal, the settings), p0 (cluster, clock, rent, slot) and p3 (the audit pages, new pools). Nothing here places an order.
+// Five loops, each on its own timer chain (loops.ts): tick (the stream's notes into ingest), health (the breakers, the
+// FOMO signal, the settings), p0 (cluster, clock, rent, slot), p3 (the audit pages, new pools) and tip
+// (the second provider's cluster and slot). Nothing here places an order.
 // What it sees is written down through `records` alone (3i-4, s.22.5): it opens no database, and a passed vet that was not
 // written down is handed on as a voided one, which no entry takes.
 import { createHash } from 'node:crypto';
 import { createBudgetGovernor } from '../chain/budget.ts';
-import { createReadClient, type OutcomeSink, type ReadClient, type ReadOutcome, type SlotReporter } from '../chain/client.ts';
+import { createReadClient, type OutcomeSink, type ReadClient, type ReadOutcome, type SlotReporter, type SlotView, type StreamRecycler } from '../chain/client.ts';
 import type { SigEntry } from '../chain/decode.ts';
-import type { ChainEvent, ChainEvents } from '../chain/events.ts';
+import type { ChainEvent, ChainEventCode, ChainEvents } from '../chain/events.ts';
 import type { HttpTransport } from '../chain/http.ts';
 import type { ProviderEndpoint } from '../chain/providers.ts';
 import type { ChainFailure } from '../chain/rpc.ts';
 import type { ChainTimeReading } from '../chain/time.ts';
 import { createStreamGroup } from '../chain/ws-group.ts';
-import type { SocketFactory } from '../chain/ws.ts';
+import type { FeedMode, SocketFactory } from '../chain/ws.ts';
 import { HARD_CAPS } from '../config/caps.ts';
 import type { Tunables } from '../config/tunables.ts';
 import type { MonoClock, Timers, WallClock } from '../core/clock.ts';
@@ -52,7 +54,7 @@ import { METAPLEX_RULES } from '../venues/metaplex.ts';
 import { PROGRAM_DATA_RULES } from '../venues/program-data.ts';
 import type { BreakerSource, RentSource } from './approve-tx.ts';
 import type { ChainCounts } from './chain-health.ts';
-import { LAG_RULES, createLagWatch, createP0Plan, createP3Plan, createRentBook, type P0Job, type P0Result, type P3Job } from './data-jobs.ts';
+import { LAG_RULES, createLagWatch, createP0Plan, createP3Plan, createRentBook, createTipPlan, type P0Job, type P0Result, type P3Job } from './data-jobs.ts';
 import type { AccountRent, EntryCost, SafetyVerdict } from './entry-step.ts';
 import type { AlertSink, EntryLatch } from './faults.ts';
 import { createAlertLimiter } from './health-alerts.ts';
@@ -301,10 +303,20 @@ export function recorded(s: SafetyService, records: Pick<PlaneRecords, 'verdict'
   });
 }
 
-export interface DataPlaneOptions {
+/** The second provider (PHASE3_DESIGN s.24.39, P305, P314): the live feed, and its own word on the newest slot. No account, no price and no exit is read there. */
+export interface LiveFeed {
   readonly endpoint: ProviderEndpoint;
   readonly transport: HttpTransport;
   readonly socket: SocketFactory;
+  readonly mode: FeedMode;
+}
+
+export interface DataPlaneOptions {
+  /** Every read but the feed's. */
+  readonly endpoint: ProviderEndpoint;
+  readonly transport: HttpTransport;
+  /** Of another provider than `endpoint`: two words of one node are one word. */
+  readonly feed: LiveFeed;
   readonly timers: Timers;
   readonly mono: MonoClock;
   /** The clock the time guard watches: chainTime's readings are taken on it. */
@@ -337,6 +349,12 @@ export interface DataPlaneReport {
   /** The sum of `count`; an open gap once. 'mint-evicted' is made inside the flow book and never passes here. */
   readonly gaps: Readonly<Record<Exclude<GapCode, 'mint-evicted'>, number>>;
   readonly stream: { readonly bytes: number; readonly reconnects: number; readonly shareRecycles: number };
+  /** The second provider's reads and what it said (C188): they open no breaker (P314). */
+  readonly tip: {
+    readonly answered: number;
+    readonly failed: Readonly<Partial<Record<ChainFailure['kind'], number>>>;
+    readonly events: Readonly<Partial<Record<ChainEventCode, number>>>;
+  };
   readonly audits: {
     /** Those with a coverage. */
     readonly done: number;
@@ -361,7 +379,7 @@ export interface DataPlaneReport {
 }
 
 export interface DataPlane {
-  /** The stream and the four loops; a second start, or one after stop, does nothing. */
+  /** The stream and the five loops; a second start, or one after stop, does nothing. */
   start(): void;
   /** Final. */
   stop(): void;
@@ -384,7 +402,7 @@ export const PLANE_RULES = Object.freeze({
   tickMs: 250,
   /** The health loop and the p3 loop. */
   secondMs: 1_000,
-  /** The p0 loop: a slot poll begins at most this long after it is due (P242). */
+  /** The p0 loop and the tip loop: a slot poll begins at most this long after it is due (P242). */
   p0Ms: 100,
   notesPerTick: 100,
   /** The FOMO signal, the decode baseline and the settings. */
@@ -396,6 +414,8 @@ export const PLANE_RULES = Object.freeze({
 });
 
 const D = PLANE_RULES;
+/** What the second provider's reads may tell the breakers (P314). */
+const TIP_TOLD: ReadonlySet<ChainEventCode> = new Set<ChainEventCode>(['chain-wrong-cluster', 'chain-our-bug', 'chain-ticket-bug']);
 const HELD_STOPPED: HeldOutcome = Object.freeze({ kind: 'unclear', code: 'stopped' });
 const WHYS: Readonly<Record<CompletenessWhy, 0>> = Object.freeze({ 'gap-free': 0, audited: 0, pending: 0, 'hard-gap': 0, 'open-gap': 0, 'slot-unknown': 0, unaudited: 0, 'too-few': 0, 'coverage-low': 0 });
 const GAPS: DataPlaneReport['gaps'] = Object.freeze({
@@ -439,16 +459,27 @@ const hasFns = (v: unknown, ...names: readonly string[]): boolean =>
 /** When a denied read may be asked again; null for any other failure. */
 const retryOf = (f: ChainFailure): number | null => (f.kind === 'denied' ? f.retryAtMs : null);
 
+const chainAndSlotOf = (c: ReadClient): Pick<ReadClient, 'verifyCluster' | 'needsClusterCheck' | 'slot'> =>
+  Object.freeze({
+    verifyCluster: () => c.verifyCluster(),
+    needsClusterCheck: () => c.needsClusterCheck(),
+    slot: (opts: Parameters<ReadClient['slot']>[0]) => c.slot(opts),
+  });
+
 /**
  * Everything that watches the chain, built once per process and joined here (s.21.2: the order is the design's). Nothing
  * is asked and no timer runs before start(). A TypeError for a missing part; after that nothing here throws.
  */
 export function createDataPlane(o: DataPlaneOptions): DataPlane {
-  const { endpoint, transport, socket, timers, mono, rawWall, clock, time, slotFeed, latch, alerts, log, tagger, random, records } = o; // each read once
+  const { endpoint, transport, feed, timers, mono, rawWall, clock, time, slotFeed, latch, alerts, log, tagger, random, records } = o; // each read once
   if (
     typeof endpoint !== 'object' ||
     !hasFns(transport, 'post') ||
-    typeof socket !== 'function' ||
+    typeof feed !== 'object' ||
+    typeof feed.endpoint !== 'object' ||
+    feed.endpoint.id === endpoint.id ||
+    !hasFns(feed.transport, 'post') ||
+    typeof feed.socket !== 'function' ||
     !hasFns(timers, 'after', 'timeoutSignal') ||
     !hasFns(mono, 'nowMs') ||
     !hasFns(rawWall, 'now') ||
@@ -464,7 +495,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     !hasFns(o, 'tunables', 'openPositions') ||
     !(records === null || hasFns(records, 'verdict', 'sample', 'hours', 'readHours'))
   ) {
-    throw new TypeError('the data plane needs an endpoint, a transport, a socket factory, timers, its clocks, the time guard, the slot feed, the latch, the alerts, the log, a tagger, a random source, the settings, the open positions and the records (null for none)');
+    throw new TypeError('the data plane needs an endpoint, a transport, a feed of another provider (its endpoint, transport and socket factory), timers, its clocks, the time guard, the slot feed, the latch, the alerts, the log, a tagger, a random source, the settings, the open positions and the records (null for none)');
   }
   const tunables = (): Tunables => o.tunables();
 
@@ -503,9 +534,10 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   // ---------------------------------------------------------------- the parts, in the design's order
 
   const p0 = createP0Plan();
+  const tip = createTipPlan();
   const p3 = createP3Plan();
   const lag = createLagWatch();
-  /** The stream's best last slot, for the lag watch alone: one feed far behind beside a good one renews nothing (s.24.32). */
+  /** The feed's best last slot, for the lag watch alone. */
   let streamSlot: { readonly slot: bigint; readonly at: number } | null = null;
   const events: ChainEvents = Object.freeze({
     event: (e: ChainEvent): void => {
@@ -524,6 +556,27 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     },
   });
   const governor = createBudgetGovernor({ provider: endpoint.id, mono, events });
+  const tipCounts = { answered: 0, failed: new Map<ChainFailure['kind'], number>(), events: new Map<ChainEventCode, number>() };
+  const oneMore = <K>(m: Map<K, number>, k: K): void => {
+    m.set(k, (m.get(k) ?? 0) + 1);
+  };
+  /** The second provider's refusals, limits and failures stop no read of the first and open no breaker (P314): counted, and only what says "another chain" or "our bug" goes on. */
+  const tipEvents: ChainEvents = Object.freeze({
+    event: (e: ChainEvent): void => {
+      if (isStopped()) {
+        return;
+      }
+      oneMore(tipCounts.events, e.code);
+      if (e.code === 'chain-blocked' || e.code === 'chain-unblocked') {
+        tip.blocked(e.code === 'chain-blocked');
+      }
+      if (TIP_TOLD.has(e.code)) {
+        health.event(e); // not `events`: what that one stops is the first provider's reads
+      }
+    },
+  });
+  /** Its own, so its bytes, its 429 and its 403 are apart from the first provider's: the feed's bytes are charged here. */
+  const feedGovernor = createBudgetGovernor({ provider: feed.endpoint.id, mono, events: tipEvents });
   const limiter = createAlertLimiter({ mono, alerts, latch });
   const health = createHealth({
     mono,
@@ -550,29 +603,40 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
       }
     },
   });
-  const reporter: SlotReporter = Object.freeze({
-    report: (channel: 'stream' | 'http' | 'http-2', slot: unknown): void => {
-      health.reported(channel);
-      if (channel === 'stream' && typeof slot === 'bigint') {
+  /** The newest slot is what the two providers' reads say; each tells it under its own name, whatever its client calls it. */
+  const slotsFrom = (channel: 'http' | 'http-2'): SlotReporter & SlotView =>
+    Object.freeze({
+      report: (_as: unknown, slot: unknown): void => {
+        health.reported(channel);
+        slotFeed.report(channel, slot);
+      },
+      currentSlot: () => slotFeed.currentSlot(),
+    });
+  /** The live feed is late (up to 118 slots measured), so its slots never reach the slot feed (P306): the lag watch alone hears them. */
+  const feedSlots: SlotReporter = Object.freeze({
+    report: (_as: unknown, slot: unknown): void => {
+      if (typeof slot === 'bigint') {
         const at = monoNow();
         if (streamSlot === null || slot >= streamSlot.slot || !(at - streamSlot.at <= LAG_RULES.freshMs)) {
           streamSlot = { slot, at };
         }
       }
-      slotFeed.report(channel, slot);
     },
   });
+  /** The feed does not move the slot, so an answer ahead of it says nothing about the feed (P315): the lag watch renews it. */
+  const noRecycle: StreamRecycler = Object.freeze({ recycle: () => undefined });
   const stream = createStreamGroup({
-    endpoint,
-    socket,
+    endpoint: feed.endpoint,
+    mode: feed.mode,
+    socket: feed.socket,
     timers,
     mono,
     jitter: () => random.unitInterval(),
-    slots: reporter,
+    slots: feedSlots,
     budget: Object.freeze({
       chargeStream: (bytes: number): boolean => {
         streamBytes += bytes;
-        return governor.chargeStream(bytes);
+        return feedGovernor.chargeStream(bytes);
       },
     }),
     events,
@@ -584,11 +648,34 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     budget: governor,
     mono,
     wall: rawWall,
-    slots: Object.freeze({ report: reporter.report, currentSlot: () => slotFeed.currentSlot() }),
-    stream: Object.freeze({ recycle: () => stream.recycle() }),
+    slots: slotsFrom('http'),
+    stream: noRecycle,
     events,
     outcomes,
   });
+  /** All that is ever asked of the second provider: whether it is on our chain, and its slot. Nothing here holds its whole client. */
+  const tipReads = chainAndSlotOf(createReadClient({
+    endpoint: feed.endpoint,
+    transport: feed.transport,
+    budget: feedGovernor,
+    mono,
+    wall: rawWall,
+    slots: slotsFrom('http-2'),
+    stream: noRecycle,
+    events: tipEvents,
+    outcomes: Object.freeze({
+      outcome: (x: ReadOutcome): void => {
+        if (isStopped()) {
+          return;
+        }
+        if (x.failure === null) {
+          tipCounts.answered += 1;
+        } else {
+          oneMore(tipCounts.failed, x.failure.kind);
+        }
+      },
+    }),
+  }));
   // C106: the whole client goes to the probe only; every other part holds an object without `simulate` and `transaction`
   const accounts: ReadClient['accounts'] = (keys, opts) => client.accounts(keys, opts);
   const vetReads = Object.freeze({ accounts, programAccounts: ((q, opts) => client.programAccounts(q, opts)) satisfies ReadClient['programAccounts'] });
@@ -762,7 +849,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     const stats = stream.stats();
     const live = stats.state === 'live';
     logsMissingSince = live && stats.logs.live < STREAM_LOGS.length ? (logsMissingSince ?? at) : null;
-    for (const name of ['p0', 'p3'] as const) {
+    for (const name of ['p0', 'p3', 'tip'] as const) {
       const busy = loops[name].busySinceMs();
       if (busy !== null && at - busy >= D.stuckMs) {
         limiter.send({ code: `loop-stuck:${name}`, severity: 'warn' });
@@ -844,6 +931,22 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
       end = await runP0(job);
     } finally {
       p0.done(job, end.r, mono.nowMs(), end.retryAt, began);
+    }
+  };
+
+  /** In a loop of its own: a slow answer here must not hold up the first provider's reads. */
+  const tipStep = async (): Promise<void> => {
+    const began = mono.nowMs();
+    const job = tip.next(began, tipReads.needsClusterCheck());
+    if (job === null) {
+      return;
+    }
+    let end: { readonly ok: boolean; readonly retryAt: number | null } = { ok: false, retryAt: null };
+    try {
+      const r = job === 'cluster' ? await tipReads.verifyCluster() : await tipReads.slot({ priority: 'P0', feature: 'slot' });
+      end = { ok: r.ok, retryAt: r.ok ? null : retryOf(r.failure) };
+    } finally {
+      tip.done(job, end.ok, mono.nowMs(), end.retryAt, began);
     }
   };
 
@@ -942,6 +1045,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     health: loopOf('health', D.secondMs, healthStep),
     p0: loopOf('p0', D.p0Ms, p0Step),
     p3: loopOf('p3', D.secondMs, p3Step),
+    tip: loopOf('tip', D.p0Ms, tipStep),
   });
 
   return Object.freeze({
@@ -1010,6 +1114,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
         ingest: total,
         gaps: Object.freeze({ ...gaps }),
         stream: Object.freeze({ bytes: streamBytes, reconnects: stats.reconnects, shareRecycles: stats.shareRecycles }),
+        tip: Object.freeze({ answered: tipCounts.answered, failed: Object.freeze(Object.fromEntries(tipCounts.failed)), events: Object.freeze(Object.fromEntries(tipCounts.events)) }),
         audits: Object.freeze({
           done: auditsDone,
           skipped: Object.freeze({ ...skipped }),

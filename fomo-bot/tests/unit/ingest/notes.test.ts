@@ -447,8 +447,8 @@ describe("the drain's tip in the slot ring (s.20.3, P103)", () => {
 
   it('after an outage of 1,000 slots the new-generation gap\'s toSlot is above every new note (P: W before the drain recorded)', () => {
     for (const known of [true, false]) {
-      const r = liveRig(T0 + 30_000);
-      const L = T0 + 30_000;
+      const r = liveRig(T0 + 80_000);
+      const L = T0 + 80_000;
       const old = feedAt(L);
       r.tick(L + 1_000, [buyNote(1, { slot: old })], { feed: old });
       r.tick(L + 2_000, [], { feed: known ? old : null, stats: { state: 'backoff', generation: 2, 'logs.live': 0 } });
@@ -456,7 +456,7 @@ describe("the drain's tip in the slot ring (s.20.3, P103)", () => {
       const back = L + 401_000;
       const d = r.tick(back, [buyNote(2, { slot: old + 1_000n, round: 2 }), buyNote(3, { slot: old + 1_004n, round: 2 })], { feed: known ? old + 1_002n : null, stats: { state: 'live', 'logs.live': 1, 'logs.rounds': 2 } });
       const [e] = ofCode(d.gaps, 'new-generation');
-      assert.deepEqual(e, gap('new-generation', L + 1_000 - 15_000, back, 1, { to: old + 1_004n + 150n }), known ? 'F known' : 'F unknown');
+      assert.deepEqual(e, gap('new-generation', L + 1_000 - 50_000, back, 1, { to: old + 1_004n + 150n }), known ? 'F known' : 'F unknown');
       assert.equal(d.counts.accepted, 2);
     }
   });
@@ -747,7 +747,7 @@ describe('each note in its own try/catch (s.20.2 step 2, C30)', () => {
     const r = liveRig();
     r.tick(M1, [buyNote(1)]);
     const d = r.tick(M2, [foreign((n) => ({ ...n, signature: 'x' }), { seq: 5, round: 2 })], { stats: { generation: 3, 'logs.rounds': 2 } });
-    const from = M1 - 15_000;
+    const from = M1 - 50_000;
     sameGaps(d.gaps, [gap('seq-jump', M1, M2, 3), gap('new-generation', from, null, 1, { from: null }), gap('new-generation', from, M2, 1, { from: null }), gap('note-unreadable', M1, M2)]);
   });
 
@@ -1683,15 +1683,15 @@ describe('gaps out (s.20.2 step 11, P107)', () => {
   });
 
   it('an open gap and its close in one tick are two events, in that order; an open gap is sent once and again when it closes', () => {
-    const r = liveRig(T0 + 30_000);
-    const L = T0 + 30_000;
+    const r = liveRig(T0 + 80_000);
+    const L = T0 + 80_000;
     const d = r.tick(L + 1_000, [buyNote(1, { round: 2 })], { stats: { generation: 3, 'logs.rounds': 2 } });
-    assert.deepEqual(d.gaps, [gap('new-generation', L - 15_000, null), gap('new-generation', L - 15_000, L + 1_000)]);
-    sameGaps(r.tick(L + 2_000, [], { stats: { state: 'backoff', generation: 4, 'logs.live': 0 } }).gaps, [gap('stream-down', L + 2_000, null), gap('new-generation', L + 1_000 - 15_000, null)]);
+    assert.deepEqual(d.gaps, [gap('new-generation', L - 50_000, null), gap('new-generation', L - 50_000, L + 1_000)]);
+    sameGaps(r.tick(L + 2_000, [], { stats: { state: 'backoff', generation: 4, 'logs.live': 0 } }).gaps, [gap('stream-down', L + 2_000, null), gap('new-generation', L + 1_000 - 50_000, null)]);
     assert.deepEqual(r.tick(L + 3_000).gaps, [], 'still open: nothing new');
     assert.deepEqual(r.ingest.ledger().open().map((g: GapEvent) => g.code).sort(), ['new-generation', 'stream-down']);
     sameGaps(r.tick(L + 4_000, [], { stats: { state: 'live', generation: 5, 'logs.live': 1 } }).gaps, [gap('stream-down', L + 2_000, L + 4_000)]);
-    sameGaps(r.tick(L + 5_000, [buyNote(2, { round: 3 })]).gaps, [gap('new-generation', L - 14_000, L + 5_000)]);
+    sameGaps(r.tick(L + 5_000, [buyNote(2, { round: 3 })]).gaps, [gap('new-generation', L - 49_000, L + 5_000)]);
     assert.deepEqual(r.ingest.ledger().open(), []);
   });
 

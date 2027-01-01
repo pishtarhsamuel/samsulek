@@ -159,8 +159,9 @@ describe('replay at 1x and 10x (s.2.3 item 3, R152)', () => {
     const facts: Strip = (s) => ({ ...s, accelerationBps: null, windows: s.windows.map(({ complete: _c, why: _w, coverageBps: _b, ...w }: FlowWindow) => w) });
     fc.assert(
       fc.property(seedArb, (seed: number) => {
-        // the sure loss, at 6:50, is in the last minute-window (6:50 to 7:50), and its slots end before the 8:00 audit's
-        const losses = { share: 0.005, until: T0 + 6 * MIN, sureAt: T0 + 7 * MIN - 12_400, dropAt: T0 + 3 * MIN, seed };
+        // the sure loss, at 5:48, is alone in the last five minutes, and its slots (150 to each side) end before those the 8:00
+        // audit judges (up to 160 behind its tip: 6:56)
+        const losses = { share: 0.005, until: T0 + 3 * MIN, sureAt: T0 + 6 * MIN - 12_400, dropAt: T0 + 2 * MIN, seed };
         const rec = onDrainsOf(lossy(record(seed, { minutes: 8, perSecond: 3, coins: 150 }), losses), TICK_10X);
         // no pool answers before 0:50, nor from 4:00 to 4:35: legs wait at the 0:45 snapshot, none for the 60 s that would drop it
         const o = { moments: moments(rec), audits: true, poolsFail: (m: number): boolean => m < T0 + 50_000 || (m > T0 + 4 * MIN && m < T0 + 4 * MIN + 35_000) };

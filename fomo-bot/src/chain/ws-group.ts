@@ -1,12 +1,13 @@
-// Several feeds of the same endpoint as one StreamClient (PHASE3_DESIGN s.24.32, s.24.36, P291 to P297, P301). The free node ends every
-// connection after 18 to 100 s; one alone kept DATA_STALE open for a whole night (C178). Pure; runtime import: chain/ws.ts.
+// One or several feeds of the same endpoint as one StreamClient (PHASE3_DESIGN s.24.32, s.24.36, P291 to P297, P301). Since step
+// 3k-15 (s.24.39, P313) it is one: PublicNode keeps a connection for half an hour and more, where the free Solana node ended
+// each after 18 to 100 s and needed four. Pure; runtime import: chain/ws.ts.
 // - Every feed reports its slots, charges its bytes and tells its events by itself. The group answers for all: live while
 //   any is, the newest slot time of the live ones, the counters summed (but for the share recycles). It has no timer:
 //   it looks at its feeds whenever it is asked (state, stats, drainLogs; the tick asks every 250 ms).
 // - A feed covers while it is live with every logs subscription, on one generation and one subscribe round. The group's
-//   `generation` rests on one covering feed, the anchor. When the anchor ends, a feed that covered since 15 s before the
-//   anchor was last seen well takes over and nothing was lost, as long as no feed ends more than 15 s behind (8.9 s at most measured; C182).
-//   Else it is a break: `generation` goes up, and the gap ledger opens `new-generation` as for a single connection.
+//   `generation` rests on one covering feed, the anchor. When the anchor ends, a feed that covered since `coverMs` before the
+//   anchor was last seen well takes over and nothing was lost, as long as no feed ends further behind than that.
+//   Else, and always with one feed, it is a break: `generation` goes up, and the gap ledger opens `new-generation` as for a single connection.
 // - Notes keep their order per feed and get the group's own numbers. The same transaction comes once per feed;
 //   ingest/notes.ts drops the copies by tag. No signature is kept here (D13).
 // - When no feed is left, the first healthy one starts again after 10 ms (P300): each feed asks the group by `alone`.
@@ -16,12 +17,12 @@ import type { ChainEvent } from './events.ts';
 import { STREAM_RULES, createStreamClient, type LogsNote, type StreamClient, type StreamClientOptions, type StreamState, type StreamStats } from './ws.ts';
 
 export const GROUP_RULES = Object.freeze({
-  /** Four (P301): any three had none live about 3 times an hour, four 0.6 times (measured, s.24.36). */
-  feeds: 4,
-  /** The node allows 5 WebSockets per address (VERIFIED_FACTS s.10): one place stays for an ended one or for `fomo check`. */
+  /** One (P313): every end is a break of about 6 minutes without buying; C185 says whether that is enough. */
+  feeds: 1,
+  /** Solana's node allows 5 WebSockets per address (VERIFIED_FACTS s.10); PublicNode names no number. */
   maxFeeds: 4,
   /** How long a feed must have covered before the anchor was last seen well: ingest/gaps.ts GAP_RULES.preCloseMs (a test holds the two equal). */
-  coverMs: 15_000,
+  coverMs: 50_000,
   /** More breaks than this within the window is flapping. */
   flappingCount: 6,
   flappingWindowMs: 600_000,

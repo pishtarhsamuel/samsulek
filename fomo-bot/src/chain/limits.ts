@@ -5,7 +5,7 @@
 // Pure.
 
 /** A provider's code: the only provider name that reaches events and logs (never a URL). */
-export type ProviderId = 'public-mainnet';
+export type ProviderId = 'public-mainnet' | 'publicnode';
 
 /** P0: exits, position prices, confirmations, reconciliation (never shed); P1: the safety checks of a buy under way (never shed; its own reserve since 3a); P2 to P4: shed in that order. */
 export type Priority = 'P0' | 'P1' | 'P2' | 'P3' | 'P4';

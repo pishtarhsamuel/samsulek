@@ -44,7 +44,7 @@ export const HARD_GAPS: readonly GapCode[] = Object.freeze(['dedupe-overflow', '
 
 export const GAP_RULES = Object.freeze({
   /** Before the last drain that saw the old connection live (three times the loss seen before a close). */
-  preCloseMs: 15_000,
+  preCloseMs: 50_000,
   ringMs: 1_200_000,
   ringMax: 6_000,
   padSlots: 150,

@@ -51,8 +51,8 @@
 //   read is not pinned (such a value is not given out either way); a value above the formula is kept, however high.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { LAG_RULES, P0_RULES, createLagWatch, createP0Plan, createP3Plan, createRentBook } from '../../../src/app/data-jobs.ts';
-import type { P0Job, P0Plan, P0Result, P3Job, P3Plan } from '../../../src/app/data-jobs.ts';
+import { LAG_RULES, P0_RULES, createLagWatch, createP0Plan, createP3Plan, createRentBook, createTipPlan } from '../../../src/app/data-jobs.ts';
+import type { P0Job, P0Plan, P0Result, P3Job, P3Plan, TipJob, TipPlan } from '../../../src/app/data-jobs.ts';
 import { SLOT_FEED_DEFAULTS } from '../../../src/app/slots.ts';
 import { AHEAD_RULES } from '../../../src/chain/client.ts';
 import { BUDGET_RULES, METHOD_TABLE } from '../../../src/chain/limits.ts';
@@ -543,6 +543,109 @@ describe('the P0 plan: nothing throws', () => {
             plan.next(now, false);
           });
         }
+      }
+    }
+  });
+});
+
+describe('the plan of the second provider (s.24.39, P314)', () => {
+  /** The first job from `from` on, asked at every millisecond, and when; null: none up to `to`. */
+  const first = (plan: TipPlan, from: number, to: number, due = false): readonly [number, TipJob] | null => {
+    for (let now = from; now <= to; now += 1) {
+      const job = plan.next(now, due);
+      if (job !== null) {
+        return [now, job];
+      }
+    }
+    return null;
+  };
+  /** A plan whose cluster was found good at 0. */
+  const good = (): TipPlan => {
+    const plan = createTipPlan();
+    plan.done('cluster', true, 0, null, 0);
+    return plan;
+  };
+
+  it('the cluster at once and no slot before it is good: a failed check again 15,000 ms after its end; then the slot at once (P: the slot of a node nobody asked its chain)', () => {
+    const plan = createTipPlan();
+    assert.deepEqual(first(plan, 0, 0), [0, 'cluster']);
+    plan.done('cluster', false, 300, null, 0);
+    assert.deepEqual(first(plan, 300, 40_000), [15_300, 'cluster']);
+    plan.done('cluster', true, 15_400, null, 15_300);
+    assert.deepEqual(first(plan, 15_400, 15_400), [15_400, 'slot']);
+  });
+
+  it('a slot 1,700 ms after the START of the last one, whether it was good or not; after a slow one at once (P: from its end; every 5 s)', () => {
+    for (const ok of [true, false]) {
+      const plan = good();
+      plan.done('slot', ok, 900, null, 100);
+      assert.deepEqual(first(plan, 900, 10_000), [1_800, 'slot']);
+      plan.done('slot', ok, 6_800, null, 1_800);
+      assert.deepEqual(first(plan, 6_800, 6_800), [6_800, 'slot']);
+      plan.done('slot', ok, 7_000, null, Number.NaN); // no start known: its end counts
+      assert.deepEqual(first(plan, 7_000, 10_000), [8_700, 'slot']);
+    }
+  });
+
+  it('the hourly check goes before a due slot, every 15,000 ms while it stays due, and the slots go on between (P: the slots stopped by it)', () => {
+    const plan = good();
+    assert.deepEqual(first(plan, 20_000, 20_000, true), [20_000, 'cluster']);
+    plan.done('cluster', false, 20_100, null, 20_000);
+    assert.deepEqual(first(plan, 20_100, 20_100, true), [20_100, 'slot']);
+    plan.done('slot', true, 20_200, null, 20_100);
+    assert.deepEqual([first(plan, 20_200, 35_099, true), plan.next(35_100, true)], [[21_800, 'slot'], 'cluster']);
+  });
+
+  it('blocked: no slot, the cluster every 60,000 ms; open again, the cluster before any slot, and a good check from before the block counts no more (P)', () => {
+    const plan = good();
+    plan.blocked(true);
+    assert.deepEqual(first(plan, 1, 200_000), [60_000, 'cluster']);
+    plan.done('cluster', false, 60_100, null, 60_000);
+    assert.deepEqual(first(plan, 60_100, 200_000), [120_100, 'cluster']);
+    plan.blocked(false); // the provider answered the probe, with an error
+    plan.done('cluster', false, 120_200, null, 120_100);
+    assert.deepEqual(first(plan, 120_200, 200_000), [135_200, 'cluster']);
+    plan.done('cluster', true, 135_300, null, 135_200);
+    assert.deepEqual(first(plan, 135_300, 135_300), [135_300, 'slot']);
+    // the probe that opened it was the good check
+    const other = good();
+    other.blocked(true);
+    other.blocked(false);
+    assert.equal(other.next(10_000, false), null, 'asked its chain again, 15,000 ms after the last time');
+    other.done('cluster', true, 15_100, null, 15_000);
+    assert.equal(other.next(15_100, false), 'slot');
+    // a slot that was on its way when the block came says nothing about the chain
+    const late = good();
+    late.blocked(true);
+    late.done('slot', true, 50, null, 0);
+    late.blocked(false);
+    assert.deepEqual(first(late, 1_700, 20_000), [15_000, 'cluster']);
+  });
+
+  it('a denial holds back its own kind to the time given, at most 60,000 ms from its end and never sooner than the rule (P: endless; both kinds)', () => {
+    for (const [retryAt, next] of [[30_000, 30_000], [90_000, 60_100], [500, 1_700], [Number.POSITIVE_INFINITY, 1_700], [Number.NaN, 1_700]] as const) {
+      const plan = good();
+      plan.done('slot', false, 100, retryAt, 0);
+      assert.deepEqual(first(plan, 100, 100_000), [next, 'slot'], String(retryAt));
+      assert.equal(plan.next(15_000, true), 'cluster', 'the cluster does not wait for it');
+      plan.done('slot', true, next + 50, null, next);
+      assert.deepEqual(first(plan, next + 50, next + 5_000), [next + 1_700, 'slot'], 'and the next one has its own wait');
+    }
+    const plan = createTipPlan();
+    plan.done('cluster', false, 100, 40_000, 0);
+    assert.deepEqual(first(plan, 100, 100_000), [40_000, 'cluster']);
+  });
+
+  it('frozen, two share nothing, and odd times give null or a job', () => {
+    const [one, two] = [good(), createTipPlan()];
+    assert.ok(Object.isFrozen(one));
+    assert.deepEqual([one.next(1, false), two.next(1, false)], ['slot', 'cluster']);
+    for (const now of [Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY, -1]) {
+      for (const job of ['cluster', 'slot'] as const) {
+        assert.doesNotThrow(() => {
+          one.done(job, true, now, now, now);
+          one.next(now, true);
+        });
       }
     }
   });

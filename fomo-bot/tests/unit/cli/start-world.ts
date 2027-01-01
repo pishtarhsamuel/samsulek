@@ -123,7 +123,9 @@ export function fakeBot(p: Provider, seen: (what: string) => void = () => undefi
   return bot;
 }
 
-/** The provider of engine-world.ts, behind the two doors start.ts has. */
+const methodOf = (text: string): string => String((JSON.parse(text) as { readonly method?: unknown }).method);
+
+/** The two providers of engine-world.ts, behind the two doors start.ts has; `seen` hears what each was asked and told. */
 export function chainNet(p: Provider, seen: (what: string) => void = () => undefined): Pick<NonNullable<StartParts['net']>, 'chain' | 'open'> {
   const responseOf = (o: HttpOutcome): Response => {
     assert.equal(o.kind, 'response');
@@ -134,7 +136,9 @@ export function chainNet(p: Provider, seen: (what: string) => void = () => undef
       seen('chain request');
       const end = aborted(url, init);
       end.catch(() => undefined);
-      return responseOf(await Promise.race([p.data.transport.post({ bodyText: String(init.body), timeoutMs: 10_000, maxBytes: 16_777_216 }), end]));
+      const to = [p.data, p.data.feed].find((x) => x.endpoint.httpUrl === new URL(url).origin) ?? assert.fail('an address of neither provider');
+      seen(`asked ${to.endpoint.id} ${methodOf(String(init.body))}`);
+      return responseOf(await Promise.race([to.transport.post({ bodyText: String(init.body), timeoutMs: 10_000, maxBytes: 16_777_216 }), end]));
     },
     open: (url) => {
       seen('chain socket');
@@ -145,13 +149,17 @@ export function chainNet(p: Provider, seen: (what: string) => void = () => undef
         onmessage: null as ((ev: { readonly data: string }) => void) | null,
         onclose: null as (() => void) | null,
         onerror: null as (() => void) | null,
-        send: (text: string): void => void handle.send(text),
+        send: (text: string): void => {
+          seen(`told ${p.data.feed.endpoint.id} ${methodOf(text)}`);
+          handle.send(text);
+        },
         close: (): void => {
           ws.readyState = 3;
           handle.terminate();
         },
       };
-      const handle = p.data.socket(url, {
+      assert.equal(url, p.data.feed.endpoint.wsUrl);
+      const handle = p.data.feed.socket(url, {
         open: () => {
           ws.readyState = 1;
           ws.onopen?.();

@@ -326,14 +326,15 @@ describe('the shadow: maxVets counts every vet call (item 5)', () => {
 
   it("41, -1, 1.5, NaN and '3' (and other things that are no whole number of 0 to 40), or a missing part: a TypeError, nothing started (P10)", () => {
     const good = provider();
-    const { endpoint, transport, socket, timers } = good.data;
+    const { endpoint, transport, feed, timers } = good.data;
     const wrong: readonly (readonly [string, Partial<Record<keyof ShadowOptions, unknown>>])[] = [
       ...[41, -1, 1.5, Number.NaN, '3', Number.POSITIVE_INFINITY, 40n, null, undefined, true].map((v) => [`maxVets ${String(v)}`, { maxVets: v }] as const),
       ['no data', { data: undefined }],
-      ['no endpoint', { data: { transport, socket, timers } }],
-      ['no transport', { data: { endpoint, socket, timers } }],
-      ['no socket', { data: { endpoint, transport, timers } }],
-      ['no timers', { data: { endpoint, transport, socket } }],
+      ['no endpoint', { data: { transport, feed, timers } }],
+      ['no transport', { data: { endpoint, feed, timers } }],
+      ['no feed', { data: { endpoint, transport, timers } }],
+      ['a feed of the same provider', { data: { endpoint, transport, feed: { ...feed, endpoint }, timers } }],
+      ['no timers', { data: { endpoint, transport, feed } }],
       ['no wall clock', { wall: undefined }],
       ['no monotonic clock', { mono: {} }],
       ['a slot feed of no age', { slotOptions: { ...SLOT_FEED_DEFAULTS, maxAgeMs: 0 } }],
@@ -392,6 +393,27 @@ describe("the shadow: a look that throws (item 5; R327)", () => {
 });
 
 describe('the shadow: stop() (item 5)', () => {
+  it('after it the plane\'s two transports answer `shutdown` and ask nobody, the feed\'s as the reads\' (P13; P: the second provider still asked)', async () => {
+    const p = provider();
+    const given: DataPlaneOptions[] = [];
+    file.plane = (o) => {
+      given.push(o);
+      return { start: () => undefined, stop: () => undefined, safety: {}, mints: () => [], report: () => ({}) } as unknown as DataPlane;
+    };
+    let run: ShadowRun;
+    try {
+      run = file.engine.startReadOnlyShadow(options(p, { maxVets: 1 }));
+    } finally {
+      file.plane = null;
+    }
+    const { transport, feed } = given[0] ?? assert.fail('the plane was made');
+    const ask = { bodyText: '{"jsonrpc":"2.0","id":1,"method":"getSlot","params":[{"commitment":"confirmed"}]}', timeoutMs: 5_000, maxBytes: 65_536 };
+    run.stop();
+    for (const t of [transport, feed.transport]) {
+      assert.deepEqual(await t.post(ask), { kind: 'shutdown', bytes: 0 });
+    }
+  });
+
   it('the plane stopped, no timer left, no look and no vet after it; an answer that comes late starts no pool; report() still answers; twice is harmless (P12, P13, P14)', async () => {
     let done: (v: unknown) => void = () => undefined;
     const r = scripted({ coins: shown([0, 1], [1, 6_000]), answer: () => new Promise((resolve) => (done = resolve)) });
@@ -458,7 +480,7 @@ describe('the shadow on the real plane: it reads, it counts, it keeps nothing', 
     const r = run.report();
     assert.deepEqual([r.data.vets.vets, r.data.vets.passed, r.data.chain.simulations], [4, 0, 0]);
     assert.ok(r.data.runMs === 90_000 && r.data.firstSeen >= 12 && r.data.stream.bytes > 0, show(r.data.stream));
-    assert.ok(net.sockets.every((s) => s.sent.every((m) => /slotSubscribe|logsSubscribe/.test(m))));
+    assert.ok(net.sockets.every((s) => s.sent.every((m) => /slotSubscribe|blockSubscribe/.test(m))));
     run.stop();
   });
 

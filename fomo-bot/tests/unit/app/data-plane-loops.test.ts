@@ -103,7 +103,7 @@ describe('PLANE_RULES and construction', () => {
     const w = planeWorld(planeFile);
     const good = w.options;
     assert.doesNotThrow(() => createDataPlane(good));
-    const parts: readonly (keyof DataPlaneOptions)[] = ['endpoint', 'transport', 'socket', 'timers', 'mono', 'rawWall', 'clock', 'time', 'slotFeed', 'latch', 'alerts', 'log', 'tagger', 'random', 'records', 'tunables', 'openPositions'];
+    const parts: readonly (keyof DataPlaneOptions)[] = ['endpoint', 'transport', 'feed', 'timers', 'mono', 'rawWall', 'clock', 'time', 'slotFeed', 'latch', 'alerts', 'log', 'tagger', 'random', 'records', 'tunables', 'openPositions'];
     assert.deepEqual([...parts].sort(), Object.keys(good).sort());
     for (const part of parts) {
       // null is an answer for the records (step 3i-4, s.22.5): nothing is stored; a forgotten one is refused
@@ -112,6 +112,9 @@ describe('PLANE_RULES and construction', () => {
       }
     }
     for (const change of [
+      ...(['endpoint', 'transport', 'socket'] as const).flatMap((k) => [{ feed: { ...good.feed, [k]: undefined } }, { feed: { ...good.feed, [k]: null } }, { feed: { ...good.feed, [k]: true } }]),
+      { feed: { ...good.feed, endpoint: good.endpoint } }, // two words of one node are one word
+      { feed: { ...good.feed, mode: 'blocks' } },
       { timers: { after: good.timers.after } },
       { timers: { timeoutSignal: good.timers.timeoutSignal } },
       { time: { guard: good.time.guard } },
@@ -130,17 +133,17 @@ describe('PLANE_RULES and construction', () => {
     assert.throws(() => createDataPlane(without as unknown as DataPlaneOptions), TypeError, 'the field left out');
     assert.throws(() => createDataPlane({ ...good, records: false } as unknown as DataPlaneOptions), TypeError);
     assert.doesNotThrow(() => createDataPlane({ ...good, records: null }));
-    assert.deepEqual([w.sent.length, w.sockets.length, w.timers()], [0, 0, 0]);
+    assert.deepEqual([w.sent.length, w.tipSent.length, w.sockets.length, w.timers()], [0, 0, 0, 0]);
   });
 
   it('before start() nothing is asked, no timer is set and no socket opened, for ten minutes; entries are off (null beats)', async () => {
     const w = planeWorld(planeFile);
     assert.equal(w.timers(), 0);
     await w.until(600_000);
-    assert.deepEqual([w.sent.length, w.sockets.length, w.timers()], [0, 0, 0]);
+    assert.deepEqual([w.sent.length, w.tipSent.length, w.sockets.length, w.timers()], [0, 0, 0, 0]);
     assert.ok(w.open().includes('DATA_STALE'));
     const r = w.report();
-    assert.deepEqual([r.runMs, r.loops.tick.steps, r.loops.health.steps, r.loops.p0.steps, r.loops.p3.steps], [0, 0, 0, 0, 0]);
+    assert.deepEqual([r.runMs, r.loops.tick.steps, r.loops.health.steps, r.loops.p0.steps, r.loops.p3.steps, r.loops.tip.steps], [0, 0, 0, 0, 0, 0]);
     assert.ok(Object.isFrozen(w.plane));
   });
 
@@ -154,72 +157,84 @@ describe('PLANE_RULES and construction', () => {
     w.plane.start();
     await w.until(10_100);
     assert.equal(w.sockets.length, FEEDS);
-    const { tick, health, p0, p3 } = w.report().loops;
+    const { tick, health, p0, p3, tip } = w.report().loops;
     assert.deepEqual([tick.steps, health.steps], [41, 11]);
     near(p0.steps, 95, 101, 'p0'); // every 100 ms, from the end of each step
     near(p3.steps, 9, 11, 'p3');
+    near(tip.steps, 95, 101, 'tip');
     assert.equal(w.asked('getGenesisHash').length, 1);
+    assert.equal(w.tipSent.filter((s) => s.method === 'getGenesisHash').length, 1);
     assert.equal(w.report().runMs, 10_100, 'from the first start');
   });
 });
 
 describe('one of each part, wired together (s.21.2)', () => {
   /** A plane made by a copy that tells what it makes; the read client is seen through a proxy that keeps the names read. */
-  async function told(): Promise<{ readonly w: PlaneWorld; readonly made: Made[]; readonly read: Set<string>; readonly calls: Set<string>; readonly charged: number[]; readonly of: (maker: string) => Made }> {
+  async function told(): Promise<{ readonly w: PlaneWorld; readonly made: Made[]; readonly read: Set<string>; readonly calls: Set<string>; readonly charged: (readonly [object, number])[]; readonly of: (maker: string, n?: number, among?: number) => Made }> {
     const made: Made[] = [];
     const read = new Set<string>();
     const calls = new Set<string>();
-    const charged: number[] = [];
+    const charged: (readonly [object, number])[] = [];
     const copy = await spiedPlane((maker, real, args) => {
       let out = real(...args);
       if (maker === 'createReadClient') {
+        const whose = (args[0] as { readonly endpoint: { readonly id: string } }).endpoint.id === 'public-mainnet' ? '' : 'tip ';
         out = new Proxy({ ...(out as object) }, {
           get: (t, k) => {
-            read.add(String(k));
+            read.add(`${whose}${String(k)}`);
             const f = Reflect.get(t, k) as unknown;
             return typeof f !== 'function'
               ? f
               : (...a: readonly unknown[]): unknown => {
                   const { priority = '-', feature = '-' } = (a.at(-1) ?? {}) as { readonly priority?: string; readonly feature?: string };
-                  calls.add(`${String(k)} ${priority} ${feature}`);
+                  calls.add(`${whose}${String(k)} ${priority} ${feature}`);
                   return (f as (...x: readonly unknown[]) => unknown)(...a);
                 };
           },
         });
       }
       if (maker === 'createBudgetGovernor') {
-        out = heard(out as { chargeStream(n: number): boolean }, { chargeStream: (n) => void charged.push(n as number) });
+        const governor: object = heard(out as { chargeStream(n: number): boolean }, { chargeStream: (n) => void charged.push([governor, n as number]) });
+        out = governor;
       }
       made.push({ maker, args, out });
       return out;
     });
-    const of = (maker: string): Made => {
+    /** The nth of `among` that were made; one unless said. */
+    const of = (maker: string, n = 0, among = 1): Made => {
       const all = made.filter((m) => m.maker === maker);
-      assert.equal(all.length, 1, `${maker}: made ${String(all.length)} times`);
-      return all[0] as Made;
+      assert.equal(all.length, among, `${maker}: made ${String(all.length)} times`);
+      return all[n] as Made;
     };
     return { w: planeWorld(copy), made, read, calls, charged, of };
   }
   const dep = (m: Made, name: string): unknown => (m.args[0] as Readonly<Record<string, unknown>>)[name];
 
-  it('each is made once, in the order of s.21.2, with one governor, one limiter, one book and the raw wall clock (P: a second governor for the stream or none, the guarded clock for the client)', async () => {
+  it('each is made once, in the order of s.21.2, but for a governor and a client for each of the two providers (s.24.39), with one limiter, one book and the raw wall clock (P: the feed\'s bytes charged to the reads\' governor or to none, one governor for both clients, the guarded clock for a client)', async () => {
     const { w, made, charged, of } = await told();
     const order = ['createBudgetGovernor', 'createAlertLimiter', 'createHealth', 'createStreamGroup', 'createReadClient', 'createIngest', 'createRentBook', 'createSafetyService', 'createVetTally', 'createPoolReader', 'createLoop'];
     const at = order.map((m) => made.findIndex((x) => x.maker === m));
     assert.deepEqual(at, [...at].sort((a, b) => a - b), order.map((m, i) => `${m} ${String(at[i])}`).join(', '));
-    for (const m of [...order.slice(0, -1), 'createFlowBook', 'createBaselines', 'createFomoSignal', 'createP0Plan', 'createP3Plan']) {
-      of(m);
+    const twice = ['createBudgetGovernor', 'createReadClient'];
+    for (const m of [...order.slice(0, -1), 'createFlowBook', 'createBaselines', 'createFomoSignal', 'createP0Plan', 'createTipPlan', 'createP3Plan']) {
+      of(m, 0, twice.includes(m) ? 2 : 1);
     }
     const loops = made.filter((m) => m.maker === 'createLoop').map((m) => m.args[0] as LoopOptions);
-    assert.deepEqual(Object.fromEntries(loops.map((l) => [l.name, l.everyMs])), { tick: 250, health: 1_000, p0: 100, p3: 1_000 });
-    assert.equal(loops.length, 4);
+    assert.deepEqual(Object.fromEntries(loops.map((l) => [l.name, l.everyMs])), { tick: 250, health: 1_000, p0: 100, p3: 1_000, tip: 100 });
+    assert.equal(loops.length, 5);
 
-    const governor = of('createBudgetGovernor').out;
-    const client = of('createReadClient');
+    const [governor, feedGovernor] = [of('createBudgetGovernor', 0, 2), of('createBudgetGovernor', 1, 2)];
+    assert.deepEqual([dep(governor, 'provider'), dep(feedGovernor, 'provider')], ['public-mainnet', 'publicnode']);
     const stream = of('createStreamGroup');
-    assert.equal(dep(client, 'budget'), governor);
-    assert.equal(dep(client, 'wall'), w.options.rawWall);
-    assert.equal(dep(client, 'mono'), w.options.mono);
+    for (const [client, its, from] of [
+      [of('createReadClient', 0, 2), governor, w.options],
+      [of('createReadClient', 1, 2), feedGovernor, w.options.feed],
+    ] as const) {
+      assert.deepEqual([dep(client, 'budget'), dep(client, 'endpoint'), dep(client, 'transport')], [its.out, from.endpoint, from.transport]);
+      assert.equal(dep(client, 'wall'), w.options.rawWall);
+      assert.equal(dep(client, 'mono'), w.options.mono);
+    }
+    assert.deepEqual([dep(stream, 'endpoint'), dep(stream, 'socket'), dep(stream, 'mode')], [w.options.feed.endpoint, w.options.feed.socket, 'block']);
     assert.deepEqual(dep(stream, 'logs'), [FOMO.marker]);
     assert.equal(dep(of('createHealth'), 'limiter'), of('createAlertLimiter').out);
     const book = dep(of('createIngest'), 'firstSeen');
@@ -228,14 +243,15 @@ describe('one of each part, wired together (s.21.2)', () => {
     assert.equal(dep(of('createPoolReader'), 'timers'), w.options.timers);
     w.plane.start();
     await w.until(5_000);
-    assert.equal(charged.reduce((a, b) => a + b, 0), w.streamBytes(), "the stream's bytes are charged to the governor of the reads");
+    assert.equal(charged.reduce((a, [, n]) => a + n, 0), w.streamBytes());
+    assert.ok(charged.every(([g]) => g === feedGovernor.out), "the feed's bytes are charged to its own provider's governor, never to the reads'");
     assert.ok(w.streamBytes() > 0);
-    assert.equal(made.filter((m) => /Governor|Limiter|Client|Group/.test(m.maker)).length, 4, 'and none is made later');
+    assert.equal(made.filter((m) => /Governor|Limiter|Client|Group/.test(m.maker)).length, 6, 'and none is made later');
   });
 
   it('only the probe gets the whole client: the vet, the deploy watch and the pool reader get objects of their own without simulate and transaction, and no run reads those names (C106, P74; P: the client itself handed on)', async () => {
     const { w, of, read, calls } = await told();
-    const client = of('createReadClient').out;
+    const client = of('createReadClient', 0, 2).out;
     for (const [maker, names] of [
       ['createSafetyService', ['accounts', 'programAccounts']],
       ['createDeployWatch', ['accounts', 'programAccounts']],
@@ -267,13 +283,15 @@ describe('one of each part, wired together (s.21.2)', () => {
       assert.ok(read.has(used), `${used} was used, so the proxy sees`);
     }
     // s.21.6: the clock, the cluster and the rent at P0; the pages and the stream's pools at P3; a vet at P1
-    const said = [...calls].filter((c) => !/^(?:verifyCluster|needsClusterCheck) /.test(c)).sort();
+    const said = [...calls].filter((c) => !/^(?:tip )?(?:verifyCluster|needsClusterCheck) /.test(c)).sort();
     assert.deepEqual(said, [
       'accounts P0 exit-marks', 'accounts P1 safety', 'accounts P3 crowdflow', 'chainTime P0 clock', 'recentSignatures P3 anchors', 'recentSignatures P3 audit', 'rentExemptMinimum P0 rent', 'slot P0 slot',
+      'tip slot P0 slot',
     ]);
+    assert.deepEqual([...read].filter((n) => n.startsWith('tip ')).sort(), ['tip needsClusterCheck', 'tip slot', 'tip verifyCluster'], 'all that is asked of the second provider (P314)');
   });
 
-  it("the client's name in the source: once as probeClient, else only a call of one of the eight reads (C106; P: the client handed to a loop or a helper)", () => {
+  it("the clients' names in the source: the first once as probeClient, else only a call of one of the eight reads; the second has no name, and the one helper that takes it only calls its three (C106, P314; P: a client handed to a loop or a helper; the second one kept)", () => {
     const text = readFileSync(new URL('../../../src/app/data-plane.ts', import.meta.url), 'utf8');
     const sf = ts.createSourceFile('data-plane.ts', text, ts.ScriptTarget.Latest, true);
     const nodes: ts.Node[] = [];
@@ -282,32 +300,53 @@ describe('one of each part, wired together (s.21.2)', () => {
       ts.forEachChild(n, walk);
     };
     walk(sf);
+    /** Every use of `name` inside `scope` but its own declaration and the keys and members of other things. */
+    const usesOf = (name: string, scope: ts.Node, own: ts.Node | null): readonly ts.Identifier[] =>
+      nodes.filter((x): x is ts.Identifier => {
+        if (!ts.isIdentifier(x) || x.text !== name || x === own || x.pos < scope.pos || x.end > scope.end) {
+          return false;
+        }
+        const p = x.parent;
+        return !((ts.isPropertyAccessExpression(p) && p.name === x) || (ts.isPropertyAssignment(p) && p.name === x) || (ts.isPropertySignature(p) && p.name === x));
+      });
+    const isCallOf = (u: ts.Identifier, reads: readonly string[]): boolean => {
+      const p = u.parent;
+      return ts.isPropertyAccessExpression(p) && p.expression === u && reads.includes(p.name.text) && ts.isCallExpression(p.parent) && p.parent.expression === p;
+    };
+    /** The name of the const that `n` is the value of. */
+    const constOf = (n: ts.Node | undefined): ts.Identifier => {
+      const decl = n?.parent;
+      assert.ok(decl !== undefined && ts.isVariableDeclaration(decl) && decl.initializer === n && ts.isIdentifier(decl.name) && (decl.parent.flags & ts.NodeFlags.Const) !== 0, 'the value of one const');
+      return decl.name;
+    };
     const made = nodes.filter((n): n is ts.CallExpression => ts.isCallExpression(n) && n.expression.getText(sf) === 'createReadClient');
-    assert.equal(made.length, 1);
-    const decl = made[0]?.parent;
-    assert.ok(decl !== undefined && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && (decl.parent.flags & ts.NodeFlags.Const) !== 0, 'the client is one const');
-    const name = decl.name.text;
+    assert.equal(made.length, 2);
     const inside = nodes.find((n): n is ts.FunctionDeclaration => ts.isFunctionDeclaration(n) && n.name?.text === 'createDataPlane');
     assert.ok(inside !== undefined);
-    const uses = nodes.filter((n): n is ts.Identifier => {
-      if (!ts.isIdentifier(n) || n.text !== name || n === decl.name || n.pos < inside.pos || n.end > inside.end) {
-        return false;
-      }
-      const p = n.parent;
-      return !((ts.isPropertyAccessExpression(p) && p.name === n) || (ts.isPropertyAssignment(p) && p.name === n) || (ts.isPropertySignature(p) && p.name === n));
-    });
-    const reads = ['accounts', 'chainTime', 'needsClusterCheck', 'programAccounts', 'recentSignatures', 'rentExemptMinimum', 'slot', 'verifyCluster'];
-    let whole = 0;
-    for (const u of uses) {
-      const p = u.parent;
-      if (ts.isPropertyAssignment(p) && p.initializer === u) {
-        assert.equal(p.name.getText(sf), 'probeClient', p.getText(sf));
-        whole += 1;
-      } else {
-        assert.ok(ts.isPropertyAccessExpression(p) && p.expression === u && reads.includes(p.name.text) && ts.isCallExpression(p.parent) && p.parent.expression === p, p.getText(sf));
-      }
+
+    const first = constOf(made[0]);
+    const uses = usesOf(first.text, inside, first);
+    const wholes = uses.filter((u) => ts.isPropertyAssignment(u.parent) && u.parent.initializer === u);
+    assert.deepEqual(wholes.map((u) => (u.parent as ts.PropertyAssignment).name.getText(sf)), ['probeClient'], 'handed whole to the probe alone');
+    for (const u of uses.filter((x) => !wholes.includes(x))) {
+      assert.ok(isCallOf(u, ['accounts', 'chainTime', 'needsClusterCheck', 'programAccounts', 'recentSignatures', 'rentExemptMinimum', 'slot', 'verifyCluster']), u.parent.getText(sf));
     }
-    assert.equal(whole, 1, 'handed whole to the probe alone');
+    assert.ok(uses.length >= 3);
+
+    const THREE = ['needsClusterCheck', 'slot', 'verifyCluster'];
+    const wrap = made[1]?.parent;
+    assert.ok(wrap !== undefined && ts.isCallExpression(wrap) && ts.isIdentifier(wrap.expression) && wrap.arguments.length === 1 && wrap.arguments[0] === made[1], 'made inside the call that narrows it, so nothing holds it');
+    const narrowed = constOf(wrap);
+    const helperName = wrap.expression.text;
+    const helper = nodes.find((n): n is ts.VariableDeclaration => ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === helperName);
+    assert.ok(helper?.initializer !== undefined && ts.isArrowFunction(helper.initializer) && helper.initializer.parameters.length === 1);
+    assert.equal(usesOf(helperName, sf, helper.name as ts.Identifier).length, 1, 'the helper takes no other client');
+    const given = helper.initializer.parameters[0]?.name;
+    assert.ok(given !== undefined && ts.isIdentifier(given));
+    const inHelper = usesOf(given.text, helper.initializer, given);
+    assert.deepEqual(inHelper.map((u) => (isCallOf(u, THREE) ? (u.parent as ts.PropertyAccessExpression).name.text : u.parent.getText(sf))).sort(), THREE);
+    const inPlane = usesOf(narrowed.text, inside, narrowed);
+    assert.ok(inPlane.length >= 3 && inPlane.every((u) => isCallOf(u, THREE)), 'and what is left of it is only called');
   });
 
   it('health is handed the live parts: the beats of the tick and the health loop, the slot reports of both channels, the outcomes (P: the beats of other loops; a reporter that tells the feed alone)', async () => {
@@ -773,7 +812,7 @@ describe('the audit (s.20.9, s.21.6)', () => {
       }
       return out;
     });
-    const w = planeWorld(copy, { latency: 3_000 });
+    const w = planeWorld(copy, { latency: 3_000, tipLatency: 50 }); // the slot of every moment, from the second provider
     now = w.now;
     w.plane.start();
     traffic(w, { fromMs: 1_000, toMs: 400_000, everyMs: 1_500 });

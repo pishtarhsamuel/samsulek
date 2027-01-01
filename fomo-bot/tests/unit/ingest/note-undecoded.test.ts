@@ -202,7 +202,7 @@ describe('what the windows and the audit make of it (3h-1; s.20.8, s.20.9)', () 
       const s = r.snapshot(coin, end);
       const minute = s?.windows[0];
       assert.deepEqual([minute?.minutes, minute?.complete, minute?.gapFree, minute?.gaps], [1, codes.length === 0, codes.length === 0, codes], what);
-      r.audit(end + SPAN, page(notes), TAGGER);
+      r.audit(end + SPAN + 160 * 400, page(notes), TAGGER); // later than the audit's tail (P316)
       const [a] = r.audits;
       assert.ok(a !== undefined && a.skipped === null && a.expected >= 50, `${what}: an audit of ${String(a?.expected)}`);
       assert.equal(a.expected - a.seen, missed, `${what}: ${String(a.seen)} of ${String(a.expected)}`);

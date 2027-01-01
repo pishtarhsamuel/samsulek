@@ -4,10 +4,12 @@
 //   Every moment is followed by a macrotask: whatever an async step does with an answer is done before the clock moves.
 // - The transport answers each JSON-RPC method the plane may ask (chain/decode.ts's exact shapes) after `latency` ms. A
 //   method it must never see is an answer too, and is kept in `sent`: the tests judge it.
-// - Each socket speaks slotSubscribe and logsSubscribe as the node does (acks with a new id each, slotNotification once a
-//   second, logsNotification per trade) and keeps every message sent to it. The plane holds a group of connections (step
-//   3k-10, s.24.32): every open one is spoken to, so a trade comes once on each that has its logs. A socket has a place among
-//   those that run, from 0, the lowest free one: a feed that comes back alone has its old place again.
+// - There are two providers since step 3k-15 (s.24.39): Solana's own node for the reads (`sent`), and the feed's, which
+//   answers getGenesisHash and getSlot too (`tipSent`), by knobs of its own.
+// - Each socket speaks slotSubscribe and blockSubscribe as the feed's node does (acks with a new id each, slotNotification
+//   once a second, a blockNotification per trade) and keeps every message sent to it. The plane holds a group of
+//   connections (step 3k-10, s.24.32; one since 3k-15): every open one is spoken to. A socket has a place among those that
+//   run, from 0, the lowest free one.
 // - getSlot is answered by its commitment: 'finalized' is FINALIZED_BEHIND under 'confirmed'.
 // - The chain: one slot every 400 ms from BASE. The block time of a slot is the wall time it began, in seconds. Everything
 //   traded is also on the marker's page, whether the stream carried it or not.
@@ -26,10 +28,10 @@ import { createTagger } from '../../../src/app/tags.ts';
 import { createTimeGuard } from '../../../src/app/time-guard.ts';
 import { rentFormula, type Account } from '../../../src/chain/decode.ts';
 import type { HttpOutcome, HttpRequest } from '../../../src/chain/http.ts';
-import { MAINNET_GENESIS_HASH, PUBLIC_MAINNET } from '../../../src/chain/providers.ts';
+import { MAINNET_GENESIS_HASH, PUBLICNODE, PUBLIC_MAINNET } from '../../../src/chain/providers.ts';
 import type { SocketHandlers } from '../../../src/chain/ws.ts';
 import { DEFAULT_TUNABLES, type Tunables } from '../../../src/config/tunables.ts';
-import { base58Of, base64Of } from '../../../src/core/encode.ts';
+import { base58Exact, base58Of, base64Of } from '../../../src/core/encode.ts';
 import { parseLossless, stringifyLossless, type Json } from '../../../src/core/json.ts';
 import { slot, type Address, type Slot } from '../../../src/core/solana.ts';
 import type { Tagger } from '../../../src/core/tags.ts';
@@ -37,6 +39,7 @@ import { FOMO } from '../../../src/fomo/addresses.ts';
 import type { HourReading } from '../../../src/fomo/anchors.ts';
 import type { FlowMinuteRecord } from '../../../src/fomo/flow.ts';
 import type { VetVerdict } from '../../../src/safety/vet.ts';
+import { blockText, itemText, keyBytes, txV1 } from '../chain/block-fixtures.ts';
 import { curveTrade, noteLines, poolTrade, synth, synthSig, topLevel } from '../fomo/flow-fixtures.ts';
 import { TAGGER, curveBuy, mintKey, poolBuy, poolKey, userKey } from '../ingest/notes-fixtures.ts';
 import type { Secret } from '../ingest/leak-scan.ts';
@@ -71,7 +74,7 @@ export interface FakeSocket {
   readonly sent: string[];
   /** When the plane ended it; null while it runs. */
   terminatedAt: number | null;
-  /** The slot and logs subscription ids the node gave; null before their acks. */
+  /** The slot and block subscription ids the node gave; null before their acks. */
   slotSub: number | null;
   logSub: number | null;
 }
@@ -99,23 +102,28 @@ export interface Change {
 /** What a test may set before or during a run. */
 export interface Knobs {
   latency: number;
+  /** How long the feed's provider takes; null: as long as the other. */
+  tipLatency: number | null;
   /** The most entries of the marker's page, whatever the limit asked (each costs time to read). */
   pageMax: number;
   /** An answer in place of the world's own; undefined: the world's own. A throw is a transport that throws. */
   answer: (s: Sent) => Answer | undefined;
+  /** The same for the feed's provider. */
+  tipAnswer: (s: Sent) => Answer | undefined;
   /** currentSlot() answers null at these times; 'throw': it throws. */
   hide: (mono: number) => boolean | 'throw';
   /** The node takes no new connection. */
   refuseSockets: boolean;
-  /** The node acks slotSubscribe but refuses logsSubscribe. */
+  /** The node acks slotSubscribe but refuses blockSubscribe. */
   refuseLogs: boolean;
   /** No slotNotification while false. */
   slots: boolean;
   /** No slotNotification on the socket in that place. */
   silent: (feed: number) => boolean;
-  /** What the stream tells on the socket in that place, and the newest confirmed slot of the node behind HTTP: the chain's own, unless a test bends one. */
+  /** What the feed tells on the socket in that place, and the newest confirmed slot of the two providers' HTTP: the chain's own, unless a test bends one. */
   streamSlot: (mono: number, feed: number) => bigint;
   httpSlot: (mono: number) => bigint;
+  tipSlot: (mono: number) => bigint;
   /** The monotonic clock throws. */
   monoFails: boolean;
   /** `after` throws for these waits. */
@@ -158,7 +166,9 @@ export interface PlaneWorld {
   readonly options: DataPlaneOptions;
   readonly knobs: Knobs;
   readonly clock: { mono: number; wallShift: number };
+  /** What Solana's own node was asked, and what the feed's provider was. */
   readonly sent: Sent[];
+  readonly tipSent: Sent[];
   readonly sockets: FakeSocket[];
   /** Every alert of the sink, with its time. */
   readonly alerts: (Alert & { readonly at: number })[];
@@ -250,6 +260,13 @@ export const isClock = (s: Sent): boolean => s.method === 'getSlot' && !isPoll(s
 export const isPage = (s: Sent, of: Address): boolean => s.method === 'getSignaturesForAddress' && pageAsked(s).of === of;
 export const keysAsked = (s: Sent): readonly string[] => (s.method === 'getMultipleAccounts' ? (s.params[0] as readonly string[]) : []);
 
+const MARKER = base58Exact(FOMO.marker, 32) ?? assert.fail('the marker is a key');
+/** A FOMO trade's transaction with this signature: the marker among its keys, as on the chain. */
+const txOf = (sig: Uint8Array): Uint8Array => {
+  const tx = txV1({ sigs: [1], keys: [keyBytes(1), MARKER, keyBytes(2)] });
+  tx.set(sig, tx.length - sig.length);
+  return tx;
+};
 const linesOf = new Map<string, string>();
 /** The JSON of a trade's log lines, one text per shape. */
 function linesJson(t: TradeShape): string {
@@ -273,8 +290,10 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
   const clock = { mono: M0, wallShift: wall - M0 };
   const knobs: Knobs = {
     latency: 40,
+    tipLatency: null,
     pageMax: 200,
     answer: () => undefined,
+    tipAnswer: () => undefined,
     hide: () => false,
     refuseSockets: false,
     refuseLogs: false,
@@ -282,6 +301,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     silent: () => false,
     streamSlot: slotAt,
     httpSlot: slotAt,
+    tipSlot: slotAt,
     monoFails: false,
     timerFails: () => false,
     tunables: DEFAULT_TUNABLES,
@@ -303,6 +323,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
   const flush = (): Promise<void> => new Promise((done) => void setImmediate(done));
 
   const sent: Sent[] = [];
+  const tipSent: Sent[] = [];
   const sockets: FakeSocket[] = [];
   const alerts: (Alert & { readonly at: number })[] = [];
   const changes: Change[] = [];
@@ -311,7 +332,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
   const chain = new Map<string, Account | null>();
   const secrets: Secret[] = [];
   const tags = new Set<string>();
-  let held: { readonly s: Sent; readonly done: (o: HttpOutcome) => void }[] = [];
+  let held: { readonly good: () => HttpOutcome; readonly done: (o: HttpOutcome) => void }[] = [];
   let bytes = 0;
   let subs = 100;
   let trades = 0;
@@ -356,21 +377,25 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
         return nodeError(s, -32_601);
     }
   };
-  const post = (r: HttpRequest): Promise<HttpOutcome> => {
-    const body = parseLossless(r.bodyText) as { readonly id: bigint; readonly method: string; readonly params: readonly Json[] };
-    const s: Sent = { at: clock.mono, id: body.id, method: body.method, params: body.params };
-    sent.push(s);
-    const mine = knobs.answer(s); // may throw: a transport that throws
-    return new Promise((done) => {
-      if (mine === 'hang') {
-        held.push({ s, done });
-        return;
-      }
-      put('world', clock.mono + knobs.latency, () => {
-        done(mine ?? good(s)); // the world's own is the chain at the end of the read
+  /** The feed's provider: another chain's hash would be another cluster, and it is asked for nothing but these two. */
+  const tipGood = (s: Sent): HttpOutcome => (s.method === 'getGenesisHash' ? result(s, MAINNET_GENESIS_HASH) : s.method === 'getSlot' ? result(s, slot(knobs.tipSlot(clock.mono))) : nodeError(s, -32_601));
+  const postTo =
+    (list: Sent[], knob: 'answer' | 'tipAnswer', own: (s: Sent) => HttpOutcome) =>
+    (r: HttpRequest): Promise<HttpOutcome> => {
+      const body = parseLossless(r.bodyText) as { readonly id: bigint; readonly method: string; readonly params: readonly Json[] };
+      const s: Sent = { at: clock.mono, id: body.id, method: body.method, params: body.params };
+      list.push(s);
+      const mine = knobs[knob](s); // may throw: a transport that throws
+      return new Promise((done) => {
+        if (mine === 'hang') {
+          held.push({ good: () => own(s), done });
+          return;
+        }
+        put('world', clock.mono + (knob === 'tipAnswer' ? (knobs.tipLatency ?? knobs.latency) : knobs.latency), () => {
+          done(mine ?? own(s)); // the world's own is the chain at the end of the read
+        });
       });
-    });
-  };
+    };
 
   // ---------------------------------------------------------------- the node over the socket
 
@@ -416,7 +441,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
         s.sent.push(text);
         const { id, method } = parseLossless(text) as { readonly id: bigint; readonly method: string };
         put('world', clock.mono + 5, () => {
-          if (method === 'logsSubscribe' && knobs.refuseLogs) {
+          if (method === 'blockSubscribe' && knobs.refuseLogs) {
             tell(s, `{"jsonrpc":"2.0","error":{"code":-32602,"message":"m"},"id":${String(id)}}`);
             return;
           }
@@ -427,7 +452,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
             put('world', clock.mono + 200, () => {
               slots(s);
             });
-          } else if (method === 'logsSubscribe') {
+          } else if (method === 'blockSubscribe') {
             s.logSub = mine;
           }
           tell(s, `{"jsonrpc":"2.0","result":${String(mine)},"id":${String(id)}}`);
@@ -466,7 +491,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     for (const s of carriersOf(t)) {
       tell(
         s,
-        `{"jsonrpc":"2.0","method":"logsNotification","params":{"result":{"context":{"slot":${String(it.slot)}},"value":{"signature":"${it.signature}","err":null,"logs":${linesJson(t)}}},"subscription":${String(s.logSub)}}}`,
+        `{"jsonrpc":"2.0","method":"blockNotification","params":{"result":${blockText(it.slot, [itemText({ bytes: txOf(base58Exact(it.signature, 64) ?? assert.fail('a signature')), logs: linesJson(t) })])},"subscription":${String(s.logSub)}}}`,
       );
     }
     return it;
@@ -499,8 +524,8 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
   const records = memoryRecords(() => clock.mono - M0);
   const options: DataPlaneOptions = change({
     endpoint: PUBLIC_MAINNET,
-    transport: { post },
-    socket,
+    transport: { post: postTo(sent, 'answer', good) },
+    feed: { endpoint: PUBLICNODE, transport: { post: postTo(tipSent, 'tipAnswer', tipGood) }, socket, mode: 'block' },
     timers: {
       after: (ms, fn) => {
         if (!Number.isInteger(ms) || ms < 0) {
@@ -576,6 +601,7 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     knobs,
     clock,
     sent,
+    tipSent,
     sockets,
     alerts,
     changes,
@@ -599,8 +625,8 @@ export function planeWorld(make: Maker, over: Partial<Knobs> & { readonly wall?:
     release: (o) => {
       const now = held;
       held = [];
-      for (const { s, done } of now) {
-        done(o ?? good(s));
+      for (const { good: own, done } of now) {
+        done(o ?? own());
       }
     },
     hanging: () => held.length,
@@ -674,7 +700,7 @@ const MAKERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'ingest/notes.ts': ['createIngest'],
   'fomo/anchors.ts': ['createBaselines', 'createFomoSignal'],
   'fomo/audit.ts': ['auditOf'],
-  'app/data-jobs.ts': ['createP0Plan', 'createP3Plan', 'createRentBook'],
+  'app/data-jobs.ts': ['createP0Plan', 'createP3Plan', 'createRentBook', 'createTipPlan'],
   'safety/cache.ts': ['createSafetyService'],
   'safety/deploy.ts': ['createDeployWatch'],
   'safety/probe.ts': ['createProbe'],

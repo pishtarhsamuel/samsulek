@@ -60,7 +60,7 @@ const servePool = (w: PlaneWorld, i: number): void => {
 const sum = (r: Readonly<Record<string, number>>): number => Object.values(r).reduce((a, b) => a + b, 0);
 
 describe('two hours (s.21.12)', () => {
-  it('only the reads of s.21.6 on the wire, each at its rate; one logsSubscribe per connection, for the marker alone; no P0 denial; after 10 minutes only FOMO_SIGNAL is open; two UTC hours make a baseline (C20, P74, C35)', async () => {
+  it('only the reads of s.21.6 on the wire, each at its rate, and at the feed\'s provider two (s.24.39); one blockSubscribe per connection, for the marker alone; no P0 denial; after 10 minutes only FOMO_SIGNAL is open; two UTC hours make a baseline (C20, P74, C35)', async () => {
     const w = planeWorld(planeFile, { pageMax: 90, latency: 50 });
     const v = vetWorld({ index: 0 });
     for (const [k, a] of v.chain) {
@@ -121,15 +121,24 @@ describe('two hours (s.21.12)', () => {
 
     assert.equal(w.sockets.length, 2 * FEEDS, 'the start and the drop');
     for (const s of w.sockets) {
-      assert.deepEqual(s.sent, ['{"jsonrpc":"2.0","id":1,"method":"slotSubscribe"}', `{"jsonrpc":"2.0","id":2,"method":"logsSubscribe","params":[{"mentions":["${FOMO.marker}"]},{"commitment":"confirmed"}]}`]);
+      assert.deepEqual(s.sent, ['{"jsonrpc":"2.0","id":1,"method":"slotSubscribe"}', `{"jsonrpc":"2.0","id":2,"method":"blockSubscribe","params":[{"mentionsAccountOrProgram":"${FOMO.marker}"},{"commitment":"confirmed","encoding":"base64","transactionDetails":"full","maxSupportedTransactionVersion":1,"showRewards":false}]}`]);
     }
+    // the feed's provider: is it our chain, and its slot, as often as the other's (P314)
+    const tipSlots = w.tipSent.filter((s) => s.method === 'getSlot');
+    near(w.tipSent.length - tipSlots.length, 2, 3, 'the cluster, an hour apart');
+    assert.ok(w.tipSent.every((s) => (s.method === 'getSlot' ? isPoll(s) : s.method === 'getGenesisHash')));
+    near(tipSlots.length, 4_000, 4_236, 'a poll every 1.7 to 1.8 s');
+    tipSlots.slice(1).forEach((s, i) => {
+      near(s.at - (tipSlots[i]?.at ?? 0), 1_700, 1_800, `the other getSlot at ${String(s.at - M0)}`);
+    });
 
     const r = w.report();
     assert.equal(r.runMs, 2 * HOUR);
     assert.deepEqual(r.chain.denied, { P0: 0, P1: 0, P2: 0 });
     assert.deepEqual(r.chain.background.denied, {});
     assert.deepEqual([r.chain.read.failed, r.chain.background.failed, r.chain.simulations], [0, 0, 0]);
-    assert.equal(r.chain.read.answered + r.chain.background.answered, w.sent.length);
+    assert.equal(r.chain.read.answered + r.chain.background.answered, w.sent.length, 'the reads of the first provider alone');
+    assert.deepEqual(r.tip, { answered: w.tipSent.length, failed: {}, events: {} });
     assert.deepEqual(w.open(), ['FOMO_SIGNAL']);
     assert.deepEqual([r.stream.reconnects, r.gaps['new-generation'], r.gaps['stream-down']], [FEEDS, 1, 2], 'the start and the drop');
     near(w.listed.length - r.ingest.accepted, 0, 3, 'the trades of the moments with no connection');
@@ -139,7 +148,7 @@ describe('two hours (s.21.12)', () => {
     assert.equal(r.audits.medianBps, 10_000);
     assert.ok(r.windows[15].audited > 0, "the audits excuse the drop's gap");
     assert.equal(r.windows[1]['gap-free'] > 300, true);
-    assert.deepEqual([r.loops.tick.steps, r.loops.health.steps, r.loops.tick.throws + r.loops.health.throws + r.loops.p0.throws + r.loops.p3.throws], [4 * 7_200 + 1, 7_201, 0]);
+    assert.deepEqual([r.loops.tick.steps, r.loops.health.steps, r.loops.tick.throws + r.loops.health.throws + r.loops.p0.throws + r.loops.p3.throws + r.loops.tip.throws], [4 * 7_200 + 1, 7_201, 0]);
     assert.equal(w.plane.crowd(mintAt(0))?.evidence.baselineReady, true, 'two full UTC hours');
     near(w.plane.crowd(mintAt(0))?.evidence.auditAgeMs, 0, 121_000, 'the last audit');
     assert.equal(w.plane.rent.wsolHelperRent(), rentFormula(165));
@@ -160,13 +169,14 @@ describe('the report (s.21.2)', () => {
     const same = (o: object, want: readonly string[], what: string): void => {
       assert.deepEqual(keys(o), [...want].sort(), what);
     };
-    same(r, ['runMs', 'chain', 'health', 'vets', 'pools', 'ingest', 'gaps', 'stream', 'audits', 'windows', 'signal', 'sharedSuspectsHighest', 'firstSeen', 'clockAheadOfFeed', 'loops', 'alertsSuppressed'], 'the report');
+    same(r, ['runMs', 'chain', 'health', 'vets', 'pools', 'ingest', 'gaps', 'stream', 'tip', 'audits', 'windows', 'signal', 'sharedSuspectsHighest', 'firstSeen', 'clockAheadOfFeed', 'loops', 'alertsSuppressed'], 'the report');
     same(r.chain, ['read', 'denied', 'token', 'background', 'httpBytes', 'simulations'], 'chain');
     same(r.health, ['events', 'breakers'], 'health');
     same(r.vets, ['vets', 'passed', 'codes', 'lossBps', 'moveBps'], 'vets');
     same(r.pools, ['answered', 'nearMulti', 'refused'], 'pools');
     same(r.gaps, GAPS, 'gaps: every code but mint-evicted');
     same(r.stream, ['bytes', 'reconnects', 'shareRecycles'], 'stream');
+    same(r.tip, ['answered', 'failed', 'events'], 'tip');
     same(r.audits, ['done', 'skipped', 'lowestBps', 'medianBps', 'markerLimit'], 'audits');
     same(r.audits.skipped, ['feed-unknown', 'page-short', 'stream-down', 'unread'], 'skipped');
     same(r.windows, ['1', '5', '15'], 'windows');
@@ -177,7 +187,7 @@ describe('the report (s.21.2)', () => {
     for (const s of Object.values(r.signal)) {
       same(s, ['opened', 'openMs'], 'a reason');
     }
-    same(r.loops, ['tick', 'health', 'p0', 'p3'], 'loops');
+    same(r.loops, ['tick', 'health', 'p0', 'p3', 'tip'], 'loops');
     for (const l of Object.values(r.loops)) {
       same(l, ['steps', 'throws', 'latestMs'], 'a loop');
     }
@@ -245,7 +255,7 @@ describe('the report (s.21.2)', () => {
     const s = w.sockets.at(-1);
     assert.ok(s !== undefined);
     for (let i = 0; i < 3; i += 1) {
-      s.h.message(`{"jsonrpc":"2.0","method":"logsNotification","params":{"result":{"context":{"slot":1}},"subscription":${String(s.logSub)}}}`);
+      s.h.message(`{"jsonrpc":"2.0","method":"blockNotification","params":{"result":{"context":{"slot":1}},"subscription":${String(s.logSub)}}}`);
     }
     w.trade();
     await w.advance(500);

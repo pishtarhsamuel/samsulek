@@ -3,7 +3,7 @@
 // the code (D14). Signatures, mints and slots are synthetic (flow-window-fixtures.ts, D13); the slot ring, the gaps and
 // the segments are made by hand (ingest/gaps.ts is imported at run time by one test only: HARD_GAPS).
 //
-// Planted bugs (s.20.19, "P:"): a null page read as 0 coverage; upper = F, or F - 10 always; the page's oldest slot kept;
+// Planted bugs (s.20.19, "P:"): a null page read as 0 coverage; upper = F, or F - 160 always; the page's oldest slot kept;
 // an overlap counted twice; any entry present read as seen; a tag kept in the segment; a window before the ring's first
 // drain 'gap-free'; each step of s.20.9 skipped; `>` for `>=` at 9,500; 100 entries refused or 99 taken; a gap one slot
 // outside the union excused; a hole excused; an open gap excused; a segment 20 minutes and 1 ms old used; a hard gap
@@ -125,8 +125,8 @@ describe('fomo/audit.ts: the module (s.20.1)', () => {
     assert.deepEqual(Object.keys(auditFile).sort(), ['AUDIT_RULES', 'COMPLETENESS_RULES', 'NEVER_EXCUSED', 'auditOf', 'touches', 'windowCompleteness']);
   });
 
-  it('the rules are the design\'s numbers, frozen (minExpected 50, tailSlots 10, markerLimit 1,000 (P97), 20 minutes, 95% and 80%; 100 entries at 9,500 bps)', () => {
-    assert.deepEqual({ ...AUDIT_RULES }, { markerLimit: 1_000, tailSlots: 10, minExpected: 50, keepMs: 1_200_000, degradedBps: 9_500, lowBps: 8_000 });
+  it('the rules are the design\'s numbers, frozen (minExpected 50, tailSlots 160, markerLimit 1,000 (P97), 20 minutes, 95% and 80%; 100 entries at 9,500 bps)', () => {
+    assert.deepEqual({ ...AUDIT_RULES }, { markerLimit: 1_000, tailSlots: 160, minExpected: 50, keepMs: 1_200_000, degradedBps: 9_500, lowBps: 8_000 });
     assert.deepEqual({ ...COMPLETENESS_RULES }, { minAuditedEntries: 100, coverageBps: 9_500 });
     assert.ok(Object.isFrozen(AUDIT_RULES));
     assert.ok(Object.isFrozen(COMPLETENESS_RULES));
@@ -182,13 +182,13 @@ describe('auditOf: the segment\'s two ends (P112)', () => {
   const PAGE: readonly EntrySpec[] = [200, 199, 150, 101, 100].map((slot: number) => ({ slot }));
   const ALL = [...seenAt(101), ...seenAt(150), ...seenAt(199)];
 
-  it('upper = min(F - 10, the page\'s newest slot): the page\'s newest below, at and above F - 10 (P: F; F - 10 always)', () => {
+  it('upper = min(F - 160, the page\'s newest slot): the page\'s newest below, at and above F - 160 (P: F; F - 160 always)', () => {
     for (const [feedSlot, upper, entries] of [
       [1_000_000, 200, [...ALL, ...seenAt(200)]],
-      [211, 200, [...ALL, ...seenAt(200)]], // F - 10 = 201: the node lists nothing above 200, and that is no silence
-      [210, 200, [...ALL, ...seenAt(200)]],
-      [209, 199, ALL], // F - 10 = 199: the entry at 200 is in the tail
-      [208, 198, [...seenAt(101), ...seenAt(150)]],
+      [361, 200, [...ALL, ...seenAt(200)]], // F - 160 = 201: the node lists nothing above 200, and that is no silence
+      [360, 200, [...ALL, ...seenAt(200)]],
+      [359, 199, ALL], // F - 160 = 199: the entry at 200 is in the tail
+      [358, 198, [...seenAt(101), ...seenAt(150)]],
     ] as const) {
       const r = audit({ page: PAGE, feedSlot });
       assert.deepEqual(shape(r.segment), { lower: 101n, upper: BigInt(upper), hole: true, entries: [...entries].sort() }, `F = ${String(feedSlot)}`);
@@ -235,9 +235,9 @@ describe('auditOf: the segment\'s two ends (P112)', () => {
       { page: PAGE, previousUpper: 200 }, // lower 201
       { page: PAGE, previousUpper: 4_000 }, // a node far behind the last audit's
       { page: PAGE, previousUpper: (1n << 63n) - 1n }, // the highest slot there is: no throw
-      { page: PAGE, feedSlot: 110 }, // F - 10 = 100, the oldest slot
-      { page: PAGE, feedSlot: 50 },
-      { page: PAGE, feedSlot: 9 }, // F - 10 is below slot 0: no throw
+      { page: PAGE, feedSlot: 260 }, // F - 160 = 100, the oldest slot
+      { page: PAGE, feedSlot: 200 },
+      { page: PAGE, feedSlot: 159 }, // F - 160 is below slot 0: no throw
       { page: PAGE, feedSlot: 0 },
     ];
     for (const i of cases) {
@@ -246,7 +246,7 @@ describe('auditOf: the segment\'s two ends (P112)', () => {
       assert.equal(r.segment, null, textOf(i));
       assert.deepEqual(r.tagged, [], textOf(i));
     }
-    const one = audit({ page: PAGE, feedSlot: 111 }); // F - 10 = 101: a segment of one slot
+    const one = audit({ page: PAGE, feedSlot: 261 }); // F - 160 = 101: a segment of one slot
     assert.deepEqual(shape(one.segment), { lower: 101n, upper: 101n, hole: true, entries: seenAt(101) });
   });
 });
@@ -263,11 +263,11 @@ describe('auditOf: what is counted (s.20.10)', () => {
 
   it('the 50 are the segment\'s entries, not the page\'s (P: the page\'s length)', () => {
     assert.equal(audit({ page: [...at(300, 49), ...at(200, 500)] }).audit.skipped, 'page-short');
-    assert.equal(audit({ page: [...at(300, 60), ...at(250, 49), ...at(200, 1)], feedSlot: 309 }).audit.skipped, 'page-short'); // 60 in the tail
+    assert.equal(audit({ page: [...at(300, 60), ...at(250, 49), ...at(200, 1)], feedSlot: 459 }).audit.skipped, 'page-short'); // 60 in the tail
   });
 
   it('a stretch the page lists as empty is a segment with no entry (reading R61)', () => {
-    const r = audit({ page: [{ slot: 300 }, { slot: 200 }], feedSlot: 260 });
+    const r = audit({ page: [{ slot: 300 }, { slot: 200 }], feedSlot: 410 });
     assert.deepEqual(r.audit, { monoMs: T0, fromSlot: 201n, toSlot: 250n, expected: 0, seen: 0, coverageBps: null, skipped: 'page-short' });
     assert.deepEqual(shape(r.segment), { lower: 201n, upper: 250n, hole: true, entries: [] });
   });
@@ -319,7 +319,7 @@ describe('auditOf: what is counted (s.20.10)', () => {
 
   it('the tagger is called with \'sig\' and the 64 signature bytes, once for each entry inside the segment and for no other; `delivered` is asked for exactly those tags', () => {
     const page: EntrySpec[] = [{ slot: 400 }, { slot: 300 }, { slot: 299 }, { slot: 250 }, { slot: 240 }, { slot: 200 }];
-    const r = audit({ page, feedSlot: 310, previousUpper: 240 }); // [241, 300]: entries 1, 2 and 3
+    const r = audit({ page, feedSlot: 460, previousUpper: 240 }); // [241, 300]: entries 1, 2 and 3
     assert.deepEqual([...r.tagged].sort(), [1, 2, 3].map((k: number) => ['sig', hexOf(sigBytes(k))] as const).sort());
     assert.deepEqual([...r.asked].sort(), [1, 2, 3].map((k: number) => TAGGER.tag('sig', sigBytes(k))).sort());
     assert.equal(r.audit.seen, 3);

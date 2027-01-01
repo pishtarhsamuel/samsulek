@@ -1,4 +1,5 @@
-// What the data plane reads next (PHASE3_DESIGN s.21.6, step 3h-4; the slot job s.24.24): the P0 plan, the P3 plan and the rent book. Pure:
+// What the data plane reads next (PHASE3_DESIGN s.21.6, step 3h-4; the slot job s.24.24): the P0 plan, the second provider's
+// plan (s.24.39), the P3 plan and the rent book. Pure:
 // no clock of its own, every plan call takes the time; the loops of app/data-plane.ts do the reads and report each end.
 //
 // P0, one job at a time, in this order; every wait but the slot's runs from the end of the last try of that kind.
@@ -13,6 +14,7 @@
 //   1,700 ms after the last one BEGAN: seven span 10,200 ms, so no 10 s hold more than the method's 6 (P241). A clock
 //   that is due waits for that and for nothing else.
 // - a denial's retry time moves that kind's next try to it, at most 60 s ahead and never sooner than the rule.
+// The second provider's: its cluster as in P0, then its slot with the slot job's pace; while it is blocked the cluster only.
 // P3, only while the cluster is good and the provider open: the three signature pages of an audit cycle, each 15 s after
 // the last one's end (the method leaves P3 one grant per 10 s), then the pools the reader asks for.
 // The marker's page is a ladder: one step down for the next cycle when an answer was too large, one up after ten good
@@ -129,6 +131,45 @@ export function createP0Plan(): P0Plan {
       if (isBlocked && !on) {
         goodSinceBlock = false; // the provider is open again: the cluster is asked once more
       }
+      isBlocked = on;
+    },
+  });
+}
+
+export type TipJob = 'cluster' | 'slot';
+
+export interface TipPlan {
+  /** The job due now, or null. Changes nothing: the job stays due until its `done`. */
+  next(now: number, clusterDue: boolean): TipJob | null;
+  /** The end of a job; `retryAtMs` is a denial's, else null; `began` is the `now` that `next` gave it out at. */
+  done(job: TipJob, ok: boolean, now: number, retryAtMs: number | null, began: number): void;
+  blocked(on: boolean): void;
+}
+
+/** The second provider's reads (s.24.39, P314): is it on the same chain, and which slot has it reached. Its slot is as often as
+ * the first one's: a slot is known for 2 s, so a slower one could not stand in for a read that failed there. */
+export function createTipPlan(): TipPlan {
+  const from: Record<TipJob, number> = { cluster: Number.NEGATIVE_INFINITY, slot: Number.NEGATIVE_INFINITY };
+  /** A denial's retry time, already bounded. */
+  const retry: Record<TipJob, number> = { cluster: Number.NEGATIVE_INFINITY, slot: Number.NEGATIVE_INFINITY };
+  /** A good check since the start, and since the last block began. */
+  let isGood = false;
+  let isBlocked = false;
+  return Object.freeze({
+    next: (now: number, clusterDue: boolean): TipJob | null => {
+      const waitMs = isBlocked ? P0_RULES.blockedMs : P0_RULES.clusterMs;
+      if ((isBlocked || !isGood || clusterDue) && now >= Math.max(from.cluster + waitMs, retry.cluster)) {
+        return 'cluster';
+      }
+      return isGood && !isBlocked && now >= Math.max(from.slot + P0_RULES.slotEveryMs, retry.slot) ? 'slot' : null;
+    },
+    done: (job: TipJob, ok: boolean, now: number, retryAtMs: number | null, began: number): void => {
+      from[job] = job === 'slot' && Number.isFinite(began) ? began : now;
+      retry[job] = retryAtMs !== null && Number.isFinite(retryAtMs) ? Math.min(retryAtMs, now + P0_RULES.retryMaxMs) : Number.NEGATIVE_INFINITY;
+      isGood ||= ok && job === 'cluster';
+    },
+    blocked: (on: boolean): void => {
+      isGood = isGood && !on;
       isBlocked = on;
     },
   });

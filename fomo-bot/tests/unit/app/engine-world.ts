@@ -10,8 +10,8 @@
 // - `spiedEngine` loads a copy of app/engine.ts whose makers (createDataPlane, bootStorage, ...) go through a spy: it sees
 //   what each was given, and may answer something else. The copy lives in this process's module map only.
 // - `slotMs` (P156, PHASE3_DESIGN s.21.21): the provider's chain has a slot every 400 ms; with another slot time, or while
-//   `chain.behind` is not 0, a wrapper around the transport and the socket rewrites the slots of what the provider says. The
-//   stream always tells the chain's own slot; only the node behind HTTP trails it. data-plane-world.ts is as it was.
+//   `chain.behind` is not 0, a wrapper around the transports and the socket rewrites the slots of what the providers say. The
+//   feed's provider always tells the chain's own slot, over HTTP as on the stream; only the node of the reads trails it. data-plane-world.ts is as it was.
 // No key, no network, no real time, no file outside a temp folder. Written before the code (D14).
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
@@ -52,12 +52,12 @@ export const show = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) =
 /** What the engine and the shadow are handed of the provider. */
 export type DataParts = PaperEngineOptions['data'];
 
-/** The chain as the stream and the HTTP node tell it. */
+/** The chain as the two providers tell it. */
 export interface Chain {
   readonly slotMs: number;
-  /** How many slots the node behind HTTP trails the chain; a test may change it. */
+  /** How many slots the node of the reads trails the chain; a test may change it. */
   behind: bigint;
-  /** The chain's slot now: what the stream tells. */
+  /** The chain's slot now: what the feed's provider tells. */
   top(): bigint;
 }
 
@@ -71,14 +71,14 @@ export interface Provider {
 
 type Fields = Record<string, Json>;
 /** The provider's parts with every slot they tell as this chain has it (the provider itself counts 400 ms a slot). */
-function retold(net: PlaneWorld, chain: Chain): Pick<DataParts, 'transport' | 'socket'> {
-  const { transport, socket } = net.options;
+function retold(net: PlaneWorld, chain: Chain): Pick<DataParts, 'transport' | 'feed'> {
+  const { transport, feed } = net.options;
   const same = (): boolean => chain.slotMs === 400 && chain.behind === 0n;
   /** A slot of the provider's own count, at this chain's pace. */
   const paced = (s: bigint): bigint => BASE + ((s - BASE) * 400n) / BigInt(chain.slotMs);
   const finalized = 32n;
-  const post = async (r: HttpRequest): Promise<HttpOutcome> => {
-    const out = await transport.post(r);
+  const postTo = (to: DataParts['transport'], trails: () => bigint) => async (r: HttpRequest): Promise<HttpOutcome> => {
+    const out = await to.post(r);
     if (same() || out.kind !== 'response' || out.bodyText === null) {
       return out;
     }
@@ -87,7 +87,7 @@ function retold(net: PlaneWorld, chain: Chain): Pick<DataParts, 'transport' | 's
     if (body['result'] === undefined) {
       return out;
     }
-    const node = chain.top() - chain.behind; // the chain at the end of the read
+    const node = chain.top() - trails(); // the chain at the end of the read
     let result = body['result'] as Json;
     if (asked.method === 'getSlot') {
       result = (asked.params[0] as Fields)['commitment'] === 'finalized' ? node - finalized : node; // the clock's, else a poll's
@@ -110,13 +110,13 @@ function retold(net: PlaneWorld, chain: Chain): Pick<DataParts, 'transport' | 's
     }
     const r = params['result'] as Fields;
     const top = chain.top();
-    const result: Json =
-      m['method'] === 'slotNotification' ? { ...r, parent: top - 1n, root: top - finalized, slot: top } : { ...r, context: { ...(r['context'] as Fields), slot: paced((r['context'] as Fields)['slot'] as bigint) } };
+    const at = m['method'] === 'slotNotification' ? top : paced((r['context'] as Fields)['slot'] as bigint);
+    const result: Json = m['method'] === 'slotNotification' ? { ...r, parent: top - 1n, root: top - finalized, slot: top } : { ...r, context: { ...(r['context'] as Fields), slot: at }, value: { ...(r['value'] as Fields), slot: at } };
     return stringifyLossless({ ...m, params: { ...params, result } });
   };
   return {
-    transport: { post },
-    socket: (url: string, h: SocketHandlers) => socket(url, { ...h, message: (text: string) => { h.message(told(text)); } }),
+    transport: { post: postTo(transport, () => chain.behind) },
+    feed: { ...feed, transport: { post: postTo(feed.transport, () => 0n) }, socket: (url: string, h: SocketHandlers) => feed.socket(url, { ...h, message: (text: string) => { h.message(told(text)); } }) },
   };
 }
 
@@ -250,19 +250,19 @@ export const closed = (w: EngineWorld): void => {
   }
 };
 
-/** Both channels report `at`: the slot the fixtures' plans quote near (1,005) unless told otherwise. */
+/** Both providers report `at`: the slot the fixtures' plans quote near (1,005) unless told otherwise. */
 export const atSlot = (e: PaperEngine, at = SLOT): void => {
-  e.slotFeed.report('stream', at);
+  e.slotFeed.report('http-2', at);
   e.slotFeed.report('http', at);
 };
-/** Both channels know the chain's next slot: the stream tells of a slot before an HTTP read answers at it. */
+/** Both providers know the chain's next slot: another node may tell of a slot before the one of the reads answers at it. */
 export const nextSlot = (w: EngineWorld, e: PaperEngine): void => {
   atSlot(e, w.chain.top() + 1n);
 };
-/** From now on the feed is told every slot as it begins, as slotSubscribe tells them (the provider's own stream tells one a second). */
+/** From now on the slot feed is told every slot as it begins (the polls of the two providers tell one every 1.7 s each). */
 export function everySlot(w: EngineWorld, e: PaperEngine): void {
   const tell = (): void => {
-    e.slotFeed.report('stream', w.chain.top());
+    e.slotFeed.report('http-2', w.chain.top());
     const next = Number(w.chain.top() + 1n - BASE) * w.chain.slotMs; // ms after M0, when the next slot begins
     w.net.at(next, tell);
   };

@@ -47,7 +47,7 @@ export type AlertKey =
   | `chain-p0-blind:${ReadMethod}`
   | 'health-bug'
   | `health-loop-bug:${LoopName}`
-  | `loop-stuck:${'p0' | 'p3'}`
+  | `loop-stuck:${'p0' | 'p3' | 'tip'}`
   | 'logs-missing'
   | 'stream-share-recycles'
   | `token-refusals:${ReadMethod}`

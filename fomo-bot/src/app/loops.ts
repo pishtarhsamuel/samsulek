@@ -6,7 +6,7 @@
 // - After stop() nothing starts again: no timer is set, and one that still fires does nothing.
 import type { MonoClock, Timers } from '../core/clock.ts';
 
-export type LoopName = 'tick' | 'health' | 'p0' | 'p3';
+export type LoopName = 'tick' | 'health' | 'p0' | 'p3' | 'tip';
 
 /** A name type of one's own for a loop outside the plane (app/exit-loop.ts, app/run-loop.ts). */
 export interface LoopOptions<N extends string = LoopName> {

@@ -372,9 +372,9 @@ describe('the stream group and the gap ledger under random drops', () => {
     assert.ok(lost > 1_000 && silent > 40, `the cases lose notes (${lost}), and drops without a break are among them (${silent})`);
   });
 
-  it('while one feed at a time drops and the others cover well over 15 s: no gap at all, no note lost, generation 1', () => {
+  it('while one feed at a time drops and the others cover well over 50 s: no gap at all, no note lost, generation 1', () => {
     // a look late at both ends: the first that saw the others, and the last before the drop
-    const dropArb = fc.record({ feed: fc.nat({ max: 3 }), waitMs: fc.integer({ min: GROUP_RULES.coverMs + 2 * POLL_MAX + 1, max: 45_000 }) });
+    const dropArb = fc.record({ feed: fc.nat({ max: 3 }), waitMs: fc.integer({ min: GROUP_RULES.coverMs + 2 * POLL_MAX + 1, max: 90_000 }) });
     const steadyArb = lifeArb.map((l): Life => ({ ...l, kind: 'full', lifeMs: Number.POSITIVE_INFINITY }));
     fc.assert(
       fc.property(

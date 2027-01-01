@@ -13,6 +13,22 @@ import type { StartSpy } from './start-copy.ts';
 import { alerted, started } from './start-world.ts';
 
 describe('cli/start.ts: the connections between its parts', () => {
+  it('two providers: PublicNode is asked its chain and its slot and told to send slots and blocks, and nothing else ever; every other read goes to the public Solana node, which gets no socket (s.24.39; P: one transport for both, the two swapped, the old feed)', async () => {
+    await started(async (s) => {
+      const r = await s.begin({ token: null });
+      await s.pass(150_000);
+      const all = (start: string): readonly string[] => [...new Set(s.events.filter((e) => e.startsWith(start)))].map((e) => e.slice(start.length)).sort();
+      assert.deepEqual(all('asked publicnode '), ['getGenesisHash', 'getSlot']);
+      assert.deepEqual(all('told '), ['publicnode blockSubscribe', 'publicnode slotSubscribe']);
+      const reads = all('asked public-mainnet ');
+      for (const method of ['getBlockTime', 'getGenesisHash', 'getMinimumBalanceForRentExemption', 'getSignaturesForAddress', 'getSlot']) {
+        assert.ok(reads.includes(method), `${method}: ${reads.join(', ')}`);
+      }
+      r.signal();
+      assert.equal((await s.over(r)).code, 0);
+    });
+  });
+
   it('the exit loop asks the engine itself for the test sale, for why it is blind and for the slot lead', async () => {
     await started(async (s) => {
       const asked: unknown[] = [];
