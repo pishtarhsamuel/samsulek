@@ -312,6 +312,7 @@ describe('the group: what it is made of', () => {
         generation: 1,
         reconnects: 0,
         lastSlotAtMs: null,
+        lastSlot: null,
         overShare: 0,
         shareRecycles: 0,
         dropped: { oversize: 0, binary: 0, malformed: 0, unknownSub: 0 },
@@ -418,17 +419,21 @@ describe('the group: state, the newest slot and the sums', () => {
       w.sockets.forEach((s) => w.up(s));
       const t = w.now;
       assert.equal(w.client.stats().lastSlotAtMs, null, 'live, and no slot yet');
+      assert.equal(w.client.stats().lastSlot, null);
       w.advance(100);
       w.say(w.sock(silent), slotNote(SLOT));
       w.advance(100);
-      w.say(w.sock(dead), slotNote(SLOT));
+      w.say(w.sock(dead), slotNote(SLOT + 5n));
       assert.equal(w.client.stats().lastSlotAtMs, t + 200, 'both live: the newest');
+      assert.equal(w.client.stats().lastSlot, SLOT + 5n);
       w.advance(100);
       assert.equal(w.client.stats().lastSlotAtMs, t + 200, 'the slot\'s time, not the look\'s');
       w.sock(dead).h.closed();
       assert.equal(w.client.stats().lastSlotAtMs, t + 100, 'the live one\'s own');
+      assert.equal(w.client.stats().lastSlot, SLOT, 'a dead feed\'s newer slot never hides that the live one is late');
       w.sock(silent).h.closed();
       assert.equal(w.client.stats().lastSlotAtMs, t + 200, 'none live: the newest of all');
+      assert.equal(w.client.stats().lastSlot, SLOT + 5n);
     }
   });
 
@@ -441,6 +446,7 @@ describe('the group: state, the newest slot and the sums', () => {
     w.up(w.sock(1));
     assert.equal(w.client.state(), 'live');
     assert.equal(w.client.stats().lastSlotAtMs, null);
+    assert.equal(w.client.stats().lastSlot, null);
   });
 
   it('every counter but the share recycles is the sum of the feeds\'; shedding is any feed\'s; the live logs are the best live feed\'s (P)', () => {
@@ -466,6 +472,7 @@ describe('the group: state, the newest slot and the sums', () => {
       generation: 1,
       reconnects: 0,
       lastSlotAtMs: at,
+      lastSlot: SLOT,
       overShare: 2,
       shareRecycles: 0,
       dropped: { oversize: 1, binary: 0, malformed: 2, unknownSub: 2 },

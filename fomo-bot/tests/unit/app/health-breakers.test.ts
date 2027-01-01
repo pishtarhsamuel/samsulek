@@ -38,7 +38,7 @@ import { bps, type Bps } from '../../../src/core/units.ts';
 import type { DeployProgram } from '../../../src/safety/deploy.ts';
 import type { ProbeVenue } from '../../../src/safety/probe.ts';
 import {
-  CLOSED, DENIED, FAILURES, M0, OPEN, QUIET, STALE, STALE_ONLY, TIMEOUT, W0, bad, calm, counts, event, goodWorld, look, outcome, run, sourcesOf,
+  CLOSED, DENIED, FAILURES, FEED, M0, OPEN, QUIET, STALE, STALE_ONLY, TIMEOUT, W0, bad, calm, counts, event, goodWorld, look, outcome, run, sourcesOf,
   type At, type World,
 } from './health-fixtures.ts';
 
@@ -75,6 +75,54 @@ describe('DATA_STALE', () => {
     for (const v of [null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, now + 1, undefined as unknown as null]) {
       assert.deepEqual(at(v), STALE_ONLY, String(v));
     }
+  });
+
+  it('a feed that runs late (P307): 150 slots from the slot the bot knows is good, 151 is stale, behind it or ahead, and none told is stale (P: no look at it; >= for >; one side only)', () => {
+    const at = (told: World['told']): readonly unknown[] => {
+      const { w, h } = calm();
+      w.told = told;
+      return h.breakers();
+    };
+    assert.deepEqual(at('tip'), []);
+    assert.deepEqual(at(FEED - 150n), []);
+    assert.deepEqual(at(FEED - 151n), STALE_ONLY);
+    assert.deepEqual(at(FEED - 1_000_000n), STALE_ONLY);
+    assert.deepEqual(at(null), STALE_ONLY);
+    assert.deepEqual(at(FEED + 1n), []);
+    assert.deepEqual(at(FEED + 150n), []);
+    assert.deepEqual(at(FEED + 151n), STALE_ONLY, 'one of the two slots is wrong');
+    assert.deepEqual(at((1n << 63n) - 1n), STALE_ONLY);
+  });
+
+  it('a late feed says so in the log, opens once and closes only 60 s and the quiet time after it caught up (P307)', () => {
+    const { w, h } = calm();
+    const before = w.log.length;
+    w.told = FEED - 151n;
+    h.step();
+    assert.deepEqual(w.log.slice(before).map((c) => [c.breaker, c.to, c.why]), [['DATA_STALE', 'open', 'feed-late']]);
+    run(w, h, 30_000);
+    assert.equal(w.log.length, before + 1);
+    w.told = FEED - 150n;
+    w.pass(59_999);
+    assert.equal(look(h, 'data-stale'), null);
+    w.pass(1);
+    assert.equal(look(h, 'data-stale'), w.wall + QUIET);
+  });
+
+  it('the reasons in their order: a feed that is down, silent or without a known slot is told as that, not as late', () => {
+    const why = (set: Partial<World>): string | undefined => {
+      const { w, h } = calm();
+      const before = w.log.length;
+      Object.assign(w, { told: FEED - 151n }, set);
+      h.step();
+      return w.log[before]?.why;
+    };
+    assert.equal(why({}), 'feed-late');
+    assert.equal(why({ told: null }), 'feed-late');
+    assert.equal(why({ told: FEED + 151n }), 'feed-ahead');
+    assert.equal(why({ state: 'backoff' }), 'stream-down');
+    assert.equal(why({ lastSlotAt: null }), 'slot-old');
+    assert.equal(why({ slot: null }), 'slot-unknown');
   });
 
   it('a feed that knows no slot', () => {

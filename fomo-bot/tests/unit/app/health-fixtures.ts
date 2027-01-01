@@ -46,6 +46,8 @@ export interface World {
   state: StreamState;
   lastSlotAt: At;
   slot: bigint | null;
+  /** The last slot the live feed told; 'tip': the slot the bot knows, so not late at all. */
+  told: bigint | null | 'tip';
   due: boolean;
   readonly green: Record<ProbeVenue, 'green' | 'not-green'>;
   tick: At;
@@ -80,6 +82,7 @@ export function goodWorld(): World {
     state: 'live',
     lastSlotAt: 'now',
     slot: FEED,
+    told: 'tip',
     due: false,
     green: { 'pump-curve': 'green', pumpswap: 'green' },
     tick: 'now',
@@ -109,6 +112,7 @@ const statsOf = (w: World, lastSlotAtMs: number | null): StreamStats => ({
   generation: 1,
   reconnects: 0,
   lastSlotAtMs,
+  lastSlot: w.told === 'tip' ? (w.slot ?? FEED) : w.told,
   overShare: 0,
   shareRecycles: w.shareRecycles,
   dropped: { oversize: 0, binary: 0, malformed: 0, unknownSub: 0 },

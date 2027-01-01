@@ -34,7 +34,9 @@
 //   300,000 ms later, however late the refresh that sees it. No clock breaks counts().
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { LAG_RULES } from '../../../src/app/data-jobs.ts';
 import { HEALTH_RULES, createHealth, type BreakerKey, type Health, type HealthSources } from '../../../src/app/health.ts';
+import { GAP_RULES } from '../../../src/ingest/gaps.ts';
 import { BREAKER_NAMES, entryBlocks, type BreakerState, type EntryCheck, type EntryState } from '../../../src/risk/blocks.ts';
 import {
   CLEAR, CLOSED, DENIED, EVENT_CODES, IS, KEYS, M0, OPEN, OUR_BUG, QUIET, STALE, STALE_ONLY, TIMEOUT, W0, bad, calm, counts, event, frozenDeep, goodWorld, keyOf, look, outcome, run, sourcesOf,
@@ -82,6 +84,7 @@ describe('HEALTH_RULES and construction', () => {
     assert.deepEqual(HEALTH_RULES, {
       quietMs: 300_000,
       staleSlotMs: 5_000,
+      feedApartSlots: 150n, // P307
       beatMs: 5_000,
       dataClearMs: 60_000,
       rpcClearMs: 300_000,
@@ -97,6 +100,8 @@ describe('HEALTH_RULES and construction', () => {
       venueWindowMs: 600_000,
     });
     assert.ok(Object.isFrozen(HEALTH_RULES));
+    assert.equal(HEALTH_RULES.feedApartSlots, LAG_RULES.slots, 'the same line as the lag watch');
+    assert.equal(HEALTH_RULES.feedApartSlots, BigInt(GAP_RULES.padSlots), 'and as the note judgement');
   });
 
   it('a TypeError for each missing part, and for a part without its member', () => {

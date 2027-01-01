@@ -134,6 +134,8 @@ export interface StreamStats {
   readonly generation: number;
   readonly reconnects: number;
   readonly lastSlotAtMs: number | null;
+  /** The slot told then: how far the feed has come, for its lateness (PHASE3_DESIGN P307). The last one, not the highest, so a new connection that is late shows it. */
+  readonly lastSlot: bigint | null;
   /** Messages charged while the shared part of the data bucket was over its share. */
   readonly overShare: number;
   /** Sockets the stream ended itself for staying over the share (C23). */
@@ -312,6 +314,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
   let attempt = 0;
   let liveSinceMs = 0;
   let lastSlotAtMs: number | null = null;
+  let lastSlot: bigint | null = null;
   /** The watchdog's reference: the ack, then each slotNotification. */
   let beatAtMs = 0;
   let reconnects = 0;
@@ -591,6 +594,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
     } else {
       lastSlotAtMs = o.mono.nowMs();
       beatAtMs = lastSlotAtMs;
+      lastSlot = n.slot;
       o.slots.report('stream', n.slot);
     }
   };
@@ -793,6 +797,7 @@ export function createStreamClient(o: StreamClientOptions): StreamClient {
         generation,
         reconnects,
         lastSlotAtMs,
+        lastSlot,
         overShare,
         shareRecycles,
         dropped: Object.freeze({ ...dropped }),

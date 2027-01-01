@@ -34,6 +34,8 @@ export const HEALTH_RULES = Object.freeze({
   /** RISK_POLICY s.7: after a breaker closes, entries wait this long. */
   quietMs: 300_000,
   staleSlotMs: 5_000,
+  /** The live feed may be this many slots from the slot the bot knows, about 33 s (P307): data-jobs.ts LAG_RULES and ingest/gaps.ts take the same line. */
+  feedApartSlots: 150n,
   beatMs: 5_000,
   dataClearMs: 60_000,
   rpcClearMs: 300_000,
@@ -393,8 +395,15 @@ export function createHealth(s: HealthSources): Health {
     if (!isFresh(stats.lastSlotAtMs, at, R.staleSlotMs)) {
       return 'slot-old';
     }
-    if (s.slots.currentSlot() === null) {
+    const tip = s.slots.currentSlot();
+    if (tip === null) {
       return 'slot-unknown';
+    }
+    if (stats.lastSlot === null || tip - stats.lastSlot > R.feedApartSlots) {
+      return 'feed-late'; // it talks, but of a chain long past
+    }
+    if (stats.lastSlot - tip > R.feedApartSlots) {
+      return 'feed-ahead'; // it or the slot the bot knows is wrong: neither is believed
     }
     const beats = s.beats();
     if (!isFresh(beats.tick, at, R.beatMs)) {

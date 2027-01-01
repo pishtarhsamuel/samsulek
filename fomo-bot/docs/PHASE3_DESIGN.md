@@ -11265,24 +11265,234 @@ Whether this is what the owner's PC had is **not proven**: it fits (hours withou
 
 **The owner's run with s.24.37** (`.\fomo report`, from 2026-12-29 17:49Z, 4,510 minutes, still running): 901 looks at the books, no problem. **C185 is not met: `data-stale` closed 38.7% of the time** after its first close at 74.1 minutes, opened 103 times, the last time 5.9 hours before the report and still open. So the silent connection of s.24.37 was a real fault but not the cause of this. What the report does show: `rpc-errors` closed after 10.0 minutes and never opened again, so in no two minutes of 75 hours did more than a fifth of the reads fail. **Reads are fine; only the live feeds are down.**
 
-**Measured here on 2027-01-01** (VERIFIED_FACTS s.2, the PublicNode rows). Solana's own free node sends its live feed slower than the chain runs and ends it after seconds; PublicNode, on the same path, held one connection for 20 minutes. That the owner's PC meets the same is likely (`stream-down`, good reads), not proven. PublicNode has three weak points: its feeds lose whole slots (the logs feed 5 to 18% of the trades, the block feed about 3%), they are late by 11 to 15 s and at times more, and it cuts long logs. A first look of one minute had shown no loss in the block feed; the longer run corrected that.
+**Measured here on 2027-01-01** (VERIFIED_FACTS s.2, the PublicNode rows). Solana's own free node sends its live feed slower than the chain runs and ends it after seconds; PublicNode, on the same path, held one connection for 20 minutes. That the owner's PC meets the same is likely (`stream-down`, good reads), not proven. PublicNode has three weak points: its feeds lose whole slots (the logs feed 5 to 18% of the trades, the block feed 2.0% in 29 minutes), they are late by an amount that comes and goes (0 to 118 slots in those 29 minutes, so up to about 26 s), and it cuts long logs. A first look of one minute had shown no loss in the block feed; the longer run corrected that.
 
 **Correction.** s.24.36 and s.24.37 say Helius Free is no second provider because its terms forbid personal use. That left out D21: the owner has Helius's written yes of 2026-12-01 and accepted it. What speaks against Helius Free is the amount: the FOMO trades alone (29 to 54 KB/s of logs, VERIFIED_FACTS s.19 and s.1) cost 1.5 to 2.8 million credits a month of its 1 million; and it needs an account and a key (D3: none in Phases 1 to 4). It stays possible for the slots alone.
 
 **The design.** D3 holds: free, public, no account, no key.
 - **P305: the trades come from PublicNode's `blockSubscribe`,** one connection, in place of the four feeds from solana.com. Each trade of a note becomes a `LogsNote` as today (slot, signature, err, log lines), so ingest/, the gap ledger and the crowd flow stay as they are. Not chosen: the logs feed (loses up to six times as many); polling getSignaturesForAddress with getTransaction (one transaction a request, a limit without a number, and their documents ask for subscriptions instead).
 - **P306: reads stay at solana.com** (getMultipleAccounts above 10 accounts is refused at PublicNode). The tip comes from reads only: the polls of solana.com as today, and getSlot at PublicNode as the channel `http-2` that app/slots.ts already knows. **A slot of the live feed is never reported as the tip:** it is old by nature.
-- **P307: how late the feed is becomes a rule.** On the same connection slotSubscribe tells the newest slot the feed has reached. `data-stale` closes only while the feed is live, the tip is known, and the tip minus that slot is known and at most a fixed limit. Until now lateness was not looked at: a feed that sends old slots at a steady pace counts as fresh. So this is a new, stricter rule, and it must be in before the provider changes. The limit is set from the 40-minute run below and goes to the risk-guardian.
+- **P307: how late the feed is becomes a rule.** On the same connection slotSubscribe tells the newest slot the feed has reached. `data-stale` closes only while the feed is live, the tip is known, and the tip minus that slot is known and at most a fixed limit. Until now lateness was not looked at: a feed that sends old slots at a steady pace counts as fresh. So this is a new, stricter rule, and it must be in before the provider changes. **The limit is 150 slots (about 33 s),** for the risk-guardian to judge: the ledger and the slot feed already take 150 as the line between late and wrong (`stale-note`, `agreeSlots`, `padSlots`), and in the 29 minutes the most was 118. With 100 it would have opened once there, at the price of about 6 more minutes of blocked buying. **As built (3k-15a):** `StreamStats.lastSlot` (chain/ws.ts: the slot told last, not the highest ever, so a new connection that is late shows it; chain/ws-group.ts: the highest of the live feeds), `HEALTH_RULES.feedApartSlots` 150 and the reasons `feed-late` and `feed-ahead` in app/health.ts. It looks both ways: a feed far ahead was caught until now by the slot feed itself, because the two channels disagreed, and P306 takes the live feed out of it. 14 planted bugs, all caught.
 - **P308: one connection, and a break is a gap.** Two would double the traffic, and on the logs feed both lacked the same. A break opens `new-generation` as today; the 15 s before it (GAP_RULES.preCloseMs, C182) must become at least the limit of P307.
 - **P309: a budget and bounds of its own.** The node's refusals and bytes are counted apart from solana.com's. One message may be larger than today's 65,536 characters (133 KB seen): a new cap with room, and the memory limit of C181 worked out again. Every field is checked as for getTransaction; the marker must be in the trade's own keys; anything else drops the note and opens a gap.
-- **P310: the lateness stays in the results.** A signal comes about 13 s after the trade; the price of a paper buy is read at the moment of buying, so the cost of being late is in the paper result by itself. The time of a trade in the windows is the time it arrived; whether windows of 1 minute are still worth having is the quant-strategist's question before Phase 4.
+- **P310: the lateness stays in the results.** A signal comes up to half a minute after the trade; the price of a paper buy is read at the moment of buying, so the cost of being late is in the paper result by itself. The time of a trade in the windows is the time it arrived; whether windows of 1 minute are still worth having is the quant-strategist's question before Phase 4.
 
-- **P311: what the block feed loses is asked for by itself.** The stream audit already reads the marker's list every 2 minutes (D24) and knows which trades the feed never brought. Those are read one by one with getTransaction from PublicNode, as background reads with a fixed most per round: at 3% of 3 to 5 trades a second that is about one every 7 to 10 s, and two a second were answered without a refusal. Until such a trade is in, its slot is a gap, and a window over it does not count as complete. What is not read in time stays a gap. To be settled in the detail design: that a late trade lands in the window of its slot and not of its arrival, and that the audit's own coverage is judged before the repair, so that a bad feed cannot hide behind it.
+- **P311: what the block feed loses is asked for by itself.** The stream audit already reads the marker's list every 2 minutes (D24) and knows which trades the feed never brought. Those are read one by one with getTransaction from PublicNode, as background reads with a fixed most per round: at 2 to 3% of 3 to 5 trades a second that is about one every 7 to 17 s, and two a second were answered without a refusal. Until such a trade is in, its slot is a gap, and a window over it does not count as complete. What is not read in time stays a gap. To be settled in the detail design: that a late trade lands in the window of its slot and not of its arrival, and that the audit's own coverage is judged before the repair, so that a bad feed cannot hide behind it.
 
-**What this does not promise.** It should bring `data-stale` off most of the time. It does not make a late signal a good one: for memecoins 13 s is long, and the paper results have to show whether anything is left. `fomo-signal` stays closed to buying until C110 in any case.
+**What this does not promise.** It should bring `data-stale` off most of the time. It does not make a late signal a good one: for memecoins 10 to 30 s is long, and the paper results have to show whether anything is left. `fomo-signal` stays closed to buying until C110 in any case.
 
 **Conditions.**
 - **C185 stays open** and is asked again of this step: `data-stale` closed at least 85% of the time after its first close, 8 hours or more, on the owner's PC.
 - **C188 comes forward into this step:** how each feed ended, how late it was (median and most), and how each failed read failed, as counts in the report. Twice now a night could only be guessed at.
 - **C189** (before Phase 4 trusts a window): the block feed against the list for at least 24 hours on the owner's PC: share missing, lateness, truncated share (C116).
 - C187 gets easier (no feed starts at solana.com any more), C181 is worked out again, C182 is taken over by P307 and P308.
+
+### 24.39 Step 3k-15, the detail design: the block feed and its wiring (architect, 2027-01-01)
+
+**What the main session decided on it.** Everything below holds but for these points.
+- **P312 (the trades are later than the slots).** Recorded after the design: on one connection a trade comes up to 60 slots after the slot feed told its slot (VERIFIED_FACTS s.2), so P307 alone makes the trades look fresher than they are. No second rule is needed: ingest/notes.ts judges each note by its own slot against the tip, and more than 150 slots behind is `stale-note`, a gap, so the windows of crowd flow stay incomplete. The report says how late the notes were (C188).
+- **P313:** the feed is a mode of chain/ws.ts, ws-group.ts stays with one feed (section 1). **Q1: one connection;** whether it is enough is C185's to say.
+- **P314:** PublicNode gets its own governor, its own read client narrowed to `verifyCluster`, `needsClusterCheck` and `slot`, its own event sink (section 4).
+- **P315:** the lag watch stays as it is. It renews the connection only after three polls with more than 150 slots, once a minute at most, and then `data-stale` is open already by P307, so it costs no buying time and may reach another server behind the same name. `noteAhead`'s recycler becomes one that does nothing, as designed.
+- **P316:** the numbers of sections 3 and 5: message cap 1,048,576, sockets 3, `preCloseMs` and `coverMs` 50,000, `tailSlots` 160.
+- **P317 (Q4): the repair of P311 takes the cut notes too, and reads them from solana.com:** PublicNode gives the same cut log again. About 7% cut and 2% lost of 3 to 5 trades a second is about one read every 2 to 4 s, inside solana.com's 40 in 10 s, which no feed uses any more. Its own step (3k-16), after C185.
+- **C189 grows** (risk review of 3k-15a, before Phase 4 trusts a window): `stale-note` judges only notes that arrive. When the block notes stop or run late while the slots go on, the newest 10 to 33 s of a window can be missing with no gap to say so. So a window counts only up to a slot the notes have reached, or its tail counts as incomplete. Until then `fomo-signal` (C110) blocks crowd flow.
+- **C190** (Phase 7, Q2): the server's memory limit is 1 GiB, or a hostile node can force a restart.
+- Q3 goes to the risk-guardian with the switch (step 5). The fields marked TBR are recorded now (VERIFIED_FACTS s.2, "message shapes"); a test fixture is built from synthetic keys in that shape, so no address of anybody is stored (D13).
+- Every trade seen was version 1. The reader takes legacy and version 0 as well, as getTransaction's decoder does today.
+
+Design only, at HEAD 12abd79. Not here: P307 (built by the main session; `StreamStats.lastSlot` is assumed) and P311 (only what the feed offers it).
+**TBR** = to be recorded first: seen in a run or known from agave, but its exact shape is not in VERIFIED_FACTS.
+
+#### 0. Read this first: three findings that change the plan
+
+1. **The audit would call late trades lost.** `AUDIT_RULES.tailSlots` is 10: the audit judges trades up to 10 slots below the tip. This feed is up to 118 slots late, so trades still on their way count as missing, and no later audit looks at them again. At 60 slots late that is about 11% of a 2-minute cycle. `tailSlots` must rise with this step (section 5).
+2. **Cut logs keep the audit under 95% even then.** A cut note counts as not seen (`counted` needs uncut logs). 8.5% cut plus 2.0% lost gives about 89.5%. At 95% stand the crowd windows and the baseline hours (`BASELINE_RULES.coverageBps`), so most windows stay incomplete and no hour teaches a baseline. That fails closed and no strategy trades yet, but **P311 must repair the cut notes too, not only the lost ones.**
+3. **C185 may still fail.** Each break costs about 6 minutes of `data-stale` (60 s, then 5 quiet minutes). One end was seen in 49 minutes of watching: about 12% of the time open. One end per 27 minutes would be 22%. The goal allows 15%. See Q1.
+
+#### 1. Where the code goes
+
+- **A mode of `chain/ws.ts`, not a new file.** Generations, timeouts, watchdog, backoff, the share rule, the ack rule and the queue are the same. Four things differ: the subscribe text, two method names, the message cap, and a decoder that gives several notes per message. About 50 changed lines; a file of its own would repeat about 400 reviewed ones.
+- **The bytes of a transaction get a small pure file, `chain/tx-wire.ts`.** P311 needs the same reader for getTransaction, which refuses version 1 today.
+- **`ws-group.ts` stays, with `GROUP_RULES.feeds` = 1** (`maxFeeds` stays 4). With one feed every end is a break, and `alone` gives the 10 ms restart of P300. The data plane, the ledger and the import rules stay as they are, and two connections (Q1) would be one number. Cost: about 230 reviewed lines stay in the path.
+- The `logs` mode stays until C185 is met, as the way back. Then it is deleted in a step of its own.
+
+```ts
+// chain/ws.ts
+export type FeedMode = 'logs' | 'block';
+interface StreamClientOptions { /* as today */ readonly mode?: FeedMode }          // absent: 'logs'
+interface StreamStats { /* as today, and lastSlot */ readonly longestChars: number } // the longest message, to judge the cap
+
+// chain/tx-wire.ts (pure; imports core/ only)
+export interface WireTx { readonly signature: Signature; has(key: Address): boolean } // static keys only
+export function readWire(bytes: Uint8Array, version: 'legacy' | 0 | 1): WireTx | null;
+
+// chain/decode.ts: null = a trade that was there and could not be read
+export function decodeBlockResult(r: Json, marker: Address): Decoded<readonly (LogsResult | null)[]>;
+
+// app/data-plane.ts: `endpoint` and `transport` stay solana.com's; `socket` moves into `feed`
+readonly feed: { readonly endpoint: ProviderEndpoint; readonly transport: HttpTransport; readonly socket: SocketFactory; readonly mode: FeedMode };
+```
+
+#### 2. The request, the acks, the checks
+
+```mermaid
+sequenceDiagram
+  participant W as ws.ts
+  participant N as PublicNode
+  participant I as ingest
+  W->>N: open, slotSubscribe (id 1)
+  N-->>W: ack: live, the watchdog starts
+  W->>N: blockSubscribe (id 2)
+  N-->>W: ack: the id is mapped, logs.live = 1
+  N-->>W: slotNotification: lastSlot and the beat, never the tip
+  N-->>W: blockNotification: 0 to 256 trades
+  W->>W: one LogsNote per trade, each with its own seq
+  I->>W: drainLogs every 250 ms
+  N--xW: the peer ends it
+  W->>N: after 10 ms: new socket, new generation
+  Note over I: new-generation from 50 s before the last live look to the first new note
+```
+
+The request (id 1 is slotSubscribe): `{"jsonrpc":"2.0","id":2,"method":"blockSubscribe","params":[{"mentionsAccountOrProgram":"<marker>"},{"commitment":"confirmed","encoding":"base64","transactionDetails":"full","maxSupportedTransactionVersion":1,"showRewards":false}]}`
+
+- **Ack:** today's rule: exactly `{jsonrpc, id, result}`, a whole number, new to this generation (TBR on this node). `blockUnsubscribe [id]`, used for shedding only, is TBR.
+- **slotNotification:** today's exact shape `{parent, root, slot}` (TBR on this node). If it differs, the feed never beats and the watchdog ends it: fails closed.
+
+**How a note is checked, in this order:**
+1. Length at most 1,048,576 characters; lossless JSON; the envelope exact; the subscription id ours (`params.subscription`: TBR).
+2. `result.value` has exactly `slot`, `err`, `block`. Anything beside `value` in `result` (a `context`, TBR) is not read. `slot` is a slot, `err` is null, `block` an object. Of `block` only `transactions` is read: a list of at most 256. An empty list is no note and no fault.
+3. Each item has exactly `transaction`, `meta`, `version`. `transaction` is `[text, "base64"]`, strict base64, at most 4,096 bytes (version 1) or 1,232 (the others). `version` is 1, 0 or `"legacy"` and agrees with the first bytes.
+4. **Signature from the bytes.** Version 1: byte 0 is 0x81, n = byte 1 (1 to 12), at most 64 keys and 64 instructions; the message is walked (mask, keys, config values, instruction headers, payloads) and **must end exactly at length minus 64 x n**; the signature is the 64 bytes there. The walk is about 20 lines, and it is the only thing that proves the signature was taken from the right place. Legacy and version 0: the count is 1 to 127, the signature is bytes 1 to 65, the keys follow the header.
+5. **The marker is among the transaction's own (static) keys.** A lookup-table key does not count: FOMO's trades have none.
+6. `meta.err` goes through `readErr`. `meta.logMessages` is a list of at most 2,048 texts, each wrapped as UntrustedText; null is a fault. Other `meta` keys are not read.
+
+Nothing but the `LogsNote` leaves the decoder: other people's keys and balances are dropped in the same call (D13). Signatures are not verified; a node can lie here as it can today, and the audit against the other node is the check.
+
+**What a failure does:**
+
+| What fails | Counted in | Gap in the ledger |
+|---|---|---|
+| no JSON, wrong envelope | `dropped.malformed` | `malformed` |
+| `value`, `err` or `block` bad, more than 256 trades | one seq; `logs.malformed` and `dropped.malformed` | `seq-jump`, `malformed` |
+| one trade bad (bytes, version, signature, marker, err, logs) | the same, for that trade; the others are kept | `seq-jump`, `malformed` |
+| over the cap | `dropped.oversize` | `oversize` |
+| queue full | `logs.dropped` | `queue-dropped`, `seq-jump` |
+| a foreign subscription id | `dropped.unknownSub` | none, as today |
+| blockSubscribe refused | `logs.refused`, alert `chain-ws-sub-refused` | `logs-missing`; health renews the socket after 60 s |
+| logs cut by the node | `truncated` in ingest | `note-truncated`, as today |
+| more than 150 slots behind the tip | `stale` in ingest | `stale-note` |
+| connection ended, or no slot for 5 s | `chain-ws-down` / `chain-ws-stall` | `stream-down`, `new-generation` |
+| **a slot the node never sends** | **nothing here can see it** | **none: only the audit does, until P311** |
+
+**seq, round, generation:** `sub` is 0. Each trade takes the next `seq`, in the order of the block. `round` and `generation` are made as today. `ingest/notes.ts` does not change.
+
+**What the feed offers P311:** every note carries its slot; `delivered(tag)` already says seen, cut or never come; `lastSlot` says what the feed has passed; `readWire` lets getTransaction take version 1.
+
+#### 3. Bounds and memory (C181)
+
+- **Cap: 1,048,576 characters** in `block` mode (`logs` keeps 65,536). That is 8 times the longest seen. At about 27 KB a trade it holds about 38 trades of one slot; the most notes ever seen in one second was 33.
+- **Queue:** 5,000 notes and 128 MiB, as today. A note is charged its share of the whole message (2 bytes a character, divided by the trades kept) plus 96 per line plus 512. So it holds about 2,100 trades, or 7 minutes. It only fills while the tip is unknown.
+- **Sockets:** `MAX_OPEN_SOCKETS` 8 to 3: one live, two ending. Ended ones are cut and buffer nothing.
+- **Worst case:** about 225 MB in use (measured with four feeds) + 128 MiB queue + one hostile message (Node stops at 128 MiB; its bytes, a joined copy, and a text of up to 256 MiB) = **about 870 MiB**. With four sockets it was over 2 GiB. Without an attack: under 400 MB. So Phase 7 needs a limit of 1 GiB, or must accept that a hostile node can force a restart. How Node copies the message is an estimate.
+
+#### 4. The second provider, and the tip
+
+- **`ProviderId` gains `'publicnode'`**, and `providers.ts` gains its endpoint. The stream address must be written with the slash at the end, or `ws-socket.ts` refuses it: it compares the text with the parsed address.
+- **A whole second governor, not a share.** `createBudgetGovernor({ provider: 'publicnode' })` with the same rules. Bytes, 429 and 403 are then apart by construction. The feed needs about 4.3 MB per 30 s of the 31.6 MB its share allows.
+- **A second `createReadClient`** on that governor. It brings the genesis check, the decoder, the timeouts and the size caps with no new network code. The plane keeps only `verifyCluster`, `needsClusterCheck` and `slot` of it, by type. So no price and no exit read can ever go there.
+- **Its slots are told as `http-2`** through a small adapter, since the client always says `http`.
+- **Every 1,700 ms from the start of the last one** (the method allows 6 in 10 s), in a loop of its own named `tip`: in the p0 loop a slow answer there would hold up solana.com's reads. A denial waits for its retry time, at most 60 s.
+- **Why as often as solana.com's:** a slot is good for 2 s. Without the stream, one failed poll there would make the tip unknown and cost 6 minutes of `data-stale`. A slower second source would not close that hole.
+- **Its events do not reach the breakers.** Today `chain-blocked` from anyone stops all reads and opens `provider-blocked`. PublicNode's governor and client get a sink of their own, which counts for the report (C188). Only `chain-wrong-cluster`, `chain-our-bug` and `chain-ticket-bug` are passed on. Its failed reads do not count for `rpc-errors`.
+- **No live slot is the tip any more.** The stream gets a reporter of its own that feeds only `streamSlot`, for the lag watch. It holds no reference to the slot feed, so a mistake in ws.ts cannot undo this.
+
+**The two recycles that exist today:**
+- `lag.poll(...)` in runP0 keeps getting what it gets now: the feed's newest slot and when it was told. But **a recycle does not help when the server itself is late**: five new connections began 49 to 67 slots behind. It would cost a gap of over 50 s and about 6 minutes of `data-stale`, as often as once a minute. My advice: P307's rule blocks buying, and nothing is recycled for lateness. The main session decides the rule.
+- `noteAhead` in `chain/client.ts` recycles the stream too, when answers run ahead of the tip. The stream no longer feeds the tip, so both clients get a recycler that does nothing.
+
+**What `app/slots.ts` does (no change to the file):**
+
+| Case | What happens |
+|---|---|
+| PublicNode's getSlot fails | The tip goes on from `http`. Alert `slot-one-channel` if a position is open. |
+| solana.com's getSlot fails | The tip goes on from `http-2`. Prices still come from solana.com, so `rpc-errors` judges that. |
+| Both fail | Unknown after 2 s: no entry, `data-stale`. After 15 s a cold start. |
+| One is more than 150 slots ahead | Not taken (`slot-implausible`). |
+| One is more than 150 slots behind | Its client refuses it while the tip is known. Close to the line, or with the tip unknown, the two contradict each other and the tip stays unknown: **no entry, and exits wait too.** Today's stream has the same power (Q3). |
+| Cold start | Two sources within 150 slots agree at once. |
+| PublicNode's genesis check fails | `http-2` stays silent. Another chain there latches `cluster`. |
+
+#### 5. preCloseMs, the audit's tail, and what a break costs
+
+- **`GAP_RULES.preCloseMs` 15,000 to 50,000,** and `GROUP_RULES.coverMs` with it (a test holds them equal). 150 slots at 4.5 a second are 33 s; 8.9 s is the most notes were ever lost before an end (measured at solana.com); 5 s is the watchdog. Sum 47 s. At 2.5 slots a second the 150 slots alone would be 60 s, but the ledger also pads every gap by 150 slots, so the slots stay covered.
+- **`AUDIT_RULES.tailSlots` 10 to 160:** the limit of P307 plus today's 10. Price: the newest 35 s are judged one cycle later. The marker's page then has to reach back 155 s. 1,000 entries do that up to 6.4 trades a second (now about 5; the November mean was 7.5). Above that, slots between two audits go unjudged, so windows with a gap stay incomplete.
+- **A reconnect:** 10 ms after a healthy end, then connecting and two acks (time not measured here). Lost: the trades of that time, plus what the old connection had not sent. Every window that touches the last 50 s is incomplete until an audit covers it. `data-stale`: about 6 minutes.
+
+#### 6. Files, tests, steps
+
+| File | Change |
+|---|---|
+| `chain/tx-wire.ts` | new, about 80 lines |
+| `chain/decode.ts` | `decodeBlockResult`, about 50 lines |
+| `chain/ws.ts` | the mode: a table of two rows, several notes per message, `longestChars` |
+| `chain/ws-group.ts` | `feeds` 1, `coverMs` 50,000, `longestChars` passed on |
+| `chain/ws-socket.ts` | `MAX_OPEN_SOCKETS` 3 |
+| `chain/limits.ts`, `chain/providers.ts` | the id and the endpoint |
+| `ingest/gaps.ts`, `fomo/audit.ts` | one number each |
+| `app/data-jobs.ts` | the plan of the tip reads (cluster, then slot; pure) |
+| `app/loops.ts`, `app/data-plane.ts` | the loop `tip`; `feed`, the second governor and client, the two reporters |
+| `app/engine.ts`, `cli/start.ts` | pass `feed`; the second transport; the socket for PublicNode |
+
+**Architecture test:** no new network file, and the rules for `chain/` hold as they are. `chain/tx-wire.ts` may be imported by `chain/decode.ts` only. A16 becomes "one client and one budget *per provider*, one group of streams", and now counts the calls in `app/data-plane.ts`: two, two and one. Canary: a third governor there.
+
+**Tests first, each with the bug planted to prove it catches it:**
+
+| Test | Planted bug |
+|---|---|
+| tx-wire: version 1 gives the signature at the end | reads bytes 1 to 65 |
+| tx-wire: one byte more or less after the walk is refused | the walk's end is not compared |
+| tx-wire: first signature of two | takes the last 64 bytes |
+| tx-wire: legacy, version 0, and a version that lies | the version is taken from the JSON alone |
+| tx-wire, property: random and cut bytes never throw and never read past the end | no length check before the keys |
+| decode: the marker in the logs but not in the keys gives null | searches the log text |
+| decode: one bad trade of three gives two notes and one null | the whole block is refused |
+| decode: err, null logs, 2,049 lines, 257 trades | a default instead of a refusal |
+| ws: three trades get three seqs; a bad middle one makes one seq-jump of 1 | one seq per message |
+| ws: the exact request text, sent after the slot ack only | sent on open; version 0 |
+| ws: 1,048,576 characters pass, one more is oversize; `logs` mode keeps 65,536 | one cap for both modes |
+| ws: a note is no beat and does not move `lastSlot` | a note feeds the watchdog |
+| ws: the queue's charges add up to the message | each note charged nothing for the text |
+| ws and ledger, property: every trade sent is a note or lies in a gap | a dropped trade without a count |
+| group of one: every end is one break; the copy of a trade after it is dropped | generation stays |
+| gaps: 50 s, equal to `coverMs`; audit: a trade 118 slots late is not judged yet | 15,000; tail 10 |
+| plane: a feed slot 1,000 ahead does not move the tip | the old reporter |
+| plane: a 403 from PublicNode leaves solana.com's reads running and `provider-blocked` closed | one shared sink |
+| plane: PublicNode's 429s and bytes change nothing in solana.com's budget | one governor |
+| plane: one source silent for 30 s, the tip stays known; both, unknown after 2 s | http-2 every 5 s |
+| plane: a hanging PublicNode read does not delay solana.com's poll | the tip read in the p0 loop |
+| plane: answers ahead of the tip do not recycle the feed | today's recycler |
+| start: reads go to solana.com, the socket to PublicNode | endpoints swapped |
+
+**Steps, each small enough for one review; the bot works after every one:**
+1. **Record** (researcher, one run): the TBR fields; one note of each transaction version seen, made anonymous; getGenesisHash and getSlot at PublicNode with their rate headers; the share of cut logs in this feed.
+2. `tx-wire.ts` and `decodeBlockResult`. Nobody calls them yet.
+3. The mode in `ws.ts`. Nobody uses it yet.
+4. The second governor, the second client, the `tip` loop, the reporters and the recyclers. The feed is still solana.com's.
+5. **The switch:** `feeds` 1, sockets 3, `preCloseMs`, `tailSlots`, `cli/start.ts`. Only with P307 in. risk-guardian and security-auditor.
+6. A run of an hour here, then the owner's run for C185.
+
+#### 7. What can still go wrong, and what I could not verify
+
+- **Block notes may be later than the slots on the same connection.** P307 judges by `slotSubscribe` and would not see it. Step 1 should measure the difference; if it is large, the newest *note's* slot must count too.
+- **Slots go on but blocks stop.** Nothing notices but the audit and `marker-silent` (10 minutes). Both block crowd flow only.
+- **agave calls blockSubscribe unstable** (from memory, not in VERIFIED_FACTS). PublicNode may change or drop it. That fails closed (`logs-missing`), but only the logs feed would be left.
+- **Anyone can name the marker in a transaction through a lookup table.** Each such trade is dropped with a gap, so somebody could keep windows incomplete cheaply. It costs signals, never money. Worth a count in the report.
+- **PublicNode asks for subscriptions instead of polling.** We poll getSlot 0.6 times a second, because its slot feed is late. Allowed by its terms as recorded, but the limit has no number.
+- **Not verified:** everything marked TBR; the time of a reconnect; whether PublicNode's own pre-close loss is under 8.9 s; its behaviour over a day and from the owner's PC; the parse time of a 1 MiB message.
+
+**Questions**
+- **Q1 (owner, after step 6): one connection or two?** Two would hide most breaks from `data-stale`, but double the traffic from about 12 to 24 GB a day. It would not bring back lost trades. Advice: start with one, count the ends over 8 hours, and decide on that number. The other way is a shorter wait after a short break, since the tip no longer hangs on the feed. That loosens a rule and is the risk-guardian's.
+- **Q2 (owner, for Phase 7): is a memory limit of 1 GiB on the server all right?** With less, a hostile node can force a restart.
+- **Q3 (risk-guardian): may a second source that is stuck far behind hold up exits?** Kept as today: when two sources contradict each other, the bot believes neither.
+- **Q4 (main session): does P311 take the cut notes too?** Without that, no window over cut notes completes and no baseline is learned. Whether getTransaction at either node gives uncut logs is not verified.

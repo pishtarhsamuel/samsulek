@@ -51,6 +51,7 @@ export const LIVE_STATS: StreamStats = Object.freeze({
   generation: 1,
   reconnects: 0,
   lastSlotAtMs: 1_000_000,
+  lastSlot: 385_000_000n,
   overShare: 0,
   shareRecycles: 0,
   dropped: Object.freeze({ oversize: 0, binary: 0, malformed: 0, unknownSub: 0 }),

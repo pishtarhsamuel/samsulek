@@ -250,6 +250,26 @@ describe('live: slots, the watchdog and the messages', () => {
     w.last().h.message(note(SLOT + 1n));
     assert.deepEqual(w.reports, [['stream', SLOT], ['stream', SLOT + 1n]]);
     assert.equal(w.client.stats().lastSlotAtMs, w.now);
+    assert.equal(w.client.stats().lastSlot, SLOT + 1n);
+  });
+
+  it('lastSlot is the slot told last, a lower one too; none before the first; it stays over an end until the next connection tells its own (P307; P: the highest ever, which hides a new connection that is late)', () => {
+    const w = live();
+    assert.equal(w.client.stats().lastSlot, null);
+    w.last().h.message(note(SLOT));
+    w.last().h.message(note(SLOT - 3n));
+    assert.equal(w.client.stats().lastSlot, SLOT - 3n);
+    w.last().h.message(note(SLOT + 9n, 9)); // another client's
+    assert.equal(w.client.stats().lastSlot, SLOT - 3n);
+    w.last().h.closed();
+    assert.equal(w.client.stats().lastSlot, SLOT - 3n);
+    w.advance(1_000);
+    w.last().h.open();
+    w.last().h.message(ack());
+    assert.equal(w.client.state(), 'live');
+    assert.equal(w.client.stats().lastSlot, SLOT - 3n, 'live again, nothing told yet: its age is lastSlotAtMs');
+    w.last().h.message(note(SLOT - 200n));
+    assert.equal(w.client.stats().lastSlot, SLOT - 200n);
   });
 
   it('5 s without a slotNotification while live is a stall: the socket ends, and a notification in time keeps it', () => {

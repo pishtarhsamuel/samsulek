@@ -68,6 +68,7 @@ const times: fc.Arbitrary<At> = fc.oneof({ weight: 4, arbitrary: fc.constant('no
 const worlds: fc.Arbitrary<Partial<World>> = fc.oneof(
   fc.record({ state: fc.oneof({ weight: 3, arbitrary: fc.constant<StreamState>('live') }, { weight: 1, arbitrary: fc.constantFrom<StreamState>('idle', 'connecting', 'subscribing', 'backoff', 'stopped') }) }),
   fc.record({ lastSlotAt: times }),
+  fc.record({ told: fc.oneof({ weight: 3, arbitrary: fc.constant('tip' as const) }, { weight: 2, arbitrary: fc.constantFrom<World['told']>(null, FEED - 150n, FEED - 151n, FEED + 150n, FEED + 151n) }) }),
   fc.record({ tick: times }),
   fc.record({ health: times }),
   fc.record({ slot: fc.option(fc.constant<bigint>(FEED), { freq: 3 }) }),
@@ -399,7 +400,8 @@ function model(from: 'start' | 'calm'): {
       put(w, key);
     }
     waiting.clear();
-    if (w.state !== 'live' || w.slot === null || notFresh(w.lastSlotAt, now) || notFresh(w.tick, now) || notFresh(w.health, now)) {
+    const isApart = w.told === null || (w.told !== 'tip' && (FEED - w.told > 150n || w.told - FEED > 150n));
+    if (w.state !== 'live' || w.slot === null || isApart || notFresh(w.lastSlotAt, now) || notFresh(w.tick, now) || notFresh(w.health, now)) {
       put(w, 'data-stale');
     }
     const inWindow = results.filter((r) => r.at > now - 120_000 && r.at <= now);

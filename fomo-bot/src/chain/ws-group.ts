@@ -185,12 +185,14 @@ export function createStreamGroup(o: StreamClientOptions, feeds: number = R.feed
       const seen = look();
       const live = seen.filter((s) => s.state === 'live');
       const sum = (of: (s: StreamStats) => number): number => seen.reduce((n, s) => n + of(s), 0);
-      const slots = (live.length > 0 ? live : seen).flatMap((s) => (s.lastSlotAtMs === null ? [] : [s.lastSlotAtMs]));
+      const heard = live.length > 0 ? live : seen;
+      const slots = heard.flatMap((s) => (s.lastSlotAtMs === null ? [] : [s.lastSlotAtMs]));
       return Object.freeze({
         state: stateOf(seen.map((s) => s.state)),
         generation,
         reconnects: sum((s) => s.reconnects),
         lastSlotAtMs: slots.length === 0 ? null : Math.max(...slots),
+        lastSlot: heard.reduce<bigint | null>((best, { lastSlot: s }) => (s !== null && (best === null || s > best) ? s : best), null),
         overShare: sum((s) => s.overShare),
         shareRecycles: Math.max(...seen.map((s) => s.shareRecycles)), // the feeds share one budget: one flood ends them all
         dropped: Object.freeze({
