@@ -137,7 +137,7 @@ export function settleTx(deps: StoreDeps, fill: PaperFill): SettleOutcome;
 
 // ---- ops/decision-log.ts
 export type DecisionKind = 'intent' | 'decision' | 'order' | 'attempt' | 'fill' | 'settle' | 'refusal' | 'flag'
-  | 'reconcile' | 'boot' | 'owner' | 'telegram';
+  | 'reconcile' | 'boot' | 'owner' | 'telegram' | 'health' | 'feed'; // the last two: PHASE3_DESIGN s.24.26 and s.24.40
 export interface DecisionLine { v: 1; at: UtcMs; seq: number; kind: DecisionKind; mode: 'paper';
   ref: { intentId?: string; positionId?: string; orderId?: string }; codes: readonly string[];
   nums: Readonly<Record<string, bigint | number | boolean>>; mint?: string; pool?: string; strategy?: StrategyId }

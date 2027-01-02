@@ -51,7 +51,7 @@
 //   read is not pinned (such a value is not given out either way); a value above the formula is kept, however high.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { LAG_RULES, P0_RULES, createLagWatch, createP0Plan, createP3Plan, createRentBook, createTipPlan } from '../../../src/app/data-jobs.ts';
+import { LAG_RULES, P0_RULES, TIP_RULES, createLagWatch, createP0Plan, createP3Plan, createRentBook, createTipPlan } from '../../../src/app/data-jobs.ts';
 import type { P0Job, P0Plan, P0Result, P3Job, P3Plan, TipJob, TipPlan } from '../../../src/app/data-jobs.ts';
 import { SLOT_FEED_DEFAULTS } from '../../../src/app/slots.ts';
 import { AHEAD_RULES } from '../../../src/chain/client.ts';
@@ -636,6 +636,81 @@ describe('the plan of the second provider (s.24.39, P314)', () => {
     assert.deepEqual(first(plan, 100, 100_000), [40_000, 'cluster']);
   });
 
+  it('half a beat behind the first one (P319): not within 850 ms of its poll, by its own pace when it is later than that, and never sooner than 1,700 ms (P: no wait; a poll too early)', () => {
+    assert.deepEqual({ ...TIP_RULES }, { behindMs: 850, lateMs: 1_300, pollingMs: 1_850 });
+    for (const [firstAt, next] of [[1_650, 2_500], [1_000, 1_850], [800, 1_700], [400, 1_700], [1_699, 2_549]] as const) {
+      const plan = good();
+      plan.done('slot', true, 40, null, 0);
+      plan.first(firstAt);
+      assert.deepEqual(first(plan, firstAt, 10_000), [next, 'slot'], String(firstAt));
+    }
+    const odd = good();
+    odd.done('slot', true, 40, null, 0);
+    odd.first(50_000); // a start that has not come yet holds nothing back
+    assert.deepEqual(first(odd, 40, 10_000), [1_700, 'slot']);
+  });
+
+  it('a poll that came over 1,300 ms after the first one\'s leaves out the rest of that beat once; not when the first is not asked any more (P: always late; each time; a wait for one that is blocked)', () => {
+    const late = (behind: number, more: readonly number[]): readonly [number, TipJob] | null => {
+      const plan = good();
+      plan.first(10_000);
+      plan.done('slot', true, 10_000 + behind + 40, null, 10_000 + behind);
+      let got: readonly [number, TipJob] | null = null;
+      for (let now = 10_000 + behind + 40; now < 20_000 && got === null; now += 1) {
+        if (more.includes(now)) {
+          plan.first(now);
+        }
+        got = first(plan, now, now);
+      }
+      if (got !== null) {
+        plan.done('slot', true, got[0] + 40, null, got[0]);
+        plan.first(got[0] + 850);
+        assert.deepEqual(first(plan, got[0] + 850, 30_000), [got[0] + 1_700, 'slot'], 'once');
+      }
+      return got;
+    };
+    const beat = [11_700, 13_400, 15_100];
+    assert.deepEqual([late(1_300, beat), late(1_301, beat), late(1_500, beat), late(1_850, beat)], [[13_000, 'slot'], [14_250, 'slot'], [14_250, 'slot'], [14_250, 'slot']]);
+    assert.deepEqual(late(1_500, []), [13_200, 'slot'], 'the first fell silent: its own pace');
+    assert.deepEqual(late(1_500, [11_700]), [13_551, 'slot'], 'silent later: from the moment that is seen');
+    // the first one's next poll began while this one was on its way
+    for (const ok of [true, false]) {
+      const plan = good();
+      plan.first(10_000);
+      plan.first(11_700);
+      plan.done('slot', ok, 11_720, null, 11_500);
+      assert.equal(first(plan, 11_720, 13_399), null, 'late by the one before, whether it was good or not (P: by the one that began since)');
+      plan.first(13_400);
+      assert.deepEqual(first(plan, 13_400, 20_000), [14_250, 'slot']);
+    }
+  });
+
+  it('with a loop of 100 ms for the first and a finer one for the second, from any start and with the first one slower now and then: within 25 s it has its place, and from then on no two polls of the two are over 1,300 ms apart, each keeps its pace, and with the first one silent for 10 s the second goes on by itself (P: in step for minutes)', () => {
+    for (let start = 0; start < 1_800; start += 60) {
+      const plan = good();
+      const [mine, its]: [number[], number[]] = [[], []];
+      const isSilent = (t: number): boolean => t >= 60_000 && t < 70_000;
+      let firstDue = start;
+      for (let t = 0; t < 120_000; t += 10) {
+        if (t % 100 === 30 && t >= firstDue && !isSilent(t)) {
+          plan.first(t);
+          its.push(t);
+          firstDue = t + 1_700 + (its.length % 9 === 0 ? 250 : 0);
+        }
+        if (t % 30 === 10 && plan.next(t, false) === 'slot') {
+          plan.done('slot', true, t, null, t);
+          mine.push(t);
+        }
+      }
+      assert.ok(mine.slice(1).every((t, i) => t - (mine[i] ?? 0) >= 1_700), 'its pace');
+      const all = [...mine, ...its].sort((a, b) => a - b);
+      const gaps = all.slice(1).map((t, i) => ({ at: t, gap: t - (all[i] ?? 0) }));
+      const most = (from: number, to: number): number => Math.max(...gaps.filter((g) => g.at >= from && g.at < to).map((g) => g.gap));
+      assert.ok(most(25_000, 60_000) <= 1_300 && most(95_000, 120_000) <= 1_300, `${String(start)}: ${String(most(25_000, 60_000))} and ${String(most(95_000, 120_000))}`);
+      assert.ok(most(60_000, 76_000) <= 1_900, `${String(start)}: alone ${String(most(60_000, 76_000))}`);
+    }
+  });
+
   it('frozen, two share nothing, and odd times give null or a job', () => {
     const [one, two] = [good(), createTipPlan()];
     assert.ok(Object.isFrozen(one));
@@ -643,6 +718,7 @@ describe('the plan of the second provider (s.24.39, P314)', () => {
     for (const now of [Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY, -1]) {
       for (const job of ['cluster', 'slot'] as const) {
         assert.doesNotThrow(() => {
+          one.first(now);
           one.done(job, true, now, now, now);
           one.next(now, true);
         });

@@ -36,6 +36,8 @@ export const RUN_LOOP_RULES = Object.freeze({
   diskMinBytes: 314_572_800,
   /** P256: the clean-up on a clock the guard does not trust. */
   pruneAgainMs: 60_000,
+  /** C188: the counts of the live feed go into the log. */
+  feedMs: 600_000,
   /** P252: after a busy answer, and for a job that threw. */
   retryMs: 15_000,
 });
@@ -51,6 +53,8 @@ export interface RunLoopDeps {
   readonly breakers: Pick<OwnBreakers, 'step' | 'disk' | 'stop'>;
   /** The free bytes where the database is; null when nobody can say. */
   readonly freeBytes: () => number | null;
+  /** Writes the counts of the live feed and the reads into the log (C188). */
+  readonly tellFeed: () => void;
   readonly mono: MonoClock;
   readonly timers: Pick<Timers, 'after'>;
 }
@@ -65,13 +69,13 @@ export interface RunLoop {
 }
 
 /** The jobs that can wait: when each is due, on the monotonic clock. */
-type Job = 'held' | 'observe' | 'reconcile' | 'disk' | 'prune';
+type Job = 'held' | 'feed' | 'observe' | 'reconcile' | 'disk' | 'prune';
 
 const hasFns = (v: unknown, ...names: string[]): boolean => typeof v === 'object' && v !== null && names.every((n) => typeof (v as Readonly<Record<string, unknown>>)[n] === 'function');
 
 /** A TypeError for a missing part, and whatever the engine's clock throws: the start is refused then. */
 export function createRunLoop(d: RunLoopDeps): RunLoop {
-  const { engine, guard, exits, reconcile, breakers, freeBytes, mono, timers } = d;
+  const { engine, guard, exits, reconcile, breakers, freeBytes, tellFeed, mono, timers } = d;
   const e = engine as EngineDeps | undefined;
   const r = reconcile as RunLoopDeps['reconcile'] | undefined;
   if (
@@ -89,10 +93,11 @@ export function createRunLoop(d: RunLoopDeps): RunLoop {
     !hasFns(r?.running, 'has', 'values') ||
     !hasFns(breakers, 'step', 'disk', 'stop') ||
     typeof freeBytes !== 'function' ||
+    typeof tellFeed !== 'function' ||
     !hasFns(mono, 'nowMs') ||
     !hasFns(timers, 'after')
   ) {
-    throw new TypeError('the run loop needs the engine, its time guard, the exit loop, the parts of the reconciler, the own breakers, the free disk space, the monotonic clock and a timer');
+    throw new TypeError('the run loop needs the engine, its time guard, the exit loop, the parts of the reconciler, the own breakers, the free disk space, the counts of the feed, the monotonic clock and a timer');
   }
   const watch = createDayWatch({ alerts: engine.alerts, latch: engine.latch, startedAt: engine.clock.now() });
   const day: DayDeps = Object.freeze({ ...engine, time: guard, watch });
@@ -106,7 +111,7 @@ export function createRunLoop(d: RunLoopDeps): RunLoop {
   let last = -Infinity;
   /** No database job of this loop starts before it (P252). */
   let pausedUntil = -Infinity;
-  const due: Record<Job, number> = { held: -Infinity, observe: -Infinity, reconcile: -Infinity, disk: -Infinity, prune: -Infinity };
+  const due: Record<Job, number> = { held: -Infinity, feed: -Infinity, observe: -Infinity, reconcile: -Infinity, disk: -Infinity, prune: -Infinity };
   /** When the books are checked without anybody asking; due.reconcile is the earliest they may be checked again. */
   let booksAt = -Infinity;
   /** Since when each running order is seen here, and whether it was told. */
@@ -311,6 +316,12 @@ export function createRunLoop(d: RunLoopDeps): RunLoop {
 
     if (at >= due.held) {
       attempt('held', at, () => watchHeld(at));
+    }
+    if (at >= due.feed) {
+      attempt('feed', at, () => {
+        tellFeed(); // no database job: it waits for no pause
+        due.feed = at + RULES.feedMs;
+      });
     }
     /** The database jobs: none starts in the pause; it stays due and runs when that ends. */
     const open = (job: Job): boolean => at >= pausedUntil && at >= due[job];

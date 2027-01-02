@@ -14,7 +14,8 @@
 //   1,700 ms after the last one BEGAN: seven span 10,200 ms, so no 10 s hold more than the method's 6 (P241). A clock
 //   that is due waits for that and for nothing else.
 // - a denial's retry time moves that kind's next try to it, at most 60 s ahead and never sooner than the rule.
-// The second provider's: its cluster as in P0, then its slot with the slot job's pace; while it is blocked the cluster only.
+// The second provider's: its cluster as in P0, then its slot with the slot job's pace, half a beat behind the first one's
+// (P319); while it is blocked the cluster only.
 // P3, only while the cluster is good and the provider open: the three signature pages of an audit cycle, each 15 s after
 // the last one's end (the method leaves P3 one grant per 10 s), then the pools the reader asks for.
 // The marker's page is a ladder: one step down for the next cycle when an answer was too large, one up after ten good
@@ -136,6 +137,19 @@ export function createP0Plan(): P0Plan {
   });
 }
 
+/**
+ * P319: a slot is known for 2,000 ms and each provider is asked every 1,700 to 1,800, so two polls in step leave 200 ms for a
+ * late answer. Half a beat apart one of them may fail, or come most of a second late, and the slot is still known.
+ */
+export const TIP_RULES = Object.freeze({
+  /** A poll comes this long after the first provider's last one began, or later. */
+  behindMs: 850,
+  /** One that came later than this after it leaves out the rest of the beat once, so the next one is half a beat behind again. */
+  lateMs: 1_300,
+  /** The first provider's last poll is older: it is not being asked, and there is no beat to keep. */
+  pollingMs: 1_850,
+});
+
 export type TipJob = 'cluster' | 'slot';
 
 export interface TipPlan {
@@ -143,6 +157,8 @@ export interface TipPlan {
   next(now: number, clusterDue: boolean): TipJob | null;
   /** The end of a job; `retryAtMs` is a denial's, else null; `began` is the `now` that `next` gave it out at. */
   done(job: TipJob, ok: boolean, now: number, retryAtMs: number | null, began: number): void;
+  /** A slot poll of the first provider began, and the one before was answered. */
+  first(began: number): void;
   blocked(on: boolean): void;
 }
 
@@ -152,21 +168,39 @@ export function createTipPlan(): TipPlan {
   const from: Record<TipJob, number> = { cluster: Number.NEGATIVE_INFINITY, slot: Number.NEGATIVE_INFINITY };
   /** A denial's retry time, already bounded. */
   const retry: Record<TipJob, number> = { cluster: Number.NEGATIVE_INFINITY, slot: Number.NEGATIVE_INFINITY };
+  /** When the first provider's last slot poll began, and the one before. */
+  let firstAt = Number.NEGATIVE_INFINITY;
+  let firstBefore = Number.NEGATIVE_INFINITY;
+  /** What the next poll waits above its pace, to be half a beat behind again. */
+  let restMs = 0;
   /** A good check since the start, and since the last block began. */
   let isGood = false;
   let isBlocked = false;
+  /** In the first's beat: how long the next poll still waits for it; never while the first is not asked. */
+  const isTooSoon = (now: number): boolean => {
+    const behind = now - firstAt;
+    return behind >= 0 && behind <= TIP_RULES.pollingMs && (behind < TIP_RULES.behindMs || now < from.slot + P0_RULES.slotEveryMs + restMs);
+  };
   return Object.freeze({
     next: (now: number, clusterDue: boolean): TipJob | null => {
       const waitMs = isBlocked ? P0_RULES.blockedMs : P0_RULES.clusterMs;
       if ((isBlocked || !isGood || clusterDue) && now >= Math.max(from.cluster + waitMs, retry.cluster)) {
         return 'cluster';
       }
-      return isGood && !isBlocked && now >= Math.max(from.slot + P0_RULES.slotEveryMs, retry.slot) ? 'slot' : null;
+      return isGood && !isBlocked && now >= Math.max(from.slot + P0_RULES.slotEveryMs, retry.slot) && !isTooSoon(now) ? 'slot' : null;
     },
     done: (job: TipJob, ok: boolean, now: number, retryAtMs: number | null, began: number): void => {
       from[job] = job === 'slot' && Number.isFinite(began) ? began : now;
       retry[job] = retryAtMs !== null && Number.isFinite(retryAtMs) ? Math.min(retryAtMs, now + P0_RULES.retryMaxMs) : Number.NEGATIVE_INFINITY;
       isGood ||= ok && job === 'cluster';
+      if (job === 'slot') {
+        const behind = began - (firstAt <= began ? firstAt : firstBefore);
+        restMs = behind > TIP_RULES.lateMs && behind <= TIP_RULES.pollingMs ? P0_RULES.slotEveryMs + TIP_RULES.behindMs - behind : 0;
+      }
+    },
+    first: (began: number): void => {
+      firstBefore = firstAt;
+      firstAt = began;
     },
     blocked: (on: boolean): void => {
       isGood = isGood && !on;

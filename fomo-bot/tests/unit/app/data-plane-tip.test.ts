@@ -63,9 +63,9 @@ describe("the second provider's reads (P314)", () => {
     assert.deepEqual(w.tipSent.slice(0, 3).map((s) => s.method), ['getGenesisHash', 'getSlot', 'getSlot']);
     const polls = pollsOf(w.tipSent);
     near(polls[0], 10_000 + SLOW, 10_200 + SLOW, 'the first poll, right after the cluster');
-    polls.slice(1).forEach((x, i) => {
-      near(x - (polls[i] ?? 0), 1_700, 1_800, `the poll at ${String(x)}`);
-    });
+    const waits = polls.slice(1).map((x, i) => x - (polls[i] ?? 0));
+    assert.ok(Math.min(...waits) >= 1_700 && Math.max(...waits) <= 2_800, String(waits));
+    assert.ok(waits.filter((ms) => ms > 1_800).length <= 1, `once it waits for its place in the first one's beat (P319): ${String(waits)}`);
     for (const s of w.tipSent.filter(isPoll)) {
       const { minContextSlot, ...rest } = s.params[0] as { readonly minContextSlot: bigint };
       assert.deepEqual([s.params.length, rest], [1, { commitment: 'confirmed' }]);
@@ -170,6 +170,26 @@ describe('what goes wrong there stays there', () => {
     }
   });
 
+  it('no slot from it for an hour: told once, and not again in the next hours; an answer in between starts the hour anew, its cluster\'s does not (C194; P: told at each look; counted from the start)', async () => {
+    const w = await started(CALM);
+    const told = (): readonly number[] => w.alertsOf('second-node-quiet').map((a) => a.at);
+    w.knobs.tipAnswer = () => TIMEOUT;
+    await w.advance(50 * MINUTE);
+    w.knobs.tipAnswer = () => undefined;
+    await w.advance(5_000);
+    const from = w.now();
+    w.knobs.tipAnswer = (s) => (isPoll(s) ? TIMEOUT : undefined);
+    await w.advance(59 * MINUTE);
+    assert.deepEqual(told(), []);
+    await w.advance(2 * MINUTE);
+    assert.equal(told().length, 1);
+    near(told()[0], from + 3_595_000, from + 3_605_000, 'after an hour');
+    assert.equal(w.alertsOf('second-node-quiet')[0]?.severity, 'warn');
+    await w.advance(130 * MINUTE);
+    assert.equal(told().length, 1);
+    assert.deepEqual(w.open(), ['FOMO_SIGNAL'], 'it closes nothing');
+  });
+
   it('answers of the first 200 slots ahead of the slot for ten minutes: never used, and the feed is not renewed for them (P315; P: the recycler of before, a renewal a minute)', async () => {
     const w = await started(CALM);
     const n = w.sockets.length;
@@ -179,6 +199,8 @@ describe('what goes wrong there stays there', () => {
     });
     assert.ok((w.report().chain.read.failed ?? 0) > 300, 'each was refused');
     assert.deepEqual([w.sockets.length, w.running().length], [n, 1]);
+    const { reads, tip } = w.report();
+    assert.deepEqual([Object.keys(reads.failed), (reads.failed['bad-response'] ?? 0) > 300, tip.failed], [['bad-response'], true, {}], 'by kind, and each under its own provider (C188)');
     // and neither client was given the real thing
     let renewed = 0;
     const recyclers: { recycle(): void }[] = [];

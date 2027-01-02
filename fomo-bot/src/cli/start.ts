@@ -121,6 +121,7 @@ export async function runStart(p: StartParts, args: readonly string[]): Promise<
   let runLoop: RunLoop | null = null;
   let telegram: TelegramLoop | null = null;
   let telegramRuns = false;
+  let tellFeed: (() => void) | null = null;
   let stopLooking: () => void = () => undefined;
   /** The orders that run now: one set for the paper step, the reconciler and the stop (C168). */
   const running = new Set<string>();
@@ -177,6 +178,7 @@ export async function runStart(p: StartParts, args: readonly string[]): Promise<
     }
   };
   const stopAll = async (): Promise<void> => {
+    attempt(() => tellFeed?.()); // the last counts, while the feed still runs
     attempt(() => runLoop?.stop()); // RESOURCES opens: no buy
     attempt(() => exits?.stop()); // no new sale; one under way still has the network
     attempt(() => {
@@ -272,6 +274,10 @@ export async function runStart(p: StartParts, args: readonly string[]): Promise<
     log = wiring;
     lateLog.bind(wiring.health);
     wiring.boot(e.report, restarts);
+    const countsOfFeed = (): void => {
+      wiring.feed(e.data.report());
+    };
+    tellFeed = countsOfFeed;
 
     const { decisions } = wiring;
     const reconcile = Object.freeze({ decisions, ids: e.ids, running });
@@ -287,7 +293,7 @@ export async function runStart(p: StartParts, args: readonly string[]): Promise<
     const paper: PaperStepDeps = Object.freeze({ engine: deps, redeemer: e.redeemer, exec, decisions, ids: e.ids, running, shadow: shadows });
     const sales = createExitLoop({ steps, paper, marks, held: (r) => e.data.held(r), why: () => e.data.why(), slotLead: () => e.slotLead(), mono, timers });
     exits = sales;
-    const main = createRunLoop({ engine: deps, guard: e.time.guard, exits: sales, reconcile, breakers, freeBytes: () => freeBytes(dataDir), mono, timers });
+    const main = createRunLoop({ engine: deps, guard: e.time.guard, exits: sales, reconcile, breakers, freeBytes: () => freeBytes(dataDir), tellFeed: countsOfFeed, mono, timers });
     runLoop = main;
 
     let talk: TelegramLoop | null = null;

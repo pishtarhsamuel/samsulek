@@ -52,6 +52,7 @@ export const DECISION_KINDS = Object.freeze([
   'owner',
   'telegram',
   'health',
+  'feed',
 ] as const);
 export type DecisionKind = (typeof DECISION_KINDS)[number];
 

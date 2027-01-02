@@ -16,7 +16,7 @@ const SET_KILL = 'UPDATE flags SET kill = 1';
 describe('app/run-loop.ts: the KILL file (P251)', () => {
   it("the numbers are the design's", () => {
     assert.deepEqual(RUN_LOOP_RULES, {
-      everyMs: 1_000, observeMs: 5_000, pruneMs: 86_400_000, heldMs: 300_000, reconcileMs: 300_000, reconcileAgainMs: 60_000, diskMs: 300_000, diskMinBytes: 314_572_800, pruneAgainMs: 60_000, retryMs: 15_000,
+      everyMs: 1_000, observeMs: 5_000, pruneMs: 86_400_000, heldMs: 300_000, reconcileMs: 300_000, reconcileAgainMs: 60_000, diskMs: 300_000, diskMinBytes: 314_572_800, pruneAgainMs: 60_000, feedMs: 600_000, retryMs: 15_000,
     });
     assert.ok(Object.isFrozen(RUN_LOOP_RULES));
   });
@@ -211,7 +211,7 @@ describe('app/run-loop.ts: its end, and what it needs', () => {
     const without = <K extends keyof RunLoopDeps>(name: K, part: unknown): void => {
       assert.throws(() => createRunLoop({ ...deps, [name]: part } as RunLoopDeps), TypeError, `${name}: ${Object.keys((part ?? {}) as object).join()}`);
     };
-    for (const name of ['engine', 'guard', 'exits', 'reconcile', 'breakers', 'freeBytes', 'mono', 'timers'] as const) {
+    for (const name of ['engine', 'guard', 'exits', 'reconcile', 'breakers', 'freeBytes', 'tellFeed', 'mono', 'timers'] as const) {
       without(name, undefined);
       without(name, null);
     }

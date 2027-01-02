@@ -56,7 +56,7 @@ const STARTS: readonly string[] = Object.freeze([...new Set(Object.values(FROM_F
 const NO_FOLDER: readonly string[] = Object.freeze(['storage', 'signer', 'telegram', 'ops', 'cli', 'strategies', 'exits', 'research', 'reports', 'ai-review']);
 /** Of app/, these and no other; each must be reached. */
 const APP_MAY: readonly string[] = Object.freeze(
-  ['chain-health', 'data-jobs', 'data-plane', 'faults', 'health-alerts', 'health', 'loops', 'pool-reader', 'slots', 'tags', 'time-guard', 'vet-tally'].map((n) => `app/${n}.ts`),
+  ['chain-health', 'data-jobs', 'data-plane', 'faults', 'feed-counts', 'health-alerts', 'health', 'loops', 'pool-reader', 'slots', 'tags', 'time-guard', 'vet-tally'].map((n) => `app/${n}.ts`),
 );
 const NODE_MAY: readonly string[] = Object.freeze(['node:crypto', 'crypto']);
 

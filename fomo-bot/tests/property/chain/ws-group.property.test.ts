@@ -367,7 +367,7 @@ describe('the stream group and the gap ledger under random drops', () => {
           silent += sim.client.stats().reconnects >= sim.client.stats().generation ? 1 : 0;
         },
       ),
-      { numRuns: 200 },
+      { numRuns: 300 }, // 200 lost 1,084 to 2,309 notes: too near the floor below
     );
     assert.ok(lost > 1_000 && silent > 40, `the cases lose notes (${lost}), and drops without a break are among them (${silent})`);
   });

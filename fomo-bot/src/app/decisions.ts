@@ -18,7 +18,9 @@ import { planHash, type OrderPlan } from '../risk/plan.ts';
 import type { CheckedPlan } from '../risk/recheck.ts';
 import type { IntentInputs } from '../storage/repo-orders.ts';
 import type { EntryOutcome, EntryRequest, ExitOutcome, ExitRequest } from './approve-tx.ts';
+import type { DataPlaneReport } from './data-plane.ts';
 import type { AlertSink, EntryLatch } from './faults.ts';
+import type { Lateness, ReadEnds } from './feed-counts.ts';
 import type { HealthLog } from './health.ts';
 import type { SettleOutcome } from './settle-tx.ts';
 import type { BootReport } from './storage-boot.ts';
@@ -228,6 +230,36 @@ export function healthLine(c: Parameters<HealthLog['change']>[0], at: number): D
   const { breaker, venue, to, why } = c;
   const codes = [`breaker:${breaker.toLowerCase().replaceAll('_', '-')}`, `to:${to}`, `why:${why}`, ...(venue === null ? [] : [`venue:${venue}`])];
   return { at, kind: 'health', mode: 'paper', ref: {}, codes: codesOf(codes), nums: {} };
+}
+
+/** What the feed's lines are made of. */
+export type FeedReport = Pick<DataPlaneReport, 'runMs' | 'health' | 'feed' | 'reads' | 'tip'>;
+
+const upper = (s: string): string => `${s.slice(0, 1).toUpperCase()}${s.slice(1)}`;
+const keyed = (name: string, l: Lateness): Record<string, number> =>
+  Object.fromEntries(Object.entries(l).flatMap(([k, n]: [string, number | null]) => (n === null ? [] : [[`${name}${upper(k)}`, n]])));
+/** `rate-limited` is no number key: rateLimited. */
+const keyOf = (kind: string): string => kind.split('-').map((w, i) => (i === 0 ? w : upper(w))).join('');
+
+/**
+ * How the live feed and the reads did, totals since the start (PHASE3_DESIGN s.24.40; step 3k-15d, C188): one line for the
+ * feed and one for each provider's reads. Counts only. `cut`: the ends of a live feed that were not the bot's own doing.
+ */
+export function feedLines(r: FeedReport, at: number): readonly DecisionInput[] {
+  const { 'chain-ws-down': ends, 'chain-ws-stall': silent, 'chain-ws-recycle': renewed, 'chain-ws-share-recycle': overShare } = r.health.events;
+  const { live, down, unknown, feed, trades } = r.feed;
+  const line = (codes: readonly string[], nums: Readonly<Record<string, number>>): DecisionInput => ({ at, kind: 'feed', mode: 'paper', ref: {}, codes: codesOf(codes), nums });
+  const reads = (node: string, { answered, failed }: ReadEnds): DecisionInput =>
+    line(['feed:reads', `node:${node}`], { answered, ...Object.fromEntries(Object.entries(failed).map(([kind, n]) => [keyOf(kind), n])) });
+  return [
+    line(['feed:stream'], {
+      runS: Math.floor(r.runMs / 1_000), live, down, unknown,
+      cut: Math.max(0, ends - silent - renewed - overShare), silent, renewed, overShare,
+      ...keyed('feed', feed), ...keyed('trades', trades),
+    }),
+    reads('first', r.reads),
+    reads('second', r.tip),
+  ];
 }
 
 /** The process's first line (C44): what the boot found, as codes and counts, never an id; what could not be told is a code. */

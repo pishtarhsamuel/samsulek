@@ -29,6 +29,26 @@ describe('cli/start.ts: the connections between its parts', () => {
     });
   });
 
+  it('how the live feed and the reads did is in the log at the start, every 10 minutes and once more at the stop (C188; P: nothing at the stop; written after the parts are closed)', async () => {
+    await started(async (s) => {
+      const r = await s.begin({ token: null });
+      await s.pass(650_000);
+      r.signal();
+      assert.equal((await s.over(r)).code, 0);
+      const dir = path.join(s.dir, PLACES.logDir);
+      const fed = readdirSync(dir).sort().flatMap((f) => readFileSync(path.join(dir, f), 'utf8').split('\n')).filter((l) => l.includes('"kind":"feed"'));
+      const all = fed.map((l) => JSON.parse(l) as { readonly at: number; readonly codes: readonly string[]; readonly nums: Readonly<Record<string, number>> });
+      const of = (...codes: readonly string[]) => all.filter((l) => codes.every((c) => l.codes.includes(c)));
+      const [first, second, last, ...more] = of('feed:stream');
+      assert.ok(first !== undefined && second !== undefined && last !== undefined && more.length === 0, `${String(all.length)} lines`);
+      assert.ok(Math.abs(second.at - first.at - 600_000) <= 2_000 && last.at - second.at >= 40_000, [first.at, second.at, last.at].join());
+      assert.ok((second.nums['live'] ?? 0) > 500 && (last.nums['live'] ?? 0) >= (second.nums['live'] ?? 0) + 40 && last.nums['down'] === second.nums['down'], 'totals, and the last one of a feed that still runs');
+      for (const node of ['node:first', 'node:second']) {
+        assert.ok(of('feed:reads', node).length === 3 && (of('feed:reads', node)[2]?.nums['answered'] ?? 0) > 300, node);
+      }
+    });
+  });
+
   it('the exit loop asks the engine itself for the test sale, for why it is blind and for the slot lead', async () => {
     await started(async (s) => {
       const asked: unknown[] = [];

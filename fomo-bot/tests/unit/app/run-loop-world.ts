@@ -25,6 +25,8 @@ export interface RunWorld {
   readonly changes: Change[];
   /** When the free space was asked for. */
   readonly freeAsked: number[];
+  /** When the counts of the feed were written. */
+  readonly fed: number[];
   /** When a reconcile wrote its line, with the line's codes. */
   readonly reconciled: { readonly at: number; readonly codes: readonly string[] }[];
   readonly sw: {
@@ -54,6 +56,7 @@ export function runWorld(o: { readonly bend?: (d: RunLoopDeps, w: World) => Part
   const txs: RunTx[] = [];
   const changes: Change[] = [];
   const freeAsked: number[] = [];
+  const fed: number[] = [];
   const reconciled: { at: number; codes: readonly string[] }[] = [];
   const sw: RunWorld['sw'] = { free: 10_000_000_000, onTx: null, onSql: null, readings: o.readings ?? true };
 
@@ -118,6 +121,9 @@ export function runWorld(o: { readonly bend?: (d: RunLoopDeps, w: World) => Part
       }
       return sw.free;
     },
+    tellFeed: () => {
+      fed.push(w.at());
+    },
     mono: w.deps.mono,
     timers: w.deps.timers,
   };
@@ -134,7 +140,7 @@ export function runWorld(o: { readonly bend?: (d: RunLoopDeps, w: World) => Part
   };
   w.deps.timers.after(0, again); // before the first step: a test starts the loop later
   return {
-    w, loop: createRunLoop(deps), own, deps, txs, changes, freeAsked, reconciled, sw, reading,
+    w, loop: createRunLoop(deps), own, deps, txs, changes, freeAsked, fed, reconciled, sw, reading,
     open: () => own.breakers().map((b) => b.name),
     ran: (begin) => txs.flatMap((t) => t.sql.filter((s) => s.startsWith(begin)).map(() => t.at)),
   };

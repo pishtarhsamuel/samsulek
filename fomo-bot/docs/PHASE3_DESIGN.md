@@ -11524,3 +11524,42 @@ Nothing but the `LogsNote` leaves the decoder: other people's keys and balances 
 - **C180 covers two hosts now:** after a 403 from PublicNode its reads stop, but the feed goes on reconnecting.
 - **Accepted and written down:** the known slot can be up to about 2 s old (some 8 slots), where a healthy stream moved it with every slot, so quote ages and token expiry are judged that much more mildly (bounded by `maxAgeMs` and the 15 s of T2). PublicNode's feed is used before its chain is confirmed: if its check never succeeds (403, timeouts), nothing but P307 speaks against it.
 - Allnodes, who run PublicNode, see the owner's internet address and which program the bot watches, as the operators of solana.com do.
+
+### 24.40 Step 3k-15d: what the live feed and the reads did, in the bot's own log (2027-01-02; C188 and C194)
+
+Why: three times a run on the owner's PC failed C185, and each time the log said only "stream-down". How a feed ended, how late it was and how reads failed could only be guessed. From here the bot counts it, and `.\fomo report` shows it.
+
+**As built.**
+- **`app/feed-counts.ts`** (new, pure, no clock, imports nothing at run time; only the data plane may import it): how many slots behind the newest known one the feed was at each look of the health loop (one a second), and each trade when it was read: up to 10, 50, 150 and over, and the most. 150 is what a gap is widened by on each side (P316). A feed ahead of the polls is not late. A look without a live feed counts as `down` only; one with no slot to judge by as `unknown`. And how each provider's reads ended, by the client's own kinds.
+- **The data plane's report** gains `feed` and `reads`; `tip` uses the same meter. `read` and `background` in `chain` stay as they were (they feed the breakers).
+- **Three lines of the new kind `feed` in the decision log**, totals since the start: `feed:stream`, and `feed:reads` for `node:first` (solana.com) and `node:second` (PublicNode). `cut` is the ends of a live feed less those the bot made itself (silent for 5 s, renewed, over its share). Counts and fixed words only (D13); about 0.1 MB a day.
+- **The run loop writes them** at the start, every 10 minutes (`feedMs`; no database job, so it waits for no pause), and the stop writes them once more while the feed still runs. An error there is a run-loop fault like any other and is tried again after 15 s.
+- **`.\fomo report`** shows the last of them: time down, cuts, silences, renewals, the two tables of lateness, and the failed reads of both providers with the most frequent kind first. Names and numbers that are not the bot's own are never shown.
+- **C194:** `second-node-quiet` ('warn'), at most once a day, when PublicNode has told no slot for 3,600 looks in a row (an hour of running; a PC that slept an hour is not an hour without answers). It closes nothing.
+- **It decides nothing:** no breaker, read or order looks at these counts. The security-auditor looked at it with the next step (s.24.41); the tests, the planted bugs and the architecture rules (A4, A12) hold it.
+- Planted bugs: 30, all caught.
+
+**C188 and C194 are met** with the owner's next run showing the lines.
+
+### 24.41 Step 3k-15e: the polls of the two providers half a beat apart (P319; 2027-01-02)
+
+**The hour's run with the switch (here, the code of 9bc23c0, 3,600 s).** One connection to PublicNode carried every trade for the whole hour: no cut, no renewal. Memory 148 MB, database 392 KB, a clean stop. But `data-stale`, first closed after 11.3 minutes, opened twice more for 6 minutes each and was closed 75% of the time after its first close, below the 85% of C185:
+- **855.8 s:** PublicNode had answered the very first question with a 403, so its reads were closed for 15 minutes and the slot rested on solana.com alone, where one poll failed. 22 fresh starts afterwards were all answered with 200. Rare, and the block is our own rule (a 403 is not pushed against): written down, not changed. `.\fomo report` now shows it as `blocked`.
+- **1,913.6 s, both providers answering:** solana.com told a slot at 1,911.2 s, PublicNode the same slot at 1,911.6 s (an equal reading refreshes no age), solana.com's next poll at 1,913.0 s was refused (429), and PublicNode's next came at 1,913.3 s: 2.1 s after the last rise, and a slot is known for 2.0 s. The two polls ran almost in step, so the second could not stand in for the first.
+
+solana.com refuses a read here every 1 to 5 minutes ("connection rate limits exceeded"), far below our own counters: this address is shared with strangers. Each time our own denial follows, which alone opens `rpc-errors` for about 10 minutes. The owner's PC had none of this in 75 hours. One slow or lost poll can happen there too, so the second point is ours to fix.
+
+**P319: PublicNode's slot poll comes half a beat behind solana.com's.** `maxAgeMs` stays 2,000, and neither provider is asked more often than every 1,700 ms.
+- **The plan of the second provider** (`createTipPlan`) hears when a slot poll of the first begins, if the one before was answered. Its own poll then comes 850 ms after that or later. One that came over 1,300 ms after it leaves out the rest of that beat, once, so the next one has its place again.
+- **While the first is not asked or does not answer** (its last poll over 1,850 ms old, or failed: blocked, refused, hanging, slow to fail, or a clock try in its place) the second keeps its own pace and waits for nothing. So it stands in alone as before.
+- **The tip loop looks every 25 ms** (`tipMs`), the first one's still every 100. With 100 for both, the second was often the slower one, fell out of the beat and had to find its place again about 70 times an hour.
+- **In the fake world**, an hour at four answer times: at most 1.0 s between two polls of either, where it was up to 1.75 s; one longer wait of 2.7 s for PublicNode, at the start.
+- It does not help when PublicNode is blocked or down: then one lost poll at solana.com still costs 6 minutes.
+
+Planted bugs: 22, all caught; one more condition (the clock try told to the plan too) changed nothing that could be measured and was taken out. Beside this change: the property test of the connection group failed once in about 80 runs and its output was not kept. 12,000 new random cases found no counterexample; the count of lost notes its cases must reach (1,000) was nearly missed by chance several times (1,084 the lowest seen), which is the likely cause, not a proven one. It now runs 300 cases instead of 200, and the floor stays.
+
+**The reviews (both APPROVED WITH FINDINGS, both findings fixed before the commit):**
+- **risk-guardian, MEDIUM:** in the first version a poll that fails slowly (after 2 to 5 s) still gave the beat, and held PublicNode back by up to 850 ms just when it was the only one that answered: up to 2.8 s without a slot, where it was never over 2.0 before. My tests missed it, for their failures came at once. Now the beat counts only while the first one answers; a test with failures after 2.3, 3 and 5 s holds it.
+- **security-auditor, LOW (3k-15d):** one absurd slot of a node (near 2^62) would have made `most` a number the decision log refuses, and every later feed line with it. `LATE_RULES.cap`: never more than 1,000,000 is told.
+- **Not built, by the risk-guardian's advice:** to wait out the retry time of a 429 for the slot job, so that no own denial follows. It would be safe for the slot, but buying would then stay open where `rpc-errors` closes it today. That loosens a protection: the owner's decision, and only if the new counts show 429s on their PC.
+- C191 is helped while both answer (a word about every 0.6 to 1.1 s), and its answer stays 2,000 ms. C193 is unchanged and open.

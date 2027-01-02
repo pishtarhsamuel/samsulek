@@ -333,6 +333,8 @@ const RESTRICTED_FILES: Readonly<Record<string, { readonly allows: (rel: string)
     allows: (rel) => rel === 'app/data-plane.ts' || rel === 'app/health.ts',
     who: 'app/data-plane.ts and app/health.ts (one limiter of the messages per process; s.21.12, A4)',
   },
+  // step 3k-15d (s.24.40): the live feed and each provider's reads are counted once, by the data plane
+  'app/feed-counts.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (one count of the feed per process; s.24.40, A4)' },
   'app/vet-tally.ts': { allows: (rel) => rel === 'app/data-plane.ts', who: 'app/data-plane.ts (one count of the vets per process; s.21.12, A4)' },
   // step 3i-2 (PHASE3_DESIGN s.22.8, A4): the two record files write only through the one recorder, which asks the time guard,
   // pauses and sorts the faults; the recorder is made once, by the engine, and handed to the data plane as an interface
@@ -622,6 +624,7 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
       'venues/metaplex.ts',
       'venues/program-data.ts',
       'app/data-jobs.ts',
+      'app/feed-counts.ts',
       'app/health-alerts.ts',
       'app/health.ts',
       'app/loops.ts',
@@ -646,6 +649,10 @@ const RUNTIME_IMPORTS_ONLY: Readonly<Record<string, { readonly files: readonly s
   'app/health-alerts.ts': {
     files: [],
     why: 'the limiter is handed its clock, its sink and its latch and imports nothing at run time (s.21.12, A12)',
+  },
+  'app/feed-counts.ts': {
+    files: [],
+    why: 'the counts of the feed are handed every number and import nothing at run time (s.24.40, A12)',
   },
   'app/vet-tally.ts': {
     files: [],
@@ -9074,6 +9081,7 @@ describe('architecture: the data plane\'s own imports (review R4 part 2; PHASE3_
       'venues/metaplex.ts',
       'venues/program-data.ts',
       'app/data-jobs.ts',
+      'app/feed-counts.ts',
       'app/health-alerts.ts',
       'app/health.ts',
       'app/loops.ts',

@@ -176,6 +176,7 @@ describe('the connection goes (s.21.5, s.24.39 section 5)', () => {
     assert.deepEqual([r.ingest.accepted, r.ingest.markerNotes, r.ingest.decode.legs], [w.listed.length - lost, w.listed.length - lost, w.listed.length - lost], 'each that came, once');
     assert.ok(r.ingest.duplicates >= ends.length, `the copies were seen as such: ${String(r.ingest.duplicates)}`);
     assert.equal(r.gaps['new-generation'] - before.gaps['new-generation'], ends.length);
+    assert.ok(r.feed.down >= 1 && r.feed.down <= 3 * ends.length + 3, `${String(r.feed.down)} looks without it (C188)`);
     assert.deepEqual([r.stream.reconnects, r.health.events['chain-ws-down'], r.health.events['chain-ws-flapping']], [ends.length, ends.length, 0], 'so far apart they are no flapping (P296)');
     const windows = w.plane.crowd(addr(MINTS[0] as Uint8Array))?.windows ?? [];
     assert.deepEqual(windows.map((x) => [x.minutes, x.gapFree]), [[1, true], [5, false], [15, false]], 'the last drop was 140 s ago');
@@ -247,6 +248,8 @@ describe('a connection that lives and does not do its work', () => {
     const end = (w.sockets[0]?.terminatedAt ?? 0) - M0;
     assert.ok(w.sent.some((s) => isPoll(s) && s.at - M0 === end - LATENCY) && end <= FROM + 12_000, String(end));
     assert.deepEqual([w.sockets.length, w.running().length], [2, 1]);
+    const { feed } = w.report().feed;
+    assert.ok(feed.over >= 1 && feed.over <= 12 && feed.most !== null && feed.most >= 200 && feed.most <= 203, `the count says it (C188): ${JSON.stringify(feed)}`);
   });
 });
 
@@ -276,5 +279,9 @@ describe('the audit over the live feed (s.20.9, P316)', () => {
     assert.ok(r.audits.done >= 4, `${String(r.audits.done)} audits`);
     assert.deepEqual([r.audits.lowestBps, r.audits.medianBps], [10_000, 10_000]);
     assert.deepEqual([r.ingest.accepted, r.gaps['stale-note']], [w.listed.length, 0]);
+    const { trades: late, feed } = r.feed;
+    assert.deepEqual([late.to10, late.to50, late.to150, late.over], [0, 0, r.ingest.notes, 0], 'each trade is counted, by its own slot (C188)');
+    assert.ok(late.most !== null && late.most >= 118 && late.most <= 120, String(late.most));
+    assert.equal(feed.to10, r.feed.live - r.feed.unknown, 'the feed itself was on time');
   });
 });

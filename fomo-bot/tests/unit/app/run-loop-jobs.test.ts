@@ -1,8 +1,8 @@
 // The run loop when something fails, the disk and the clean-up (docs/PHASE3_DESIGN.md s.24.26, P252, P255 and P256, rows 3 to 7
 // of 3.2; step 3k-7a, tests 14 to 17 of 3.5; written before src/app/run-loop.ts). Readings:
 // - R680: the hostile part of each row is the one that can throw into it: the set itself (3), `look()` (4), `needsReconcile()`
-//   (5; asked from the first minute on), `breakers.disk()` (6, for a throw of `freeBytes()` is an answer) and a clean-up's own
-//   transaction (7).
+//   (5; asked from the first minute on), `breakers.disk()` (6, for a throw of `freeBytes()` is an answer), a clean-up's own
+//   transaction (7) and the writing of the feed's counts (8, step 3k-15d).
 // - R681: a clean-up of which one half failed is due again after 15 s, as any row that threw.
 // - R682: while the free space is unknown it is looked at every 5 minutes, as ever.
 import { describe, it } from 'node:test';
@@ -15,6 +15,17 @@ const HELD = `or_${'f'.padStart(32, '0')}`;
 const DAY = 24 * HOUR;
 const halts = (r: RunWorld): string[] => readHalts(r.w.raw).map((h) => h.reason);
 const runFaults = (r: RunWorld): number[] => r.w.faults.filter((f) => f.site === 'run-loop').map((f) => f.at);
+
+describe('app/run-loop.ts: the counts of the feed (C188)', () => {
+  it('at the start and every 10 minutes, also while the database is busy (P: a database job)', async () => {
+    const r = runWorld();
+    r.loop.start();
+    await r.w.runTo(595_000);
+    r.sw.onTx = busy;
+    await r.w.runTo(1_260_000);
+    assert.deepEqual(r.fed, [0, 600_000, 1_200_000]);
+  });
+});
 
 describe('app/run-loop.ts: one row that throws (3.2)', () => {
   const boom = (): never => {
@@ -85,6 +96,18 @@ describe('app/run-loop.ts: one row that throws (3.2)', () => {
                 asked.push(w.at());
                 boom();
               },
+            },
+          }),
+        }),
+    ],
+    [
+      8,
+      (asked) =>
+        runWorld({
+          bend: (_d, w) => ({
+            tellFeed: () => {
+              asked.push(w.at());
+              boom();
             },
           }),
         }),

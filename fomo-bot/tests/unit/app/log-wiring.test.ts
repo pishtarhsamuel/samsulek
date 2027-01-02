@@ -189,6 +189,26 @@ describe('app/log-wiring.ts', () => {
     });
   });
 
+  it('the counts of the feed are three lines at the time of the clock (C188); a clock that throws loses them and nothing else', () => {
+    withLog((w) => {
+      const log = w.open();
+      const late = { to10: 1, to50: 0, to150: 0, over: 0, most: 3 };
+      const r = {
+        runMs: 5_000, health: { events: { 'chain-ws-down': 0, 'chain-ws-stall': 0, 'chain-ws-recycle': 0, 'chain-ws-share-recycle': 0 } }, feed: { live: 4, down: 1, unknown: 0, feed: late, trades: late },
+        reads: { answered: 7, failed: {} }, tip: { answered: 8, failed: {}, events: {} },
+      } as unknown as Parameters<typeof log.feed>[0];
+      log.feed(r);
+      assert.deepEqual(w.lines().map((l) => [l['at'], l['kind'], l['codes']]), [[AT, 'feed', ['feed:stream']], [AT, 'feed', ['feed:reads', 'node:first']], [AT, 'feed', ['feed:reads', 'node:second']]]);
+      assert.deepEqual([w.lines()[1]?.['nums'], w.lines()[2]?.['nums']], [{ answered: 7 }, { answered: 8 }]);
+      assert.deepEqual([log.decisions.stubs(), w.faults], [{}, []]);
+      w.time.broken = true;
+      assert.doesNotThrow(() => {
+        log.feed(r);
+      });
+      assert.deepEqual([w.lines().length, w.faults.length], [3, 1]);
+    });
+  });
+
   it('20: the longest boot is written whole, never as a stub', () => {
     withLog((w) => {
       const log = w.open();

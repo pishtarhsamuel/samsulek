@@ -74,6 +74,52 @@ function onsOf(turns: readonly Turn[], start: number): readonly On[] {
 const columns = (cells: readonly string[]): string =>
   [27, 5, 12, 12, 10].reduce((s, width, i) => s + (cells[i] ?? '').padEnd(width), '') + (cells[5] ?? '');
 
+const KIND = /^[a-z][A-Za-z]{0,19}$/;
+const shareOf = (n: number, all: number): string => `${((100 * n) / all).toFixed(1)}%`;
+
+/** The live feed and the reads (app/decisions.ts feedLines): totals since the start, so the last lines of a run say it all. */
+function feedOf(run: readonly Line[]): readonly string[] {
+  const last = (...codes: readonly string[]): ((key: string) => number) | null => {
+    const l = run.findLast((x) => x.kind === 'feed' && codes.every((c) => x.codes.includes(c)));
+    const of = (key: string): number => {
+      const n = l?.nums[key];
+      return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+    };
+    return l === undefined ? null : of;
+  };
+  const s = last('feed:stream');
+  const looks = s === null ? 0 : s('live') + s('down');
+  if (s === null || looks === 0) {
+    return ['Live feed: nothing counted yet (every 10 minutes, and at the stop).'];
+  }
+  const late = (title: string, name: string): string => {
+    const [near, mid, far, over] = [s(`${name}To10`), s(`${name}To50`), s(`${name}To150`), s(`${name}Over`)];
+    const all = near + mid + far + over;
+    const cells = all === 0 ? ['none'] : [...[near, mid, far, over].map((n) => shareOf(n, all)), String(s(`${name}Most`))];
+    return `  ${title.padEnd(22)}${cells.map((c) => c.padEnd(9)).join('')}`.trimEnd();
+  };
+  const reads = (title: string, node: string): string => {
+    const of = last('feed:reads', node);
+    const l = run.findLast((x) => x.kind === 'feed' && x.codes.includes('feed:reads') && x.codes.includes(node));
+    if (of === null || l === undefined) {
+      return `  ${title.padEnd(22)}not counted`;
+    }
+    const failed = Object.keys(l.nums).filter((k) => k !== 'answered' && KIND.test(k) && of(k) > 0).sort((a, b) => of(b) - of(a));
+    const sum = failed.reduce((n, k) => n + of(k), 0);
+    return `  ${title.padEnd(22)}${String(sum)} of ${String(sum + of('answered'))}${sum === 0 ? '' : `: ${failed.map((k) => `${k} ${String(of(k))}`).join(', ')}`}`.slice(0, 79);
+  };
+  return [
+    `Live feed: down ${shareOf(s('down'), looks)} of ${minutes(s('runS') * 1_000)} min. Cut by the other side ${String(s('cut'))}, silent ${String(s('silent'))},`.slice(0, 79),
+    `  renewed by the bot ${String(s('renewed') + s('overShare'))}.`,
+    `  ${'SLOTS BEHIND'.padEnd(22)}${['to 10', 'to 50', 'to 150', 'over', 'most'].map((c) => c.padEnd(9)).join('')}`.trimEnd(),
+    late('the feed', 'feed'),
+    late('the trades', 'trades'),
+    'Reads that failed:',
+    reads('solana.com', 'node:first'),
+    reads('PublicNode', 'node:second'),
+  ];
+}
+
 /** The report of the last run in `lines` (oldest first), `now` being the time of asking. */
 export function reportOf(lines: readonly string[], now: number): readonly string[] {
   let unread = 0;
@@ -139,6 +185,7 @@ export function reportOf(lines: readonly string[], now: number): readonly string
     const long = on.to === null ? 'still on' : `${minutes(on.to - on.from)} min`;
     out.push(`  ${when(on.from)}  ${name.padEnd(20)}  ${long.padEnd(10)}  ${on.whys.join(', ')}`.slice(0, 79));
   }
+  out.push('', ...feedOf(run));
   const looks = run.filter((l) => l.kind === 'reconcile' && !l.codes.includes('reconcile:boot'));
   const problems = looks.reduce((s, l) => s + (typeof l.nums['problems'] === 'number' ? l.nums['problems'] : 0), 0);
   out.push('', `Books against the chain: ${String(looks.length)} looks, ${String(problems)} problems. Lines not read: ${String(unread)}.`);

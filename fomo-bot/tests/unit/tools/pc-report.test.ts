@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bootLine, healthLine, reconcileLine } from '../../../src/app/decisions.ts';
+import { bootLine, feedLines, healthLine, reconcileLine, type FeedReport } from '../../../src/app/decisions.ts';
 import type { DecisionInput } from '../../../src/ops/decision-log.ts';
 import { reportOf } from '../../tools/report.ts';
 
@@ -110,6 +110,50 @@ describe('the sums', () => {
     for (const l of [...out, ...reportOf(HOUR, T0 + 60 * MIN)]) {
       assert.match(l, /^[\x20-\x7e]{0,79}$/);
     }
+  });
+});
+
+describe('the live feed and the reads (C188)', () => {
+  const fed = (at: number, n: number): readonly string[] =>
+    feedLines(
+      {
+        runMs: at - T0,
+        health: { events: { 'chain-ws-down': 5 * n, 'chain-ws-stall': n, 'chain-ws-recycle': n, 'chain-ws-share-recycle': n } },
+        feed: { live: 990 * n, down: 10 * n, unknown: 0, feed: { to10: 900 * n, to50: 80 * n, to150: 10 * n, over: 0, most: 118 }, trades: { to10: 0, to50: 0, to150: 0, over: 0, most: null } },
+        reads: { answered: 980 * n, failed: { 'rate-limited': 5 * n, denied: 15 * n } },
+        tip: { answered: 1_000 * n, failed: {}, events: {} },
+      } as unknown as FeedReport,
+      at,
+    ).map(line);
+  const at = (out: readonly string[], begin: string): string => out.find((l) => l.startsWith(begin)) ?? out.join('\n');
+
+  it('the last counts of the run, as shares and most slots behind, each provider\'s failures with the most frequent first (P: the lines summed; the first ones; the two nodes swapped)', () => {
+    const out = reportOf([...HOUR.slice(0, 5), ...fed(T0 + 10 * MIN, 1), ...fed(T0 + 20 * MIN, 2)], T0 + 21 * MIN);
+    assert.equal(at(out, 'Live feed'), 'Live feed: down 1.0% of 20.0 min. Cut by the other side 4, silent 2,');
+    assert.ok(out.includes('  renewed by the bot 4.'), out.join('\n'));
+    assert.deepEqual(at(out, '  the feed').trim().split(/ {2,}/), ['the feed', '90.9%', '8.1%', '1.0%', '0.0%', '118']);
+    assert.deepEqual(at(out, '  the trades').trim().split(/ {2,}/), ['the trades', 'none']);
+    assert.deepEqual(at(out, '  solana.com').trim().split(/ {2,}/), ['solana.com', '40 of 2000: denied 30, rateLimited 10']);
+    assert.deepEqual(at(out, '  PublicNode').trim().split(/ {2,}/), ['PublicNode', '0 of 2000']);
+    for (const l of out) {
+      assert.match(l, /^[\x20-\x7e]{0,79}$/);
+    }
+  });
+
+  it('none yet, none of this run, and only looks of a start: said in words', () => {
+    const none = 'Live feed: nothing counted yet (every 10 minutes, and at the stop).';
+    for (const lines of [HOUR, [boot(T0), ...fed(T0 + 10 * MIN, 1), ...HOUR.slice(0, 2)], [boot(T0), ...fed(T0, 0)]]) {
+      assert.ok(reportOf(lines, T0 + 60 * MIN).includes(none));
+    }
+  });
+
+  it('odd numbers and names are never shown, and one line too long is cut at the window\'s edge', () => {
+    const odd = (codes: readonly string[], nums: Readonly<Record<string, unknown>>): string => JSON.stringify({ v: 1, seq: 1, at: T0 + MIN, kind: 'feed', mode: 'paper', ref: {}, codes, nums });
+    const out = reportOf([boot(T0), odd(['feed:stream'], { live: 10, down: 'Ab Cd', runS: -5, cut: 1.5 }), odd(['feed:reads', 'node:first'], { answered: 5, 'Ab Cd<x>': 7, aVeryLongNameForAFailure: 3, aaaaaaaaaaaaaaaaaaa: 1, bbbbbbbbbbbbbbbbbbb: 2, ccccccccccccccccccc: 3, ddddddddddddddddddd: 4 })], T0 + 2 * MIN);
+    assert.equal(at(out, 'Live feed'), 'Live feed: down 0.0% of 0.0 min. Cut by the other side 0, silent 0,');
+    assert.ok(at(out, '  solana.com').includes('10 of 15: ddddddddddddddddddd 4') && at(out, '  solana.com').length === 79, at(out, '  solana.com'));
+    assert.ok(at(out, '  PublicNode').endsWith('not counted'));
+    assert.ok(!/Ab Cd|aVery/.test(out.join()));
   });
 });
 

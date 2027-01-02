@@ -3,7 +3,7 @@
 // here throws: a clock that does is a run-loop fault, and that line is lost.
 import { createDecisionLog, futureDayFiles, type LogFs } from '../ops/decision-log.ts';
 import { alertSafely } from './approve-tx.ts';
-import { bootLine, createDecisionWriter, healthLine, type CountingDecisionWriter } from './decisions.ts';
+import { bootLine, createDecisionWriter, feedLines, healthLine, type CountingDecisionWriter, type FeedReport } from './decisions.ts';
 import { classify, type AlertSink, type EntryLatch, type FaultSink } from './faults.ts';
 import type { HealthLog } from './health.ts';
 import type { Clock } from './slots.ts';
@@ -15,6 +15,8 @@ export interface LogWiring {
   readonly health: HealthLog;
   /** Once, after the boot; `restarts` as for the own breakers. */
   boot(r: BootReport, restarts: number | null): void;
+  /** How the live feed and the reads did, since the start (C188). */
+  feed(r: FeedReport): void;
   close(): void;
 }
 
@@ -49,6 +51,11 @@ export function openLog(o: { readonly dir: string; readonly clock: Clock; readon
         if (futureDays !== null && futureDays > 0) {
           alertSafely(alerts, latch, { code: 'log-rotation-stopped', severity: 'warn' });
         }
+      });
+    },
+    feed: (r: FeedReport): void => {
+      safely(() => {
+        decisions.write(feedLines(r, clock.now()));
       });
     },
     close: (): void => {

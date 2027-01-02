@@ -112,8 +112,8 @@ describe('what the slot feed says with the polls (s.24.24, the table)', () => {
     const polls = reports.filter((r) => r.channel === 'http');
     assert.equal(polls.length, startsOf(w, (s) => isPoll(s) || isClock(s)).filter((at) => at <= MINUTE - LATENCY).length, 'each poll and each clock try (P299)');
     assert.ok(polls.length >= 30, String(polls.length));
-    assert.deepEqual(polls.filter((r) => r.moved || r.slot !== slotAt(r.at)), []);
     const others = reports.filter((r) => r.channel === 'http-2');
+    assert.deepEqual(polls.filter((r) => (r.moved && r.at > (others[0]?.at ?? 0)) || r.slot !== slotAt(r.at)), []);
     assert.equal(others.length, w.tipSent.filter((s) => isPoll(s) && s.at <= M0 + MINUTE - LATENCY).length, 'each of its polls');
     assert.deepEqual(others.filter((r) => r.slot !== (slotAt(r.at) as bigint) + 5n), []);
     // it says nothing more: 2,000 ms after its last word the slot is unknown, whatever the lower polls said meanwhile
@@ -125,6 +125,28 @@ describe('what the slot feed says with the polls (s.24.24, the table)', () => {
     assert.equal(slotOf(w), last.slot);
     await w.advance(1);
     assert.equal(slotOf(w), null);
+  });
+
+  it('answers of both that come 700 ms late at the same moment, again and again for 20 minutes: the slot is known at every look and DATA_STALE stays closed (P319; P: the two asked in step, where 200 ms were too much)', async () => {
+    const w = planeWorld(planeFile, { latency: LATENCY });
+    w.plane.start();
+    await w.until(CALM);
+    const end = CALM + 20 * MINUTE;
+    for (let at = CALM + 3_000; at < end; at += 7_300) {
+      w.at(at, () => {
+        w.knobs.latency = LATENCY + 700; // a hiccup of the way: every request of this second is slow
+      });
+      w.at(at + 1_000, () => {
+        w.knobs.latency = LATENCY;
+      });
+    }
+    while (w.now() < end) {
+      await w.advance(50);
+      assert.ok(slotOf(w) !== null, `at ${String(w.now())}`);
+    }
+    assert.deepEqual(w.open(), ['FOMO_SIGNAL']);
+    const began = [...w.sent, ...w.tipSent].filter((s) => isPoll(s) && s.at > M0 + CALM).map((s) => s.at).sort((a, b) => a - b);
+    assert.ok(began.length > 1_300 && began.slice(1).every((t, i) => t - (began[i] ?? 0) <= 1_750), String(began.length));
   });
 
   it('the stream cut for 20 s: the slot is known at every look, and entries stay off by DATA_STALE until the stream has been good for 6 minutes (P: a slot lost between two polls; a poll that opens entries)', async () => {
@@ -301,6 +323,25 @@ describe('what the slot feed says with the polls (s.24.24, the table)', () => {
     const second = startsOf(w, isPoll).filter((at) => at >= 135_000)[1] ?? assert.fail('a second poll');
     assert.deepEqual(holes(looks), [{ from: 135_050, to: looks.find((l) => l.at >= second + LATENCY)?.at }]);
     isFresh(looks);
+  });
+
+  it('every poll of the first provider fails slowly, after 2.3, 3 or 5 s: the second, now the only one that answers, is held back by nothing, and the slot is known at every look (P319; P: a place in the beat of one that does not answer)', async () => {
+    for (const slowMs of [2_300, 3_000, 5_000]) {
+      const w = await started(CALM);
+      w.knobs.answer = (s) => (isPoll(s) || isClock(s) ? 'hang' : undefined);
+      let since: number | null = null;
+      const looks = await watch(w, CALM + 4 * MINUTE, () => {
+        since = w.hanging() === 0 ? null : (since ?? w.now());
+        if (since !== null && w.now() - since >= slowMs) {
+          w.release(TIMEOUT);
+          since = null;
+        }
+      });
+      isFresh(looks);
+      assert.deepEqual(holes(looks), [], String(slowMs));
+      const its = w.tipSent.filter((s) => isPoll(s) && s.at > M0 + CALM + 10_000).map((s) => s.at);
+      assert.ok(its.length > 100 && its.slice(1).every((at, i) => at - (its[i] ?? 0) <= 1_750), `${String(slowMs)}: ${String(its.length)}`);
+    }
   });
 
   it('a poll that hangs for its 5 s: with the second provider nothing is lost; without it the slot is unknown until the poll that follows at once', async () => {

@@ -57,6 +57,7 @@ import type { ChainCounts } from './chain-health.ts';
 import { LAG_RULES, createLagWatch, createP0Plan, createP3Plan, createRentBook, createTipPlan, type P0Job, type P0Result, type P3Job } from './data-jobs.ts';
 import type { AccountRent, EntryCost, SafetyVerdict } from './entry-step.ts';
 import type { AlertSink, EntryLatch } from './faults.ts';
+import { createFeedMeter, createReadMeter, type FeedCounts, type ReadEnds } from './feed-counts.ts';
 import { createAlertLimiter } from './health-alerts.ts';
 import { createHealth, type HealthCounts, type HealthLog } from './health.ts';
 import { createLoop, type Loop, type LoopName } from './loops.ts';
@@ -349,10 +350,12 @@ export interface DataPlaneReport {
   /** The sum of `count`; an open gap once. 'mint-evicted' is made inside the flow book and never passes here. */
   readonly gaps: Readonly<Record<Exclude<GapCode, 'mint-evicted'>, number>>;
   readonly stream: { readonly bytes: number; readonly reconnects: number; readonly shareRecycles: number };
+  /** How late the live feed and its trades were (C188). */
+  readonly feed: FeedCounts;
+  /** How the first provider's reads ended, at every priority (C188). */
+  readonly reads: ReadEnds;
   /** The second provider's reads and what it said (C188): they open no breaker (P314). */
-  readonly tip: {
-    readonly answered: number;
-    readonly failed: Readonly<Partial<Record<ChainFailure['kind'], number>>>;
+  readonly tip: ReadEnds & {
     readonly events: Readonly<Partial<Record<ChainEventCode, number>>>;
   };
   readonly audits: {
@@ -402,8 +405,10 @@ export const PLANE_RULES = Object.freeze({
   tickMs: 250,
   /** The health loop and the p3 loop. */
   secondMs: 1_000,
-  /** The p0 loop and the tip loop: a slot poll begins at most this long after it is due (P242). */
+  /** The p0 loop: a slot poll begins at most this long after it is due (P242). */
   p0Ms: 100,
+  /** The tip loop, finer than that: else its polls are the slower ones and fall out of the first one's beat (P319). */
+  tipMs: 25,
   notesPerTick: 100,
   /** The FOMO signal, the decode baseline and the settings. */
   signalMs: 10_000,
@@ -411,6 +416,9 @@ export const PLANE_RULES = Object.freeze({
   /** A vet, or a step of a reading loop, that runs this long is told. */
   stuckMs: 60_000,
   auditsKept: 720,
+  /** C194: the second node has told no slot for so many looks of the health loop (an hour); at most one message a day. */
+  quietLooks: 3_600,
+  quietToldMs: 86_400_000,
 });
 
 const D = PLANE_RULES;
@@ -556,17 +564,19 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     },
   });
   const governor = createBudgetGovernor({ provider: endpoint.id, mono, events });
-  const tipCounts = { answered: 0, failed: new Map<ChainFailure['kind'], number>(), events: new Map<ChainEventCode, number>() };
-  const oneMore = <K>(m: Map<K, number>, k: K): void => {
-    m.set(k, (m.get(k) ?? 0) + 1);
-  };
+  const feedMeter = createFeedMeter();
+  const reads = createReadMeter();
+  const tipCounts = { reads: createReadMeter(), events: new Map<ChainEventCode, number>() };
+  /** The health loop's looks since the second node last told a slot (C194), and when that was last told. */
+  let quietLooks = 0;
+  let quietToldAt: number | null = null;
   /** The second provider's refusals, limits and failures stop no read of the first and open no breaker (P314): counted, and only what says "another chain" or "our bug" goes on. */
   const tipEvents: ChainEvents = Object.freeze({
     event: (e: ChainEvent): void => {
       if (isStopped()) {
         return;
       }
-      oneMore(tipCounts.events, e.code);
+      tipCounts.events.set(e.code, (tipCounts.events.get(e.code) ?? 0) + 1);
       if (e.code === 'chain-blocked' || e.code === 'chain-unblocked') {
         tip.blocked(e.code === 'chain-blocked');
       }
@@ -599,6 +609,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
   const outcomes: OutcomeSink = Object.freeze({
     outcome: (x: ReadOutcome): void => {
       if (!isStopped()) {
+        reads.end(x.failure);
         health.outcomes.outcome(x);
       }
     },
@@ -665,13 +676,8 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     events: tipEvents,
     outcomes: Object.freeze({
       outcome: (x: ReadOutcome): void => {
-        if (isStopped()) {
-          return;
-        }
-        if (x.failure === null) {
-          tipCounts.answered += 1;
-        } else {
-          oneMore(tipCounts.failed, x.failure.kind);
+        if (!isStopped()) {
+          tipCounts.reads.end(x.failure);
         }
       },
     }),
@@ -745,6 +751,11 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     const feedSlot = slotFeed.currentSlot() as Slot | null;
     // with no feed slot to judge them against, the notes stay in the stream's own queue (P132)
     const notes = feedSlot === null ? [] : stream.drainLogs(D.notesPerTick);
+    if (feedSlot !== null) {
+      for (const n of notes) {
+        feedMeter.trade(feedSlot, n.slot);
+      }
+    }
     const stats = stream.stats();
     const live = stats.state === 'live';
     const c = ingest.tick({ notes, stats, asked: STREAM_LOGS.length, feedSlot, monoMs: at });
@@ -848,6 +859,12 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     const at = mono.nowMs();
     const stats = stream.stats();
     const live = stats.state === 'live';
+    feedMeter.look(live, slotFeed.currentSlot(), stats.lastSlot);
+    quietLooks += 1;
+    if (quietLooks > D.quietLooks && (quietToldAt === null || at - quietToldAt >= D.quietToldMs)) {
+      quietToldAt = at;
+      limiter.send({ code: 'second-node-quiet', severity: 'warn' });
+    }
     logsMissingSince = live && stats.logs.live < STREAM_LOGS.length ? (logsMissingSince ?? at) : null;
     for (const name of ['p0', 'p3', 'tip'] as const) {
       const busy = loops[name].busySinceMs();
@@ -920,16 +937,22 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     }
     return reading.why === 'failed' ? { r: 'failed', retryAt: retryOf(reading.failure) } : { r: 'none', retryAt: null };
   };
+  /** The first provider answered its last slot poll. One that fails slowly keeps no beat: it must not hold back the only one that answers. */
+  let firstAnswers = false;
   const p0Step = async (): Promise<void> => {
     const began = mono.nowMs();
     const job = p0.next(began, p0Reads.needsClusterCheck());
     if (job === null) {
       return;
     }
+    if (job.kind === 'slot' && firstAnswers) {
+      tip.first(began);
+    }
     let end: { readonly r: P0Result; readonly retryAt: number | null } = { r: 'failed', retryAt: null };
     try {
       end = await runP0(job);
     } finally {
+      firstAnswers = job.kind === 'slot' ? end.r === 'ok' : firstAnswers;
       p0.done(job, end.r, mono.nowMs(), end.retryAt, began);
     }
   };
@@ -945,6 +968,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     try {
       const r = job === 'cluster' ? await tipReads.verifyCluster() : await tipReads.slot({ priority: 'P0', feature: 'slot' });
       end = { ok: r.ok, retryAt: r.ok ? null : retryOf(r.failure) };
+      quietLooks = r.ok && job === 'slot' ? 0 : quietLooks;
     } finally {
       tip.done(job, end.ok, mono.nowMs(), end.retryAt, began);
     }
@@ -1045,7 +1069,7 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
     health: loopOf('health', D.secondMs, healthStep),
     p0: loopOf('p0', D.p0Ms, p0Step),
     p3: loopOf('p3', D.secondMs, p3Step),
-    tip: loopOf('tip', D.p0Ms, tipStep),
+    tip: loopOf('tip', D.tipMs, tipStep),
   });
 
   return Object.freeze({
@@ -1114,7 +1138,9 @@ export function createDataPlane(o: DataPlaneOptions): DataPlane {
         ingest: total,
         gaps: Object.freeze({ ...gaps }),
         stream: Object.freeze({ bytes: streamBytes, reconnects: stats.reconnects, shareRecycles: stats.shareRecycles }),
-        tip: Object.freeze({ answered: tipCounts.answered, failed: Object.freeze(Object.fromEntries(tipCounts.failed)), events: Object.freeze(Object.fromEntries(tipCounts.events)) }),
+        feed: feedMeter.counts(),
+        reads: reads.counts(),
+        tip: Object.freeze({ ...tipCounts.reads.counts(), events: Object.freeze(Object.fromEntries(tipCounts.events)) }),
         audits: Object.freeze({
           done: auditsDone,
           skipped: Object.freeze({ ...skipped }),

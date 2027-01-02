@@ -60,7 +60,8 @@ export type AlertKey =
   | 'slot-unknown-positions'
   | 'slot-one-channel'
   | 'entry-expired-slot-known'
-  | 'money-check-stale';
+  | 'money-check-stale'
+  | 'second-node-quiet';
 
 export const LIMITER_RULES = Object.freeze({ everyMs: 600_000 });
 

@@ -127,10 +127,11 @@ describe('two hours (s.21.12)', () => {
     const tipSlots = w.tipSent.filter((s) => s.method === 'getSlot');
     near(w.tipSent.length - tipSlots.length, 2, 3, 'the cluster, an hour apart');
     assert.ok(w.tipSent.every((s) => (s.method === 'getSlot' ? isPoll(s) : s.method === 'getGenesisHash')));
-    near(tipSlots.length, 4_000, 4_236, 'a poll every 1.7 to 1.8 s');
-    tipSlots.slice(1).forEach((s, i) => {
-      near(s.at - (tipSlots[i]?.at ?? 0), 1_700, 1_800, `the other getSlot at ${String(s.at - M0)}`);
-    });
+    near(tipSlots.length, 3_950, 4_236, 'a poll every 1.7 to 1.9 s');
+    const waits = tipSlots.slice(1).map((s, i) => s.at - (tipSlots[i]?.at ?? 0));
+    assert.ok(Math.min(...waits) >= 1_700 && waits.filter((ms) => ms > 1_950).length <= 2 && Math.max(...waits) <= 3_100, `it waits for its place in the beat, once (P319): ${String(Math.max(...waits))}`);
+    const both = [...w.sent.filter((s) => s.method === 'getSlot'), ...tipSlots].map((s) => s.at).sort((a, b) => a - b).filter((at) => at > M0 + 10_000);
+    assert.ok(both.slice(1).every((at, i) => at - (both[i] ?? 0) <= 1_100), 'from then on a slot is asked for every 0.6 to 1.1 s (P319; P: in step)');
 
     const r = w.report();
     assert.equal(r.runMs, 2 * HOUR);
@@ -139,6 +140,10 @@ describe('two hours (s.21.12)', () => {
     assert.deepEqual([r.chain.read.failed, r.chain.background.failed, r.chain.simulations], [0, 0, 0]);
     assert.equal(r.chain.read.answered + r.chain.background.answered, w.sent.length, 'the reads of the first provider alone');
     assert.deepEqual(r.tip, { answered: w.tipSent.length, failed: {}, events: {} });
+    assert.deepEqual(r.reads, { answered: w.sent.length, failed: {} });
+    assert.equal(r.feed.live + r.feed.down, r.loops.health.steps, 'one look a second');
+    near(r.feed.down, 1, 4, 'the start and the drop');
+    assert.deepEqual([r.feed.feed.to10, r.feed.trades.to10], [r.feed.live - r.feed.unknown, r.ingest.notes], 'this feed is never late');
     assert.deepEqual(w.open(), ['FOMO_SIGNAL']);
     assert.deepEqual([r.stream.reconnects, r.gaps['new-generation'], r.gaps['stream-down']], [FEEDS, 1, 2], 'the start and the drop');
     near(w.listed.length - r.ingest.accepted, 0, 3, 'the trades of the moments with no connection');
@@ -169,13 +174,18 @@ describe('the report (s.21.2)', () => {
     const same = (o: object, want: readonly string[], what: string): void => {
       assert.deepEqual(keys(o), [...want].sort(), what);
     };
-    same(r, ['runMs', 'chain', 'health', 'vets', 'pools', 'ingest', 'gaps', 'stream', 'tip', 'audits', 'windows', 'signal', 'sharedSuspectsHighest', 'firstSeen', 'clockAheadOfFeed', 'loops', 'alertsSuppressed'], 'the report');
+    same(r, ['runMs', 'chain', 'health', 'vets', 'pools', 'ingest', 'gaps', 'stream', 'feed', 'reads', 'tip', 'audits', 'windows', 'signal', 'sharedSuspectsHighest', 'firstSeen', 'clockAheadOfFeed', 'loops', 'alertsSuppressed'], 'the report');
     same(r.chain, ['read', 'denied', 'token', 'background', 'httpBytes', 'simulations'], 'chain');
     same(r.health, ['events', 'breakers'], 'health');
     same(r.vets, ['vets', 'passed', 'codes', 'lossBps', 'moveBps'], 'vets');
     same(r.pools, ['answered', 'nearMulti', 'refused'], 'pools');
     same(r.gaps, GAPS, 'gaps: every code but mint-evicted');
     same(r.stream, ['bytes', 'reconnects', 'shareRecycles'], 'stream');
+    same(r.feed, ['live', 'down', 'unknown', 'feed', 'trades'], 'feed');
+    for (const l of [r.feed.feed, r.feed.trades]) {
+      same(l, ['to10', 'to50', 'to150', 'over', 'most'], 'lateness');
+    }
+    same(r.reads, ['answered', 'failed'], 'reads');
     same(r.tip, ['answered', 'failed', 'events'], 'tip');
     same(r.audits, ['done', 'skipped', 'lowestBps', 'medianBps', 'markerLimit'], 'audits');
     same(r.audits.skipped, ['feed-unknown', 'page-short', 'stream-down', 'unread'], 'skipped');
@@ -198,7 +208,7 @@ describe('the report (s.21.2)', () => {
         }
         return;
       }
-      assert.ok((v === null && /\.(?:lowestBps|medianBps|highest)$/.test(at)) || (typeof v === 'number' && Number.isFinite(v)), `${at}: ${String(v)}`);
+      assert.ok((v === null && /\.(?:lowestBps|medianBps|highest|most)$/.test(at)) || (typeof v === 'number' && Number.isFinite(v)), `${at}: ${String(v)}`);
     };
     leaves(r, 'report');
     assert.ok(isDeepFrozen(r), 'frozen in depth');

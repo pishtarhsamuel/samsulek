@@ -95,7 +95,7 @@ const vet = async (w: PlaneWorld, v: World) => {
 
 describe('PLANE_RULES and construction', () => {
   it('the numbers of s.21.3 and s.21.6, frozen', () => {
-    assert.deepEqual({ ...PLANE_RULES }, { tickMs: 250, secondMs: 1_000, p0Ms: 100, notesPerTick: 100, signalMs: 10_000, sampleMs: 60_000, stuckMs: 60_000, auditsKept: 720 });
+    assert.deepEqual({ ...PLANE_RULES }, { tickMs: 250, secondMs: 1_000, p0Ms: 100, tipMs: 25, notesPerTick: 100, signalMs: 10_000, sampleMs: 60_000, stuckMs: 60_000, auditsKept: 720, quietLooks: 3_600, quietToldMs: 86_400_000 });
     assert.ok(Object.isFrozen(PLANE_RULES));
   });
 
@@ -161,7 +161,7 @@ describe('PLANE_RULES and construction', () => {
     assert.deepEqual([tick.steps, health.steps], [41, 11]);
     near(p0.steps, 95, 101, 'p0'); // every 100 ms, from the end of each step
     near(p3.steps, 9, 11, 'p3');
-    near(tip.steps, 95, 101, 'tip');
+    near(tip.steps, 380, 401, 'tip'); // every 25 ms (P319)
     assert.equal(w.asked('getGenesisHash').length, 1);
     assert.equal(w.tipSent.filter((s) => s.method === 'getGenesisHash').length, 1);
     assert.equal(w.report().runMs, 10_100, 'from the first start');
@@ -220,7 +220,7 @@ describe('one of each part, wired together (s.21.2)', () => {
       of(m, 0, twice.includes(m) ? 2 : 1);
     }
     const loops = made.filter((m) => m.maker === 'createLoop').map((m) => m.args[0] as LoopOptions);
-    assert.deepEqual(Object.fromEntries(loops.map((l) => [l.name, l.everyMs])), { tick: 250, health: 1_000, p0: 100, p3: 1_000, tip: 100 });
+    assert.deepEqual(Object.fromEntries(loops.map((l) => [l.name, l.everyMs])), { tick: 250, health: 1_000, p0: 100, p3: 1_000, tip: 25 });
     assert.equal(loops.length, 5);
 
     const [governor, feedGovernor] = [of('createBudgetGovernor', 0, 2), of('createBudgetGovernor', 1, 2)];
