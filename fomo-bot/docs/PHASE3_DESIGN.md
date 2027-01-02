@@ -11563,3 +11563,18 @@ Planted bugs: 22, all caught; one more condition (the clock try told to the plan
 - **security-auditor, LOW (3k-15d):** one absurd slot of a node (near 2^62) would have made `most` a number the decision log refuses, and every later feed line with it. `LATE_RULES.cap`: never more than 1,000,000 is told.
 - **Not built, by the risk-guardian's advice:** to wait out the retry time of a 429 for the slot job, so that no own denial follows. It would be safe for the slot, but buying would then stay open where `rpc-errors` closes it today. That loosens a protection: the owner's decision, and only if the new counts show 429s on their PC.
 - C191 is helped while both answer (a word about every 0.6 to 1.1 s), and its answer stays 2,000 ms. C193 is unchanged and open.
+
+**An hour here with it (the code of c76db00, 3,600 s; the first run whose log has the new lines).**
+
+| | before (9bc23c0) | with P319 |
+|---|---|---|
+| the slot not known (`slot-unknown`) | 2 times | never |
+| longest time between two higher slots | 2.11 s | 1.83 s |
+| `data-stale` closed after its first close | 75% | 88.9% |
+| refused polls at solana.com (429) | every 1 to 5 min | 25 |
+
+- PublicNode's poll came 0.8 to 1.0 s after solana.com's in 96% of the beats. 25 refused polls at solana.com left no gap.
+- **The one opening of `data-stale` was a real cut:** PublicNode ended the connection after 27.6 minutes (code 1006); the next one was open 0.3 s later, and buying stayed blocked for the 6 quiet minutes. So each cut costs 6 minutes, and C185 allows one in about 40. This run had one in an hour, the run before none.
+- The feed was up to 10 slots behind the newest known one in 77.6% of the looks, never over 85; the trades never over 118 (a gap is widened by 150).
+- **Reads that failed:** PublicNode 0 of 2,084. solana.com 25 refused and 675 denied by our own budget, which was never asked of the node: after a second 429 the governor sheds the least important reads (P3, the pools behind unknown trades) for about 10 minutes, as designed (CHAIN_DESIGN s.6). They were shed from 10.4 to 42.8 minutes and again from 43.7. It fails closed (windows stay incomplete). The PC had no 429 in 75 hours, so there this should not show; the report will say.
+- Memory 205 to 214 MB and steady (the run before: 148), database 560 KB, a clean stop.
